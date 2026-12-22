@@ -13,11 +13,28 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub(in crate::play) struct ScoreCursor {
+    private: bool,
     revision: Option<u64>,
     team_revision: u64,
     known_teams: Vec<String>,
     known_objectives: Vec<String>,
     layout_revision: u64,
+}
+
+impl ScoreCursor {
+    /// Retire only names this connection has actually seen. A return to
+    /// main starts a new snapshot even if no native mutation intervened.
+    pub(in crate::play) fn assign(&mut self, private: bool) -> Option<ScoreUpdate> {
+        if self.private == private {
+            return None;
+        }
+        let old = std::mem::replace(self, Self { private, ..Self::default() });
+        let mut changes: Vec<_> = old.known_objectives.into_iter().map(ScoreChange::Remove).collect();
+        changes.extend(old.known_teams.into_iter().map(|name| {
+            ScoreChange::Team(Arc::new(TeamChange::Remove(name)))
+        }));
+        Some(ScoreUpdate { changes, objectives: Vec::new() })
+    }
 }
 
 pub(in crate::play) struct ScoreUpdate {
@@ -28,6 +45,7 @@ pub(in crate::play) struct ScoreUpdate {
 #[derive(Clone)]
 pub(in crate::play) enum ScoreChange {
     Start(Arc<DisplayObjective>),
+    Modify(Arc<DisplayObjective>),
     Remove(String),
     Slot(u8, Option<String>),
     Reset(String, Option<String>),
@@ -101,7 +119,20 @@ pub(in crate::play) fn component(tag: &Tag) -> Option<Tag> {
             // ComponentSerialization collapses an unstyled literal.
             Some(if fields.len() == 1 { value } else { tag }.clone())
         }
-        _ => None,
+        _ => {
+            // Adventure can encode a styled literal as siblings, including
+            // RGB colors. Re-encode through the chat codec before delivery.
+            use crate::chat::{ComponentContents, ComponentSerialization};
+            let label = ComponentSerialization::from_nbt(tag).ok()?;
+            if label.iter().any(|part| {
+                !matches!(&part.contents, ComponentContents::Plain(_))
+                    || part.style.click_event.is_some()
+                    || part.style.hover_event.is_some()
+            }) {
+                return None;
+            }
+            ComponentSerialization::to_nbt(&label).ok()
+        }
     }
 }
 
@@ -135,7 +166,7 @@ fn objective(
     let name = text(fields, "Name").ok()?;
     let mut slots = slots.remove(&name)?;
     if name.encode_utf16().count() > 32767
-        || !matches!(fields.get("display_auto_update"), None | Some(Tag::Byte(0)))
+        || !matches!(fields.get("display_auto_update"), None | Some(Tag::Byte(0 | 1)))
     {
         return None;
     }
@@ -184,6 +215,10 @@ pub(super) struct Presentation {
 }
 
 impl Presentation {
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn load(fields: &Compound, stats: &StatRegistry) -> Option<Self> {
         let Tag::Compound(displays) = fields.get("DisplaySlots")? else {
             return None;
@@ -247,11 +282,29 @@ impl Presentation {
         self.layout_revision = previous.layout_revision;
         self.recent = std::mem::take(&mut previous.recent);
         let old = &previous.objectives;
+        let modified = match action {
+            BoardAction::PluginObjective(name, _, false) => {
+                self.objectives.iter().find(|o| o.name == *name).cloned()
+            }
+            _ => None,
+        };
         let mut emit = |packet| {
             self.append(Change::Packet(packet));
             self.layout_revision = self.layout_revision.wrapping_add(1);
         };
         match action {
+            BoardAction::PluginObjective(..) => {
+                if let Some(item) = modified {
+                    emit(ScoreChange::Modify(Arc::new(item)));
+                }
+            }
+            BoardAction::PluginScore(owner, name, _) => {
+                if old.iter().any(|o| o.name == *name)
+                    && let Some(row) = render_score(state, owner, name, None)
+                {
+                    self.append(Change::Packet(ScoreChange::Row(row)));
+                }
+            }
             BoardAction::Remove(name) => {
                 if let Some(item) = old.iter().find(|o| o.name == *name) {
                     // Scoreboard.removeObjective clears slots in enum order.
@@ -323,7 +376,52 @@ impl Presentation {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    // A plugin can interleave score changes with other packets. Consume
+    // only the journal prefix that was visible at this point in its FIFO.
+    fn through(&self, cursor: &mut ScoreCursor, state: &Snapshot, end: u64) -> Option<Read> {
+        if cursor.private {
+            return None;
+        }
+        let Some(start) = cursor.revision else {
+            return self.read(cursor, state);
+        };
+        let count = end.wrapping_sub(start);
+        let available = self.revision.wrapping_sub(start);
+        if count == 0 || count > available {
+            return None;
+        }
+        if end == self.revision || available > self.recent.len() as u64 {
+            return self.read(cursor, state);
+        }
+        let first = self.recent.len() - available as usize;
+        let changes = self.recent.range(first..first + count as usize);
+        for change in changes.clone() {
+            match change {
+                Change::Packet(ScoreChange::Start(obj)) => cursor.known_objectives.push(obj.name.clone()),
+                Change::Packet(ScoreChange::Remove(name)) => cursor.known_objectives.retain(|id| id != name),
+                Change::Packet(ScoreChange::Team(team)) => match team.as_ref() {
+                    TeamChange::Add(team) => cursor.known_teams.push(team.name.clone()),
+                    TeamChange::Remove(name) => cursor.known_teams.retain(|id| id != name),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        cursor.revision = Some(end);
+        Some(Read {
+            objectives: self.objectives.clone(),
+            state: state.clone(),
+            initial: false,
+            team_revision: cursor.team_revision,
+            layout_revision: cursor.layout_revision,
+            changes: Some(changes.cloned().collect()),
+        })
+    }
+
     fn read(&self, cursor: &mut ScoreCursor, state: &Snapshot) -> Option<Read> {
+        if cursor.private {
+            return None;
+        }
         let previous = cursor.revision.replace(self.revision);
         if previous == Some(self.revision) {
             return None;
@@ -499,6 +597,15 @@ impl Read {
 }
 
 impl Time {
+    pub(in crate::play) fn scoreboard_through(&self, cursor: &mut ScoreCursor, end: u64) -> Option<ScoreUpdate> {
+        let read = {
+            let state = self.0.lock().unwrap();
+            let board = &state.scoreboard;
+            board.display.through(cursor, &board.state, end)?
+        };
+        read.render(cursor)
+    }
+
     pub(in crate::play) fn scoreboard(&self, cursor: &mut ScoreCursor) -> Option<ScoreUpdate> {
         let read = {
             let state = self.0.lock().unwrap();
@@ -641,5 +748,70 @@ fn scoreboard_overrun_refreshes_rows_and_keeps_unsupported_labels_off_wire() -> 
     };
     assert_eq!(pat.get("format"), Some(&unknown));
     assert_eq!(pat.get("Score"), Some(&Tag::Int(1)));
+    Ok(())
+}
+
+#[test]
+fn plugin_message_boundaries_preserve_each_interleaved_main_score() -> std::io::Result<()> {
+    use super::Board;
+    use super::edit::{BoardAction::*, commit};
+
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.flat"), b"Rustolia disposable flat world v1\n")?;
+    let mut board = Board::open(dir.path())?;
+    let mut cursor = ScoreCursor::default();
+    let initial = board.display.read(&mut cursor, &board.state).unwrap();
+    assert!(initial.render(&mut cursor).is_none());
+    commit(&mut board, Add("burst".into(), "dummy".into(), Tag::String("Burst".into())))?;
+    commit(&mut board, Display("sidebar".into(), Some("burst".into())))?;
+    let start = board.display.revision();
+    for value in 1..=300 {
+        commit(&mut board, Set("entry".into(), "burst".into(), value))?;
+    }
+    let read = |cursor: &mut ScoreCursor, end| {
+        board.display.through(cursor, &board.state, end)?.render(cursor)
+    };
+    assert!(matches!(&read(&mut cursor, start).unwrap().changes[..], [ScoreChange::Start(_)]));
+    for value in 1..=300 {
+        let update = read(&mut cursor, start + value).unwrap();
+        assert!(matches!(&update.changes[..], [ScoreChange::Row(row)] if row.value == value as i32));
+    }
+    assert!(read(&mut cursor, start).is_none());
+    assert!(board.display.read(&mut cursor, &board.state).is_none());
+    Ok(())
+}
+
+#[test]
+fn assigned_private_viewer_retires_main_and_rejoins_from_current_snapshot() -> std::io::Result<()> {
+    use super::Board;
+    use super::edit::{BoardAction::*, commit};
+    use super::teams::TeamAction;
+
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.flat"), b"Rustolia disposable flat world v1\n")?;
+    let mut board = Board::open(dir.path())?;
+    commit(&mut board, Add("hp".into(), "health".into(), Tag::String("HP".into())))?;
+    commit(&mut board, Display("sidebar".into(), Some("hp".into())))?;
+    Arc::make_mut(&mut board.state.teams).apply(TeamAction::Add("red".into(), None))?;
+    let poll = |board: &Board, cursor: &mut ScoreCursor| {
+        board.display.read(cursor, &board.state)?.render(cursor)
+    };
+    let mut viewer = ScoreCursor::default();
+    let mut peer = ScoreCursor::default();
+    for cursor in [&mut viewer, &mut peer] {
+        assert_eq!(poll(&board, cursor).unwrap().objectives.len(), 1);
+    }
+    let clear = viewer.assign(true).unwrap();
+    assert!(matches!(&clear.changes[..], [ScoreChange::Remove(name), ScoreChange::Team(team)]
+        if name == "hp" && matches!(team.as_ref(), TeamChange::Remove(id) if id == "red")));
+    assert!(viewer.assign(true).is_none());
+    board.update("Ada", ScoreCriterion::Vital(0), super::Award::Set(17));
+    assert!(poll(&board, &mut viewer).is_none());
+    assert!(matches!(&poll(&board, &mut peer).unwrap().changes[..], [ScoreChange::Row(row)] if row.value == 17));
+    viewer.assign(false).unwrap();
+    let restored = poll(&board, &mut viewer).unwrap();
+    assert_eq!(restored.objectives[0].scores[0].value, 17);
+    assert_eq!(restored.changes.len(), 1);
+    assert!(poll(&board, &mut viewer).is_none());
     Ok(())
 }

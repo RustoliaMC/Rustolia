@@ -24,8 +24,23 @@ pub(crate) fn prepare_frame(
 }
 
 impl PreparedFrame {
-    pub(crate) fn chunk(compression: Option<i32>, payload: &[u8]) -> io::Result<Self> {
-        prepare_frame(compression, 46, payload)
+    // Cache the complete sequence as one write. Each packet has its own
+    // compression and frame limits, and a failed update rejects the entire batch.
+    pub(crate) fn chunk(
+        compression: Option<i32>,
+        packets: &crate::chunk_wire::ChunkPackets,
+    ) -> io::Result<Self> {
+        let compression = compression.and_then(|n| usize::try_from(n).ok());
+        let mut bytes = Vec::new();
+        append(&mut bytes, compression, 46, &packets.initial)?;
+        for update in &packets.updates {
+            append(&mut bytes, compression, sign::BLOCK_ENTITY_DATA, update)?;
+        }
+        Ok(Self { compression, bytes: bytes.into_boxed_slice() })
+    }
+
+    pub(crate) fn byte_len(&self) -> usize {
+        self.bytes.len()
     }
 }
 
@@ -160,6 +175,32 @@ mod tests {
     impl Read for Sink {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
             Ok(0)
+        }
+    }
+
+    #[test]
+    fn chunk_extras_are_individually_framed_before_batch_finish() {
+        let packets = crate::chunk_wire::ChunkPackets {
+            initial: vec![1; 1024],
+            updates: vec![vec![2; 32], vec![3; 300]],
+        };
+        for threshold in [-1, 0, 256] {
+            let mut out = Connection::new(Sink::default());
+            out.set_compression(threshold);
+            let frame = PreparedFrame::chunk(out.compression(), &packets).unwrap();
+            out.send_prepared(&frame).unwrap();
+            out.send(11, &[1]).unwrap();
+            let mut reader = Connection::new(Cursor::new(out.into_inner().bytes));
+            reader.set_compression(threshold);
+            let finish = vec![1];
+            for (id, payload) in [
+                (46, &packets.initial),
+                (6, &packets.updates[0]),
+                (6, &packets.updates[1]),
+                (11, &finish),
+            ] {
+                assert_eq!(reader.receive().unwrap(), Packet { id, payload: payload.clone() });
+            }
         }
     }
 

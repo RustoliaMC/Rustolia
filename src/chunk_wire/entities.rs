@@ -2,21 +2,49 @@ use super::*;
 use crate::chunk::{HANGING_SIGN, SIGN, Sign, Spawner};
 use crate::nbt::{Compound, Tag, write_network};
 
+// Paper.excessiveTELimit counts every block entity. Only types overriding
+// BlockEntity.getUpdatePacket can leave the inline list (even for empty tags).
+const DEFAULT_LIMIT: usize = 750;
+pub(super) static BLOCK_ENTITY_LIMIT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    std::env::var("Paper.excessiveTELimit")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .map_or(DEFAULT_LIMIT, |limit| limit.max(0) as usize)
+});
+
+fn has_update(entry: &Tag) -> bool {
+    let Tag::Compound(fields) = entry else { return false };
+    let Some(Tag::String(id)) = fields.get("id") else { return false };
+    matches!(
+        id.to_string_lossy().as_str(),
+        SIGN | HANGING_SIGN | "minecraft:banner" | "minecraft:beacon"
+            | "minecraft:brushable_block" | "minecraft:campfire" | "minecraft:conduit"
+            | "minecraft:copper_golem_statue" | "minecraft:creaking_heart"
+            | "minecraft:decorated_pot" | "minecraft:end_gateway" | "minecraft:jigsaw"
+            | "minecraft:mob_spawner" | "minecraft:shelf" | "minecraft:skull"
+            | "minecraft:structure_block" | "minecraft:test_block"
+            | "minecraft:test_instance_block" | "minecraft:trial_spawner" | "minecraft:vault"
+    )
+}
+
 /// BlockEntityInfo uses an optional network tag. Disk tags may contain
 /// inventories, private plugin data and commands. Build each supported
 /// client payload separately and send an absent tag for all other types.
 pub(super) fn append(
-    out: &mut Vec<u8>,
+    packets: &mut ChunkPackets,
     chunk: &ChunkData,
     ids: &impl ChunkIds,
     sections: u16,
+    limit: usize,
 ) -> Result<(), ChunkWireError> {
     let bad = ChunkWireError::BlockEntities;
     let entities = chunk
         .block_entities()
         .map_err(|_| ChunkWireError::BlockEntities)?;
-    put_varint(out, entities.len());
-    for entry in entities {
+    let overflow = entities.iter().skip(limit).filter(|e| has_update(e)).count();
+    put_varint(&mut packets.initial, entities.len() - overflow);
+    packets.updates.reserve(overflow);
+    for (ordinal, entry) in entities.iter().enumerate() {
         let Tag::Compound(fields) = entry else {
             return Err(bad);
         };
@@ -38,8 +66,16 @@ pub(super) fn append(
         let kind = ids
             .block_entity_id(&name.to_string_lossy())
             .ok_or(ChunkWireError::BlockEntities)?;
-        out.push(((x & 15) << 4 | (z & 15)) as u8);
-        out.extend((y as i16).to_be_bytes());
+        let separate = ordinal >= limit && has_update(entry);
+        let out = if separate {
+            let pos = crate::protocol::pack_position([x, y, z]);
+            packets.updates.push(pos.to_be_bytes().to_vec());
+            packets.updates.last_mut().unwrap()
+        } else {
+            packets.initial.push(((x & 15) << 4 | (z & 15)) as u8);
+            packets.initial.extend((y as i16).to_be_bytes());
+            &mut packets.initial
+        };
         put_varint(out, kind as usize);
         if *name == "minecraft:mob_spawner"
             && chunk.supports_spawners()
@@ -139,6 +175,9 @@ pub(super) fn append(
             .and_then(|state| crate::chunk::operator::update_tag(state, fields))
         {
             out.extend(write_network(&tag).map_err(|_| ChunkWireError::BlockEntities)?);
+        } else if separate {
+            // BlockEntityData requires a compound, unlike the optional inline tag.
+            out.extend([10, 0]);
         } else {
             out.push(0);
         }
@@ -251,4 +290,50 @@ fn room_spawner(chunk: &ChunkData, fields: &Compound) -> Option<Tag> {
         update.insert(field, Tag::Short(value));
     }
     Some(Tag::Compound(update))
+}
+
+#[test]
+fn excessive_signs_split_after_750_and_null_updates_stay_inline() {
+    struct Ids;
+    impl ChunkIds for Ids {
+        fn block_id(&self, _: &BlockState) -> Option<u32> { Some(1) }
+        fn block_entity_id(&self, id: &str) -> Option<u32> {
+            match id {
+                SIGN => Some(130),
+                "minecraft:chest" => Some(2),
+                _ => None,
+            }
+        }
+        fn biome_id(&self, _: &str) -> Option<u32> { Some(0) }
+        fn block_bits(&self) -> u8 { 15 }
+        fn biome_bits(&self) -> u8 { 6 }
+    }
+    let chunk = ChunkData::new_flat(
+        ChunkPos::new(-1, 2), -1, 1,
+        &[(16, BlockState::new("minecraft:oak_sign"))], "minecraft:plains",
+    ).unwrap();
+    let pos = |i: i32| [-16 + i % 16, -16 + i / 256, 32 + (i / 16) % 16];
+    let sign = Sign::default();
+    let mut entries = Vec::new();
+    for i in 0..753 {
+        let mut fields = sign.to_nbt(pos(i)).unwrap();
+        if i == 751 {
+            fields.insert("id", Tag::String("minecraft:chest".into()));
+        }
+        entries.push(Tag::Compound(fields));
+        if i < 749 { continue; }
+        let mut data = chunk.to_nbt();
+        data.insert("block_entities", Tag::List(entries.clone()));
+        let source = ChunkData::from_nbt(data).unwrap();
+        let mut packets = ChunkPackets::default();
+        append(&mut packets, &source, &Ids, 1, DEFAULT_LIMIT).unwrap();
+        assert_eq!(&packets.initial[..2], &[if i >= 751 { 0xef } else { 0xee }, 5]);
+        let expected = [750, 752].into_iter().filter(|&n| n <= i).map(|n| {
+            let mut body = crate::protocol::pack_position(pos(n)).to_be_bytes().to_vec();
+            put_varint(&mut body, 130);
+            body.extend(crate::protocol::sign::encoded_tag(&sign).unwrap());
+            body
+        }).collect::<Vec<_>>();
+        assert_eq!(packets.updates, expected);
+    }
 }

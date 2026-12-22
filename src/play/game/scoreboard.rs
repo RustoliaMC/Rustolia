@@ -67,15 +67,19 @@ fn send_update(
         send(SET_DISPLAY_OBJECTIVE, &body)
     }
     let start = |objective: &time::DisplayObjective,
+                 method: u8,
                  send: &mut dyn FnMut(u32, &[u8]) -> io::Result<()>|
      -> io::Result<()> {
         let mut body = Vec::new();
         put_string(&mut body, &objective.name);
-        body.push(0); // METHOD_ADD
+        body.push(method);
         component(&mut body, &objective.display)?;
         body.push(objective.hearts as u8);
         number_format(&mut body, objective.format.as_ref())?;
         send(SET_OBJECTIVE, &body)?;
+        if method == 2 {
+            return Ok(());
+        }
         for &slot in &objective.slots {
             display(slot, &objective.name, send)?;
         }
@@ -88,7 +92,8 @@ fn send_update(
     // PlayerList sends teams before the first objective and its slots.
     for change in update.changes {
         match change {
-            ScoreChange::Start(objective) => start(&objective, &mut send)?,
+            ScoreChange::Start(objective) => start(&objective, 0, &mut send)?,
+            ScoreChange::Modify(objective) => start(&objective, 2, &mut send)?,
             ScoreChange::Slot(slot, name) => {
                 display(slot, name.as_deref().unwrap_or(""), &mut send)?
             }
@@ -112,14 +117,36 @@ fn send_update(
         }
     }
     for objective in &update.objectives {
-        start(objective, &mut send)?;
+        start(objective, 0, &mut send)?;
     }
     Ok(())
 }
 
 impl Session<'_> {
+    pub(super) fn channel_packets(&mut self) -> io::Result<Vec<(crate::protocol::Packet, bool)>> {
+        self.slot.play_packets(|assignment, end, packets| {
+            let mut enqueue = |id, body: &[u8]| {
+                packets.push((crate::protocol::Packet { id, payload: body.to_vec() }, false));
+                Ok(())
+            };
+            let update = if let Some(private) = assignment {
+                let Some(clear) = self.scores.assign(private) else { return Ok(()) };
+                send_update(clear, &mut enqueue)?;
+                self.time.scoreboard(&mut self.scores)
+            } else {
+                self.time.scoreboard_through(&mut self.scores, end)
+            };
+            if let Some(update) = update {
+                send_update(update, enqueue)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn sync_scoreboard(&mut self) -> io::Result<()> {
-        if let Some(update) = self.time.scoreboard(&mut self.scores) {
+        if !self.slot.scoreboard_queued()
+            && let Some(update) = self.time.scoreboard(&mut self.scores)
+        {
             send_update(update, |id, body| self.conn.send(id, body))?;
         }
         Ok(())

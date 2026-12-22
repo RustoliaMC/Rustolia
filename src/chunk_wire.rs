@@ -161,6 +161,13 @@ pub fn encode_chunk_with(
     encode_chunk_with_anti_xray(chunk, ids, section_count, lighting, ids.anti_xray(chunk))
 }
 
+/// Initial level chunk and ordered BlockEntityData bodies, before framing.
+#[derive(Default)]
+pub struct ChunkPackets {
+    pub initial: Vec<u8>,
+    pub updates: Vec<Vec<u8>>,
+}
+
 /// Encode with an explicit world and recipient context. Servers can pass the
 /// same registry to every dimension and use a different controller per world.
 pub fn encode_chunk_with_anti_xray(
@@ -170,9 +177,20 @@ pub fn encode_chunk_with_anti_xray(
     lighting: Lighting,
     anti_xray: Option<ChunkAntiXray<'_>>,
 ) -> Result<Vec<u8>, ChunkWireError> {
-    let mut out = chunk_data(chunk, ids, section_count, anti_xray, 0)?;
-    write_lighting(&mut out, chunk, section_count, lighting);
-    Ok(out)
+    Ok(encode_chunk_packets(chunk, ids, section_count, lighting, anti_xray)?.initial)
+}
+
+/// Use this for delivery so overflow updates follow the initial packet.
+pub fn encode_chunk_packets(
+    chunk: &ChunkData,
+    ids: &impl ChunkIds,
+    section_count: u16,
+    lighting: Lighting,
+    anti_xray: Option<ChunkAntiXray<'_>>,
+) -> Result<ChunkPackets, ChunkWireError> {
+    let mut packets = chunk_data(chunk, ids, section_count, anti_xray, 0)?;
+    write_lighting(&mut packets.initial, chunk, section_count, lighting);
+    Ok(packets)
 }
 
 fn chunk_data(
@@ -181,7 +199,7 @@ fn chunk_data(
     section_count: u16,
     anti_xray: Option<ChunkAntiXray<'_>>,
     light_len: usize,
-) -> Result<Vec<u8>, ChunkWireError> {
+) -> Result<ChunkPackets, ChunkWireError> {
     let bottom = chunk.min_section_y();
     if section_count == 0
         || !(-128..=127).contains(&bottom)
@@ -231,8 +249,12 @@ fn chunk_data(
     // section length and block entity count VarInts.
     out.reserve(sections.len() + light_len + 10);
     bytes(&mut out, &sections);
-    entities::append(&mut out, chunk, ids, section_count)?;
-    Ok(out)
+    let mut result = ChunkPackets {
+        initial: out,
+        updates: Vec::new(),
+    };
+    entities::append(&mut result, chunk, ids, section_count, *entities::BLOCK_ENTITY_LIMIT)?;
+    Ok(result)
 }
 
 /// ClientboundLightUpdatePacket body. Chunk coordinates here are signed
@@ -291,12 +313,13 @@ impl LightPacket {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn chunk(
         &self,
         chunk: &ChunkData,
         ids: &impl ChunkIds,
     ) -> Result<Vec<u8>, ChunkWireError> {
-        self.chunk_with_anti_xray(chunk, ids, ids.anti_xray(chunk))
+        Ok(self.chunk_with_anti_xray(chunk, ids, ids.anti_xray(chunk))?.initial)
     }
 
     pub(crate) fn chunk_with_anti_xray(
@@ -304,13 +327,13 @@ impl LightPacket {
         chunk: &ChunkData,
         ids: &impl ChunkIds,
         anti_xray: Option<ChunkAntiXray<'_>>,
-    ) -> Result<Vec<u8>, ChunkWireError> {
+    ) -> Result<ChunkPackets, ChunkWireError> {
         if self.pos != chunk.pos() {
             return Err(ChunkWireError::InvalidSections);
         }
         let light = self.chunk_layers();
         let mut out = chunk_data(chunk, ids, self.count, anti_xray, light.len())?;
-        out.extend_from_slice(light);
+        out.initial.extend_from_slice(light);
         Ok(out)
     }
 

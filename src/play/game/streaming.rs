@@ -998,13 +998,7 @@ impl Session<'_> {
                             .as_ref()
                             .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
                         if startup {
-                            if let Some(frame) = column.prepared_frame() {
-                                return Ok(frame);
-                            }
-                            return Ok(Arc::new(
-                                self.conn
-                                    .prepare(46, &column.payload(self.world, bypass)?)?,
-                            ));
+                            return column.prepare_chunk(self.world, bypass, self.conn.compression());
                         }
                         let inputs = snapshots
                             .entry(center)

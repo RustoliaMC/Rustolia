@@ -45,7 +45,7 @@ impl Delivery {
         }
         let frame = Arc::new(PreparedFrame::chunk(
             compression,
-            &self.light.chunk(source, registry)?,
+            &self.light.chunk_with_anti_xray(source, registry, registry.anti_xray(source))?,
         )?);
         Ok(self.chunk.get_or_init(|| frame).clone())
     }

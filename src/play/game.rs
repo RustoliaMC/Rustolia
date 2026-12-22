@@ -2061,7 +2061,7 @@ fn run_session(
                 slot.cancel_kick();
             }
             player.reply_tag_queries(&session);
-            for (packet, from_pipeline) in slot.take_channel_packets() {
+            for (packet, from_pipeline) in session.channel_packets()? {
                 send_channel_packet(session.conn, &packet, from_pipeline)?;
                 if matches!(packet.id, 81 | 82) {
                     ConfigurationTasks::track_pack(

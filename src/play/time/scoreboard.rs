@@ -60,11 +60,101 @@ pub(super) struct Snapshot {
 
 #[derive(Default)]
 pub(super) struct Board {
+    plugins: PluginBoards,
     has_statistics: bool,
     objectives: HashMap<ScoreCriterion, Vec<String>>,
     display: display::Presentation,
     state: Snapshot,
     dirty: bool,
+}
+
+// The JVM caches a read view of the main board. Only private objectives
+// consume these awards. Coalesce per holder without losing reset/add order.
+#[derive(Default)]
+struct PluginBoards {
+    revision: i32,
+    subscriptions: HashMap<ScoreCriterion, String>,
+    pending: BTreeMap<(String, String), Award>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Award {
+    Add(i32),
+    Set(i32),
+}
+
+impl Award {
+    fn apply(self, old: i32) -> i32 {
+        match self {
+            Self::Set(n) => n,
+            Self::Add(n) => old.wrapping_add(n),
+        }
+    }
+}
+
+impl PluginBoards {
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1) & i32::MAX;
+    }
+
+    fn award(&mut self, owner: &str, criterion: ScoreCriterion, award: Award) {
+        let Some(name) = self.subscriptions.get(&criterion) else { return };
+        let current = self.pending.entry((name.clone(), owner.into())).or_insert(Award::Add(0));
+        *current = match (*current, award) {
+            (Award::Add(a), Award::Add(b)) => Award::Add(a.wrapping_add(b)),
+            (Award::Set(a), op) => Award::Set(op.apply(a)),
+            (_, value) => value,
+        };
+    }
+}
+
+impl super::GameRuleAccess {
+    /// Export one coherent save-codec view. Serialization never holds the clock lock.
+    pub fn scoreboard_snapshot(&self, known: i32) -> Option<Vec<u8>> {
+        let live = self.state.upgrade()?;
+        let (state, revision) = {
+            let guard = live.lock().ok()?;
+            let board = &guard.scoreboard;
+            if board.plugins.revision == known {
+                return Some(Vec::new());
+            }
+            (board.state.clone(), board.plugins.revision)
+        };
+        let mut root = state.materialize();
+        let mut bytes = revision.to_be_bytes().to_vec();
+        bytes.extend(crate::nbt::write_network(&root.remove("data")?).ok()?);
+        Some(bytes)
+    }
+
+    pub fn scoreboard_criteria(&self, name: &str, enabled: bool) -> Option<()> {
+        let live = self.state.upgrade()?;
+        let mut guard = live.lock().ok()?;
+        let board = &mut guard.scoreboard;
+        let criterion = ScoreCriterion::parse(name, &board.state.source.stats)?;
+        if criterion == ScoreCriterion::Manual {
+            return None;
+        }
+        if enabled {
+            board.plugins.subscriptions.insert(criterion, name.into());
+        } else {
+            board.plugins.subscriptions.remove(&criterion);
+            board.plugins.pending.retain(|(key, _), _| key != name);
+        }
+        Some(())
+    }
+
+    pub fn scoreboard_awards(&self) -> Option<Vec<u8>> {
+        let live = self.state.upgrade()?;
+        let pending = std::mem::take(&mut live.lock().ok()?.scoreboard.plugins.pending);
+        let mut bytes = Vec::new();
+        for ((criterion, owner), award) in pending {
+            crate::protocol::put_string(&mut bytes, &criterion);
+            crate::protocol::put_string(&mut bytes, &owner);
+            bytes.push(u8::from(matches!(award, Award::Set(_))));
+            bytes.extend(award.apply(0).to_be_bytes());
+        }
+        Some(bytes)
+    }
 }
 
 fn entries<'a>(data: &'a Compound, key: &str) -> io::Result<&'a [Tag]> {
@@ -162,9 +252,8 @@ impl Board {
         let mut objectives = HashMap::<_, Vec<_>>::new();
         for (index, name, row) in table {
             objective_order.push(index);
-            // Updating display names requires team and player components.
-            // Leave those objectives and all other unknown criteria intact.
-            if !matches!(row.get("display_auto_update"), None | Some(Tag::Byte(0))) {
+            // CraftScoreboard sets display_auto_update on newly registered objectives.
+            if !matches!(row.get("display_auto_update"), None | Some(Tag::Byte(0 | 1))) {
                 continue;
             }
             // Scoreboard.forAllObjectives visits matching rows in the same
@@ -203,6 +292,7 @@ impl Board {
             }
         }
         Ok(Self {
+            plugins: PluginBoards::default(),
             has_statistics: objectives
                 .keys()
                 .any(|c| matches!(c, ScoreCriterion::Statistic(_))),
@@ -225,19 +315,21 @@ impl Board {
         })
     }
 
-    fn update(&mut self, owner: &str, criterion: ScoreCriterion, score: impl Fn(i32) -> i32) {
+    fn update(&mut self, owner: &str, criterion: ScoreCriterion, score: Award) {
+        self.plugins.award(owner, criterion, score);
         let Some(names) = self.objectives.get(&criterion) else {
             return;
         };
         for name in names {
             let previous = self.state.score(owner, name);
             let old = previous.unwrap_or_default();
-            let next = score(old.value);
+            let next = score.apply(old.value);
             if previous.is_none() || old.value != next {
                 Arc::make_mut(&mut self.state.changes)
                     .entry(owner.into())
                     .or_default()
                     .insert(name.clone(), ScoreState { value: next, ..old });
+                self.plugins.changed();
                 self.display.changed(owner, name, next);
                 self.dirty = true;
             }
@@ -245,7 +337,7 @@ impl Board {
     }
 
     fn increment(&mut self, owner: &str, criterion: ScoreCriterion) {
-        self.update(owner, criterion, |n| n.wrapping_add(1));
+        self.update(owner, criterion, Award::Add(1));
     }
 
     fn player_kill(&mut self, killer: &str, victim: &str) {
@@ -390,6 +482,7 @@ impl Time {
         }
         let changes = result?;
         board.state.teams = Arc::new(next);
+        board.plugins.changed();
         // Canvas's one-argument leave mutates membership without calling
         // ServerScoreboard.setDirty. It is included in the next dirty save.
         if !changes.is_empty() {
@@ -405,7 +498,7 @@ impl Time {
         for (i, value) in values.into_iter().enumerate() {
             state
                 .scoreboard
-                .update(owner, ScoreCriterion::Vital(i), |_| value);
+                .update(owner, ScoreCriterion::Vital(i), Award::Set(value));
         }
     }
 
@@ -419,9 +512,7 @@ impl Time {
         key: &str,
         amount: Option<i32>,
     ) {
-        self.update_statistic_score(owner, stat_type, key, |old| {
-            amount.map_or(0, |delta| old.wrapping_add(delta))
-        });
+        self.update_statistic_score(owner, stat_type, key, amount.map_or(Award::Set(0), Award::Add));
     }
 
     pub(in crate::play) fn set_statistic_score(
@@ -431,7 +522,7 @@ impl Time {
         key: &str,
         value: i32,
     ) {
-        self.update_statistic_score(owner, stat_type, key, |_| value);
+        self.update_statistic_score(owner, stat_type, key, Award::Set(value));
     }
 
     fn update_statistic_score(
@@ -439,11 +530,11 @@ impl Time {
         owner: &str,
         stat_type: &str,
         key: &str,
-        update: impl Fn(i32) -> i32,
+        update: Award,
     ) {
         let mut state = self.0.lock().unwrap();
         let board = &mut state.scoreboard;
-        if board.has_statistics
+        if (board.has_statistics || !board.plugins.subscriptions.is_empty())
             && let Some(id) = board.state.source.stats.id(stat_type, key)
         {
             board.update(owner, ScoreCriterion::Statistic(id), update);

@@ -19,6 +19,8 @@ impl PlayerEntities {
 type ResourcePackPush = ([u8; 16], String, String, bool, Option<Vec<u8>>);
 
 enum Delivery {
+    Scoreboard(bool),
+    ScoreThrough(u64),
     Packet(Packet),
     Virtual(Packet),
     Blocks(BuiltinDimension, Vec<Packet>),
@@ -27,6 +29,7 @@ enum Delivery {
 
 #[derive(Default)]
 pub(in crate::play) struct Channels {
+    private_board: bool,
     brand: Option<String>,
     interceptor: Arc<game::PacketInterceptor>,
     pub(super) compass: Option<[i32; 3]>,
@@ -97,6 +100,40 @@ impl PlayerEntities {
         let player = peers.get(&id)?;
         (!player.quitting && player.kick.get().is_none()).then(|| player.channels.clone())
     }
+    /// Keep the native cursor transition in the same FIFO as private board
+    /// teardown and replay, including when a burst spans multiple drains.
+    pub fn assign_scoreboard(&self, id: i32, private: bool) -> bool {
+        let Some(channels) = self.channels(id) else { return false };
+        let mut channels = channels.lock().unwrap();
+        if channels.outbox.len() >= 65536 {
+            return false;
+        }
+        channels.outbox.push_back((Delivery::Scoreboard(private), 0));
+        channels.private_board = private;
+        true
+    }
+
+    pub fn queue_scoreboard(&self, end: u64) {
+        let Some(peers) = self.peers.upgrade() else { return };
+        let viewers: Vec<_> = peers.lock().unwrap().values()
+            .filter(|p| !p.quitting)
+            .map(|p| p.channels.clone())
+            .collect();
+        for viewer in viewers {
+            let mut channels = viewer.lock().unwrap();
+            if channels.private_board {
+                continue;
+            }
+            // Consecutive edits can share a journal boundary. If the queue
+            // is full the ordinary tick still catches up from this cursor.
+            if let Some((Delivery::ScoreThrough(previous), _)) = channels.outbox.back_mut() {
+                *previous = end;
+            } else if channels.outbox.len() < 65536 {
+                channels.outbox.push_back((Delivery::ScoreThrough(end), 0));
+            }
+        }
+    }
+
     pub fn client_brand(&self, id: i32) -> Option<String> {
         self.channels(id)?.lock().unwrap().brand.clone()
     }
@@ -183,7 +220,22 @@ impl Slot {
         channels.pending -= 1;
         true
     }
+    pub(in crate::play) fn scoreboard_queued(&self) -> bool {
+        let channels = self.channels.lock().unwrap();
+        channels.private_board || channels.outbox.iter().any(|(entry, _)| {
+            matches!(entry, Delivery::Scoreboard(_) | Delivery::ScoreThrough(_))
+        })
+    }
+
+    #[cfg(test)]
     pub(in crate::play) fn take_channel_packets(&self) -> Vec<(Packet, bool)> {
+        self.play_packets(|_, _, _| Ok(())).unwrap()
+    }
+
+    pub(in crate::play) fn play_packets(
+        &self,
+        mut scoreboard: impl FnMut(Option<bool>, u64, &mut Vec<(Packet, bool)>) -> std::io::Result<()>,
+    ) -> std::io::Result<Vec<(Packet, bool)>> {
         let dimension = self.dimension();
         let outbox = {
             let mut channels = self.channels.lock().unwrap();
@@ -193,6 +245,8 @@ impl Slot {
         let mut packets = Vec::new();
         for delivery in outbox {
             match delivery {
+                Delivery::Scoreboard(private) => scoreboard(Some(private), 0, &mut packets)?,
+                Delivery::ScoreThrough(end) => scoreboard(None, end, &mut packets)?,
                 Delivery::Packet(packet) if packet.id != u32::MAX => packets.push((packet, false)),
                 Delivery::Virtual(packet) => packets.push((packet, true)),
                 Delivery::Bundle(batch) => packets.extend(batch.into_iter().map(|p| (p, false))),
@@ -202,7 +256,7 @@ impl Slot {
                 _ => {}
             }
         }
-        packets
+        Ok(packets)
     }
 }
 

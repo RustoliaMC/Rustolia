@@ -6,6 +6,7 @@ use rustolia::play::ViewerChange;
 
 thread_local! {
     static REQUEST: Transfer = const { Transfer::new() };
+    static BOARD_REPLY: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
@@ -198,11 +199,52 @@ pub extern "C" fn rustolia_live_view_change(
     count: i32,
 ) -> i32 {
     ffi(|| {
+        // Read requests return a byte length, then big-endian scalar words.
+        // The Java caller consumes the snapshot on this same thread.
+        if matches!(mode, 30 | 31) {
+            if offset == -1 {
+                let live = live_access()?;
+                let board = live.rules[0].as_ref()?;
+                let bytes = if mode == 30 {
+                    board.scoreboard_snapshot(id)?
+                } else {
+                    board.scoreboard_awards()?
+                };
+                let length = i32::try_from(bytes.len()).ok()?;
+                BOARD_REPLY.with(|reply| reply.replace(bytes));
+                return Some(length);
+            }
+            return BOARD_REPLY.with(|reply| {
+                let mut bytes = reply.borrow_mut();
+                let tail = bytes.get(usize::try_from(offset).ok()?..)?;
+                let mut word = [0; 4];
+                let n = tail.len().min(4);
+                word[..n].copy_from_slice(&tail[..n]);
+                if tail.len() <= 4 {
+                    *bytes = Vec::new();
+                }
+                Some(i32::from_be_bytes(word))
+            });
+        }
+        if mode == 33 {
+            return Some(i32::from(live_access()?.players.assign_scoreboard(id, word != 0)));
+        }
         let bytes =
             REQUEST.with(|input| input.accept(id, mode, offset, word, count, 1024 * 1024))?;
         let Some(bytes) = bytes else { return Some(1) };
-        let change = decode(mode, &bytes)?;
         let live = live_access()?;
+        if mode == 32 {
+            let (version, visible) = live.rules[0].as_ref()?.edit_scoreboard(id, &bytes)?;
+            if let Some(end) = visible {
+                live.players.queue_scoreboard(end);
+            }
+            return Some(version);
+        }
+        if mode == 34 {
+            live.rules[0].as_ref()?.scoreboard_criteria(std::str::from_utf8(&bytes).ok()?, id != 0)?;
+            return Some(1);
+        }
+        let change = decode(mode, &bytes)?;
         Some(i32::from(live.players.send_view_change(
             id,
             &live.registry,

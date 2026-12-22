@@ -621,6 +621,18 @@ impl Mob {
         Ok(drops)
     }
 
+    // LivingEntity excludes babies. Monster overrides both gates, while
+    // Hoglin (an Animal) overrides only experience. The caller checks mob_drops.
+    pub(crate) fn should_drop_loot(&self) -> bool {
+        !self.baby()
+            || self.kind.zombie()
+            || matches!(self.kind, Kind::Piglin | Kind::PiglinBrute | Kind::Zoglin)
+    }
+
+    fn should_drop_experience(&self) -> bool {
+        self.kind != Kind::Tadpole && (self.should_drop_loot() || self.kind == Kind::Hoglin)
+    }
+
     /// Table replacement must not suppress carried items, equipment or XP.
     pub(crate) fn death_drops(
         &self,
@@ -629,25 +641,24 @@ impl Mob {
         table: Option<Vec<Item>>,
     ) -> io::Result<(Vec<Item>, i32)> {
         let player_kill = credit.player_kill;
-        // LivingEntity.shouldDropLoot and shouldDropExperience both
-        // reject young farm animals, even with direct player kill credit.
-        if self.kind.farm_animal() && self.baby() {
-            if self.drop_chance(0).is_none()
-                && self.mouth_drop
-                && let Some(item) = self.mouth.as_deref()
-            {
-                return Ok((vec![item.clone()], 0));
-            }
+        if !self.should_drop_loot() {
+            // Equipment is independent of the species table and custom death loot.
             let mut drops = Vec::new();
+            if self.drop_chance(0).is_none()
+                && self.plugin_equipment_slot(0).is_none()
+                && let Some(item) = self.mouth.as_deref()
+                && item.enchantment("vanishing_curse") == 0
+                && (self.mouth_drop
+                    || self.kind == Kind::Dolphin
+                        && player_kill
+                        && rng.next_float() < credit.equipment_chance())
+            {
+                drops.push(item.clone());
+            }
             self.drop_custom_equipment(rng, credit, &mut drops)?;
-            return Ok((
-                drops,
-                if self.kind == Kind::Hoglin && player_kill {
-                    3
-                } else {
-                    0
-                },
-            ));
+            self.drop_overrides(rng, credit, &mut drops);
+            let xp = if player_kill { self.experience_reward(rng, 0) } else { 0 };
+            return Ok((drops, xp));
         }
 
         let mut drops = match table {
@@ -841,7 +852,7 @@ impl Mob {
     // SculkCatalystListener invokes getExperienceReward independently of the
     // player kill timer and mob_drops. Do not generate a second set of loot.
     pub(crate) fn catalyst_reward(&self, rng: &mut impl RandomSource) -> i32 {
-        if self.baby() && !self.baby_zombie && !self.kind.nether() {
+        if !self.should_drop_experience() {
             return 0;
         }
         let equipment =
@@ -854,6 +865,9 @@ impl Mob {
     }
 
     fn experience_reward(&self, rng: &mut impl RandomSource, equipment: i32) -> i32 {
+        if !self.should_drop_experience() {
+            return 0;
+        }
         // Animal.getBaseExperienceReward and Monster's unequipped reward.
         let xp = match self.kind {
             Kind::Phantom(_) => 5,
@@ -914,13 +928,7 @@ impl Mob {
             Kind::Endermite => 3,
             Kind::Vex => 3 + 1 + rng.next_bounded(3),
             Kind::Slime(size) | Kind::MagmaCube(size) => i32::from(size),
-            Kind::SulfurCube => {
-                if self.baby() {
-                    0
-                } else {
-                    1 + rng.next_bounded(2)
-                }
-            }
+            Kind::SulfurCube => 1 + rng.next_bounded(2),
             Kind::Horse
             | Kind::ZombieHorse
             | Kind::SkeletonHorse
@@ -1002,5 +1010,34 @@ fn credited_species_drops_use_only_the_current_main_hand() -> io::Result<()> {
         max_bonus = max_bonus.max(boosted - plain);
     }
     assert_eq!(max_bonus, 3);
+    Ok(())
+}
+
+#[test]
+fn juvenile_water_mobs_skip_death_tables_and_experience_until_adulthood() -> io::Result<()> {
+    let mut rng = XoroshiroRandomSource::new(73);
+    let credit = LootCredit { player_kill: true, ..Default::default() };
+    for kind in [Kind::Squid, Kind::GlowSquid, Kind::Dolphin] {
+        let mut mob = Mob::new(1, kind, Default::default(), false)?;
+        mob.age = -1;
+        let replacement = || Item::new("minecraft:diamond", 1).map(|item| vec![item]);
+        for table in [None, Some(replacement()?)] {
+            let (items, xp) = mob.death_drops(&mut rng, credit, table)?;
+            assert!(items.is_empty());
+            assert_eq!(xp, 0);
+        }
+        assert_eq!(mob.catalyst_reward(&mut rng), 0);
+        mob.age = 0;
+        let (items, xp) = mob.death_drops(&mut rng, credit, Some(replacement()?))?;
+        assert_eq!(items[0].id, "minecraft:diamond");
+        assert!((1..=3).contains(&xp));
+    }
+    let mut zombie = Mob::new(2, Kind::Zombie, Default::default(), false)?;
+    zombie.baby_zombie = true;
+    assert!(zombie.should_drop_loot() && zombie.should_drop_experience());
+    let mut hoglin = Mob::new(3, Kind::Hoglin, Default::default(), false)?;
+    hoglin.age = -1;
+    assert!(!hoglin.should_drop_loot() && hoglin.should_drop_experience());
+    assert_eq!(hoglin.death_drops(&mut rng, credit, None)?.1, 3);
     Ok(())
 }

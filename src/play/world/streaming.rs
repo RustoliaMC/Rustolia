@@ -7,7 +7,7 @@
 //! 3. Release the tile and encode snapshots outside the cache shard locks.
 //! 4. Deliver the result once, unless the connection cancelled the request.
 use super::*;
-use crate::chunk_wire::{ChunkAntiXray, LightPacket};
+use crate::chunk_wire::{ChunkAntiXray, ChunkIds, ChunkPackets, LightPacket};
 use crate::generation::{SHARDS, chunk_cache_shard};
 #[cfg(test)]
 use crate::protocol::Connection;
@@ -478,12 +478,7 @@ struct EncodedPacket {
 
 impl EncodedPacket {
     fn cache_bytes(&self) -> usize {
-        // Budget for frame headers and zlib expansion on incompressible input.
-        self.payload.capacity()
-            + self
-                .frame
-                .as_ref()
-                .map_or(0, |_| self.payload.len() * 2 + 32)
+        self.payload.capacity() + self.frame.as_ref().map_or(0, |frame| frame.byte_len())
     }
 }
 
@@ -602,11 +597,24 @@ impl EncodedShard {
 }
 
 impl Column {
-    pub(in crate::play) fn prepared_frame(&self) -> Option<Arc<PreparedFrame>> {
-        match &self.payload {
-            ColumnPayload::Encoded(packet) => packet.frame.clone(),
-            _ => None,
+    pub(in crate::play) fn prepare_chunk(
+        &self,
+        world: &World,
+        bypass: bool,
+        compression: Option<i32>,
+    ) -> io::Result<Arc<PreparedFrame>> {
+        if let ColumnPayload::Failed(error) = &self.payload {
+            return Err(io::Error::new(error.kind(), error.to_string()));
         }
+        if let ColumnPayload::Encoded(packet) = &self.payload {
+            if let Some(frame) = &packet.frame {
+                return Ok(frame.clone());
+            }
+            return crate::protocol::prepare_frame(compression, 46, &packet.payload)
+                .map(Arc::new);
+        }
+        let packets = self.pending_chunk(world, bypass)?;
+        PreparedFrame::chunk(compression, &packets).map(Arc::new)
     }
 
     pub(in crate::play) fn encoding_error(&self) -> Option<&io::Error> {
@@ -625,33 +633,22 @@ impl Column {
             ColumnPayload::Encoded(packet) => Ok(Cow::Borrowed(&packet.payload)),
             ColumnPayload::Light(light) => Ok(Cow::Borrowed(&light.update)),
             ColumnPayload::Failed(error) => Err(io::Error::new(error.kind(), error.to_string())),
-            ColumnPayload::Pending {
-                light,
-                chunks,
-                index,
-            } => {
-                let registry = world
-                    .registry
-                    .as_deref()
-                    .ok_or_else(|| invalid("terrain registry unavailable"))?;
-                let controller = world
-                    .anti_xray
-                    .as_deref()
-                    .ok_or_else(|| invalid("terrain Anti-Xray controller unavailable"))?;
-                let anti_xray = ChunkAntiXray::from_snapshots(
-                    controller,
-                    world.dimension(),
-                    self.pos,
-                    chunks,
-                    bypass,
-                )?;
-                Ok(Cow::Owned(light.chunk_with_anti_xray(
-                    &chunks[*index],
-                    registry,
-                    anti_xray,
-                )?))
-            }
+            ColumnPayload::Pending { .. } => Ok(Cow::Owned(self.pending_chunk(world, bypass)?.initial)),
         }
+    }
+
+    fn pending_chunk(&self, world: &World, bypass: bool) -> io::Result<ChunkPackets> {
+        let ColumnPayload::Pending { light, chunks, index } = &self.payload else {
+            return Err(invalid("expected pending terrain column"));
+        };
+        let registry = world.registry.as_deref()
+            .ok_or_else(|| invalid("terrain registry unavailable"))?;
+        let controller = world.anti_xray.as_deref()
+            .ok_or_else(|| invalid("terrain Anti-Xray controller unavailable"))?;
+        let anti_xray = ChunkAntiXray::from_snapshots(
+            controller, world.dimension(), self.pos, chunks, bypass,
+        )?;
+        Ok(light.chunk_with_anti_xray(&chunks[*index], registry, anti_xray)?)
     }
 
     pub(in crate::play) fn stale_biomes(&self) -> bool {
@@ -1461,14 +1458,13 @@ impl World {
                         &light,
                         request.compression,
                         || {
-                            let payload = light.chunk(&chunks[i], registry)?;
-                            let frame = request
-                                .compression
-                                .map(|threshold| {
-                                    PreparedFrame::chunk(Some(threshold), &payload).map(Arc::new)
-                                })
+                            let packets = light.chunk_with_anti_xray(
+                                &chunks[i], registry, registry.anti_xray(&chunks[i]),
+                            )?;
+                            let frame = (request.compression.is_some() || !packets.updates.is_empty())
+                                .then(|| PreparedFrame::chunk(request.compression, &packets).map(Arc::new))
                                 .transpose()?;
-                            Ok(EncodedPacket { payload, frame })
+                            Ok(EncodedPacket { payload: packets.initial, frame })
                         },
                     )
                 },

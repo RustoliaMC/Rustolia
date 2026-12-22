@@ -14,7 +14,7 @@ pub mod proxy;
 pub mod sign;
 pub(crate) mod sound;
 pub mod waypoint;
-pub(crate) use outgoing::PreparedFrame;
+pub(crate) use outgoing::{PreparedFrame, prepare_frame};
 pub mod online;
 pub use configuration::{ClientInformation, ConfigurationTasks, configure, configure_with_brand};
 pub(crate) use configuration::{ConfigurationRequest, ConfiguredClient, PreparedConfiguration};

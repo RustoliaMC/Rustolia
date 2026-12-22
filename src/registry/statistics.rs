@@ -33,6 +33,13 @@ impl RegistrySnapshot {
     pub(crate) fn test_custom_stat_registry(name: &str) -> Self {
         let mut registry = super::terrain_registry(&[]);
         Arc::make_mut(&mut registry.tables).insert(
+            TYPES.into(),
+            Table {
+                entries: vec!["minecraft:custom".into()],
+                ids: [("minecraft:custom".into(), 0)].into(),
+            },
+        );
+        Arc::make_mut(&mut registry.tables).insert(
             "minecraft:custom_stat".into(),
             Table {
                 entries: vec![name.into()],

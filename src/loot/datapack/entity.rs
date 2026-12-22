@@ -370,7 +370,7 @@ impl LootTables {
             mob.kind.id().trim_start_matches("minecraft:")
         );
         let items =
-            if tables.data.tables.contains_key(&table) && !(mob.kind.farm_animal() && mob.baby()) {
+            if mob.should_drop_loot() && tables.data.tables.contains_key(&table) {
                 Some(generate_items(&table, &params, registry, rng)?)
             } else if tables.suppressed.contains(&table) {
                 Some(Vec::new())
@@ -379,4 +379,44 @@ impl LootTables {
             };
         mob.death_drops(rng, credit, items)
     }
+}
+
+#[test]
+fn juvenile_water_mobs_do_not_roll_active_entity_pools() -> io::Result<()> {
+    let registry = crate::registry::terrain_registry(&[]);
+    let mut data = LootRegistry::vanilla()?;
+    // Two equally weighted entries force a random draw even though neither
+    // produces an item. Discarding the result after generation would fail.
+    let kinds = [Kind::Squid, Kind::GlowSquid, Kind::Dolphin];
+    for kind in kinds {
+        let key = format!("minecraft:entities/{}", kind.id().trim_start_matches("minecraft:"));
+        data.tables.insert(key, LootTable::from_json(
+            &json!({"type":"minecraft:entity","pools":[{"rolls":1,"entries":[
+                {"type":"minecraft:empty"}, {"type":"minecraft:empty"}
+            ]}]}),
+            &crate::components::NbtValues,
+        )?);
+    }
+    let tables = LootTables {
+        datapacks: Some(Arc::new(Tables {
+            data,
+            suppressed: Default::default(),
+            vanilla_rewards: Default::default(),
+            furnaces: None,
+        })),
+        ..Default::default()
+    };
+    let player = LootPlayer { id: 2, pos: [0.; 3], luck: 0., equipment: Default::default() };
+    for kind in kinds {
+        let mut mob = Mob::new(1, kind, Default::default(), false)?;
+        mob.age = -1;
+        let mut random = XoroshiroRandomSource::new(46);
+        let (drops, xp) = LootTables::mob_drops(
+            Some(&tables), &registry, &mob, Some(&player), None, &mut random,
+        )?;
+        assert!(drops.is_empty());
+        assert_eq!(xp, 0);
+        assert_eq!(random.next_long(), XoroshiroRandomSource::new(46).next_long());
+    }
+    Ok(())
 }

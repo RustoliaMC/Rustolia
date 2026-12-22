@@ -7,6 +7,9 @@ use crate::commands::{ScoreOperation, TriggerAction};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::play) enum BoardAction {
     Add(String, String, Tag),
+    PluginObjective(String, Tag, bool),
+    PluginScore(String, String, Tag),
+    PluginTeam(String, Option<Tag>),
     Remove(String),
     Display(String, Option<String>),
     Set(String, String, i32),
@@ -56,7 +59,7 @@ impl Objective {
         let Tag::Compound(row) = entry else {
             return None;
         };
-        if !matches!(row.get("display_auto_update"), None | Some(Tag::Byte(0))) {
+        if !matches!(row.get("display_auto_update"), None | Some(Tag::Byte(0 | 1))) {
             return None;
         }
         match row.get("RenderType") {
@@ -257,6 +260,53 @@ impl Objectives {
 
     fn prepare<'a>(&self, action: &'a BoardAction) -> io::Result<Prepared<'a>> {
         use BoardAction::*;
+        if let PluginScore(owner, name, record) = action {
+            let objective = self.require(name)?;
+            let Tag::Compound(row) = record else {
+                return Err(invalid("invalid plugin score"));
+            };
+            let value = match row.get("Score") {
+                None => 0,
+                Some(Tag::Int(n)) => *n,
+                _ => return Err(invalid("invalid plugin score")),
+            };
+            let locked = match row.get("Locked") {
+                None | Some(Tag::Byte(0)) => false,
+                Some(Tag::Byte(1)) => true,
+                _ => return Err(invalid("invalid plugin score lock")),
+            };
+            let old = self.state.score(owner, name);
+            if !valid(owner) || !objective.writable && old.unwrap_or_default().value != value {
+                return Err(invalid("invalid owner or read-only objective"));
+            }
+            if display::format(row).is_none()
+                || row.get("display").is_some_and(|label| display::component(label).is_none())
+            {
+                return Err(invalid("unsupported plugin score presentation"));
+            }
+            // Reuse the command score path when no presentation override changes.
+            let saved = self.state.source.rows.get(owner).and_then(|rows| rows.get(name));
+            let fields = data(&self.state.source.root)?;
+            let metadata = saved.and_then(|(index, _)| {
+                match entries(fields, "PlayerScores").ok()?.get(*index)? {
+                    Tag::Compound(fields) => Some(fields),
+                    _ => None,
+                }
+            });
+            if ["display", "format"].iter().all(|key| {
+                row.get(key) == metadata.and_then(|fields| fields.get(key))
+            }) {
+                let next = ScoreState { value, locked };
+                if old == Some(next) {
+                    return Ok(Prepared::Unchanged);
+                }
+                let mut changes = (*self.state.changes).clone();
+                changes.entry(owner.clone()).or_default().insert(name.clone(), next);
+                let update = old.is_none_or(|previous| previous.value != value)
+                    .then_some((owner.as_str(), name.as_str(), value));
+                return Ok(Prepared::Scores([update, None], Arc::new(changes)));
+            }
+        }
         if let Operation {
             target,
             source,
@@ -363,6 +413,51 @@ impl Objectives {
                     fields.insert("Objectives", Tag::List(vec![objective.pack()]));
                 }
             }
+            PluginObjective(name, record, create) => {
+                let obj = Objective::read(record, &self.state.source.stats)
+                    .ok_or_else(|| invalid("unsupported plugin objective"))?;
+                if *create {
+                    if entries(fields, "Objectives")?.iter().any(|r| field_is(r, "Name", name)) {
+                        return Err(invalid("duplicate plugin objective"));
+                    }
+                } else if self.require(name)?.criteria != obj.criteria {
+                    return Err(invalid("changed objective criterion"));
+                }
+                replace_record(fields, "Objectives", record, |r| field_is(r, "Name", name));
+            }
+            PluginScore(owner, name, record) => {
+                replace_record(fields, "PlayerScores", record, |r| {
+                    field_is(r, "Name", owner) && field_is(r, "Objective", name)
+                });
+            }
+            PluginTeam(name, record) => {
+                if !self.state.teams.supported() {
+                    return Err(invalid("unsupported scoreboard teams"));
+                }
+                remove_rows(fields, "Teams", |r| field_is(r, "Name", name));
+                if let Some(record) = record {
+                    // A transfer also removes the member from the previous
+                    // saved team, even if this team is subsequently deleted.
+                    let Tag::Compound(team) = record else {
+                        return Err(invalid("invalid plugin team"));
+                    };
+                    let members: HashSet<_> = entries(team, "Players")?.iter()
+                        .filter_map(|tag| match tag {
+                            Tag::String(name) => Some(name.as_utf16()),
+                            _ => None,
+                        }).collect();
+                    if let Some(Tag::List(teams)) = fields.get_mut("Teams") {
+                        for row in teams {
+                            if let Tag::Compound(team) = row {
+                                remove_rows(team, "Players", |player| {
+                                    matches!(player, Tag::String(id) if members.contains(id.as_utf16()))
+                                });
+                            }
+                        }
+                    }
+                    replace_record(fields, "Teams", record, |_| false);
+                }
+            }
             Remove(name) => {
                 self.require(name)?;
                 for slot in bound_slots(fields, name)? {
@@ -398,8 +493,23 @@ impl Objectives {
             self.state.source.objective_capacity,
             self.state.source.stats.clone(),
         )?;
+        if matches!(action, PluginTeam(..)) && !next.state.teams.supported() {
+            return Err(invalid("invalid plugin team"));
+        }
         next.display.prepare(action, &next.state);
         Ok(Prepared::Structural(Box::new(next)))
+    }
+}
+
+fn replace_record(fields: &mut Compound, key: &str, record: &Tag, matches: impl Fn(&Tag) -> bool) {
+    if let Some(Tag::List(rows)) = fields.get_mut(key) {
+        if let Some(row) = rows.iter_mut().find(|r| matches(r)) {
+            *row = record.clone();
+        } else {
+            rows.push(record.clone());
+        }
+    } else {
+        fields.insert(key, Tag::List(vec![record.clone()]));
     }
 }
 
@@ -464,6 +574,8 @@ impl Board {
     ) -> io::Result<bool> {
         if !Arc::ptr_eq(&self.state.source, &expected.state.source)
             || !Arc::ptr_eq(&self.state.changes, &expected.state.changes)
+            || matches!(action, BoardAction::PluginTeam(..))
+                && !Arc::ptr_eq(&self.state.teams, &expected.state.teams)
         {
             return Ok(false);
         }
@@ -479,13 +591,78 @@ impl Board {
             Prepared::Structural(mut next) => {
                 // Team commands and completed saves have their own identity.
                 // Never roll them back to the command's earlier snapshot.
-                next.state.teams = self.state.teams.clone();
                 next.state.persisted = self.state.persisted.clone();
                 next.display.rebase(&mut self.display, action, &next.state);
+                if let BoardAction::PluginTeam(name, _) = action {
+                    let before = self.state.teams.get(name);
+                    let after = next.state.teams.get(name);
+                    let mut changes = Vec::new();
+                    match (before, after) {
+                        (Some(old), Some(team)) if old.players == team.players => {
+                            changes.push(TeamChange::Modify(team.clone()));
+                        }
+                        _ => {
+                            if before.is_some() {
+                                changes.push(TeamChange::Remove(name.clone()));
+                            }
+                            if let Some(team) = after {
+                                changes.push(TeamChange::Add(team.clone()));
+                            }
+                        }
+                    }
+                    next.display.team_changed(&changes);
+                } else {
+                    next.state.teams = self.state.teams.clone();
+                }
+                next.plugins = std::mem::take(&mut self.plugins);
                 *self = *next;
             }
         }
+        self.plugins.changed();
         Ok(true)
+    }
+}
+
+fn plugin_action(mut row: Compound) -> io::Result<BoardAction> {
+    use BoardAction::*;
+    let op = text(&row, "op")?;
+    row.remove("op");
+    let name = text(&row, "Name")?;
+    let objective = row.get("Objective").map(|_| text(&row, "Objective")).transpose()?;
+    Ok(match op.as_str() {
+        "add" | "modify" => PluginObjective(name, Tag::Compound(row), op == "add"),
+        "remove" => Remove(name),
+        "display" => Display(name, objective),
+        "score" => PluginScore(name, objective.ok_or_else(|| invalid("missing objective"))?, Tag::Compound(row)),
+        "reset" => Reset(name, objective),
+        "team" => PluginTeam(name, Some(Tag::Compound(row))),
+        "unregister" => PluginTeam(name, None),
+        _ => return Err(invalid("unknown plugin scoreboard mutation")),
+    })
+}
+
+impl crate::play::GameRuleAccess {
+    /// Apply only the changed record to the current native snapshot. A racing
+    /// command or award invalidates the Java read cache, never unrelated rows.
+    pub fn edit_scoreboard(&self, known: i32, bytes: &[u8]) -> Option<(i32, Option<u64>)> {
+        let Tag::Compound(row) = crate::nbt::read_network(bytes, Default::default()).ok()? else {
+            return None;
+        };
+        let action = plugin_action(row).ok()?;
+        let live = self.state.upgrade()?;
+        loop {
+            let view = Objectives::new(live.lock().ok()?.scoreboard.state.clone());
+            let plan = view.prepare(&action);
+            let mut guard = live.lock().ok()?;
+            let board = &mut guard.scoreboard;
+            let current = known == board.plugins.revision;
+            let before = board.display.revision();
+            if board.install(&view, &action, plan).ok()? {
+                let revision = if current { board.plugins.revision } else { -2 };
+                let after = board.display.revision();
+                return Some((revision, (before != after).then_some(after)));
+            }
+        }
     }
 }
 
@@ -691,5 +868,122 @@ fn scoreboard_edit_rechecks_snapshot_and_preserves_pending_rows() -> io::Result<
         "hearts"
     ));
     assert_eq!(remaining.get("Other"), Some(&Tag::Byte(1)));
+    Ok(())
+}
+
+#[test]
+fn plugin_records_share_command_rows_team_policy_and_saved_main_board() -> io::Result<()> {
+    use BoardAction::*;
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.flat"), b"Rustolia disposable flat world v1\n")?;
+    let mut board = Board::open(dir.path())?;
+    let string = |s: &str| Tag::String(s.into());
+    let plugin = |fields: Compound| -> io::Result<BoardAction> {
+        let bytes = crate::nbt::write_network(&Tag::Compound(fields)).map_err(io::Error::other)?;
+        let Tag::Compound(row) = crate::nbt::read_network(&bytes, Default::default())
+            .map_err(io::Error::other)? else { unreachable!() };
+        plugin_action(row)
+    };
+    let add = plugin([
+        ("op", string("add")),
+        ("Name", string("wins")),
+        ("DisplayName", string("Wins")),
+        ("display_auto_update", Tag::Byte(1)),
+    ].into_iter().collect())?;
+    assert!(commit(&mut board, add)?);
+    let score = plugin([
+        ("op", string("score")),
+        ("Name", string("Ada")),
+        ("Objective", string("wins")),
+        ("Score", Tag::Int(4)),
+    ].into_iter().collect())?;
+    assert!(commit(&mut board, score)?);
+    assert!(commit(&mut board, AddScore("Ada".into(), "wins".into(), 3))?);
+    assert!(commit(&mut board, Add("native".into(), "dummy".into(), string("Native")))?);
+    let team = plugin([
+        ("op", string("team")),
+        ("Name", string("red")),
+        ("Players", Tag::List(vec![string("Ada"), string("Ben")])),
+        ("AllowFriendlyFire", Tag::Byte(0)),
+        ("DeathMessageVisibility", string("hideForOtherTeams")),
+    ].into_iter().collect())?;
+    assert!(commit(&mut board, team)?);
+    let policy = board.state.teams.by_member("Ada").unwrap();
+    assert!(!policy.friendly_fire);
+    assert_eq!(policy.death_message, 2);
+    let transfer = plugin([
+        ("op", string("team")),
+        ("Name", string("blue")),
+        ("Players", Tag::List(vec![string("Ada")])),
+    ].into_iter().collect())?;
+    assert!(commit(&mut board, transfer)?);
+    assert_eq!(board.state.teams.by_member("Ada").unwrap().name, "blue");
+    assert!(commit(&mut board, PluginTeam("blue".into(), None))?);
+    let snapshot = board.snapshot().unwrap();
+    let root = snapshot.materialize();
+    let fields = data(&root)?;
+    assert!(entries(fields, "Objectives")?.iter().any(|row| field_is(row, "Name", "native")));
+    snapshot.save()?;
+    let saved = Board::open(dir.path())?;
+    assert!(saved.state.teams.by_member("Ada").is_none());
+    assert_eq!(saved.state.teams.by_member("Ben").unwrap().name, "red");
+    assert_eq!(Objectives::new(saved.state).score("Ada", "wins"), Some(7));
+    Ok(())
+}
+
+#[test]
+fn plugin_criteria_fan_out_without_granting_manual_vital_writes() -> io::Result<()> {
+    use BoardAction::*;
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.flat"), b"Rustolia disposable flat world v1\n")?;
+    let registry = crate::registry::RegistrySnapshot::test_custom_stat_registry("minecraft:jump");
+    let mut board = Board::open_with_registry(dir.path(), registry.statistics())?;
+    for name in ["health", "food", "air", "armor", "xp", "level", "deathCount",
+        "totalKillCount", "playerKillCount", "dummy", "trigger"] {
+        let action = plugin_action([
+            ("op", Tag::String("add".into())),
+            ("Name", Tag::String(name.into())),
+            ("DisplayName", Tag::String(name.into())),
+            ("CriteriaName", Tag::String(name.into())),
+            ("display_auto_update", Tag::Byte(1)),
+        ].into_iter().collect())?;
+        assert!(commit(&mut board, action)?);
+        let criterion = ScoreCriterion::parse(name, &board.state.source.stats).unwrap();
+        if criterion != ScoreCriterion::Manual {
+            board.plugins.subscriptions.insert(criterion, name.into());
+        }
+    }
+    assert!(commit(&mut board, Set("Ada".into(), "health".into(), 20)).is_err());
+    assert!(commit(&mut board, Set("Ada".into(), "deathCount".into(), 8))?);
+    for (i, value) in [14, 15, 240, 3, 128, 9].into_iter().enumerate() {
+        board.update("Ada", ScoreCriterion::Vital(i), Award::Set(value));
+    }
+    board.increment("Ada", ScoreCriterion::Death);
+    board.player_kill("Ada", "Ben");
+    let view = Objectives::new(board.state.clone());
+    assert_eq!(view.score("Ada", "deathCount"), Some(9));
+    assert_eq!(view.score("Ada", "dummy"), None);
+    assert_eq!(view.score("Ada", "trigger"), None);
+    assert_eq!(board.plugins.pending.len(), 9);
+    for ((criterion, owner), award) in &board.plugins.pending {
+        let expected = view.score(owner, criterion).unwrap();
+        if criterion == "deathCount" {
+            assert_eq!(*award, Award::Add(1));
+        } else {
+            assert_eq!(award.apply(0), expected);
+        }
+    }
+    // A private-only statistic must work without a native objective.
+    let stat = "minecraft.custom:minecraft.jump";
+    let criterion = ScoreCriterion::parse(stat, &board.state.source.stats).unwrap();
+    let key = (stat.to_owned(), "Ada".to_owned());
+    board.plugins.subscriptions.insert(criterion, key.0.clone());
+    board.update("Ada", criterion, Award::Add(5));
+    assert_eq!(board.plugins.pending[&key], Award::Add(5));
+    commit(&mut board, Add("jumps".into(), stat.into(), Tag::String("Jumps".into())))?;
+    board.update("Ada", criterion, Award::Set(0));
+    board.update("Ada", criterion, Award::Add(2));
+    assert_eq!(board.plugins.pending[&key], Award::Set(2));
+    assert_eq!(board.state.score("Ada", "jumps").unwrap().value, 2);
     Ok(())
 }

@@ -56,8 +56,10 @@ final class ViewerChanges {
     private static final int LIMIT = 1024 * 1024;
     private static final int BOSS_EVENT = 23;
     private final ComponentWriter writer;
+    final SymbolLookup symbols;
 
     ViewerChanges(SymbolLookup symbols) {
+        this.symbols = symbols;
         writer = new ComponentWriter(symbols, "rustolia_live_view_change", LIMIT);
     }
 

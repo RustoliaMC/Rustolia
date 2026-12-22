@@ -50,9 +50,16 @@ final class PlayerStatistics {
             }
             // StatType interns values lazily in an IdentityHashMap. Use the
             // same guard as the increment adapter, never held across event dispatch.
+            Object result;
             synchronized (StatisticEvents.class) {
-                return apply(stats, call);
+                result = apply(stats, call);
             }
+            // The live counter already assigned the main score. Deliver the
+            // private-board updates after releasing the statistic registry lock.
+            if (!call.getMethod().getName().equals("getStatistic") && host.commands != null) {
+                host.commands.scoreboards.drainAwards();
+            }
+            return result;
         };
         doAnswer(handler).when(player).getStatistic(any());
         doAnswer(handler).when(player).incrementStatistic(any());
