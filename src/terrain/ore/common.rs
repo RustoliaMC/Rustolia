@@ -115,6 +115,18 @@ impl DecoratedVolume {
 pub struct TerrainDecorator(pub(super) OreDecorator);
 
 impl TerrainDecorator {
+    pub(crate) fn update_feature_biomes(&mut self, enabled: impl Fn(&str, usize, bool) -> bool) {
+        for feature in &mut self.0.features {
+            for (biome, present) in feature.biomes.iter_mut().enumerate() {
+                *present = enabled(&feature.name, biome, *present);
+            }
+        }
+    }
+
+    pub(crate) fn has_feature(&self, name: &str) -> bool {
+        self.0.features.iter().any(|feature| feature.name == name)
+    }
+
     /// Preserve the historical cavern-and-room profiles and each retained
     /// placement's original global feature index.
     pub(crate) fn retain_caverns_and_rooms(&mut self) {

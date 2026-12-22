@@ -93,7 +93,9 @@ impl StructurePlan<'_> {
                 } else {
                     self.monument_start(terrain, source)?
                 };
-                starts.extend(start);
+                starts.extend(
+                    start.filter(|_| self.permit_start(ID, source, || Some(monument_box(source)))),
+                );
             }
         }
         Ok(starts)

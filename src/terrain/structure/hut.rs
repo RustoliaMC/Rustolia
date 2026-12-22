@@ -71,11 +71,14 @@ impl StructurePlan<'_> {
         random.set_large_feature_seed(self.seed, source.x, source.z);
         let direction = [Facing::North, Facing::East, Facing::South, Facing::West]
             [random.next_bounded(4) as usize];
-        Ok(Some(SwampHutStart {
+        let start = SwampHutStart {
             source,
             direction,
             step: entry.step,
-        }))
+        };
+        Ok(self
+            .permit_start(STRUCTURE, source, || Some(start.bounds(64)))
+            .then_some(start))
     }
 }
 

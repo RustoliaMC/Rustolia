@@ -588,6 +588,15 @@ abstract class LiveHost {
             if (action == 79 && length == 3 && WorldLifecycleEvents.listeningForPortalReady()) {
                 return preparePortal(id);
             }
+            if (action == 267) {
+                var previous = enterEvent(false);
+                try {
+                    commandLine(PaperExtraEvents.structureSpawn(this, ByteBuffer.wrap(commandBytes(length))));
+                    return 1;
+                } finally {
+                    leaveEvent(previous);
+                }
+            }
             if (action >= 258 && action <= 265) return extraEvent(id, action, length);
             int result = (int) baseCommand.invokeExact(id, action, length);
             if (result == 1 && action == 29 && WorldLifecycleEvents.listeningForWorldChange()) {

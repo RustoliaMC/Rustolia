@@ -268,6 +268,11 @@ impl Generator {
     pub(super) fn biome_sampler(&self) -> crate::climate::ClimateSampler<'_> {
         let mut sampler = self.climate_noise.bind(&self.climate);
         sampler.fixed = self.flat.as_ref().map(|flat| flat.biome);
+        if self.custom_staged
+            && let Some(custom) = &self.custom
+        {
+            return custom.staged_biomes(sampler);
+        }
         sampler
     }
 

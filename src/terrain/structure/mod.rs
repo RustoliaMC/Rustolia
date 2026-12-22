@@ -45,10 +45,32 @@ use crate::random::{LegacyRandomSource, RandomSource, WorldgenRandom};
 use crate::region::ChunkPos;
 use rings::Rings;
 use spread::Spread;
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const VANILLA_STRUCTURES: &str = "target/registry/structures.bin";
+
+pub struct StructureSpawnEvent {
+    pub structure: &'static str,
+    pub source: ChunkPos,
+    /// Inclusive piece bounds. The host applies the structure's terrain adjustment.
+    pub bounds: [i32; 6],
+}
+
+/// Returning false vetoes the valid start for every replay of this source.
+pub type StructureSpawnEvents = Arc<dyn Fn(StructureSpawnEvent) -> bool + Send + Sync>;
+type SpawnDecisions = Mutex<HashMap<(ChunkPos, &'static str), Arc<OnceLock<bool>>>>;
+
+pub(super) fn piece_bounds(mut pieces: impl Iterator<Item = [i32; 6]>) -> Option<[i32; 6]> {
+    let first = pieces.next()?;
+    Some(pieces.fold(first, |mut bounds, piece| {
+        for axis in 0..3 {
+            bounds[axis] = bounds[axis].min(piece[axis]);
+            bounds[axis + 3] = bounds[axis + 3].max(piece[axis + 3]);
+        }
+        bounds
+    }))
+}
 
 /// WorldGenRegion workers have no current RegionizedWorldData. BaseSpawner
 /// uses vanilla defaults there and saves them as explicit block entity fields.
@@ -216,12 +238,24 @@ impl StructureSet {
 // as well as accepted starts and their layouts.
 #[derive(Default)]
 pub(crate) struct StructureReplayCache {
+    decisions: SpawnDecisions,
     mineshafts: crate::generation::InputCache<Option<std::sync::Arc<mineshaft::Start>>>,
     monuments: crate::generation::InputCache<Option<std::sync::Arc<monument::Start>>>,
     strongholds: crate::generation::InputCache<Option<std::sync::Arc<stronghold::Start>>>,
     mansions: crate::generation::InputCache<Option<template::mansion::Site>>,
     ruins: crate::generation::InputCache<Option<usize>>,
     portals: crate::generation::InputCache<Option<template::portal::PortalLayout>>,
+}
+
+impl StructureReplayCache {
+    pub(crate) fn cancelled(&self, source: ChunkPos, structure: &'static str) -> bool {
+        self.decisions
+            .lock()
+            .unwrap()
+            .get(&(source, structure))
+            .and_then(|decision| decision.get())
+            == Some(&false)
+    }
 }
 
 pub struct StructurePlan<'a> {
@@ -251,6 +285,7 @@ pub struct StructurePlan<'a> {
     pub(crate) stronghold_searches: &'a [RingSearch],
     pub(crate) valid_strongholds: Option<&'a OnceLock<Vec<ChunkPos>>>,
     pub(crate) replay_cache: Option<&'a StructureReplayCache>,
+    pub(crate) spawn_events: Option<&'a StructureSpawnEvents>,
 }
 
 pub struct StructureCandidate<'a> {
@@ -416,8 +451,8 @@ impl StructureCatalog {
             BiomePreset::End => 4,
         }];
         config.buried_treasure.get_or_insert(self.buried_salt);
-        sampler.fixed = preset.fixed_biome;
-        if sampler.fixed.is_some() {
+        if let Some(biome) = preset.fixed_biome {
+            sampler.fixed = Some(biome);
             // ChunkGeneratorStructureState.createForFlat still uses the
             // level seed for every random-spread set.
             config.stronghold.get_or_insert(0);
@@ -449,11 +484,40 @@ impl StructureCatalog {
             stronghold_searches: &[],
             valid_strongholds: None,
             replay_cache: None,
+            spawn_events: None,
         }
     }
 }
 
 impl<'a> StructurePlan<'a> {
+    fn permit_start(
+        &self,
+        structure: &'static str,
+        source: ChunkPos,
+        bounds: impl FnOnce() -> Option<[i32; 6]>,
+    ) -> bool {
+        let (Some(callback), Some(cache)) = (self.spawn_events, self.replay_cache) else {
+            return true;
+        };
+        let Some(bounds) = bounds() else {
+            return false;
+        };
+        let decision = cache
+            .decisions
+            .lock()
+            .unwrap()
+            .entry((source, structure))
+            .or_default()
+            .clone();
+        *decision.get_or_init(|| {
+            callback(StructureSpawnEvent {
+                structure,
+                source,
+                bounds,
+            })
+        })
+    }
+
     pub(super) fn uses(&self, sampler: &super::TerrainSampler) -> bool {
         self.dimension == sampler.preset() && self.seed == sampler.seed()
     }

@@ -26,6 +26,7 @@ impl Mask {
         cz: i32,
         biomes: &mut BiomeResolver<'_>,
         common: Option<&[usize]>,
+        blender: Option<&Blender>,
     ) -> io::Result<Vec<CarvingRange>> {
         let settings = owner.settings();
         let mut mask = Self {
@@ -58,18 +59,26 @@ impl Mask {
                 }
             }
         }
-        Ok(mask.segments())
+        Ok(mask.segments(blender))
     }
 
     /// CarvingMask uses Z then X above Y, opposite the density buffer.
-    fn segments(self) -> Vec<CarvingRange> {
+    fn segments(self, blender: Option<&Blender>) -> Vec<CarvingRange> {
         let TerrainSettings { height, min_y, .. } = self.settings;
         let mut ranges = Vec::new();
         for column in 0..256 {
             let mut start = None;
             for y in 0..height {
                 let bit = column * height + y;
-                if self.bits[bit >> 6] & (1u64 << (bit & 63)) != 0 {
+                if self.bits[bit >> 6] & (1u64 << (bit & 63)) != 0
+                    && blender.is_none_or(|blender| {
+                        !blender.blocks_carving([
+                            self.origin[0] + (column >> 4) as i32,
+                            min_y + y as i32,
+                            self.origin[1] + (column & 15) as i32,
+                        ])
+                    })
+                {
                     start.get_or_insert(y);
                 } else if let Some(first) = start.take() {
                     ranges.push(CarvingRange {
@@ -161,7 +170,7 @@ mod tests {
     fn ellipsoids_clip_to_unprotected_layers_and_visit_x_then_z() {
         let mut mask = mask();
         mask.ellipsoid([-8., 100., -24.], 30., 500., |_, _, _, _| true);
-        let runs = mask.segments();
+        let runs = mask.segments(None);
         assert_eq!(runs.len(), 256);
         for (i, run) in runs.iter().enumerate() {
             assert_eq!([run.x, run.z], [i >> 4, i & 15]);
@@ -177,7 +186,7 @@ mod tests {
         }
         mask.ellipsoid([50., 0., 50.], 0.5, 5., |_, _, _, _| true);
         assert_eq!(
-            mask.segments(),
+            mask.segments(None),
             vec![
                 CarvingRange {
                     x: 1,

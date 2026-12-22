@@ -120,6 +120,11 @@ impl<'a> StructurePlan<'a> {
                 high.x = high.x.max(p.bb[3] >> 4).min(source.x + 8);
                 high.z = high.z.max(p.bb[5] >> 4).min(source.z + 8);
             }
+            if !self.permit_start(TemplateKind::Fortress.name(), source, || {
+                piece_bounds(pieces.iter().map(|piece| piece.bb))
+            }) {
+                return Ok(None);
+            }
             return Ok(Some(FortressStart {
                 catalog,
                 pieces,

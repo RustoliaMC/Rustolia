@@ -11,6 +11,26 @@ pub use mask::CarvingRange;
 pub(super) use params::Catalog;
 
 impl SurfaceSampler {
+    pub(crate) fn set_biome_carvers(&mut self, biome: u32, names: &[String]) -> io::Result<()> {
+        let Some(catalog) = &mut self.catalog else {
+            return Err(invalid("missing carver catalog"));
+        };
+        let definitions = self.sampler.source["carvers"]
+            .as_object()
+            .ok_or_else(|| invalid("missing carver registry"))?;
+        let order = names
+            .iter()
+            .map(|name| {
+                definitions
+                    .keys()
+                    .position(|key| key == name)
+                    .ok_or_else(|| invalid("missing configured biome carver"))
+            })
+            .collect::<io::Result<_>>()?;
+        catalog.ordered[biome as usize] = order;
+        Ok(())
+    }
+
     /// Generate surface blocks, then apply the cave and canyon masks.
     pub fn carved_chunk(
         &self,
@@ -52,7 +72,7 @@ impl SurfaceSampler {
         climate: &ClimateSampler<'_>,
         chunk: &mut SurfaceChunk,
     ) -> io::Result<Vec<CarvingRange>> {
-        self.carve_with_common_order(cx, cz, climate, chunk, None)
+        self.carve_with_context(cx, cz, climate, chunk, None, None)
     }
 
     /// The same carver sequence can be used directly when every possible
@@ -66,13 +86,14 @@ impl SurfaceSampler {
             .then_some(first)
     }
 
-    pub(crate) fn carve_with_common_order(
+    pub(crate) fn carve_with_context(
         &self,
         cx: i32,
         cz: i32,
         climate: &ClimateSampler<'_>,
         chunk: &mut SurfaceChunk,
         common_biome: Option<u32>,
+        blender: Option<&Blender>,
     ) -> io::Result<Vec<CarvingRange>> {
         let catalog = self
             .catalog
@@ -104,7 +125,7 @@ impl SurfaceSampler {
         let mut biomes = climate.resolver();
         let common = common_biome.map(|id| catalog.ordered[id as usize].as_slice());
         let mut restore_biome_search = common.is_some();
-        let mask = mask::Mask::create(self, catalog, cx, cz, &mut biomes, common)?;
+        let mask = mask::Mask::create(self, catalog, cx, cz, &mut biomes, common, blender)?;
         if mask.is_empty() {
             return Ok(mask);
         }

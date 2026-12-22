@@ -133,6 +133,44 @@ fn placed<'a>(pack: &'a DataPackWorldgen, name: &str) -> io::Result<&'a PlacedFe
 }
 
 pub(super) fn check(pack: &mut DataPackWorldgen, reg: &RegistrySnapshot) -> io::Result<()> {
+    pack.replaced_placed_features
+        .extend(pack.placed_features.keys().cloned());
+    if !pack.configured_features.is_empty() {
+        for (_, name, value) in BASE
+            .iter()
+            .filter(|(registry, _, _)| registry.path() == R::PlacedFeature.path())
+        {
+            if let Some(feature) = value["feature"].as_str()
+                && pack.configured_features.contains_key(&id(feature)?)
+            {
+                let name = name.to_string();
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    pack.placed_features.entry(name.clone())
+                {
+                    entry.insert(PlacedFeatureHolder::from_json(value)?);
+                }
+                pack.replaced_placed_features.insert(name);
+            }
+        }
+    }
+    if !pack.replaced_placed_features.is_empty() {
+        for (_, name, value) in BASE
+            .iter()
+            .filter(|(registry, _, _)| registry.path() == R::Biome.path())
+        {
+            let mut steps: Vec<Vec<String>> = decode(&value["features"])?;
+            let mut changed = false;
+            for step in &mut steps {
+                step.retain(|feature| pack.replaced_placed_features.contains(feature));
+                changed |= !step.is_empty();
+            }
+            if changed {
+                steps.resize_with(11, Vec::new);
+                pack.inherited_feature_overrides
+                    .insert(name.to_string(), steps);
+            }
+        }
+    }
     for (name, b) in &pack.biomes {
         for k in b.features.iter().flatten() {
             if !pack.placed_features.contains_key(k) {
@@ -144,19 +182,31 @@ pub(super) fn check(pack: &mut DataPackWorldgen, reg: &RegistrySnapshot) -> io::
             }
         }
     }
-    for name in pack.placed_features.keys() {
+    for name in &pack.replaced_placed_features {
         resolve(pack, &placed(pack, name)?.feature, reg)
             .map_err(|e| invalid(format!("placed_feature/{name}: {e}")))?;
     }
     Ok(())
 }
 
+fn feature_steps<'a>(pack: &'a DataPackWorldgen, biome: &str) -> Option<&'a [Vec<String>]> {
+    pack.biomes
+        .get(biome)
+        .map(|biome| biome.features.as_slice())
+        .or_else(|| {
+            pack.inherited_feature_overrides
+                .get(biome)
+                .map(Vec::as_slice)
+        })
+}
+
 struct Volume<'a> {
     generator: &'a CustomGenerator,
     origin: BlockPos,
     states: &'a mut [u32],
+    biomes: &'a [[u32; 64]],
 }
-impl Volume<'_> {
+impl<'a> Volume<'a> {
     fn index(&self, [x, y, z]: BlockPos) -> Option<usize> {
         let [a, b, c] = self.origin;
         let (dx, dy, dz) = (
@@ -166,6 +216,23 @@ impl Volume<'_> {
         );
         let h = self.bounds().height as usize;
         (dx < 16 && dz < 16 && dy < h).then(|| (dz * 16 + dx) * h + dy)
+    }
+
+    fn placement_biome(&self, p: BlockPos) -> &'a str {
+        let q = p.map(|axis| axis >> 2);
+        let section = ((p[1] - self.origin[1]) >> 4) as usize;
+        let slot = ((q[1] & 3) * 16 + (q[2] & 3) * 4 + (q[0] & 3)) as usize;
+        let registry = &self.generator.registry;
+        let kind = "minecraft:worldgen/biome";
+        if p[0] >> 4 == self.origin[0] >> 4
+            && p[2] >> 4 == self.origin[2] >> 4
+            && let Some(id) = self.biomes.get(section).map(|section| section[slot])
+            && let Some(name) = registry.name(kind, id)
+            && (id != 0 || registry.id(kind, self.generator.biome(p)).is_some())
+        {
+            return name;
+        }
+        self.generator.biome(p)
     }
 }
 impl RuleWorld for Volume<'_> {
@@ -196,7 +263,7 @@ impl PredicateWorld for Volume<'_> {
         }
     }
     fn biome_at(&self, p: BlockPos) -> &str {
-        self.generator.biome(p)
+        self.placement_biome(p)
     }
     fn in_tag(&self, r: &str, t: &str, id: &str) -> bool {
         self.registry().id(r, id).is_some_and(|n| {
@@ -258,8 +325,8 @@ impl PlacementGenerator for CustomGenerator {
         self.bounds
     }
     fn biome_has_feature(&self, biome: &str, f: &PlacedFeature) -> bool {
-        self.pack.biomes.get(biome).is_some_and(|b| {
-            b.features
+        feature_steps(&self.pack, biome).is_some_and(|steps| {
+            steps
                 .iter()
                 .flatten()
                 .any(|k| placed(&self.pack, k).is_ok_and(|p| std::ptr::eq(p, f)))
@@ -337,34 +404,41 @@ impl FeatureExecutor<Volume<'_>, CustomGenerator, Random> for Executor<'_> {
     }
 }
 
-pub(super) fn place(g: &CustomGenerator, origin: BlockPos, states: &mut [u32]) -> io::Result<()> {
-    if g.pack.biomes.is_empty() {
+pub(super) fn place(
+    g: &CustomGenerator,
+    origin: BlockPos,
+    states: &mut [u32],
+    biomes: &[[u32; 64]],
+    native: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    if g.pack.biomes.is_empty() && g.pack.inherited_feature_overrides.is_empty() {
         return Ok(());
     }
     let [x, y, z] = origin;
-    let mut selected = std::collections::BTreeSet::new();
-    for dy in (0..g.bounds.height).step_by(4) {
-        for dx in (0..16).step_by(4) {
-            for dz in (0..16).step_by(4) {
-                selected.insert(g.biome([x + dx, y + dy, z + dz]));
-            }
-        }
-    }
     let mut world = Volume {
         generator: g,
         origin,
         states,
+        biomes,
     };
+    let mut selected = std::collections::BTreeSet::new();
+    for dy in (0..g.bounds.height).step_by(4) {
+        for dx in (0..16).step_by(4) {
+            for dz in (0..16).step_by(4) {
+                selected.insert(world.placement_biome([x + dx, y + dy, z + dz]));
+            }
+        }
+    }
     let mut random = Random::new(XoroshiroRandomSource::new(g.seed));
     let seed = random.set_decoration_seed(g.seed, x, z);
     for step in 0..11 {
         let mut seen = std::collections::HashSet::new();
         for name in &selected {
-            let Some(b) = g.pack.biomes.get(*name) else {
+            let Some(steps) = feature_steps(&g.pack, name) else {
                 continue;
             };
-            for k in &b.features[step] {
-                if !seen.insert(k) {
+            for k in &steps[step] {
+                if !seen.insert(k) || native(k) && !g.pack.replaced_placed_features.contains(k) {
                     continue;
                 }
                 random.set_feature_seed(seed, seen.len() as i32 - 1, step as i32);

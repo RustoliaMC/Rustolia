@@ -21,6 +21,7 @@ pub(super) fn decorator() -> OreDecorator {
             })
             .collect(),
         features: vec![Placed {
+            name: "minecraft:ore".into(),
             step: 6,
             index: 31,
             count: Count::Fixed(4),

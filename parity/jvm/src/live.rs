@@ -1076,6 +1076,9 @@ fn run_live_session(
         }
         .inspect_err(|err| eprintln!("Live server start failed: {err}"))
         .ok()?;
+        if let Some(callback) = commands {
+            locate::structure_spawns(&server, callback);
+        }
         let registration = register_server(
             &server,
             registry,

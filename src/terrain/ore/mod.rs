@@ -139,6 +139,7 @@ pub struct OreDecorator {
 }
 
 struct Placed {
+    name: String,
     step: i32,
     index: i32,
     biomes: Vec<bool>,

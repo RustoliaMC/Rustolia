@@ -117,28 +117,34 @@ impl<'a> StructurePlan<'a> {
         } else {
             Arc::new(make()?)
         };
-        Ok(layout.as_ref().as_ref().map(|layout| PortalStart {
-            source,
-            kind: layout.kind,
-            step: layout.step,
-            index: layout.index,
-            catalog,
-            seed: self.seed,
-            piece: Piece {
-                template: &catalog.templates[&layout.name],
-                rotation: layout.rotation,
-                mirror: layout.mirror,
-                origin: layout.origin,
-                base: None,
-                ruin: None,
-                city: None,
-            },
-            vertical: layout.vertical,
-            cold: layout.cold,
-            mossiness: layout.mossiness,
-            overgrown: layout.overgrown,
-            vines: layout.vines,
-        }))
+        Ok(layout
+            .as_ref()
+            .as_ref()
+            .map(|layout| PortalStart {
+                source,
+                kind: layout.kind,
+                step: layout.step,
+                index: layout.index,
+                catalog,
+                seed: self.seed,
+                piece: Piece {
+                    template: &catalog.templates[&layout.name],
+                    rotation: layout.rotation,
+                    mirror: layout.mirror,
+                    origin: layout.origin,
+                    base: None,
+                    ruin: None,
+                    city: None,
+                },
+                vertical: layout.vertical,
+                cold: layout.cold,
+                mossiness: layout.mossiness,
+                overgrown: layout.overgrown,
+                vines: layout.vines,
+            })
+            .filter(|start| {
+                self.permit_start(start.kind.name(), source, || Some(start.piece.bounds()))
+            }))
     }
 
     fn portal_layout(

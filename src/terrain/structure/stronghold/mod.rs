@@ -81,7 +81,12 @@ impl StructurePlan<'_> {
                     build()
                 }
             })
-            .filter(|start| start.intersects(center, 1))
+            .filter(|start| {
+                start.intersects(center, 1)
+                    && self.permit_start("minecraft:stronghold", start.source, || {
+                        piece_bounds(start.pieces.iter().map(|piece| piece.bb))
+                    })
+            })
             .collect()
     }
 
@@ -90,7 +95,7 @@ impl StructurePlan<'_> {
         source: ChunkPos,
         entry: &StructureEntry,
     ) -> Option<Start> {
-        let pieces = layout::build(self.seed, source, self.sampler.fixed.is_some());
+        let pieces = layout::build(self.seed, source, self.preset.fixed_biome.is_some());
         let first = pieces.first()?;
         let [x, _, z, x1, _, z1] = first.bb;
         let mut low = ChunkPos::new(x >> 4, z >> 4);

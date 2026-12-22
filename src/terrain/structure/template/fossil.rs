@@ -77,14 +77,15 @@ impl<'a> StructurePlan<'a> {
             base: None,
             ruin: None,
         };
-        Ok(Some(TemplateStart {
+        let start = TemplateStart {
             source,
             kind,
             seed: self.seed,
             index: entry.index,
             step: entry.step,
             pieces: vec![piece],
-        }))
+        };
+        Ok(self.permit_template(&start).then_some(start))
     }
 
     /// Starts with references in this destination in StructureManager order,

@@ -355,17 +355,24 @@ impl<'a> StructurePlan<'a> {
                 .map_err(|err| invalid(err.to_string()))?
                 .clone()
         };
-        Ok(graph.map(|g| VillageStart {
-            direct: false,
-            catalog,
-            source,
-            kind: g.kind,
-            seed: self.seed,
-            step: g.step,
-            index: g.index,
-            pieces: g.pieces,
-            bounds: g.bounds,
-        }))
+        Ok(graph
+            .filter(|g| {
+                command
+                    || self.permit_start(g.kind.name(), source, || {
+                        piece_bounds(g.pieces.iter().map(|piece| piece.bb))
+                    })
+            })
+            .map(|g| VillageStart {
+                direct: false,
+                catalog,
+                source,
+                kind: g.kind,
+                seed: self.seed,
+                step: g.step,
+                index: g.index,
+                pieces: g.pieces,
+                bounds: g.bounds,
+            }))
     }
 
     fn pool_graph(

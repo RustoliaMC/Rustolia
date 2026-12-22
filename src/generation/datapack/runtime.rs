@@ -1,11 +1,16 @@
 use super::*;
+use crate::chunk_wire::ChunkIds;
+use crate::level::BuiltinDimension;
 use crate::worldgen_core::{
     aquifer::{Aquifer, AquiferSamplers, NoiseBasedAquifer},
     heightmap::{Heightmap, LIVE_TYPES, Opacity},
 };
 use crate::{
     assets_path::resolve,
-    climate::{BiomePreset, Climate, TargetPoint, VANILLA_CLIMATE},
+    climate::{
+        BiomePreset, Climate, ClimateSampler, OwnedClimateSampler, QuartBiomeSource, TargetPoint,
+        VANILLA_CLIMATE,
+    },
     noise::{EndIslands, Noise, NoiseStack},
     random::{PositionalRandomFactory, RandomSource, XoroshiroRandomSource},
     terrain::{SurfaceSampler, Terrain, VANILLA_TERRAIN},
@@ -20,6 +25,14 @@ use crate::{
 };
 
 const BIOME: &str = "minecraft:worldgen/biome";
+
+pub(super) fn builtin_dimension(preset: BiomePreset) -> BuiltinDimension {
+    match preset {
+        BiomePreset::Nether => BuiltinDimension::Nether,
+        BiomePreset::End => BuiltinDimension::End,
+        _ => BuiltinDimension::Overworld,
+    }
+}
 
 pub(super) enum Source {
     Fixed(String),
@@ -137,9 +150,11 @@ pub struct CustomGenerator {
     source: Source,
     engine: Engine,
     climate: Option<Climate>,
+    climate_noise: Option<OwnedClimateSampler>,
     islands: Option<EndIslands>,
     noises: HashMap<String, Arc<NoiseStack>>,
     decorate: bool,
+    staged: std::sync::OnceLock<io::Result<Generator>>,
 }
 
 impl CustomGenerator {
@@ -227,7 +242,12 @@ impl CustomGenerator {
                 (engine, source, true)
             }
         };
-        let climate = if matches!(source, Source::Preset(_)) {
+        let climate_preset = match source {
+            Source::Preset(preset) => Some(preset),
+            Source::End if matches!(engine, Engine::Vanilla(_)) => Some(BiomePreset::End),
+            _ => None,
+        };
+        let climate = if climate_preset.is_some() {
             Some(Climate::load(resolve(VANILLA_CLIMATE), &registry)?)
         } else {
             None
@@ -244,10 +264,120 @@ impl CustomGenerator {
             source,
             engine,
             climate,
+            climate_noise: climate_preset.map(|preset| OwnedClimateSampler::new(preset, seed)),
             islands,
             noises,
             decorate,
+            staged: std::sync::OnceLock::new(),
         })
+    }
+
+    pub(super) fn staged_preset(&self) -> Option<BiomePreset> {
+        let Engine::Vanilla(sampler) = &self.engine else {
+            return None;
+        };
+        let registered = |id: &str| self.registry.id(BIOME, id).is_some();
+        let bound = match &self.source {
+            Source::Fixed(id) => registered(id),
+            Source::Checker(ids, _) => ids.iter().all(|id| registered(id)),
+            Source::Multi(ids) => ids.iter().all(|(id, _)| registered(id)),
+            _ => true,
+        };
+        let preset = sampler.inner().preset();
+        let range = builtin_dimension(preset).build_range();
+        (bound && range.start == self.bounds.min_y && range.end - range.start == self.bounds.height)
+            .then_some(preset)
+    }
+
+    pub(in crate::generation) fn uses_noise(&self) -> bool {
+        matches!(self.engine, Engine::Noise { .. } | Engine::Vanilla(_))
+    }
+
+    pub(super) fn configure_surface(&self, sampler: &mut SurfaceSampler) -> io::Result<()> {
+        for (name, biome) in &self.pack.biomes {
+            if let Some(id) = self.registry.id(BIOME, name) {
+                sampler.set_biome_carvers(id, &biome.carvers)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn staged_generator(&self) -> io::Result<Option<&Generator>> {
+        let Some(preset) = self.staged_preset() else {
+            return Ok(None);
+        };
+        self.staged
+            .get_or_init(|| {
+                let custom = Self::new(
+                    self.pack.clone(),
+                    &self.id,
+                    self.seed,
+                    self.registry.clone(),
+                )?;
+                let generator = Generator::load(self.registry.clone(), preset, self.seed)?
+                    .bind_custom(custom)?;
+                if generator.dimension() == BuiltinDimension::Overworld {
+                    generator.fresh_preview(true)
+                } else {
+                    generator.dimension_profile(true)
+                }
+            })
+            .as_ref()
+            .map(Some)
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+    }
+
+    pub(in crate::generation) fn staged_biomes<'a>(
+        &'a self,
+        mut fallback: ClimateSampler<'a>,
+    ) -> ClimateSampler<'a> {
+        match &self.source {
+            Source::Preset(_) | Source::End => self
+                .climate_noise
+                .as_ref()
+                .unwrap()
+                .bind(self.climate.as_ref().unwrap()),
+            Source::Fixed(id) => {
+                fallback.fixed = self.registry.id(BIOME, id);
+                fallback
+            }
+            _ => {
+                fallback.custom = Some(self);
+                fallback
+            }
+        }
+    }
+
+    pub(in crate::generation) fn decorate_staged(
+        &self,
+        pos: ChunkPos,
+        volume: &mut crate::terrain::CarvedVolume,
+        native: impl Fn(&str) -> bool,
+    ) -> io::Result<()> {
+        features::place(
+            self,
+            [pos.x * 16, self.bounds.min_y, pos.z * 16],
+            &mut volume.cells.states,
+            &volume.biomes,
+            native,
+        )
+    }
+
+    pub(in crate::generation) fn configure_decoration(
+        &self,
+        decorator: &mut crate::terrain::TerrainDecorator,
+    ) {
+        decorator.update_feature_biomes(|feature, biome, inherited| {
+            if self.pack.replaced_placed_features.contains(feature) {
+                return false;
+            }
+            let Some(biome) = self.registry.name(BIOME, biome as u32) else {
+                return inherited;
+            };
+            self.pack.biomes.get(biome).map_or(inherited, |biome| {
+                biome.features.iter().flatten().any(|name| name == feature)
+            })
+        });
     }
 
     pub fn biome(&self, [x, y, z]: [i32; 3]) -> &str {
@@ -276,11 +406,12 @@ impl CustomGenerator {
                     };
                     list.searcher().find(point())
                 } else {
-                    climate.sampler(*preset, self.seed).resolver().biome_quart([
-                        x >> 2,
-                        y >> 2,
-                        z >> 2,
-                    ])
+                    self.climate_noise
+                        .as_ref()
+                        .unwrap()
+                        .bind(climate)
+                        .resolver()
+                        .biome_quart([x >> 2, y >> 2, z >> 2])
                 };
                 self.registry.name(BIOME, id).unwrap()
             }
@@ -336,7 +467,7 @@ impl CustomGenerator {
     }
 
     pub fn generate(&self, pos: ChunkPos) -> io::Result<ChunkData> {
-        self.build(pos, None, None)
+        self.generate_with_blending(pos, None)
     }
 
     pub fn generate_with_blending(
@@ -344,10 +475,23 @@ impl CustomGenerator {
         pos: ChunkPos,
         blender: Option<&Blender>,
     ) -> io::Result<ChunkData> {
-        let Some(blender) = blender.filter(|b| !b.is_empty()) else {
-            return self.generate(pos);
-        };
-        self.build(pos, None, Some(blender))
+        if let Some(generator) = self.staged_generator()? {
+            let mut chunk = generator.generate_with_blending(pos, blender)?;
+            chunk
+                .prepare_preview(generator.stage())
+                .map_err(io::Error::other)?;
+            let maps = self.live_heightmaps(|[x, y, z]| {
+                chunk
+                    .block(pos.x * 16 + x, y, pos.z * 16 + z)
+                    .and_then(|block| self.registry.block_id(block))
+                    .unwrap_or(self.air)
+            });
+            let mut nbt = chunk.into_nbt();
+            nbt.remove("rustolia:terrain");
+            nbt.insert("Heightmaps", crate::nbt::Tag::Compound(maps));
+            return ChunkData::from_nbt(nbt).map_err(io::Error::other);
+        }
+        self.build(pos, None, blender.filter(|b| !b.is_empty()))
     }
 
     pub(in crate::generation) fn generate_preview(
@@ -573,7 +717,7 @@ impl CustomGenerator {
             }
         }
         if self.decorate {
-            features::place(self, [x, min, z], &mut states)?
+            features::place(self, [x, min, z], &mut states, &biomes, |_| false)?
         }
         let updates: Vec<_> = states
             .iter()
@@ -595,12 +739,20 @@ impl CustomGenerator {
             return ChunkData::from_nbt(nbt).map_err(io::Error::other);
         }
         nbt.remove("rustolia:terrain");
+        let maps = self
+            .live_heightmaps(|[x, y, z]| states[(z * 16 + x) as usize * h + (y - min) as usize]);
+        nbt.insert("Heightmaps", crate::nbt::Tag::Compound(maps));
+        nbt.insert("Status", crate::nbt::Tag::String("minecraft:full".into()));
+        ChunkData::from_nbt(nbt).map_err(io::Error::other)
+    }
+
+    fn live_heightmaps(&self, state: impl Fn([i32; 3]) -> u32) -> crate::nbt::Compound {
+        let min = self.bounds.min_y;
         let mut maps = crate::nbt::Compound::new();
         for kind in LIVE_TYPES {
             let mut map = Heightmap::new(kind, min, self.bounds.height);
-            map.prime(min + self.bounds.height - 16, |kind, [x, y, z]| {
-                let n = states[(z * 16 + x) as usize * h + (y - min) as usize];
-                let m = self.registry.block_metadata(n).unwrap();
+            map.prime(min + self.bounds.height - 16, |kind, pos| {
+                let m = self.registry.block_metadata(state(pos)).unwrap();
                 Opacity {
                     non_air: !m.is_air,
                     fluid: m.has_fluid,
@@ -614,9 +766,15 @@ impl CustomGenerator {
                 crate::nbt::Tag::LongArray(map.raw_data().iter().map(|&n| n as i64).collect()),
             );
         }
-        nbt.insert("Heightmaps", crate::nbt::Tag::Compound(maps));
-        nbt.insert("Status", crate::nbt::Tag::String("minecraft:full".into()));
-        ChunkData::from_nbt(nbt).map_err(io::Error::other)
+        maps
+    }
+}
+
+impl QuartBiomeSource for CustomGenerator {
+    fn quart_biome(&self, quart: [i32; 3]) -> u32 {
+        self.registry
+            .id(BIOME, self.biome(quart.map(|axis| axis * 4)))
+            .expect("staged biomes are registered")
     }
 }
 

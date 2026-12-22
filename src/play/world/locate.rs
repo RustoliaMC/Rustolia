@@ -2,6 +2,32 @@
 use super::*;
 
 impl WorldAccess {
+    /// Install the live plugin callback after the world has been mounted.
+    pub fn set_structure_spawn_events(
+        &self,
+        events: crate::terrain::structure::StructureSpawnEvents,
+    ) {
+        let Some(world) = self.world.upgrade() else {
+            return;
+        };
+        let Some(generator) = world.save.generator() else {
+            return;
+        };
+        let mounted = self.world.clone();
+        generator.with_structure_spawn_events(Arc::new(move |event| {
+            // A durable source already recorded its accepted starts.
+            if let Some(world) = mounted.upgrade()
+                && let Ok(Some(chunk)) = world.save.read_disk_chunk(event.source)
+                && (!world.save.in_place_java() || *chunk.status() == "minecraft:full")
+            {
+                return chunk
+                    .structure_start_boxes(event.structure)
+                    .is_some_and(|boxes| !boxes.is_empty());
+            }
+            events(event)
+        }));
+    }
+
     /// Only the owner can dispatch a map lookup. A plugin may supply
     /// a concrete destination or narrow the search before allocation.
     pub(crate) fn map_search(

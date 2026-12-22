@@ -7,6 +7,7 @@ use crate::level::{self, LevelSave, LevelSource, MarkerLock, SessionLock};
 use crate::nbt;
 use crate::storage::{self, Compression, RegionChunk, RegionFile, RegionPos};
 use crate::weather::SavedWeather;
+use crate::worldgen_density::blending::Blender;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -1181,8 +1182,10 @@ impl Save {
                         copy: None,
                     });
                 }
-                _ if self.generator.is_some() => {
-                    if let Some(data) = self.pristine.ready(pos) {
+                _ if let Some(generator) = &self.generator => {
+                    if !generator.uses_saved_blending()
+                        && let Some(data) = self.pristine.ready(pos)
+                    {
                         chunks.push(Prepared {
                             data,
                             generated: true,
@@ -1235,20 +1238,72 @@ impl Save {
         missing: &[ChunkPos],
         foreground: bool,
     ) -> io::Result<()> {
-        let mut absent = Vec::new();
-        for &pos in missing {
-            if let Some(data) = self.pristine.ready(pos) {
-                chunks.push(Prepared {
-                    data,
-                    generated: true,
-                    editable: true,
-                    copy: None,
-                });
-            } else {
-                absent.push(pos);
+        self.generate_missing(chunks, missing, foreground)
+    }
+
+    fn saved_blenders(
+        &self,
+        generator: &Generator,
+        missing: &[ChunkPos],
+    ) -> io::Result<HashMap<ChunkPos, Blender>> {
+        if missing.is_empty() || !generator.uses_saved_blending() {
+            return Ok(HashMap::new());
+        }
+        let mut regions = LoadRegions::new();
+        let mut visited = HashSet::new();
+        let mut old = HashMap::new();
+        {
+            let _publication = self.journal.read()?;
+            for &center in missing {
+                // The blender reads a radius of seven plus one chunk to
+                // determine which sides of each old column face new terrain.
+                for dz in -8..=8 {
+                    for dx in -8..=8 {
+                        let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                        if !visited.insert(pos) {
+                            continue;
+                        }
+                        let Some(reader) = self.load_region(&mut regions, pos)? else {
+                            continue;
+                        };
+                        let Some(bytes) = reader.lock().unwrap().read(pos)? else {
+                            continue;
+                        };
+                        let fields = nbt::read_file(&bytes, nbt::Limits::uncompressed())
+                            .map_err(io::Error::other)?;
+                        if let Some(packed) = generation::packed_blending_data(&fields) {
+                            let fields = if self.is_copy() {
+                                level::upgrade::upgrade_nbt_in_memory(
+                                    fields,
+                                    crate::filefix::access::DataType::Chunk,
+                                )?
+                            } else {
+                                fields
+                            };
+                            let chunk = ChunkData::from_nbt(fields).map_err(io::Error::other)?;
+                            if chunk.pos() != pos {
+                                return Err(invalid(
+                                    "chunk coordinates disagree with the region index",
+                                ));
+                            }
+                            old.insert(pos, (chunk, packed));
+                        }
+                    }
+                }
             }
         }
-        self.generate_missing(chunks, &absent, foreground)
+        if old.is_empty() {
+            return Ok(HashMap::new());
+        }
+        Ok(missing
+            .iter()
+            .filter_map(|&pos| {
+                let blender = generator.saved_blender(pos, |p| {
+                    old.get(&p).map(|(chunk, packed)| (chunk, packed.clone()))
+                })?;
+                Some((pos, blender))
+            })
+            .collect())
     }
 
     fn generate_missing(
@@ -1258,6 +1313,25 @@ impl Save {
         foreground: bool,
     ) -> io::Result<()> {
         if let Some(generator) = self.generator.as_deref() {
+            let blenders = self.saved_blenders(generator, missing)?;
+            let absent = missing
+                .iter()
+                .copied()
+                .filter(|pos| {
+                    if !blenders.contains_key(pos)
+                        && let Some(data) = self.pristine.ready(*pos)
+                    {
+                        chunks.push(Prepared {
+                            data,
+                            generated: true,
+                            editable: true,
+                            copy: None,
+                        });
+                        return false;
+                    }
+                    true
+                })
+                .collect::<Vec<_>>();
             let preload =
                 generator
                     .replays_decoration()
@@ -1266,11 +1340,11 @@ impl Save {
                     });
             self.foreground.generate(
                 chunks,
-                missing,
+                &absent,
                 &self.background,
                 foreground,
                 preload,
-                |pos| self.pristine.generate(generator, pos),
+                |pos| self.pristine.generate(generator, pos, blenders.get(&pos)),
             )?;
         }
         Ok(())
@@ -1528,6 +1602,57 @@ impl Save {
 mod tests {
     use super::*;
     use crate::chunk::BlockState;
+
+    #[test]
+    fn live_generation_uses_saved_border_even_with_cached_pristine_terrain() -> io::Result<()> {
+        use crate::nbt::{Compound, Tag};
+
+        let dir = tempfile::tempdir()?;
+        let mut save = Save::open(dir.path())?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+            crate::registry::VANILLA_SNAPSHOT,
+        ))?);
+        let generator = Arc::new(Generator::load(
+            registry,
+            crate::climate::BiomePreset::Overworld,
+            0,
+        )?);
+        let pos = ChunkPos::new(32, 0);
+        let x = pos.x * 16;
+        let fresh = save.pristine.generate(&generator, pos, None)?;
+        let biome = if fresh
+            .biome(x, 8, 4)
+            .is_some_and(|name| *name == "minecraft:desert")
+        {
+            "minecraft:mushroom_fields"
+        } else {
+            "minecraft:desert"
+        };
+        let old = ChunkData::new_flat(
+            ChunkPos::new(pos.x - 1, pos.z),
+            -4,
+            24,
+            &[(112, BlockState::new("minecraft:stone"))],
+            biome,
+        )
+        .map_err(io::Error::other)?;
+        let mut nbt = old.into_nbt();
+        let packed: Compound = [("min_section", Tag::Int(0)), ("max_section", Tag::Int(4))]
+            .into_iter()
+            .collect();
+        nbt.insert("blending_data", Tag::Compound(packed));
+        save.write(&ChunkData::from_nbt(nbt).map_err(io::Error::other)?)?;
+        save.generator = Some(generator);
+
+        let (mut loaded, missing) = save.read_columns(std::iter::once(pos), None)?;
+        assert!(loaded.is_empty());
+        assert_eq!(missing, [pos]);
+        save.generate_missing(&mut loaded, &missing, true)?;
+        assert!(*loaded[0].data.biome(x, 8, 4).unwrap() == biome);
+        assert!(!Arc::ptr_eq(&loaded[0].data, &fresh));
+        assert!(Arc::ptr_eq(&save.pristine.ready(pos).unwrap(), &fresh));
+        Ok(())
+    }
 
     #[test]
     #[cfg(unix)]

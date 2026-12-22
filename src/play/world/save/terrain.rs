@@ -3,6 +3,7 @@
 //! covers decoration, structures and the final validated chunk snapshot.
 use super::*;
 use crate::generation::{SHARDS, chunk_cache_shard};
+use crate::worldgen_density::blending::Blender;
 use std::sync::OnceLock;
 
 const CAPACITY_PER_SHARD: usize = 1024 / SHARDS;
@@ -54,9 +55,13 @@ impl LoadCache {
         &self,
         generator: &Generator,
         pos: ChunkPos,
+        blender: Option<&Blender>,
     ) -> io::Result<Arc<ChunkData>> {
-        self.get_or_generate(pos, || {
-            let mut chunk = generator.generate_on_worker(pos)?;
+        let generate = || {
+            let mut chunk = match blender {
+                Some(blender) => generator.generate_blended_on_worker(pos, blender)?,
+                None => generator.generate_on_worker(pos)?,
+            };
             chunk
                 .prepare_preview(generator.stage())
                 .map_err(io::Error::other)?;
@@ -65,7 +70,13 @@ impl LoadCache {
                 phases.generated();
             }
             Ok(Arc::new(chunk))
-        })
+        };
+        // The position alone cannot identify a blend against a disk snapshot.
+        if blender.is_some() {
+            generate()
+        } else {
+            self.get_or_generate(pos, generate)
+        }
     }
 
     fn get_or_generate(

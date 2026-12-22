@@ -68,14 +68,15 @@ impl<'a> StructurePlan<'a> {
         let mut rng = WorldgenRandom::new(LegacyRandomSource::new(0));
         rng.set_large_feature_seed(self.seed, source.x, source.z);
         let origin = [source.x << 4, 90, source.z << 4];
-        Ok(Some(TemplateStart {
+        let start = TemplateStart {
             source,
             kind,
             seed: self.seed,
             step: entry.step,
             index: entry.index,
             pieces: catalog.layout(kind, origin, &mut rng),
-        }))
+        };
+        Ok(self.permit_template(&start).then_some(start))
     }
 }
 

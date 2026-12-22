@@ -22,10 +22,11 @@ use crate::terrain::structure::{
     AncientCityCatalog, BastionCatalog, Beardifier, CampCatalog, CityCatalog, FortressCatalog,
     FossilCatalog, GeneratedStructures, MansionCatalog, OutpostCatalog, RingSearch, RuinCatalog,
     StructureCatalog, StructurePlan, StructureProfile, StructureReplayCache, StructureSeeds,
-    TemplateCatalog, TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog, VANILLA_ANCIENT_CITIES,
-    VANILLA_BASTIONS, VANILLA_CAMPS, VANILLA_CITIES, VANILLA_FORTRESSES, VANILLA_FOSSILS,
-    VANILLA_MANSIONS, VANILLA_OUTPOSTS, VANILLA_RUINS, VANILLA_STRUCTURES, VANILLA_TEMPLATES,
-    VANILLA_TEMPLES, VANILLA_TRAIL_RUINS, VANILLA_TRIAL_CHAMBERS, VANILLA_VILLAGES, VillageCatalog,
+    StructureSpawnEvents, TemplateCatalog, TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog,
+    VANILLA_ANCIENT_CITIES, VANILLA_BASTIONS, VANILLA_CAMPS, VANILLA_CITIES, VANILLA_FORTRESSES,
+    VANILLA_FOSSILS, VANILLA_MANSIONS, VANILLA_OUTPOSTS, VANILLA_RUINS, VANILLA_STRUCTURES,
+    VANILLA_TEMPLATES, VANILLA_TEMPLES, VANILLA_TRAIL_RUINS, VANILLA_TRIAL_CHAMBERS,
+    VANILLA_VILLAGES, VillageCatalog,
 };
 use crate::terrain::{BaseBlock, SurfaceSampler, Terrain, VANILLA_TERRAIN};
 use crate::terrain::{
@@ -200,7 +201,10 @@ pub(crate) const MARKER: &[u8] = b"Rustolia disposable terrain world v1\n";
 
 /// Read the old-generation section range and optional border heights from Anvil.
 pub fn extract_blending_data(chunk: &ChunkData) -> Option<PackedBlendingData> {
-    let nbt = chunk.to_nbt();
+    packed_blending_data(&chunk.to_nbt())
+}
+
+pub(crate) fn packed_blending_data(nbt: &crate::nbt::Compound) -> Option<PackedBlendingData> {
     let Tag::Compound(data) = nbt.get("blending_data")? else {
         return None;
     };
@@ -610,14 +614,33 @@ pub struct Generator {
     quart_biomes: InputCache<Vec<[u32; 64]>>,
     beards: InputCache<Beardifier>,
     structure_replay: StructureReplayCache,
+    structure_spawn_events: OnceLock<StructureSpawnEvents>,
     strongholds: OnceLock<Vec<ChunkPos>>,
     stronghold_searches: OnceLock<Vec<RingSearch>>,
     custom: Option<Box<CustomGenerator>>,
+    custom_staged: bool,
     flat: Option<flat::Flat>,
     requested_flat: Option<Box<serde_json::Map<String, serde_json::Value>>>,
 }
 
 impl Generator {
+    pub(crate) fn uses_saved_blending(&self) -> bool {
+        self.flat.is_none()
+            && self.dimension() == crate::level::BuiltinDimension::Overworld
+            && self
+                .custom
+                .as_ref()
+                .is_none_or(|custom| custom.uses_noise())
+    }
+
+    pub(crate) fn saved_blender<'a>(
+        &self,
+        pos: ChunkPos,
+        lookup: impl FnMut(ChunkPos) -> Option<(&'a ChunkData, PackedBlendingData)>,
+    ) -> Option<Blender> {
+        build_chunk_blender(pos, &self.registry, lookup)
+    }
+
     pub fn load(
         registry: Arc<RegistrySnapshot>,
         preset: BiomePreset,
@@ -657,20 +680,23 @@ impl Generator {
             quart_biomes: InputCache::default(),
             beards: InputCache::default(),
             structure_replay: StructureReplayCache::default(),
+            structure_spawn_events: OnceLock::new(),
             strongholds: OnceLock::new(),
             stronghold_searches: OnceLock::new(),
             custom: None,
+            custom_staged: false,
             flat: None,
             requested_flat: None,
         })
     }
 
     fn with_stage(mut self, stage: Stage) -> io::Result<Self> {
-        if self.custom.is_some() {
+        if self.custom.is_some() && !self.custom_staged {
             self.stage = stage;
+            self.decoration = Decoration::None;
             return Ok(self);
         }
-        let (registry, preset, seed) = (&self.registry, self.preset, self.seed);
+        let (registry, preset, seed) = (&self.registry, self.sampler.inner().preset(), self.seed);
         let features = || {
             if Stage::ROOM_STAGES.contains(&stage) {
                 if self.flat.is_some() {
@@ -871,6 +897,13 @@ impl Generator {
                 seed,
             )?),
         };
+        if self.custom_staged
+            && let Some(custom) = &self.custom
+            && let Decoration::Features(decorator) | Decoration::Structures(decorator, _) =
+                &mut self.decoration
+        {
+            custom.configure_decoration(decorator);
+        }
         // Stages can change the structure catalog and the terrain it shapes.
         self.cache = Cache::default();
         self.quart_biomes = InputCache::default();
@@ -1097,8 +1130,8 @@ impl Generator {
 
     fn structure_plan<'a>(&'a self, catalog: &'a StructureCatalog) -> StructurePlan<'a> {
         let mut plan = catalog.plan_with_sampler(
-            self.climate_noise.bind(&self.climate),
-            self.preset,
+            self.biome_sampler(),
+            self.sampler.inner().preset(),
             self.seed,
             StructureSeeds::default(),
         );
@@ -1111,11 +1144,16 @@ impl Generator {
             return None;
         };
         let mut plan = self.structure_plan(catalog);
+        plan.spawn_events = self.structure_spawn_events.get();
         plan.stronghold_searches = self
             .stronghold_searches
             .get_or_init(|| plan.stronghold_searches());
         plan.valid_strongholds = Some(&self.strongholds);
         Some(plan)
+    }
+
+    pub(crate) fn with_structure_spawn_events(&self, events: StructureSpawnEvents) {
+        let _ = self.structure_spawn_events.set(events);
     }
 
     /// NoiseBasedChunkGenerator.getOrigin runs independently of the switch
@@ -1159,6 +1197,7 @@ impl Generator {
             .ring_positions()
             .iter()
             .copied()
+            .filter(|&pos| !self.structure_replay.cancelled(pos, "minecraft:stronghold"))
             .filter(|pos| {
                 // Paper WorldBorder.isChunkInBounds tests the far corner.
                 (border.center_x - half..border.center_x + half)
@@ -1203,7 +1242,7 @@ impl Generator {
         border: crate::level::BorderState,
         optimize: bool,
         radius: i32,
-        include: impl FnMut(&'static str, ChunkPos, i32) -> bool,
+        mut include: impl FnMut(&'static str, ChunkPos, i32) -> bool,
     ) -> io::Result<Option<(&'static str, [i32; 3])>> {
         const STRONGHOLD: &str = "minecraft:stronghold";
         let ring = if targets.contains(&STRONGHOLD) {
@@ -1224,7 +1263,9 @@ impl Generator {
             origin,
             Stage::HUT_STAGES.contains(&self.stage),
             (if optimize { radius } else { 0 })..=radius,
-            include,
+            |name, pos, ring| {
+                !self.structure_replay.cancelled(pos, name) && include(name, pos, ring)
+            },
         )?;
         // A listener can mix concentric rings with random-spread sets.
         // Java keeps the ring when both locate offsets are equally far.
@@ -1242,7 +1283,9 @@ impl Generator {
 
     /// The intermediate volume before ore and surface rules are applied.
     pub fn generate_density(&self, pos: ChunkPos) -> io::Result<ChunkData> {
-        if let Some(custom) = &self.custom {
+        if let Some(custom) = &self.custom
+            && !self.custom_staged
+        {
             return custom.generate_preview(pos, self.stage());
         }
         Self::validate(pos)?;
@@ -1372,7 +1415,9 @@ impl Generator {
     // Live generation already admits a bounded set of workers. Each worker
     // reuses its replay pages as it moves through the assigned columns.
     pub(crate) fn generate_on_worker(&self, pos: ChunkPos) -> io::Result<ChunkData> {
-        if let Some(custom) = &self.custom {
+        if let Some(custom) = &self.custom
+            && !self.custom_staged
+        {
             return custom.generate_preview(pos, self.stage());
         }
         Self::validate(pos)?;
@@ -1395,14 +1440,21 @@ impl Generator {
         pos: ChunkPos,
         blender: Option<&Blender>,
     ) -> io::Result<ChunkData> {
-        let Some(blender) = blender.filter(|b| !b.is_empty()) else {
+        let Some(blender) = blender.filter(|b| !b.is_empty() && self.flat.is_none()) else {
             return self.generate(pos);
         };
-        if let Some(custom) = &self.custom {
+        self.generate_blended_on_worker(pos, blender)
+    }
+
+    pub(crate) fn generate_blended_on_worker(
+        &self,
+        pos: ChunkPos,
+        blender: &Blender,
+    ) -> io::Result<ChunkData> {
+        if let Some(custom) = &self.custom
+            && !self.custom_staged
+        {
             return custom.generate_preview_with_blending(pos, self.stage(), blender);
-        }
-        if self.flat.is_some() {
-            return self.generate(pos);
         }
         Self::validate(pos)?;
         let mut target = None;
@@ -1684,11 +1736,10 @@ impl Generator {
     }
 
     pub(crate) fn replays_decoration(&self) -> bool {
-        self.custom.is_none()
-            && matches!(
-                self.decoration,
-                Decoration::Features(_) | Decoration::Structures(..)
-            )
+        matches!(
+            self.decoration,
+            Decoration::Features(_) | Decoration::Structures(..)
+        )
     }
 
     fn generate_decoration_rect(
@@ -1749,10 +1800,21 @@ impl Generator {
     fn finish_decoration(
         &self,
         pos: ChunkPos,
-        decorated: DecoratedVolume,
+        mut decorated: DecoratedVolume,
         nests: Vec<GeneratedNest>,
         generated: Option<&GeneratedStructures>,
     ) -> io::Result<ChunkData> {
+        if self.custom_staged
+            && !matches!(self.stage, Stage::Carved)
+            && let Some(custom) = &self.custom
+        {
+            custom.decorate_staged(pos, &mut decorated.volume, |name| match &self.decoration {
+                Decoration::Features(decorator) | Decoration::Structures(decorator, _) => {
+                    decorator.has_feature(name)
+                }
+                _ => false,
+            })?;
+        }
         ChunkData::from_decorated(
             pos,
             self.sampler.settings().min_y >> 4,
@@ -1835,16 +1897,18 @@ impl Generator {
             && let Decoration::Structures(_, catalog) = &self.decoration
         {
             Some(self.beards.get_or_init(pos, || {
-                self.structure_plan(catalog)
-                    .pool_beardifier(self.sampler.inner(), pos)
+                let mut plan = self.structure_plan(catalog);
+                plan.spawn_events = self.structure_spawn_events.get();
+                plan.pool_beardifier(self.sampler.inner(), pos)
             })?)
         } else if self.stage.includes_fossils()
             && self.preset == BiomePreset::Nether
             && let Decoration::Structures(_, catalog) = &self.decoration
         {
             Some(self.beards.get_or_init(pos, || {
-                self.structure_plan(catalog)
-                    .fossil_beardifier(self.sampler.inner(), pos)
+                let mut plan = self.structure_plan(catalog);
+                plan.spawn_events = self.structure_spawn_events.get();
+                plan.fossil_beardifier(self.sampler.inner(), pos)
             })?)
         } else {
             None
@@ -1863,7 +1927,14 @@ impl Generator {
                 beard.as_deref().unwrap_or(&Beardifier::default()),
                 Some((blender, &self.registry)),
             )?;
-            self.sampler.carve(pos.x, pos.z, &climate, &mut cells)?;
+            self.sampler.carve_with_context(
+                pos.x,
+                pos.z,
+                &climate,
+                &mut cells,
+                None,
+                Some(blender),
+            )?;
             cells
         } else {
             let mut cells = self.sampler.shaped_chunk_with_biomes(
@@ -1874,12 +1945,13 @@ impl Generator {
                 sample,
                 climate.end_ids().is_some(),
             )?;
-            self.sampler.carve_with_common_order(
+            self.sampler.carve_with_context(
                 pos.x,
                 pos.z,
                 &climate,
                 &mut cells,
                 self.common_carvers,
+                None,
             )?;
             cells
         };
@@ -2075,6 +2147,53 @@ mod tests {
             .unwrap()
             .with_stage(stage)
             .unwrap()
+    }
+
+    #[test]
+    fn cancelling_a_valid_structure_start_skips_placement_and_references() {
+        let generator = snapshot_generator(BiomePreset::Overworld, Stage::Treasure);
+        let plan = generator.decoration_plan().unwrap();
+        let (source, start) = (-30..=30)
+            .flat_map(|z| (-30..=30).map(move |x| ChunkPos::new(x, z)))
+            .find_map(|source| {
+                plan.buried_treasure_start(generator.sampler.inner(), source)
+                    .unwrap()
+                    .map(|start| (source, start))
+            })
+            .expect("valid buried treasure");
+        let key = "minecraft:buried_treasure";
+        let baseline = generator.generate_on_worker(source).unwrap();
+        assert!(baseline.structure_start_boxes(key).is_some());
+        assert_eq!(baseline.structure_references(key), &[source.packed()]);
+        let spawned = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&spawned);
+        generator.with_structure_spawn_events(Arc::new(move |event| {
+            if event.structure == key && event.source == source {
+                seen.lock().unwrap().push(event.bounds);
+                return false;
+            }
+            true
+        }));
+
+        for _ in 0..2 {
+            let cancelled = generator.generate_on_worker(source).unwrap();
+            assert!(cancelled.structure_start_boxes(key).is_none());
+            assert!(cancelled.structure_references(key).is_empty());
+            assert!(cancelled.block_entities().unwrap().iter().all(|tag| {
+                !matches!(tag, Tag::Compound(tag) if
+                    tag.get("LootTable") == Some(&Tag::String("minecraft:chests/buried_treasure".into())))
+            }));
+        }
+        let Tag::List(children) = start.to_nbt().remove("Children").unwrap() else {
+            panic!()
+        };
+        let Tag::Compound(piece) = &children[0] else {
+            panic!()
+        };
+        let Tag::IntArray(bounds) = piece.get("BB").unwrap() else {
+            panic!()
+        };
+        assert_eq!(spawned.lock().unwrap().as_slice(), [bounds.as_slice()]);
     }
 
     fn chunk_bytes(chunk: ChunkData) -> Vec<u8> {

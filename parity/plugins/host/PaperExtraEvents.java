@@ -892,6 +892,27 @@ final class PaperExtraEvents {
         return event;
     }
 
+    static String structureSpawn(LiveHost host, ByteBuffer input) {
+        if (!listening(AsyncStructureSpawnEvent.getHandlerList())) return "allow";
+        if (input.remaining() <= 1 + 8 * Integer.BYTES) return "allow";
+        var level = host.worlds.level(Byte.toUnsignedInt(input.get()));
+        if (level == null) return "allow";
+        int chunkX = input.getInt();
+        int chunkZ = input.getInt();
+        var pieces = new net.minecraft.world.level.levelgen.structure.BoundingBox(
+            input.getInt(), input.getInt(), input.getInt(), input.getInt(), input.getInt(), input.getInt());
+        var name = java.nio.charset.StandardCharsets.US_ASCII.decode(input).toString();
+        var key = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.STRUCTURE,
+            net.minecraft.resources.Identifier.parse(name));
+        var holder = org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry()
+            .lookupOrThrow(net.minecraft.core.registries.Registries.STRUCTURE).getOrThrow(key);
+        var structure = org.bukkit.craftbukkit.generator.structure.CraftStructure.minecraftHolderToBukkit(holder);
+        var box = holder.value().adjustBoundingBox(pieces);
+        var event = asyncStructureSpawn(host.manager, level.world, structure,
+            new BoundingBox(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ()), chunkX, chunkZ);
+        return decision(event);
+    }
+
     static AsyncStructureSpawnEvent asyncStructureSpawn(PluginManager manager, World world, Structure structure,
             BoundingBox boundingBox, int chunkX, int chunkZ) {
         if (!listening(AsyncStructureSpawnEvent.getHandlerList())) return null;

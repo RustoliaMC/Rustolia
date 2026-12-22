@@ -55,6 +55,12 @@ impl StructurePlan<'_> {
                 seed: self.seed,
                 step: entry.step,
                 index: entry.index,
+            })
+            .filter(|start| {
+                self.permit_start(STRUCTURE, chunk, || {
+                    let [x, y, z] = start.initial();
+                    Some([x, y, z, x, y, z])
+                })
             }))
     }
 }

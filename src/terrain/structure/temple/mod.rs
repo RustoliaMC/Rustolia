@@ -169,14 +169,17 @@ impl StructurePlan<'_> {
         }
         let mut rng = WorldgenRandom::new(LegacyRandomSource::new(0));
         rng.set_large_feature_seed(self.seed, source.x, source.z);
-        Ok(Some(TempleStart {
+        let start = TempleStart {
             source,
             kind,
             seed: self.seed,
             direction: rng.next_bounded(4) as usize,
             step: entry.step,
             index: entry.index,
-        }))
+        };
+        Ok(self
+            .permit_start(kind.name(), source, || Some(start.bounds(64)))
+            .then_some(start))
     }
 }
 

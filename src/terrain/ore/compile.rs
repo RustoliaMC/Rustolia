@@ -355,6 +355,7 @@ impl Placed {
             (count, placement, kind)
         };
         Ok(Self {
+            name: text(&row["name"])?.into(),
             index: int(&row["index"])?,
             step: int(&row["step"])?,
             biomes,

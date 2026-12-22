@@ -4,6 +4,59 @@ use crate::terrain::ore::liquids::{Source, Waterlogging, wet_state};
 
 type Draws = WorldgenRandom<XoroshiroRandomSource>;
 
+#[cfg(test)]
+#[test]
+fn desert_camel_without_rotation_uses_rotated_default_pose() {
+    use crate::assets_path::resolve;
+    let registry = RegistrySnapshot::load(resolve(crate::registry::VANILLA_SNAPSHOT)).unwrap();
+    let catalog = VillageCatalog::load(resolve(VANILLA_VILLAGES), &registry).unwrap();
+    let shape = &catalog.shapes["minecraft:village/desert/camel_spawn"];
+    let [entity] = shape.entities.as_slice() else {
+        panic!("expected a camel")
+    };
+    assert_eq!(
+        entity.tag.get("id"),
+        Some(&Tag::String("minecraft:camel".into()))
+    );
+    assert!(entity.tag.get("Rotation").is_none());
+    let piece = Piece {
+        element: 0,
+        turn: 1,
+        origin: [32, 64, 48],
+        bb: [0; 6],
+        ground: 0,
+        junctions: Vec::new(),
+        anchors: Vec::new(),
+    };
+    let request = resident(entity, &piece).expect("camel spawn");
+    assert_eq!(request.get("id"), entity.tag.get("id"));
+    assert_eq!(
+        request.get("PersistenceRequired"),
+        entity.tag.get("PersistenceRequired")
+    );
+    let [x, y, z] = entity.block;
+    assert_eq!(
+        request.get("block"),
+        Some(&Tag::IntArray(vec![32 - z, 64 + y, 48 + x]))
+    );
+    let [x, y, z] = entity.local;
+    assert_eq!(
+        request.get("Pos"),
+        Some(&Tag::List(
+            [33. - z, 64. + y, 48. + x]
+                .map(|n| Tag::Double(n.to_bits()))
+                .to_vec()
+        ))
+    );
+    assert_eq!(
+        request.get("Rotation"),
+        Some(&Tag::List(vec![
+            Tag::Float(90_f32.to_bits()),
+            Tag::Float(0)
+        ]))
+    );
+}
+
 fn process(
     registry: &RegistrySnapshot,
     rules: &[Rule],
@@ -45,17 +98,22 @@ fn resident(entity: &Entity, piece: &Piece) -> Option<Compound> {
     let Tag::Compound(mut fields) = request.remove("entity")? else {
         return None;
     };
-    let Tag::List(mut rotation) = fields.remove("Rotation")? else {
-        return None;
+    // Entity.load defaults to zero when the rotation codec has no value.
+    let (yaw, pitch) = match fields.get("Rotation") {
+        Some(Tag::List(rotation)) => match rotation.as_slice() {
+            [Tag::Float(yaw), Tag::Float(pitch)] => (f32::from_bits(*yaw), *pitch),
+            _ => (0., 0),
+        },
+        _ => (0., 0),
     };
-    let [Tag::Float(yaw), Tag::Float(_)] = rotation.as_mut_slice() else {
-        return None;
-    };
-    let value = f32::from_bits(*yaw) + 90.0 * piece.turn as f32;
-    *yaw = ((value + 180.).rem_euclid(360.) - 180.).to_bits();
+    let value = yaw + 90.0 * piece.turn as f32;
+    let yaw = ((value + 180.).rem_euclid(360.) - 180.).to_bits();
     let mut out = Compound::new();
     out.insert("block", Tag::IntArray(block.to_vec()));
-    out.insert("Rotation", Tag::List(rotation));
+    out.insert(
+        "Rotation",
+        Tag::List(vec![Tag::Float(yaw), Tag::Float(pitch)]),
+    );
     for key in [
         "id",
         "Pos",

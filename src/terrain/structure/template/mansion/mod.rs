@@ -211,6 +211,7 @@ impl<'a> StructurePlan<'a> {
                     && a.z <= target.z + 1
                     && b.x >= target.x - 1
                     && b.z >= target.z - 1
+                    && self.permit_template(&start)
                 {
                     out.push(start);
                 }

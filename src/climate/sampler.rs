@@ -21,10 +21,15 @@ pub enum BiomePreset {
 /// worker should retain its own BiomeSearch for consecutive lookups.
 pub struct ClimateSampler<'a> {
     pub(crate) fixed: Option<u32>,
+    pub(crate) custom: Option<&'a dyn QuartBiomeSource>,
     list: &'a ParameterList,
     noise: Arc<ClimateNoise>,
     end: Option<&'a super::end::EndBiomes>,
     offset: Option<&'a Spline>,
+}
+
+pub(crate) trait QuartBiomeSource: Sync {
+    fn quart_biome(&self, quart: [i32; 3]) -> u32;
 }
 
 /// Seeded noise shared by samplers bound to the generator's climate tables.
@@ -114,6 +119,7 @@ impl OwnedClimateSampler {
         };
         ClimateSampler {
             fixed: None,
+            custom: None,
             list,
             noise: Arc::clone(&self.noise),
             end,
@@ -256,6 +262,9 @@ pub struct BiomeResolver<'a> {
 
 impl ClimateSampler<'_> {
     pub(crate) fn end_ids(&self) -> Option<[u32; 5]> {
+        if self.fixed.is_some() || self.custom.is_some() {
+            return None;
+        }
         self.end.map(|biomes| biomes.ids)
     }
     fn end_sampler(&self) -> Option<(&super::end::EndBiomes, &EndIslands)> {
@@ -277,6 +286,8 @@ impl BiomeResolver<'_> {
     pub fn biome_quart(&mut self, quart: [i32; 3]) -> u32 {
         if let Some(biome) = self.sampler.fixed {
             biome
+        } else if let Some(source) = self.sampler.custom {
+            source.quart_biome(quart)
         } else if let Some((biomes, islands)) = self.sampler.end_sampler() {
             biomes.resolve(islands, (quart[0] << 2) >> 4, (quart[2] << 2) >> 4)
         } else {
@@ -295,6 +306,18 @@ impl BiomeResolver<'_> {
     ) {
         if let Some(biome) = self.sampler.fixed {
             sections.fill([biome; 64]);
+            return;
+        }
+        if let Some(source) = self.sampler.custom {
+            for (index, section) in sections.iter_mut().enumerate() {
+                for (i, biome) in section.iter_mut().enumerate() {
+                    *biome = source.quart_biome([
+                        chunk_x * 4 + (i & 3) as i32,
+                        (min_section_y + index as i32) * 4 + (i >> 4) as i32,
+                        chunk_z * 4 + ((i >> 2) & 3) as i32,
+                    ]);
+                }
+            }
             return;
         }
         if let Some((biomes, islands)) = self.sampler.end_sampler() {

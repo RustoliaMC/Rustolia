@@ -187,6 +187,12 @@ pub struct TemplateBlockEntity {
 }
 
 impl<'a> StructurePlan<'a> {
+    fn permit_template(&self, start: &TemplateStart<'_>) -> bool {
+        self.permit_start(start.kind.name(), start.source, || {
+            piece_bounds(start.pieces.iter().map(Piece::bounds))
+        })
+    }
+
     pub fn igloo_start(
         &self,
         terrain: &TerrainSampler,
@@ -200,7 +206,8 @@ impl<'a> StructurePlan<'a> {
         else {
             return Ok(None);
         };
-        self.template_start(source, kind, entry).map(Some)
+        self.template_start(source, kind, entry)
+            .map(|start| self.permit_template(&start).then_some(start))
     }
 
     /// Run weighted attempts in order. Shipwreck variants test different
@@ -229,7 +236,9 @@ impl<'a> StructurePlan<'a> {
                     |b| b != BaseBlock::Air
                 },
             ) {
-                return self.template_start(source, kind, entry).map(Some);
+                return self
+                    .template_start(source, kind, entry)
+                    .map(|start| self.permit_template(&start).then_some(start));
             }
         }
         Ok(None)

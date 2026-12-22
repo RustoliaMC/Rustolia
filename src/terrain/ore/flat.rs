@@ -97,6 +97,7 @@ impl TerrainDecorator {
             let mut biomes = vec![false; self.0.biome_count];
             biomes[biome] = true;
             self.0.features.push(Placed {
+                name: String::new(),
                 step: 10,
                 index: indices[10],
                 biomes,

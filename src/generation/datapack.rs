@@ -1,5 +1,8 @@
 //! Resolve pack holders once, then bind immutable samplers to each world seed.
-use super::{ChunkData, ChunkPos, Generator, RegistrySnapshot};
+use super::{
+    ChunkData, ChunkPos, Generator, RegistrySnapshot, SurfaceSampler, Terrain,
+    VANILLA_TERRAIN, resolve,
+};
 use crate::{
     data_worldgen_loot::{self as data, Registries, Registry as R},
     datapack::DataPackOverlay,
@@ -22,7 +25,7 @@ use crate::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     sync::{Arc, LazyLock},
 };
@@ -104,6 +107,8 @@ pub struct DataPackWorldgen {
     pub densities: HashMap<String, DensityFunction>,
     pub configured_features: Entries<FeatureHolder>,
     pub placed_features: Entries<PlacedFeatureHolder>,
+    inherited_feature_overrides: Entries<Vec<Vec<String>>>,
+    replaced_placed_features: HashSet<String>,
     pub structures: Entries<Structure>,
     pub structure_sets: Entries<StructureSet>,
     pub template_pools: Entries<StructureTemplatePool>,
@@ -537,16 +542,130 @@ impl Generator {
                     "{name}: build range incompatible with built-in save"
                 )));
             }
-            self.custom = Some(Box::new(custom));
+            self = self.bind_custom(custom)?;
         }
         Ok(self)
+    }
+
+    fn bind_custom(mut self, custom: CustomGenerator) -> io::Result<Self> {
+        self.custom_staged = false;
+        if let Some(preset) = custom.staged_preset()
+            && runtime::builtin_dimension(preset) == self.dimension()
+        {
+            if self.custom.is_some() || preset != self.sampler.inner().preset() {
+                let terrain = Terrain::load(resolve(VANILLA_TERRAIN))?;
+                self.sampler =
+                    SurfaceSampler::new(terrain.sampler(preset, self.seed), &self.registry)?;
+            }
+            custom.configure_surface(&mut self.sampler)?;
+            self.common_carvers = None;
+            self.custom_staged = true;
+        }
+        self.custom = Some(Box::new(custom));
+        let stage = self.stage;
+        self.with_stage(stage)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::climate::BiomePreset;
     use crate::{datapack::tests::write_pack, registry::terrain_registry};
+
+    #[test]
+    fn built_in_noise_dimension_override_keeps_carvers_features_and_structure_locate()
+    -> io::Result<()> {
+        use super::super::{Decoration, Stage};
+
+        let registry = Arc::new(RegistrySnapshot::load(resolve(
+            crate::registry::VANILLA_SNAPSHOT,
+        ))?);
+        let files = overlay(&[(
+            "minecraft/dimension/overworld",
+            json!({
+                "type": "minecraft:overworld",
+                "generator": {
+                    "type": "minecraft:noise",
+                    "settings": "minecraft:overworld",
+                    "biome_source": {"type": "minecraft:multi_noise", "preset": "minecraft:overworld"}
+                }
+            }),
+        )]);
+        let pack = Arc::new(DataPackWorldgen::from_overlay(&files, &registry)?);
+        let load = || Generator::load(Arc::clone(&registry), BiomePreset::Overworld, 0);
+        let vanilla = load()?.with_stage(Stage::Treasure)?;
+        let custom = load()?
+            .with_datapack_overrides(&pack)?
+            .with_stage(Stage::Treasure)?;
+        assert!(custom.has_structures());
+        let Decoration::Structures(_, catalog) = &custom.decoration else {
+            unreachable!()
+        };
+        let plan = custom.structure_plan(catalog);
+        let source = (-30..=30)
+            .flat_map(|z| (-30..=30).map(move |x| ChunkPos::new(x, z)))
+            .find(|&pos| {
+                plan.buried_treasure_start(custom.sampler.inner(), pos)
+                    .unwrap()
+                    .is_some()
+            })
+            .expect("valid buried treasure");
+        let structure = "minecraft:buried_treasure";
+        let origin = [source.x * 16, 64, source.z * 16];
+        let border = crate::level::WorldBorder::default().at(0);
+        assert!(
+            custom
+                .locate_structure(&[structure], origin, border, false, 0)?
+                .is_some()
+        );
+        let expected = vanilla.generate_on_worker(source)?;
+        let actual = custom.generate_on_worker(source)?;
+        assert!(actual.structure_start_boxes(structure).is_some());
+        assert_eq!(actual.into_nbt(), expected.into_nbt());
+        let standalone = Generator::from_datapack_dimension(&pack, "minecraft:overworld", 0, registry)?
+            .generate(source)?;
+        assert!(*standalone.status() == "minecraft:full");
+        assert!(standalone.structure_start_boxes(structure).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_plains_feature_uses_the_winning_datapack_placement() -> io::Result<()> {
+        use super::super::Stage;
+
+        let registry = Arc::new(RegistrySnapshot::load(resolve(crate::registry::VANILLA_SNAPSHOT))?);
+        let files = overlay(&[
+            ("minecraft/dimension/overworld", json!({
+                "type": "minecraft:overworld",
+                "generator": {
+                    "type": "minecraft:noise",
+                    "settings": "minecraft:overworld",
+                    "biome_source": {"type": "minecraft:fixed", "biome": "minecraft:plains"}
+                }
+            })),
+            ("demo/worldgen/configured_feature/marker", json!({
+                "type": "minecraft:simple_block",
+                "config": {"to_place": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:gold_block"}}}
+            })),
+            ("minecraft/worldgen/placed_feature/ore_diamond", json!({
+                "feature": "demo:marker",
+                "placement": [
+                    {"type": "minecraft:height_range", "height": {"type": "minecraft:constant", "value": {"absolute": 200}}},
+                    {"type": "minecraft:biome"}
+                ]
+            })),
+        ]);
+        let pack = Arc::new(DataPackWorldgen::from_overlay(&files, &registry)?);
+        assert!(pack.biomes.is_empty());
+        let generator = Generator::load(registry, BiomePreset::Overworld, 0)?
+            .with_datapack_overrides(&pack)?
+            .with_stage(Stage::BiomeFeatures)?;
+        let chunk = generator.generate_on_worker(ChunkPos::new(0, 0))?;
+        assert!(*chunk.biome(0, 200, 0).unwrap() == "minecraft:plains");
+        assert!(*chunk.block(0, 200, 0).unwrap().name() == "minecraft:gold_block");
+        Ok(())
+    }
 
     fn registry() -> Arc<RegistrySnapshot> {
         Arc::new(terrain_registry(&[

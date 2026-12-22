@@ -102,6 +102,7 @@ impl Sculk {
                 return Err(invalid("conflicting deep dark feature index"));
             }
             features.features.push(Placed {
+                name: key.into(),
                 step,
                 index,
                 biomes: biomes.clone(),

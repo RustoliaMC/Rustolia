@@ -73,14 +73,15 @@ impl<'a> StructurePlan<'a> {
             ship: false,
         };
         let pieces = layout.build([x, y, z], rotation);
-        Ok(Some(TemplateStart {
+        let start = TemplateStart {
             kind,
             source,
             seed: self.seed,
             step: entry.step,
             index: entry.index,
             pieces,
-        }))
+        };
+        Ok(self.permit_template(&start).then_some(start))
     }
 }
 
