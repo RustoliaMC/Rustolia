@@ -107,19 +107,10 @@ mod interaction_tests {
         Ok(())
     }
 
-    #[test]
-    #[ignore = "requires the Canvas registry snapshot"]
-    fn precise_offhand_veto_prevents_dyeing() -> io::Result<()> {
-        let (send, events) = std::sync::mpsc::channel();
-        let first = AtomicBool::new(true);
-        let settings = PlaySettings {
-            player_action_events: Some(Arc::new(move |_, event| {
-                send.send(event).unwrap();
-                !matches!(event, PlayerAction::InteractAtEntity { .. })
-                    || !first.swap(false, Ordering::Relaxed)
-            })),
-            ..Default::default()
-        };
+    fn with_animals(
+        settings: PlaySettings,
+        run: impl FnOnce(&mut Player, &mut Session<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
         let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
         let root = tempfile::tempdir()?;
         let (mut world, executor) = World::configured(root.path(), &settings)?;
@@ -148,7 +139,6 @@ mod interaction_tests {
         let clock = world.live.control(CENTER).unwrap();
         clock.post(crate::tick::Action::Pause).unwrap();
         slot.on_owner(&world.live, || ())?;
-        let target = world.summon(&view, "minecraft:sheep", [40.5, 64., 42.5])?;
         let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
         let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
         let mut player = Player {
@@ -160,28 +150,123 @@ mod interaction_tests {
         player.pose.pos = [40.5, 64., 40.5];
         session.refresh(&player)?;
 
-        let mut body = Vec::new();
-        put_varint(&mut body, target as usize);
-        body.push(1);
-        crate::phys::Vec3::new(-1., 0., 1.).write_lp_stream(&mut body);
-        body.push(0);
-        let precise = PlayerAction::InteractAtEntity {
-            target,
-            offhand: true,
-            hit: [-1., 0., 1.],
-        };
-        player.inventory[40] = Some(Item::new("blue_dye", 1)?);
-        player.interact_animal(&mut session, &body)?;
-        assert_eq!(events.try_iter().collect::<Vec<_>>(), [precise]);
-        assert_eq!(player.inventory[40].as_ref().unwrap().count, 1);
-        player.interact_animal(&mut session, &body)?;
-        assert_eq!(
-            events.try_iter().collect::<Vec<_>>(),
-            [precise, PlayerAction::ArmSwing { offhand: true }]
-        );
-        assert!(player.inventory[40].is_none());
+        let result = run(&mut player, &mut session);
         executor.shutdown().unwrap();
-        Ok(())
+        result
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn precise_offhand_veto_prevents_dyeing() -> io::Result<()> {
+        let (send, events) = std::sync::mpsc::channel();
+        let first = AtomicBool::new(true);
+        let settings = PlaySettings {
+            player_action_events: Some(Arc::new(move |_, event| {
+                send.send(event).unwrap();
+                !matches!(event, PlayerAction::InteractAtEntity { .. })
+                    || !first.swap(false, Ordering::Relaxed)
+            })),
+            ..Default::default()
+        };
+        with_animals(settings, |player, session| {
+            let target =
+                session
+                    .world
+                    .summon(&session.view, "minecraft:sheep", [40.5, 64., 42.5])?;
+            let mut body = Vec::new();
+            put_varint(&mut body, target as usize);
+            body.push(1);
+            crate::phys::Vec3::new(-1., 0., 1.).write_lp_stream(&mut body);
+            body.push(0);
+            let precise = PlayerAction::InteractAtEntity {
+                target,
+                offhand: true,
+                hit: [-1., 0., 1.],
+            };
+            player.inventory[40] = Some(Item::new("blue_dye", 1)?);
+            player.interact_animal(session, &body)?;
+            assert_eq!(events.try_iter().collect::<Vec<_>>(), [precise]);
+            assert_eq!(player.inventory[40].as_ref().unwrap().count, 1);
+            player.interact_animal(session, &body)?;
+            assert_eq!(
+                events.try_iter().collect::<Vec<_>>(),
+                [precise, PlayerAction::ArmSwing { offhand: true }]
+            );
+            assert!(player.inventory[40].is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn live_entity_reach_gates_callbacks_dye_and_mount_menus() -> io::Result<()> {
+        use crate::attributes::Key;
+        use crate::commands::{Command, CommandSet};
+        let (send, events) = std::sync::mpsc::channel();
+        let settings = PlaySettings {
+            paper: Some(Arc::new(crate::config::PaperConfig::from_yaml(
+                "misc:\n  client-interaction-leniency-distance: 1.5\n",
+                "",
+                Default::default(),
+                &mut Default::default(),
+                None,
+            )?)),
+            player_action_events: Some(Arc::new(move |_, event| {
+                send.send(event).unwrap();
+                true
+            })),
+            ..Default::default()
+        };
+        with_animals(settings, |player, session| {
+            assert_eq!(session.interaction_buffer, 1.5);
+            let pos = [40.5, 64., 32.5];
+            let sheep = session
+                .world
+                .summon(&session.view, "minecraft:sheep", pos)?;
+            let mut body = Vec::new();
+            put_varint(&mut body, sheep as usize);
+            body.extend([0, 0, 0]);
+            player.inventory[0] = Some(Item::new("blue_dye", 1)?);
+            player.attributes.set(Key::EntityRange, 5.);
+            player.interact_animal(session, &body)?;
+            assert!(events.try_recv().is_err());
+            assert!(player.inventory[0].is_some());
+            player.attributes.set(Key::EntityRange, 7.);
+            player.interact_animal(session, &body)?;
+            assert!(
+                matches!(events.try_recv(), Ok(PlayerAction::InteractAtEntity { target, .. }) if target == sheep)
+            );
+            assert!(player.inventory[0].is_none());
+
+            let camel = session
+                .world
+                .summon(&session.view, "minecraft:camel", pos)?;
+            let Command::Summon { entity, .. } = CommandSet::all()
+                .parse("summon oak_chest_boat", pos, session.registry)
+                .unwrap()
+            else {
+                panic!("expected summon")
+            };
+            let boat = session.world.summon_command(&session.view, &entity, pos)?;
+            for id in [camel, boat] {
+                let mut click = Vec::new();
+                put_varint(&mut click, id as usize);
+                click.extend([0, 0, 1]);
+                player.attributes.set(Key::EntityRange, 4.);
+                player.interact_animal(session, &click)?;
+                assert_eq!(player.menus.active.id(), 0);
+                player.attributes.set(Key::EntityRange, 7.);
+                player.interact_animal(session, &click)?;
+                assert_ne!(player.menus.active.id(), 0);
+                player.attributes.set(Key::EntityRange, 4.);
+                player.poll_menu(session)?;
+                assert_ne!(player.menus.active.id(), 0);
+                player.attributes.set(Key::EntityRange, 1.);
+                player.poll_menu(session)?;
+                assert_eq!(player.menus.active.id(), 0);
+            }
+            Ok(())
+        })
     }
 }
 
@@ -237,25 +322,13 @@ impl Player {
         }
         self.motion.shift = shift;
         let index = if offhand { 40 } else { self.selected };
+        let eye = self.entity_eye();
+        let reach = self.entity_reach(session.interaction_buffer);
         let vehicle = session.world.find_boat(session.view.center, entity);
         if (session.controls.is_some() || session.world.player_action_events.is_some())
             && !self.dead()
         {
-            let mut eye = self.pose.pos;
-            eye[1] += self.geometry().eye();
-            let reach = if self.abilities.mode == GameMode::Creative {
-                8.
-            } else {
-                6.
-            };
-            let in_reach = |bounds: crate::registry::CollisionBox| {
-                let distance = (0..3)
-                    .map(|axis| {
-                        (eye[axis] - eye[axis].clamp(bounds.min[axis], bounds.max[axis])).powi(2)
-                    })
-                    .sum::<f64>();
-                distance <= reach * reach
-            };
+            let in_reach = |bounds| entity_in_reach(eye, bounds, reach);
             let target = session
                 .world
                 .access()
@@ -309,6 +382,7 @@ impl Player {
                     &session.view,
                     session.slot,
                     entity,
+                    reach,
                     offhand,
                     shift,
                     held,
@@ -331,13 +405,6 @@ impl Player {
         {
             return self.force_held_slot(session, index);
         }
-        let mut eye = self.pose.pos;
-        eye[1] += self.geometry().eye();
-        let reach = if self.abilities.mode == GameMode::Creative {
-            8.
-        } else {
-            6.
-        };
         // Interaction.interact records the clicking player and game time,
         // then the `response` flag decides whether the hand swings.
         if let Some(response) = session.world.click_interaction(
@@ -362,9 +429,10 @@ impl Player {
                 item.count > 0
                     && matches!(item.id.as_str(), "minecraft:coal" | "minecraft:charcoal")
             });
-            let Some(spent) = session
-                .world
-                .fuel_cart(&session.view, session.slot, entity, fuel)?
+            let Some(spent) =
+                session
+                    .world
+                    .fuel_cart(&session.view, session.slot, entity, reach, fuel)?
             else {
                 return self.force_held_slot(session, index);
             };
@@ -497,6 +565,7 @@ impl Player {
                 offhand,
                 world::KnotAction::Use {
                     entity,
+                    reach,
                     shift,
                     cut: held == Some("minecraft:shears"),
                 },
@@ -520,6 +589,7 @@ impl Player {
                 &session.view,
                 session.slot,
                 entity,
+                reach,
                 offhand,
                 shift,
                 held,
@@ -546,6 +616,7 @@ impl Player {
                 &session.view,
                 session.slot,
                 entity,
+                reach,
                 offhand,
                 self.inventory[index].as_ref(),
             )?
@@ -619,7 +690,7 @@ impl Player {
             crate::menu::metadata(session.registry, apple)?;
             return match session
                 .world
-                .cure_zombie(&session.view, session.slot, entity)?
+                .cure_zombie(&session.view, session.slot, entity, reach)?
             {
                 // SUCCESS_SERVER spends one apple before the server swing.
                 Some(true) => self.finish_husbandry(session, offhand, Action::Feed, None, false),
@@ -649,7 +720,7 @@ impl Player {
                 || crate::mobs::Horse::accepts_nautilus_armor(stack))
             && session
                 .world
-                .equip_horse(&session.view, session.slot, entity, stack)?
+                .equip_horse(&session.view, session.slot, entity, reach, stack)?
         {
             if self.abilities.mode != GameMode::Creative {
                 let stack = self.inventory[index].as_mut().expect("equipped from hand");
@@ -676,6 +747,7 @@ impl Player {
                 &session.view,
                 session.slot,
                 entity,
+                reach,
                 stack,
                 action,
                 offhand,
@@ -716,7 +788,7 @@ impl Player {
             crate::menu::metadata(session.registry, self.inventory[index].as_ref().unwrap())?;
             if session
                 .world
-                .shear_horse(&session.view, session.slot, entity)?
+                .shear_horse(&session.view, session.slot, entity, reach)?
             {
                 return self.finish_husbandry(session, offhand, Action::Shear(false), None, true);
             }

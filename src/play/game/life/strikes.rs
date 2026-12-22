@@ -19,8 +19,7 @@ pub(super) fn scaled_damage(difficulty: Difficulty, base: f32) -> f32 {
     }
 }
 
-// Ordinary walking is client-driven and has no projected velocity.
-// Only an effectively coincident hit draws randomness.
+#[cfg(test)]
 fn velocity(
     random: &mut impl RandomSource,
     direction: [f64; 2],
@@ -100,23 +99,13 @@ impl Player {
     fn default_impact(&mut self, direction: [f64; 2]) -> [f64; 3] {
         let prior = self.flight_motion();
         let resistance = self.life.armor.knockback_resistance;
-        if prior == [0.; 3] {
-            velocity(
-                &mut self.random,
-                direction,
-                [0.; 2],
-                self.pose.grounded,
-                resistance,
-            )
-        } else {
-            radial(
-                &mut self.random,
-                prior,
-                direction,
-                self.pose.grounded,
-                f64::from(0.4f32) * (1. - f64::from(resistance)),
-            )
-        }
+        radial(
+            &mut self.random,
+            prior,
+            direction,
+            self.pose.grounded,
+            f64::from(0.4f32) * (1. - f64::from(resistance)),
+        )
     }
 
     fn add_flight_push(&mut self, push: [f64; 3]) -> [f64; 3] {
@@ -213,14 +202,7 @@ impl Player {
             && !self.dead()
             && self.abilities.mode != GameMode::Spectator
         {
-            let current = if self.gliding() || self.spinning() {
-                self.flight_motion()
-            } else {
-                self.velocity
-            };
-            let velocity = std::array::from_fn(|axis| current[axis] + push[axis]);
-            self.set_flight_motion(velocity);
-            session.tracked_motion(velocity, false)?;
+            session.tracked_motion(self.add_flight_push(push), false)?;
         }
         self.tick_ranged_contacts(session)?;
         let slot = session.slot;
@@ -991,4 +973,24 @@ mod tests {
         assert_eq!(y, 0.4);
         assert_ne!(random.next_int(), LegacyRandomSource::new(12).next_int());
     }
+}
+
+#[test]
+fn consecutive_ordinary_impacts_use_previous_delta_and_preserve_airborne_y() {
+    let mut player = Player::default();
+    player.pose.grounded = false;
+    player.set_flight_motion([0.6, -0.7, 0.2]);
+    let first = player.default_impact([-1., 0.]);
+    assert_eq!(first, [0.3 + f64::from(0.4f32), -0.7, 0.1]);
+    player.set_flight_motion(first);
+    player.pose.grounded = true;
+    let next = player.default_impact([0., -1.]);
+    assert_eq!(
+        next,
+        [
+            first[0] / 2.,
+            -0.35 + f64::from(0.4f32),
+            0.1 + ((0.05 + f64::from(0.4f32)) - 0.1)
+        ]
+    );
 }

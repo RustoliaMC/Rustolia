@@ -198,6 +198,8 @@ pub(super) struct Life {
     pub stinger_count: i32,
     pub(super) stinger_decay: i32,
     pub exposure: Exposure,
+    pub frost: f32,
+    pub(super) last_jump: Option<Instant>,
     pub(super) air_before_hazards: Option<i32>,
     pub cooldown: PlayerCooldown,
     pub invulnerable: bool,
@@ -743,6 +745,43 @@ impl Player {
             })
     }
 
+    fn jump_from_ground(&mut self, session: &Session<'_>, old: Pose) {
+        // The packet's new feet and yaw are already installed. Jumping
+        // samples the takeoff block and rotation before that move.
+        let factor = |pos| {
+            session
+                .view
+                .block(pos)
+                .and_then(|state| session.registry.chunk_metadata(&state))
+                .map_or(1., |meta| meta.jump_factor)
+        };
+        let mut block = factor(old.pos.map(|v| v.floor() as i32));
+        if block == 1. {
+            block = factor(self.supporting_pos(session, old, old.pos, 0.500001));
+        }
+        let strength = self.command_value(crate::attributes::Key::Jump, f64::from(0.42f32)) as f32;
+        let power = strength * block + 0.1 * self.life.effects.level(Kind::JumpBoost) as f32;
+        if power <= 1.0e-5 {
+            return;
+        }
+        self.velocity[1] = self.velocity[1].max(f64::from(power));
+        // Paper throttles only the sprint impulse, including after a
+        // non-sprinting jump within the last quarter second.
+        let now = Instant::now();
+        if self
+            .life
+            .last_jump
+            .is_none_or(|last| now.duration_since(last) > Duration::from_millis(250))
+        {
+            self.life.last_jump = Some(now);
+            if self.motion.sprint {
+                let (sin, cos) = crate::physics::sin_cos_degrees(old.rotation[0]);
+                self.velocity[0] -= f64::from(sin) * 0.2;
+                self.velocity[2] += f64::from(cos) * 0.2;
+            }
+        }
+    }
+
     fn fall_on(
         &mut self,
         session: &mut Session<'_>,
@@ -752,6 +791,21 @@ impl Player {
         let [x, y, z] = self.pose.pos;
         let below = [x, y - f64::from(0.2_f32), z].map(|v| v.floor() as i32);
         let vulnerable = self.vulnerable();
+        let dy = y - old.pos[1];
+        if dy > 0. || contact.resets_fall() {
+            self.life.state.fall_distance = 0.;
+        }
+        if old.grounded && dy > 0. && !self.pose.grounded {
+            self.jump_from_ground(session, old);
+            self.stats.custom(session, "minecraft:jump", 1);
+            if vulnerable {
+                if self.motion.sprint {
+                    self.exhaust(session, "JUMP_SPRINT", 0.2)?;
+                } else {
+                    self.exhaust(session, "JUMP", 0.05)?;
+                }
+            }
+        }
         self.travel_exhaustion(session, old, contact)?;
         if self.pose.grounded
             && old.pos != self.pose.pos
@@ -796,7 +850,7 @@ impl Player {
             }
         }
         if vulnerable
-            && contact.berry
+            && contact.damaging_berry
             && [0, 2]
                 .into_iter()
                 .any(|axis| (old.pos[axis] - self.pose.pos[axis]).abs() >= f64::from(0.003_f32))
@@ -807,11 +861,9 @@ impl Player {
         if self.pose.grounded && self.life.state.fall_distance > 0. {
             self.update_boots(session, Some(old))?;
         }
-        if contact.water {
-            self.life.state.fall_distance = 0.;
+        if contact.resets_fall() {
             return Ok(());
         }
-        let dy = self.pose.pos[1] - old.pos[1];
         if let Some(velocity) = contact.honey_slide {
             self.life.state.fall_distance = 0.;
             self.set_flight_motion(velocity);
@@ -883,16 +935,6 @@ impl Player {
                 crate::drops::wire::SET_ENTITY_MOTION,
                 &crate::drops::wire::motion(session.slot.id, velocity),
             )?;
-        }
-        if old.grounded && dy > 0. && !self.pose.grounded {
-            self.stats.custom(session, "minecraft:jump", 1);
-        }
-        if vulnerable && old.grounded && dy > 0. && !self.pose.grounded {
-            if self.motion.sprint {
-                self.exhaust(session, "JUMP_SPRINT", 0.2)?;
-            } else {
-                self.exhaust(session, "JUMP", 0.05)?;
-            }
         }
         if self.life.effects.level(Kind::SlowFalling) > 0 {
             self.life.state.fall_distance = 0.;
@@ -2112,6 +2154,9 @@ impl Player {
             self.refresh_effect_invisibility();
             self.xp_delay = 0;
             self.life.exposure.respawn();
+            self.velocity = [0.; 3];
+            self.life.last_jump = None;
+            self.life.frost = 0.;
             self.motion = Default::default();
             self.life.metadata = Default::default();
             self.life.armor = Default::default();
@@ -2481,6 +2526,54 @@ fn powder_snow_catches_a_long_fall_without_ordinary_damage() -> io::Result<()> {
         player.inventory[36] = Some(Item::new("leather_boots", 1)?);
         player.pose.pos[1] = 66.;
         assert!(player.checked_movement(0, landing, session)?);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn ordinary_jump_uses_takeoff_attributes_and_keeps_airborne_impact_velocity() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        session.world.set_block(
+            &session.view,
+            [40, 69, 40],
+            BlockState::new("minecraft:honey_block"),
+        )?;
+        player.attributes.set(crate::attributes::Key::Jump, 0.8);
+        player.life.effects.give(
+            Kind::JumpBoost,
+            crate::effects::Details {
+                duration: 100,
+                amplifier: 1,
+                ambient: false,
+                visible: false,
+                icon: false,
+            },
+        )?;
+        player.motion.sprint = true;
+        player.pose.pos = [40.5, 70., 40.5];
+        player.pose.rotation = [0.; 2];
+        player.pose.grounded = true;
+        let old = player.pose;
+        player.pose.grounded = false;
+        player.pose.pos[1] += 0.6;
+        player.pose.rotation[0] = 90.;
+        player.fall(session, old)?;
+        let power = f64::from(0.8f32 * 0.5 + 0.2);
+        assert_eq!(player.flight_motion(), [0., power, 0.2]);
+        player.jump_from_ground(session, old);
+        assert_eq!(player.flight_motion(), [0., power, 0.2]);
+        player.radial_impact(session, [39.5, 70., 40.5])?;
+        assert_eq!(player.flight_motion(), [f64::from(0.4f32), power, 0.1]);
+        let accepted = player.pose.pos;
+        player.tick_impulse_velocity(session, false)?;
+        assert_eq!(player.pose.pos, accepted);
+        assert_eq!(player.velocity[1], (power - 0.08) * f64::from(0.98f32));
+        assert_eq!(player.velocity[2], 0.1 * f64::from(0.91f32));
+        player.velocity[1] = 1.;
+        player.jump_from_ground(session, old);
+        assert_eq!(player.velocity[1], 1.);
         Ok(())
     })
 }

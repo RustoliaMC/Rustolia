@@ -45,12 +45,6 @@ fn title(boat: &world::Boat) -> Tag {
 }
 
 impl Player {
-    fn boat_eye(&self) -> [f64; 3] {
-        let mut eye = self.pose.pos;
-        eye[1] += self.geometry().eye();
-        eye
-    }
-
     /// AbstractBoat gets first chance to board. An unavailable seat or
     /// secondary use opens storage. Spectators can inspect without swinging.
     pub(in crate::play::game) fn interact_boat_chest(
@@ -76,26 +70,14 @@ impl Player {
         {
             return Ok(false);
         }
-        // ServerGamePacketListenerImpl accepts the entity's box at the
-        // interaction range plus three, one block less than menu validity.
-        let eye = self.boat_eye();
-        let body = boat.body();
-        let distance = (0..3)
-            .map(|i| {
-                let d = eye[i] - eye[i].clamp(body.min[i], body.max[i]);
-                d * d
-            })
-            .sum::<f64>();
-        let reach = if self.abilities.mode == GameMode::Creative {
-            8.
-        } else {
-            6.
-        };
         let border = session.world.border_at(session.level_time.game_time());
         let [x, _, z] = boat.pose.pos.map(f64::floor);
         let half = border.size * 0.5;
-        if distance < reach * reach
-            && x >= border.center_x - half
+        if entity_in_reach(
+            self.entity_eye(),
+            boat.body(),
+            self.entity_reach(session.interaction_buffer),
+        ) && x >= border.center_x - half
             && x < border.center_x + half
             && z >= border.center_z - half
             && z < border.center_z + half
@@ -128,12 +110,14 @@ impl Player {
         session: &mut Session<'_>,
         boat: &world::Boat,
     ) -> io::Result<bool> {
+        let eye = self.entity_eye();
+        let reach = self.mount_menu_reach();
         if self.dead()
             || self.sleeping_pos().is_some()
             || self.life.active.is_some()
             || self.menus.active.id() != 0
             || self.has_transient_items()
-            || !boat.inventory_in_range(self.boat_eye(), self.abilities.mode == GameMode::Creative)
+            || !boat.inventory_in_range(eye, reach)
         {
             return Ok(false);
         }
@@ -141,6 +125,8 @@ impl Player {
             &session.view,
             session.slot,
             boat,
+            eye,
+            reach,
             self.abilities.mode == GameMode::Spectator,
         )?
         else {
@@ -189,15 +175,14 @@ impl Player {
     }
 
     pub(super) fn poll_boat_chest(&mut self, session: &mut Session<'_>) -> io::Result<()> {
-        let eye = self.boat_eye();
+        let eye = self.entity_eye();
+        let reach = self.mount_menu_reach();
         let screen = self.menus.boat.as_mut().expect("open chest boat");
         let Some(items) = session
             .world
             .find_boat(session.view.center, screen.id)
             .filter(|boat| {
-                !self.waiting
-                    && boat.uuid == screen.uuid
-                    && boat.inventory_in_range(eye, self.abilities.mode == GameMode::Creative)
+                !self.waiting && boat.uuid == screen.uuid && boat.inventory_in_range(eye, reach)
             })
             .and_then(|boat| boat.chest)
         else {

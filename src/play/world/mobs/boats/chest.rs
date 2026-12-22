@@ -16,17 +16,8 @@ impl Boat {
         }
     }
 
-    pub fn inventory_in_range(&self, eye: [f64; 3], creative: bool) -> bool {
-        let body = self.body();
-        let distance = (0..3)
-            .map(|i| {
-                let d = eye[i] - eye[i].clamp(body.min[i], body.max[i]);
-                d * d
-            })
-            .sum::<f64>();
-        // ContainerEntity.isChestVehicleStillValid adds four to normal entity reach.
-        let reach = if creative { 9. } else { 7. };
-        distance < reach * reach
+    pub fn inventory_in_range(&self, eye: [f64; 3], reach: f64) -> bool {
+        game::entity_in_reach(eye, self.body(), reach)
     }
 }
 
@@ -116,6 +107,8 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         expected: &Boat,
+        eye: [f64; 3],
+        reach: f64,
         spectator: bool,
     ) -> io::Result<Option<(Boat, Option<&'static str>)>> {
         let (id, uuid) = (expected.id, expected.uuid);
@@ -123,7 +116,9 @@ impl World {
         if expected.loot.is_none() {
             return Ok(self
                 .find_boat(center, id)
-                .filter(|boat| boat.uuid == uuid && boat.loot.is_none())
+                .filter(|boat| {
+                    boat.uuid == uuid && boat.loot.is_none() && boat.inventory_in_range(eye, reach)
+                })
                 .map(|boat| (boat, None)));
         }
         // AbstractMinecartContainer.createMenu refuses spectators while
@@ -138,14 +133,14 @@ impl World {
             let Some(sim) = simulation.get() else {
                 return claim.respond(None);
             };
-            let Some((eye, creative)) = sim.players.chest_viewer(player, profile) else {
+            let Some((eye, _)) = sim.players.chest_viewer(player, profile) else {
                 return claim.respond(None);
             };
             let Some(mut boat) = sim.find_boat(center, id) else {
                 return claim.respond(None);
             };
             if boat.uuid != uuid
-                || !boat.inventory_in_range(eye, creative)
+                || !boat.inventory_in_range(eye, reach)
                 || !chunks
                     .get(&boat.pose.chunk())
                     .is_some_and(|c| sim.gameplay_editable(c))
@@ -167,6 +162,7 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         id: i32,
+        reach: f64,
         uuid: [u8; 16],
         expected: Inventory,
         slots: Inventory,
@@ -194,7 +190,7 @@ impl World {
         let owner = self.live.clone();
         self.ground_call(view, Some(actor), move |_, chunks, claim| {
             let sim = simulation.get().unwrap();
-            let Some((eye, creative)) = sim.players.chest_viewer(player, profile) else {
+            let Some((eye, _)) = sim.players.chest_viewer(player, profile) else {
                 return claim.respond(false);
             };
             let Some(boat) = sim.find_boat(center, id) else {
@@ -207,7 +203,7 @@ impl World {
                 || !chunks
                     .get(&pos)
                     .is_some_and(|loaded| sim.gameplay_editable(loaded))
-                || !boat.inventory_in_range(eye, creative)
+                || !boat.inventory_in_range(eye, reach)
             {
                 return claim.respond(false);
             }

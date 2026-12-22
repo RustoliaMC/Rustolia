@@ -383,13 +383,11 @@ impl Player {
             }
             if matches!(change, Kind::Haste | Kind::MiningFatigue) {
                 self.sync_attack_speed(session)?;
-            } else if let Some(body) = self.life.effects.attribute_packet_with_boots(
+            } else if let Some(body) = self.life.effects.attribute_packet_with_modifiers(
                 change,
                 id,
                 session.registry,
-                self.abilities.walk_speed,
-                self.motion.sprint,
-                self.soul_speed(),
+                self.living_modifiers(),
             )? {
                 session.conn.send(crate::armor::UPDATE_ATTRIBUTES, &body)?;
             }

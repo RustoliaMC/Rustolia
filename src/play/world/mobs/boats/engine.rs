@@ -115,6 +115,7 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         id: i32,
+        reach: f64,
         fuel: bool,
     ) -> io::Result<Option<bool>> {
         if (self.copied() && !self.in_place_java()) || self.ground.get().is_none() {
@@ -131,7 +132,7 @@ impl World {
         let profile = actor.profile_id;
         self.ground_call(view, Some(actor), move |_, chunks, claim| {
             let sim = simulation.get().unwrap();
-            let Some((eye, creative)) = sim.players.chest_viewer(player, profile) else {
+            let Some((eye, _)) = sim.players.chest_viewer(player, profile) else {
                 return claim.respond(None);
             };
             let Some(cart) = sim.find_boat(center, id).filter(|c| c.engine.is_some()) else {
@@ -144,7 +145,7 @@ impl World {
                 || !chunks.get(&key).is_some_and(|c| sim.gameplay_editable(c))
                 || !(border.center_x - half..border.center_x + half).contains(&x.floor())
                 || !(border.center_z - half..border.center_z + half).contains(&z.floor())
-                || !roster::combat::reachable(eye, &cart.body(), if creative { 8. } else { 6. })
+                || !game::entity_in_reach(eye, cart.body(), reach)
             {
                 return claim.respond(None);
             }

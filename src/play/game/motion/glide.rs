@@ -13,7 +13,6 @@ const DURABILITY: u32 = 432;
 pub(super) struct Glide {
     pub(super) active: bool,
     ticks: u32,
-    velocity: [f64; 3],
     pub(super) step: Option<flight::Step>,
 }
 
@@ -69,13 +68,13 @@ impl Player {
     }
 
     pub(in crate::play::game) fn glide_motion(&self) -> [f64; 3] {
-        self.motion.glide.velocity
+        self.velocity
     }
 
     pub(in crate::play::game) fn restore_glide(&mut self, velocity: [f64; 3]) {
+        self.velocity = velocity;
         self.motion.glide = Glide {
             active: true,
-            velocity,
             ..Default::default()
         };
         self.motion.stance = Stance::FallFlying;
@@ -84,23 +83,11 @@ impl Player {
     /// Keep server-simulated motion distinct from the last accepted
     /// position delta. A push adds to the flight that is already in progress.
     pub(in crate::play::game) fn flight_motion(&self) -> [f64; 3] {
-        if self.gliding() {
-            self.glide_motion()
-        } else {
-            self.motion.spin.map_or([0.; 3], |spin| spin.velocity)
-        }
+        self.velocity
     }
 
     pub(in crate::play::game) fn set_flight_motion(&mut self, velocity: [f64; 3]) {
-        if !self.gliding() && !self.spinning() {
-            self.velocity = velocity;
-        }
-        if self.gliding() {
-            self.motion.glide.velocity = velocity;
-        }
-        if let Some(spin) = &mut self.motion.spin {
-            spin.velocity = velocity;
-        }
+        self.velocity = velocity;
     }
 
     pub(in crate::play::game) fn publish_glide(&self, session: &Session<'_>) {
@@ -138,12 +125,7 @@ impl Player {
             .control(PlayerControl::ToggleGlide(start))?
             .cancelled;
         if start && !veto {
-            let velocity = if self.spinning() {
-                self.flight_motion()
-            } else {
-                self.attack.known_movement()
-            };
-            self.restore_glide(velocity);
+            self.restore_glide(self.velocity);
         } else if start || !veto {
             // Vanilla dirties the bit even for false -> false to correct
             // the client's predicted START_FALL_FLYING.
@@ -208,7 +190,7 @@ impl Player {
         };
         self.motion.glide.step = Some(step);
         let next = step.velocity;
-        self.motion.glide.velocity = next;
+        self.velocity = next;
         // Fluid travel retains the glide flag but bypasses travelFallFlying
         // and its wall-damage calculation.
         if self.motion.liquid.is_none() && step.horizontal {
@@ -235,4 +217,31 @@ impl Player {
         }
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn glide_keeps_the_server_impulse_across_takeoff_and_landing() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.pose.pos = [40.5, 72., 40.5];
+        player.pose.grounded = false;
+        player.inventory[CHEST] = Some(Item::new("minecraft:elytra", 1)?);
+        player.attack.moved([40.5, 74., 40.5], player.pose.pos);
+        let impulse = [0.2, 0.3, 0.];
+        player.set_flight_motion(impulse);
+        player.try_glide(session)?;
+        assert!(player.gliding());
+        assert_eq!(player.glide_motion(), impulse);
+        let expected = travel(impulse, player.pose.rotation, 0.08);
+        player.tick_impulse_velocity(session, false)?;
+        player.tick_glide(session, false)?;
+        assert_eq!(player.pose.pos, [40.5, 72., 40.5]);
+        assert_eq!(player.velocity, expected);
+        player.pose.grounded = true;
+        player.tick_glide(session, false)?;
+        assert!(!player.gliding());
+        assert_eq!(player.flight_motion(), expected);
+        Ok(())
+    })
 }

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 pub(super) mod advancements;
 mod attack;
 mod attributes;
+pub(super) use attributes::entity_in_reach;
 mod beds;
 mod books;
 pub(super) mod boost;
@@ -565,6 +566,7 @@ struct Session<'a> {
     player_details: bool,
     allow_flight: bool,
     movement_multiplier: f64,
+    interaction_buffer: f64,
     transfer_screen: bool,
     appearance: transfer::Appearance,
     filter_text: bool,
@@ -687,6 +689,7 @@ impl<'a> Session<'a> {
             player_details: settings.player_details,
             allow_flight: settings.allow_flight,
             movement_multiplier: settings.moved_too_quickly_multiplier,
+            interaction_buffer: attributes::interaction_buffer(settings),
             transfer_screen: settings.display_world_load_screen_for_cross_region_transfers,
             appearance: Default::default(),
             filter_text: false,
@@ -1835,6 +1838,7 @@ fn run_session(
             session.allow_flight = settings.allow_flight;
             session.movement_multiplier = settings.moved_too_quickly_multiplier;
             if live_settings.is_some() {
+                session.interaction_buffer = attributes::interaction_buffer(settings);
                 session.filter_velocity_packet = settings.filter_velocity_packet;
                 session.flush_location_while_knockback = settings.flush_location_while_knockback;
                 session.transfer_screen =

@@ -4,12 +4,7 @@ impl EffectAttributes {
     pub(super) fn of(player: &Player) -> Self {
         let effects = &player.life.effects;
         Self {
-            living: crate::effects::LivingModifiers::of(
-                effects,
-                player.abilities.walk_speed,
-                player.motion.sprint,
-                player.soul_speed(),
-            ),
+            living: player.living_modifiers(),
             attack: effects.attack_speed(),
             luck: effects.luck_modifiers(),
             health_boost: effects.level(Kind::HealthBoost),
@@ -117,4 +112,116 @@ fn observer_syncs_hidden_modifiers_and_their_removal() -> io::Result<()> {
         check(&player, kind)?;
     }
     Ok(())
+}
+
+#[test]
+fn frost_dirty_speed_includes_sprint_and_command_base() {
+    use crate::attributes::Key;
+    let mut player = Player::default();
+    let previous = EffectAttributes::of(&player);
+    player.life.frost = -0.025;
+    let frozen = EffectAttributes::of(&player);
+    assert_eq!(
+        frozen.living.changes(previous.living),
+        [Some(Kind::Speed), None, None]
+    );
+    assert_eq!(frozen.living.changes(frozen.living), [None; 3]);
+    player.motion.sprint = true;
+    let sprinting = EffectAttributes::of(&player);
+    assert_eq!(
+        sprinting.living.changes(frozen.living)[0],
+        Some(Kind::Speed)
+    );
+    player.attributes.set(Key::MovementSpeed, 0.2);
+    let speed = player.command_value(Key::MovementSpeed, 0.);
+    assert_eq!(
+        speed,
+        (0.2 - f64::from(0.025f32)) * (1. + f64::from(0.3f32))
+    );
+    player.life.frost = 0.;
+    assert_eq!(
+        EffectAttributes::of(&player)
+            .living
+            .changes(sprinting.living)[0],
+        Some(Kind::Speed)
+    );
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn frozen_speed_reaches_owner_and_observer_through_thaw_and_support_changes() -> io::Result<()> {
+    use crate::attributes::Key;
+    use std::io::Cursor;
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.pose.pos = [40.5, 70., 40.5];
+        player.pose.grounded = true;
+        let mut previous = EffectAttributes::of(player);
+        let mut packets = Vec::new();
+        for (ticks, support, expected) in [
+            (70, "stone", -0.025f32),
+            (150, "stone", -0.05),
+            (70, "stone", -0.025),
+            (70, "air", 0.),
+            (70, "stone", -0.025),
+            (0, "stone", 0.),
+        ] {
+            session.world.set_block(
+                &session.view,
+                [40, 69, 40],
+                BlockState::new(format!("minecraft:{support}")),
+            )?;
+            player.life.exposure.frozen = ticks;
+            player.update_frost(session)?;
+            player.update_frost(session)?;
+            let speed = player.native_attribute(Key::MovementSpeed, Default::default(), false);
+            assert_eq!(
+                player
+                    .attributes
+                    .amount(Key::MovementSpeed, &speed, "minecraft:powder_snow"),
+                (expected != 0.).then_some(f64::from(expected))
+            );
+            let current = EffectAttributes::of(player);
+            let delta = current
+                .delta(
+                    previous,
+                    session.slot.id,
+                    session.registry,
+                    false,
+                    [None; 2],
+                )?
+                .unwrap();
+            let mut body = crate::drops::wire::header(session.slot.id);
+            body.push(1);
+            put_varint(
+                &mut body,
+                session
+                    .registry
+                    .id("minecraft:attribute", "minecraft:movement_speed")
+                    .unwrap() as usize,
+            );
+            body.extend(f64::from(player.abilities.walk_speed).to_be_bytes());
+            body.push(u8::from(expected != 0.));
+            if expected != 0. {
+                put_string(&mut body, "minecraft:powder_snow");
+                body.extend(f64::from(expected).to_be_bytes());
+                body.push(0);
+            }
+            assert_eq!(delta, body);
+            packets.push(body);
+            previous = current;
+        }
+        session.conn.flush_packets()?;
+        let transport::Transport::Memory(stream) = session.conn.stream() else {
+            unreachable!()
+        };
+        let mut client = Connection::new(Cursor::new(stream.get_ref().clone()));
+        for expected in packets {
+            let packet = client.receive()?;
+            assert_eq!(packet.id, crate::armor::UPDATE_ATTRIBUTES);
+            assert_eq!(packet.payload, expected);
+        }
+        assert_eq!(client.stream().position(), stream.position());
+        Ok(())
+    })
 }

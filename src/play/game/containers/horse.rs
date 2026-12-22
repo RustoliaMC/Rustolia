@@ -16,20 +16,13 @@ impl Player {
         &self,
         session: &Session<'_>,
         entity: i32,
-        extra: f64,
+        reach: f64,
     ) -> Option<(Arc<Vec<Mob>>, usize)> {
         if (session.world.copied() && !session.world.in_place_java()) || self.waiting || self.dead()
         {
             return None;
         }
-        let mut eye = self.pose.pos;
-        eye[1] += self.geometry().eye();
-        let reach = extra
-            + if self.abilities.mode == GameMode::Creative {
-                5.
-            } else {
-                3.
-            };
+        let eye = self.entity_eye();
         session
             .world
             .mob_snapshot(session.view.center)
@@ -43,11 +36,7 @@ impl Player {
                 {
                     return None;
                 }
-                let bounds = mob.body(mob.pose.pos);
-                let distance = (0..3)
-                    .map(|i| (eye[i] - eye[i].clamp(bounds.min[i], bounds.max[i])).powi(2))
-                    .sum::<f64>();
-                (distance < reach * reach).then_some((group, index))
+                entity_in_reach(eye, mob.body(mob.pose.pos), reach).then_some((group, index))
             })
     }
 
@@ -65,9 +54,15 @@ impl Player {
         {
             return Ok(false);
         }
-        let Some((group, index)) =
-            self.horse_in_range(session, entity, if riding { 4. } else { 3. })
-        else {
+        let Some((group, index)) = self.horse_in_range(
+            session,
+            entity,
+            if riding {
+                self.mount_menu_reach()
+            } else {
+                self.entity_reach(session.interaction_buffer)
+            },
+        ) else {
             return Ok(false);
         };
         let mob = &group[index];
@@ -107,7 +102,8 @@ impl Player {
     ) -> io::Result<()> {
         // AbstractMountInventoryMenu closes on death, loss of reach and
         // replacement of the backing storage, including attaching a chest.
-        let Some((group, index)) = self.horse_in_range(session, screen.id, 4.) else {
+        let Some((group, index)) = self.horse_in_range(session, screen.id, self.mount_menu_reach())
+        else {
             return self.close_screen(session, true);
         };
         let mob = &group[index];
@@ -132,6 +128,7 @@ impl Player {
             &session.view,
             session.slot,
             screen.id,
+            self.mount_menu_reach(),
             screen.uuid,
             self.menus.active.container().to_vec(),
             active.container().to_vec(),

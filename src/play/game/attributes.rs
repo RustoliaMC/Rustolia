@@ -4,9 +4,96 @@
 use super::{GameMode, Player, Session, attack};
 use crate::armor::ArmorStats;
 use crate::attributes::{Key, Native};
+use crate::chunk_wire::ChunkIds;
 use std::{io, sync::Arc};
 
+pub(super) fn interaction_buffer(settings: &super::PlaySettings) -> f64 {
+    settings
+        .paper
+        .as_ref()
+        .and_then(|paper| {
+            paper
+                .global
+                .loaded
+                .document
+                .get(&["misc", "client-interaction-leniency-distance"])
+        })
+        .and_then(|value| value.as_f64())
+        .filter(|value| value.is_finite())
+        .unwrap_or(3.)
+}
+
+pub(in crate::play) fn entity_in_reach(
+    eye: [f64; 3],
+    bounds: crate::registry::CollisionBox,
+    reach: f64,
+) -> bool {
+    (0..3)
+        .map(|i| (eye[i] - eye[i].clamp(bounds.min[i], bounds.max[i])).powi(2))
+        .sum::<f64>()
+        < reach * reach
+}
+
 impl Player {
+    pub(super) fn entity_eye(&self) -> [f64; 3] {
+        let mut eye = self.pose.pos;
+        eye[1] += self.geometry().eye();
+        eye
+    }
+
+    pub(super) fn entity_reach(&self, buffer: f64) -> f64 {
+        self.attributes.value(
+            Key::EntityRange,
+            &self.native_attribute(Key::EntityRange, self.life.armor, false),
+        ) + buffer
+    }
+
+    pub(super) fn mount_menu_reach(&self) -> f64 {
+        self.entity_reach(4.)
+    }
+
+    pub(super) fn living_modifiers(&self) -> crate::effects::LivingModifiers {
+        crate::effects::LivingModifiers::of(
+            &self.life.effects,
+            self.abilities.walk_speed,
+            self.motion.sprint,
+            self.soul_speed(),
+        )
+        .frost(self.life.frost)
+    }
+
+    pub(super) fn update_frost(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let ticks = self.life.exposure.frozen;
+        let frost = if ticks > 0 && {
+            let [x, y, z] = self.pose.pos;
+            let [dx, dz] = self.attack.horizontal;
+            let below = self.supporting_pos(session, self.pose, [x - dx, y, z - dz], 0.2);
+            session
+                .view
+                .block(below)
+                .is_some_and(|state| !session.registry.is_air(&state))
+        } {
+            -0.05f32 * (ticks.min(140) as f32 / 140.)
+        } else {
+            0.
+        };
+        if self.life.frost != frost {
+            self.life.frost = frost;
+            if self.attributes.has(Key::MovementSpeed) {
+                return self.publish_attributes(session);
+            }
+            let mut body = crate::drops::wire::header(session.slot.id);
+            body.push(1);
+            self.living_modifiers().write(
+                &mut body,
+                crate::effects::Kind::Speed,
+                session.registry,
+            )?;
+            session.conn.send(crate::armor::UPDATE_ATTRIBUTES, &body)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn native_attribute(&self, key: Key, stats: ArmorStats, legacy: bool) -> Native {
         let mut native = Native::new(match key {
             Key::MaxHealth => 20.,
@@ -45,6 +132,9 @@ impl Player {
                 let soul = self.soul_speed();
                 if soul != 0. {
                     native.add(crate::effects::ActiveEffects::SOUL_SPEED, soul, 0)
+                }
+                if self.life.frost != 0. {
+                    native.add("minecraft:powder_snow", f64::from(self.life.frost), 0)
                 }
             }
             Key::Movement if self.soul_speed() != 0. => {
@@ -174,4 +264,31 @@ impl Player {
             .slot
             .publish_attributes(self.attribute_packet.clone());
     }
+}
+
+#[test]
+fn live_entity_reach_uses_creative_and_command_modifiers_with_strict_bounds() {
+    let mut player = Player::default();
+    player.abilities.change_mode(GameMode::Survival, true);
+    assert_eq!(player.entity_reach(3.), 6.);
+    player.attributes.set(Key::EntityRange, 1.);
+    assert_eq!(player.entity_reach(3.), 4.);
+    player.abilities.change_mode(GameMode::Creative, true);
+    assert_eq!(player.entity_reach(3.), 6.);
+    player.attributes.add(
+        Key::EntityRange,
+        1.,
+        crate::attributes::Modifier {
+            id: "test:reach".into(),
+            amount: 3.,
+            op: 0,
+        },
+    );
+    let bounds = crate::registry::CollisionBox {
+        min: [9., -1., -1.],
+        max: [10., 1., 1.],
+    };
+    assert_eq!(player.entity_reach(3.), 9.);
+    assert!(!entity_in_reach([0.; 3], bounds, player.entity_reach(3.)));
+    assert!(entity_in_reach([0.; 3], bounds, player.mount_menu_reach()));
 }

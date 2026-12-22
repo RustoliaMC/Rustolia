@@ -2157,6 +2157,7 @@ impl Player {
                 &session.view,
                 session.slot,
                 boat.id,
+                self.mount_menu_reach(),
                 boat.uuid,
                 self.menus.active.container().to_vec(),
                 active.container().to_vec(),

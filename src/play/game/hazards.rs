@@ -73,6 +73,8 @@ pub(super) struct Contact {
     web: bool,
     campfire: u8,
     pub berry: bool,
+    pub damaging_berry: bool,
+    pub climbable: bool,
     wall: bool,
     cactus: bool,
     wither_rose: bool,
@@ -81,6 +83,10 @@ pub(super) struct Contact {
 }
 
 impl Contact {
+    pub fn resets_fall(&self) -> bool {
+        self.water || self.web || self.berry || self.climbable
+    }
+
     fn shape(&mut self, meta: &BlockMetadata, pos: [i32; 3], eyes: CollisionBox) {
         if meta.suffocating
             && meta
@@ -93,7 +99,10 @@ impl Contact {
     }
 
     pub fn at(session: &Session<'_>, player: &Player, suffocation: bool) -> io::Result<Self> {
-        let mut out = Self::default();
+        let mut out = Self {
+            climbable: attack::climbable(&session.view, player.pose.pos.map(|n| n.floor() as i32)),
+            ..Default::default()
+        };
         let [px, py, pz] = player.pose.pos;
         let body = player.geometry().body(player.pose.pos);
         // AbstractBoat.modifyPassengerFluidInteractionBox clips water below
@@ -154,13 +163,8 @@ impl Contact {
                         "minecraft:cactus" => out.cactus = true,
                         "minecraft:wither_rose" => out.wither_rose = true,
                         "minecraft:honey_block" if out.honey_slide.is_none() => {
-                            let velocity = if player.gliding() || player.spinning() {
-                                player.flight_motion()
-                            } else {
-                                player.velocity
-                            };
                             out.honey_slide =
-                                body.honey_slide([x, y, z], player.pose.grounded, velocity);
+                                body.honey_slide([x, y, z], player.pose.grounded, player.velocity);
                         }
                         "minecraft:powder_snow" => {
                             out.powder = true;
@@ -182,7 +186,9 @@ impl Contact {
                             }
                         }
                         "minecraft:sweet_berry_bush" => {
-                            out.berry |= state.property("age").is_some_and(|age| *age != "0")
+                            out.berry = true;
+                            out.damaging_berry |=
+                                state.property("age").is_some_and(|age| *age != "0")
                         }
                         name @ ("minecraft:campfire" | "minecraft:soul_campfire")
                             if state.property("lit").is_none_or(|lit| *lit == "true") =>
@@ -390,7 +396,7 @@ impl Player {
         // (0.5, 0.25, 0.5) or the usual (0.25, 0.05, 0.25) to its movement.
         // Like ServerGamePacketListenerImpl.handleMovePlayer, accept the
         // checked target without scaling the reported displacement again.
-        if c.water || c.web {
+        if c.resets_fall() {
             self.life.state.fall_distance = 0.;
         } else if c.lava {
             self.life.state.fall_distance *= 0.5;
@@ -551,12 +557,14 @@ impl Player {
                         | "minecraft:leather_horse_armor"
                 )
             });
-        if self.life.exposure.freeze(
+        let freezing_damage = self.life.exposure.freeze(
             c.powder,
             immune,
             c.lava || c.lava_cauldron || c.fire > 0,
             self.life.age,
-        ) {
+        );
+        self.update_frost(session)?;
+        if freezing_damage {
             self.hurt(session, "freeze", 1.)?;
         }
         if !self.dead() {
@@ -795,6 +803,69 @@ fn honey_wall_uses_tracked_player_velocity_and_preserves_top_landings() -> io::R
         player.life.state.fall_distance = 12.5;
         player.fall(session, old)?;
         assert_eq!(player.life.state.health, 18.);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn accepted_ascent_climbing_and_both_berry_ages_interrupt_descent() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.pose.grounded = false;
+        player.pose.pos = [40.5, 70., 40.5];
+        let mut old = player.pose;
+        old.pos[1] -= 0.01;
+        player.life.state.fall_distance = 9.;
+        player.fall(session, old)?;
+        assert_eq!(player.life.state.fall_distance, 0.);
+        old.pos[1] = 70.5;
+        player.fall(session, old)?;
+        assert_eq!(player.life.state.fall_distance, 0.5);
+        let pos = [40, 70, 40];
+        session.world.set_block(
+            &session.view,
+            pos,
+            BlockState::new("minecraft:ladder")
+                .with_property("facing", "north")
+                .with_property("waterlogged", "false"),
+        )?;
+        player.life.state.fall_distance = 9.;
+        player.fall(session, old)?;
+        assert_eq!(player.life.state.fall_distance, 0.);
+        player.motion.shift = true;
+        player.velocity = [0., -1., 0.];
+        player.tick_impulse_velocity(session, false)?;
+        assert_eq!(player.velocity[1], -0.08 * f64::from(0.98f32));
+        session.world.set_block(
+            &session.view,
+            pos,
+            BlockState::new("minecraft:scaffolding")
+                .with_property("bottom", "false")
+                .with_property("distance", "0")
+                .with_property("waterlogged", "false"),
+        )?;
+        player.velocity = [0., -1., 0.];
+        player.tick_impulse_velocity(session, false)?;
+        assert_eq!(
+            player.velocity[1],
+            (-f64::from(0.15f32) - 0.08) * f64::from(0.98f32)
+        );
+        old.pos[0] -= 0.1;
+        for (age, health) in [("0", 20.), ("1", 19.)] {
+            session.world.set_block(
+                &session.view,
+                pos,
+                BlockState::new("minecraft:sweet_berry_bush").with_property("age", age),
+            )?;
+            player.life.state.fall_distance = 9.;
+            player.fall(session, old)?;
+            assert_eq!(player.life.state.fall_distance, 0.);
+            assert_eq!(player.life.state.health, health);
+            player.life.state.fall_distance = 9.;
+            player.tick_hazards(session, false)?;
+            assert_eq!(player.life.state.fall_distance, 0.);
+        }
         Ok(())
     })
 }

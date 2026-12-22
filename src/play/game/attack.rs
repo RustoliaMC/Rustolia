@@ -115,8 +115,15 @@ pub(super) fn held_speed(id: &str) -> Option<f32> {
 
 // The packet listener allows a three-block interaction buffer beyond
 // AttackRange.defaultFor. Compare the closest point on the live body.
+#[cfg(test)]
 fn attack_range(creative: bool) -> f64 {
-    if creative { 8. } else { 6. }
+    let mut player = Player::default();
+    player.abilities.mode = if creative {
+        GameMode::Creative
+    } else {
+        GameMode::Survival
+    };
+    player.entity_reach(3.)
 }
 
 fn arthropod(kind: crate::mobs::Kind) -> bool {
@@ -312,17 +319,15 @@ impl Player {
     }
 
     fn can_sweep(&self, item: &str) -> bool {
-        use crate::effects::Kind;
         // VanillaItemTagsProvider.SWORDS contains just the seven sword materials.
         if !self.pose.grounded || self.motion.sprint || !item.ends_with("_sword") {
             return false;
         }
-        let level = |kind| f64::from(self.life.effects.level(kind));
-        let speed = (f64::from(self.abilities.walk_speed) + self.soul_speed())
-            * (1. + f64::from(0.2f32) * level(Kind::Speed))
-            * (1. - f64::from(0.15f32) * level(Kind::Slowness));
         let [x, z] = self.attack.horizontal;
-        let speed = self.command_value(crate::attributes::Key::MovementSpeed, speed);
+        let key = crate::attributes::Key::MovementSpeed;
+        let speed = self
+            .attributes
+            .value(key, &self.native_attribute(key, self.life.armor, false));
         x * x + z * z < (f64::from(speed.max(0.) as f32) * 2.5).powi(2)
     }
 
@@ -466,10 +471,8 @@ impl Player {
             scaled_damage(damage, self.life.effects.attack_damage_modifier(), charge)
         };
         let distance = self.life.state.fall_distance;
-        let mut eye = self.pose.pos;
-        eye[1] += self.geometry().eye();
-        let range = attack_range(self.abilities.mode == GameMode::Creative);
-        let reach = self.command_value(crate::attributes::Key::EntityRange, range - 3.) + 3.;
+        let eye = self.entity_eye();
+        let reach = self.entity_reach(session.interaction_buffer);
         // Interaction.skipAttackInteraction records the attacking player and
         // game time; `response` decides whether the hand swings.
         if let Some(response) = session.world.click_interaction(

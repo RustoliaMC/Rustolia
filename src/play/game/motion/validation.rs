@@ -96,12 +96,7 @@ impl Player {
         let Some(multiplier) = multiplier else {
             return false;
         };
-        let velocity = if self.gliding() || self.spinning() {
-            self.flight_motion()
-        } else {
-            self.velocity
-        };
-        let expected = velocity.into_iter().map(|v| v * v).sum::<f64>();
+        let expected = self.velocity.into_iter().map(|v| v * v).sum::<f64>();
         let ability = if self.abilities.flying {
             self.abilities.fly_speed * 20.
         } else {
@@ -119,7 +114,7 @@ impl Player {
         session: &Session<'_>,
         mc136249: bool,
     ) -> io::Result<()> {
-        if self.velocity == [0.; 3] || self.gliding() || self.spinning() || self.ride.is_some() {
+        if self.gliding() || self.spinning() || self.ride.is_some() {
             return Ok(());
         }
         let target = Pose {
@@ -130,14 +125,7 @@ impl Player {
             [0.; 3]
         } else {
             self.flight_step(session, self.velocity, mc136249)?
-                .map_or([0.; 3], |step| {
-                    if step.displacement == [0.; 3] && self.pose.grounded && step.velocity[1] <= 0.
-                    {
-                        [0.; 3]
-                    } else {
-                        step.velocity
-                    }
-                })
+                .map_or([0.; 3], |step| step.velocity)
         };
         Ok(())
     }

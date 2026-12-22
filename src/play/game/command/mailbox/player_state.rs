@@ -21,11 +21,7 @@ impl Player {
 
     pub(in crate::play::game) fn plugin_state(&self, flags: u8) -> State {
         State {
-            velocity: if self.gliding() || self.spinning() {
-                self.flight_motion()
-            } else {
-                self.velocity
-            },
+            velocity: self.velocity,
             allow_flight: self.allows_flight(),
             flying: self.abilities.flying,
             fire: self.life.exposure.fire,
@@ -173,10 +169,7 @@ impl Player {
         let applied = edit.apply(&mut state, &self.life.effects);
         if applied {
             match edit {
-                Edit::Velocity(_) => {
-                    self.velocity = state.velocity;
-                    self.set_flight_motion(state.velocity);
-                }
+                Edit::Velocity(_) => self.velocity = state.velocity,
                 Edit::AllowFlight(value) => {
                     self.flight_override = (value != self.abilities.mode.may_fly())
                         .then_some((self.abilities.mode, value));
@@ -192,7 +185,10 @@ impl Player {
                         .set(Key::MovementSpeed, f64::from(state.walk_speed));
                     session.slot.remember_attributes(&self.attributes);
                 }
-                Edit::Freeze(value) => self.life.exposure.frozen = value,
+                Edit::Freeze(value) => {
+                    self.life.exposure.frozen = value;
+                    self.update_frost(session)?;
+                }
                 Edit::Glowing(value) => self.life.glowing_tag = value,
                 Edit::Invisible(value) => {
                     let effect = self.life.effects.get(Kind::Invisibility).is_some();

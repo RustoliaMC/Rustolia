@@ -11,6 +11,7 @@ impl World {
         view: &View,
         slot: &roster::Slot,
         id: i32,
+        reach: f64,
     ) -> io::Result<Option<bool>> {
         if (self.copied() && !self.in_place_java())
             || self.mobs.get().is_none()
@@ -24,12 +25,10 @@ impl World {
         let live = self.live.clone();
         self.ground_call(view, Some(slot), move |_, chunks, claim| {
             let sim = simulation.get().unwrap();
-            let Some((eye, creative)) = sim.players.chest_viewer(player, uuid) else {
+            let Some((eye, _)) = sim.players.chest_viewer(player, uuid) else {
                 return claim.respond(None);
             };
-            let Some((pos, index, mut mob)) =
-                sim.target(chunks, center, id, eye, if creative { 8. } else { 6. })
-            else {
+            let Some((pos, index, mut mob)) = sim.target(chunks, center, id, eye, reach) else {
                 return claim.respond(None);
             };
             if mob.kind != Kind::ZombieVillager

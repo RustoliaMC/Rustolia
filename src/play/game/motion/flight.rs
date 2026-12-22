@@ -1,4 +1,4 @@
-//! One server travel step for an Elytra or Riptide impulse. ServerPlayer
+//! One server travel step for ordinary motion, Elytra or Riptide. ServerPlayer
 //! temporarily moves during doTick, then the packet handler restores the
 //! accepted coordinates. Only the velocity and the swept contacts persist.
 use super::*;
@@ -60,6 +60,15 @@ fn free_exit(session: &Session<'_>, body: CollisionBox, step: Step) -> io::Resul
         }
     }
     Ok(true)
+}
+
+fn climb_motion([x, y, z]: [f64; 3], hold: bool) -> [f64; 3] {
+    let limit = f64::from(0.15f32);
+    [
+        x.clamp(-limit, limit),
+        y.max(if hold { 0. } else { -limit }),
+        z.clamp(-limit, limit),
+    ]
 }
 
 impl Player {
@@ -168,8 +177,20 @@ impl Player {
             gravity
         };
         let liquid = self.motion.liquid.filter(|_| !self.abilities.flying);
-        if self.gliding() && liquid.is_none() {
-            delta = glide::travel(delta, self.pose.rotation, gravity);
+        if liquid.is_none() {
+            let feet = self.pose.pos.map(|n| n.floor() as i32);
+            if self.gliding() {
+                delta = glide::travel(delta, self.pose.rotation, gravity);
+            } else if self.abilities.mode != GameMode::Spectator
+                && attack::climbable(&session.view, feet)
+            {
+                let hold = self.motion.shift
+                    && !session
+                        .view
+                        .block(feet)
+                        .is_some_and(|block| *block.name() == "minecraft:scaffolding");
+                delta = climb_motion(delta, hold);
+            }
         }
         let body = self.geometry().body(self.pose.pos);
         let mut bounds = body.swept(delta);
@@ -215,8 +236,14 @@ impl Player {
         if let Some(liquid) = liquid {
             self.fluid_drag(session, liquid, &mut step, gravity, falling, mc136249)?;
         } else if !self.gliding() {
-            // A Riptide launch in rain or above the water surface travels
-            // in air. Unlike an Elytra, it loses speed after collision.
+            // Climbing a wall affects the simulated Y before gravity and drag.
+            if step.horizontal && self.abilities.mode != GameMode::Spectator {
+                let feet =
+                    std::array::from_fn(|i| (self.pose.pos[i] + displacement[i]).floor() as i32);
+                if attack::climbable(&session.view, feet) {
+                    step.velocity[1] = 0.2;
+                }
+            }
             let friction = if self.pose.grounded {
                 let [x, y, z] = self.pose.pos;
                 session
@@ -248,4 +275,12 @@ impl Player {
         }
         Ok(Some(step))
     }
+}
+
+#[test]
+fn climbable_limits_descent_and_horizontal_speed_before_drag() {
+    let limit = f64::from(0.15f32);
+    assert_eq!(climb_motion([1., -1., -2.], false), [limit, -limit, -limit]);
+    assert_eq!(climb_motion([0., -1., 0.], true), [0.; 3]);
+    assert_eq!(climb_motion([0., 0.3, 0.], true), [0., 0.3, 0.]);
 }

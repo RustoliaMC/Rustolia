@@ -10,7 +10,12 @@ type Post = [i32; 3];
 #[derive(Clone, Copy)]
 pub(in crate::play) enum KnotAction {
     Bind(Post),
-    Use { entity: i32, shift: bool, cut: bool },
+    Use {
+        entity: i32,
+        reach: f64,
+        shift: bool,
+        cut: bool,
+    },
     Hit(i32, f64),
 }
 
@@ -209,7 +214,7 @@ impl World {
             else {
                 return claim.respond(None);
             };
-            let Some((eye, creative)) = sim.players.chest_viewer(player, uuid) else {
+            let Some((eye, _)) = sim.players.chest_viewer(player, uuid) else {
                 return claim.respond(None);
             };
             let existing = sim.known_knot(center, action);
@@ -220,7 +225,7 @@ impl World {
                     }
                     post.map(|v| f64::from(v) + 0.5)
                 }
-                _ => {
+                KnotAction::Hit(_, reach) | KnotAction::Use { reach, .. } => {
                     let Some(knot) = existing else {
                         return claim.respond(None);
                     };
@@ -228,16 +233,7 @@ impl World {
                         return claim.respond(None);
                     }
                     let body = knot.target().body;
-                    let reach = match action {
-                        KnotAction::Hit(_, reach) => reach,
-                        _ if creative => 8.,
-                        _ => 6.,
-                    };
-                    if length(difference(
-                        eye,
-                        std::array::from_fn(|i| eye[i].clamp(body.min[i], body.max[i])),
-                    )) >= reach
-                    {
+                    if !game::entity_in_reach(eye, body, reach) {
                         return claim.respond(None);
                     }
                     super::center(&viewer)

@@ -9,7 +9,6 @@ const SPIN_FLAG: u8 = 4;
 pub(super) struct Spin {
     slot: usize,
     remaining: u8,
-    pub(super) velocity: [f64; 3],
 }
 
 fn impulse([yaw, pitch]: [f32; 2], level: u8) -> [f64; 3] {
@@ -84,7 +83,6 @@ impl Player {
         self.motion.spin = Some(Spin {
             slot,
             remaining: 20,
-            velocity,
         });
         // finish_use clears only the use bit and sends the resulting
         // flags to the user. The roster carries the same flags to peers.
@@ -117,13 +115,13 @@ impl Player {
         let step = if self.gliding() {
             self.motion.glide.step
         } else {
-            self.flight_step(session, spin.velocity, mc136249)?
+            self.flight_step(session, self.velocity, mc136249)?
         };
         let Some(step) = step else {
             return self.end_riptide(session);
         };
         spin.remaining -= 1;
-        spin.velocity = step.velocity;
+        self.velocity = step.velocity;
         self.motion.spin = Some(spin);
         let bounds = self.geometry().body(self.pose.pos).swept(step.displacement);
         let contacts = if session

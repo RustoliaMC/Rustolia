@@ -651,6 +651,7 @@ impl Player {
         self.cancel_use(session)?;
         self.life.exposure.fire = 0;
         self.life.exposure.frozen = 0;
+        self.update_frost(session)?;
         self.mining = None;
         self.life.previous_death = Some((
             session.world.dimension().id().into(),

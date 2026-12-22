@@ -100,8 +100,9 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         id: i32,
+        reach: f64,
     ) -> io::Result<bool> {
-        self.edit_horse(view, actor, id, Edit::Shear)
+        self.edit_horse(view, actor, id, reach, Edit::Shear)
     }
 
     pub(in crate::play) fn equip_horse(
@@ -109,9 +110,10 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         id: i32,
+        reach: f64,
         item: &Item,
     ) -> io::Result<bool> {
-        self.edit_horse(view, actor, id, Edit::Hand(item.clone()))
+        self.edit_horse(view, actor, id, reach, Edit::Hand(item.clone()))
     }
 
     pub(in crate::play) fn write_horse_contents(
@@ -119,6 +121,7 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         id: i32,
+        reach: f64,
         uuid: [u8; 16],
         before: Slots,
         after: Slots,
@@ -127,6 +130,7 @@ impl World {
             view,
             actor,
             id,
+            reach,
             Edit::Menu {
                 uuid,
                 before,
@@ -140,6 +144,7 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         id: i32,
+        reach: f64,
         edit: Edit,
     ) -> io::Result<bool> {
         if (self.copied() && !self.in_place_java())
@@ -157,12 +162,6 @@ impl World {
             let Some((eye, creative)) = sim.players.chest_viewer(player, profile) else {
                 return claim.respond(false);
             };
-            let margin = if matches!(edit, Edit::Menu { .. }) {
-                4.
-            } else {
-                3.
-            };
-            let reach = margin + if creative { 5. } else { 3. };
             let Some((pos, index, mut mob)) = sim.target(chunks, center, id, eye, reach) else {
                 return claim.respond(false);
             };

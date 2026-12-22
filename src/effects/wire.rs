@@ -58,25 +58,26 @@ impl ActiveEffects {
         walk_speed: f32,
         sprint: bool,
     ) -> io::Result<Option<Vec<u8>>> {
-        self.attribute_packet_with_boots(changed, entity_id, registry, walk_speed, sprint, 0.)
+        self.attribute_packet_with_modifiers(
+            changed,
+            entity_id,
+            registry,
+            LivingModifiers::of(self, walk_speed, sprint, 0.),
+        )
     }
 
-    pub(crate) fn attribute_packet_with_boots(
+    pub(crate) fn attribute_packet_with_modifiers(
         &self,
         changed: Kind,
         entity_id: i32,
         registry: &RegistrySnapshot,
-        walk_speed: f32,
-        sprint: bool,
-        soul_speed: f64,
+        living: LivingModifiers,
     ) -> io::Result<Option<Vec<u8>>> {
         let mut bytes = Vec::new();
         put_varint(&mut bytes, entity_id as u32 as usize);
         put_varint(&mut bytes, 1);
         Ok(self
-            .write_attribute(
-                &mut bytes, changed, registry, walk_speed, sprint, soul_speed,
-            )?
+            .write_attribute(&mut bytes, changed, registry, living)?
             .then_some(bytes))
     }
 
@@ -85,9 +86,7 @@ impl ActiveEffects {
         bytes: &mut Vec<u8>,
         changed: Kind,
         registry: &RegistrySnapshot,
-        walk_speed: f32,
-        sprint: bool,
-        soul_speed: f64,
+        living: LivingModifiers,
     ) -> io::Result<bool> {
         if changed == Kind::HealthBoost {
             super::write_max_health(bytes, registry, 20., self.level(changed))?;
@@ -99,8 +98,7 @@ impl ActiveEffects {
             }
             Kind::Luck | Kind::Unluck => self.luck_modifiers().write(bytes, registry)?,
             Kind::Speed | Kind::Slowness | Kind::JumpBoost | Kind::Absorption => {
-                LivingModifiers::of(self, walk_speed, sprint, soul_speed)
-                    .write(bytes, changed, registry)?;
+                living.write(bytes, changed, registry)?;
             }
             _ => return Ok(false),
         }
@@ -146,6 +144,11 @@ impl LivingModifiers {
         }
     }
 
+    pub(crate) fn frost(mut self, amount: f32) -> Self {
+        self.frost_bits = amount.to_bits();
+        self
+    }
+
     pub(crate) fn drinking(mut self, active: bool) -> Self {
         self.drinking = active;
         self
@@ -179,7 +182,7 @@ impl LivingModifiers {
             || self.piglin_attack != previous.piglin_attack
             || self.drinking != previous.drinking
             || self.frost_bits != previous.frost_bits
-            || ((self.speed != 0 || self.slowness != 0)
+            || ((self.speed != 0 || self.slowness != 0 || self.frost_bits != 0)
                 && (self.walk_bits != previous.walk_bits
                     || self.sprint != previous.sprint
                     || self.soul_bits != previous.soul_bits));

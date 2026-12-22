@@ -81,6 +81,7 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         id: i32,
+        reach: f64,
         hand: Option<&Item>,
         action: Option<AnimalAction>,
         offhand: bool,
@@ -108,9 +109,7 @@ impl World {
             let Some((eye, creative)) = sim.players.chest_viewer(player, profile) else {
                 return claim.respond(None);
             };
-            let Some((pos, index, mut mob)) =
-                sim.target(chunks, center, id, eye, if creative { 8. } else { 6. })
-            else {
+            let Some((pos, index, mut mob)) = sim.target(chunks, center, id, eye, reach) else {
                 return claim.respond(None);
             };
             if !live.owns(pos)

@@ -45,25 +45,39 @@ impl Player {
             .then_some((level, frost, meta.max_damage))
     }
 
-    /// MovementAffectedByPredicate uses the supporting column with the
-    /// 0.500001F offset, not the cell directly under the player's center.
-    fn on_soul_block(&self, session: &Session<'_>, old: [f64; 3]) -> bool {
+    /// Entity.getOnPos uses the supporting column even at a block edge.
+    pub(in crate::play::game) fn supporting_pos(
+        &self,
+        session: &Session<'_>,
+        pose: Pose,
+        old: [f64; 3],
+        offset: f32,
+    ) -> [i32; 3] {
         let block = |x, y, z| {
             let chunk = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))?;
             session.registry.block_id(chunk.block(x, y, z)?)
         };
-        let pos @ [x, y, z] = self.pose.pos;
-        let below = (y - f64::from(0.500001f32)).floor() as i32;
+        let pos @ [x, y, z] = pose.pos;
+        let below = (y - f64::from(offset)).floor() as i32;
         let mut column = [x.floor() as i32, below, z.floor() as i32];
-        if self.pose.grounded {
+        if pose.grounded {
             let body = self.geometry().body(pos);
             if let Some([x, y, z]) = trample::support(session.registry, body, pos, old, &block) {
                 let tall = block(x, y, z)
                     .and_then(|id| session.registry.block_state(id))
-                    .is_some_and(|s| s.name.ends_with("_wall") || s.name.ends_with("_fence_gate"));
+                    .is_some_and(|s| {
+                        s.name.ends_with("_wall")
+                            || s.name.ends_with("_fence_gate")
+                            || (offset <= 0.5 && s.name.ends_with("_fence"))
+                    });
                 column = [x, if tall { y } else { below }, z];
             }
         }
+        column
+    }
+
+    fn on_soul_block(&self, session: &Session<'_>, old: [f64; 3]) -> bool {
+        let column = self.supporting_pos(session, self.pose, old, 0.500001);
         session.view.block(column).is_some_and(|s| {
             *s.name() == "minecraft:soul_sand" || *s.name() == "minecraft:soul_soil"
         })
@@ -72,14 +86,8 @@ impl Player {
     fn soul_attributes(&self, session: &mut Session<'_>) -> io::Result<()> {
         let mut data = crate::drops::wire::header(session.slot.id);
         data.push(2);
-        self.life.effects.write_attribute(
-            &mut data,
-            Kind::Speed,
-            session.registry,
-            self.abilities.walk_speed,
-            self.motion.sprint,
-            self.soul_speed(),
-        )?;
+        self.living_modifiers()
+            .write(&mut data, Kind::Speed, session.registry)?;
         let efficiency = session
             .registry
             .id("minecraft:attribute", "minecraft:movement_efficiency")

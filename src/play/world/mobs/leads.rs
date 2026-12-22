@@ -517,6 +517,7 @@ impl World {
         view: &View,
         actor: &roster::Slot,
         id: i32,
+        reach: f64,
         offhand: bool,
         shift: bool,
         held: Option<&str>,
@@ -542,7 +543,7 @@ impl World {
                 key: pos,
                 index,
                 mob,
-            }) = sim.leash_target(chunks, center, id, eye, if creative { 8. } else { 6. })
+            }) = sim.leash_target(chunks, center, id, eye, reach)
             else {
                 return claim.respond(None);
             };
