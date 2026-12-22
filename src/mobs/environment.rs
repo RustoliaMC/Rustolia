@@ -53,6 +53,7 @@ struct Contact {
     columns: Vec<crate::drops::contact::Column>,
     suffocating: bool,
     reset_fall: bool,
+    honey_slide: Option<[f64; 3]>,
     powder: bool,
     powder_feet: bool,
     fire: u8,
@@ -67,6 +68,7 @@ impl Contact {
         bounds: CollisionBox,
         eyes: [f64; 3],
         kind: Kind,
+        motion: Option<[f64; 3]>,
     ) -> io::Result<Self> {
         let mut contact = Self::default();
         // Entity.isInWall checks a thin box around the eyes, 80% of the width.
@@ -118,6 +120,10 @@ impl Contact {
                             contact
                                 .columns
                                 .push(crate::drops::contact::Column::at(view, pos, state)?);
+                        }
+                        "minecraft:honey_block" if contact.honey_slide.is_none() => {
+                            contact.honey_slide =
+                                motion.and_then(|v| bounds.honey_slide(pos, false, v));
                         }
                         "minecraft:powder_snow" => {
                             contact.powder = true;
@@ -197,7 +203,7 @@ impl Contact {
 
 // Block.fallOn reduces distance first for bouncy beds. Hay and honey
 // instead scale the damage after subtracting SAFE_FALL_DISTANCE.
-fn fall_damage(mut distance: f64, safe: f64, block: Option<&BlockState>) -> (f32, Landing) {
+fn block_landing(mut distance: f64, block: Option<&BlockState>) -> Landing {
     let mut cause = "minecraft:fall";
     let modifier = match block.map(|state| state.name.as_str()) {
         Some("minecraft:slime_block" | "minecraft:powder_snow") => 0.,
@@ -221,15 +227,98 @@ fn fall_damage(mut distance: f64, safe: f64, block: Option<&BlockState>) -> (f32
         }
         _ => 1.,
     };
-    let landing = Landing {
+    Landing {
         distance,
         modifier,
         cause,
-    };
-    (landing.damage(safe), landing)
+    }
+}
+
+impl super::Seat {
+    pub(crate) fn land_on(&self, distance: f64, support: Option<&BlockState>) {
+        // Leave the safe distance and attribute multiplier to the passenger.
+        *self.landing.lock().unwrap() = Some(block_landing(distance, support));
+    }
 }
 
 impl Mob {
+    fn ignores_fall_distance(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Shulker
+                | Kind::Bee
+                | Kind::Vex
+                | Kind::Allay
+                | Kind::Bat
+                | Kind::Parrot
+                | Kind::Ghast
+                | Kind::HappyGhast
+                | Kind::Wither
+                | Kind::Phantom(_)
+        )
+    }
+
+    pub(crate) fn land_on(
+        &mut self,
+        registry: &RegistrySnapshot,
+        distance: f64,
+        support: Option<&BlockState>,
+    ) {
+        if distance > 0.
+            && !self.ignores_fall_distance()
+            && !matches!(
+                self.kind,
+                Kind::Blaze
+                    | Kind::Breeze
+                    | Kind::Cat
+                    | Kind::Ocelot
+                    | Kind::Chicken
+                    | Kind::MagmaCube(_)
+                    | Kind::IronGolem
+            )
+        {
+            let landing = block_landing(distance, support);
+            let multiplier = self
+                .custom_value(crate::attributes::Key::FallDamage)
+                .unwrap_or(1.);
+            let damage = Landing {
+                modifier: landing.modifier * multiplier as f32,
+                ..landing
+            }
+            .damage(self.safe_fall_distance());
+            let damage = if self.kind.llama() && distance < 6. {
+                0.
+            } else if self.kind.horse_family() {
+                (damage * 0.5).floor()
+            } else if self.kind == Kind::Frog {
+                damage - 5.
+            } else if self.kind == Kind::Goat {
+                damage - 10.
+            } else {
+                damage
+            };
+            if damage > 0. {
+                self.hazard(registry, damage, landing.cause);
+                // AbstractHorse propagates the original block landing only
+                // when the mount's own fall damage was positive.
+                if self.kind.horse_family() {
+                    for seat in [self.brain.rider.upgrade(), self.camel.rear.upgrade()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        *seat.landing.lock().unwrap() = Some(landing);
+                    }
+                }
+            }
+            if self.kind == Kind::Creeper {
+                self.swell = self
+                    .swell
+                    .saturating_add((distance * 1.5) as i32)
+                    .min(self.fuse - 5);
+            }
+        }
+    }
+
     /// Strider.tick checks the inside and supporting cells against
     /// #strider_warm_blocks (lava) and the last fluid sample before travel.
     pub(crate) fn strider_temperature(
@@ -339,11 +428,25 @@ impl Mob {
         let [x, y, z] = old.pos;
         let old_eyes = [x, y + (eyes[1] - self.pose.pos[1]), z];
         let bounds = self.body(old.pos);
-        let mut start = Contact::sample(&mut view, bounds, old_eyes, self.kind)?;
-        let end = if old.pos == self.pose.pos {
+        let stationary = old.pos == self.pose.pos;
+        let airborne = (!self.pose.grounded).then_some(self.pose.motion);
+        let mut start = Contact::sample(
+            &mut view,
+            bounds,
+            old_eyes,
+            self.kind,
+            if stationary { airborne } else { None },
+        )?;
+        let end = if stationary {
             start.clone()
         } else {
-            Contact::sample(&mut view, self.body(self.pose.pos), eyes, self.kind)?
+            Contact::sample(
+                &mut view,
+                self.body(self.pose.pos),
+                eyes,
+                self.kind,
+                airborne,
+            )?
         };
         if (start.water || start.lava)
             && let Some(table) = fluids
@@ -474,24 +577,16 @@ impl Mob {
         if start.lava {
             self.fall_distance *= 0.5;
         }
-        if start.water
+        if let Some(velocity) = end.honey_slide {
+            self.pose.motion = velocity;
+        }
+        if end.honey_slide.is_some()
+            || start.water
             || end.water
             || start.reset_fall
             || end.reset_fall
             || end.powder_feet
-            || matches!(
-                self.kind,
-                Kind::Shulker
-                    | Kind::Bee
-                    | Kind::Vex
-                    | Kind::Allay
-                    | Kind::Bat
-                    | Kind::Parrot
-                    | Kind::Ghast
-                    | Kind::HappyGhast
-                    | Kind::Wither
-                    | Kind::Phantom(_)
-            )
+            || self.ignores_fall_distance()
             || (self.kind == Kind::Strider && start.lava)
         {
             self.fall_distance = 0.;
@@ -500,61 +595,7 @@ impl Mob {
         }
         if self.pose.grounded {
             let distance = std::mem::take(&mut self.fall_distance);
-            if distance > 0.
-                && !matches!(
-                    self.kind,
-                    Kind::Blaze
-                        | Kind::Breeze
-                        | Kind::Cat
-                        | Kind::Ocelot
-                        | Kind::Chicken
-                        | Kind::MagmaCube(_)
-                        | Kind::IronGolem
-                )
-            {
-                let (damage, landing) = fall_damage(distance, self.safe_fall_distance(), support);
-                let damage = if let Some(multiplier) =
-                    self.custom_value(crate::attributes::Key::FallDamage)
-                {
-                    Landing {
-                        modifier: landing.modifier * multiplier as f32,
-                        ..landing
-                    }
-                    .damage(self.safe_fall_distance())
-                } else {
-                    damage
-                };
-                let damage = if self.kind.llama() && distance < 6. {
-                    0.
-                } else if self.kind.horse_family() {
-                    (damage * 0.5).floor()
-                } else if self.kind == Kind::Frog {
-                    damage - 5.
-                } else if self.kind == Kind::Goat {
-                    damage - 10.
-                } else {
-                    damage
-                };
-                if damage > 0. {
-                    self.hazard(registry, damage, landing.cause);
-                    // AbstractHorse propagates the original block landing only
-                    // when the mount's own fall damage was positive.
-                    if self.kind.horse_family() {
-                        for seat in [self.brain.rider.upgrade(), self.camel.rear.upgrade()]
-                            .into_iter()
-                            .flatten()
-                        {
-                            *seat.landing.lock().unwrap() = Some(landing);
-                        }
-                    }
-                }
-                if self.kind == Kind::Creeper {
-                    self.swell = self
-                        .swell
-                        .saturating_add((distance * 1.5) as i32)
-                        .min(self.fuse - 5);
-                }
-            }
+            self.land_on(registry, distance, support);
             if self.health <= 0. {
                 return Ok(());
             }
@@ -644,13 +685,13 @@ impl Mob {
 
 #[test]
 fn mob_jump_boost_safe_distance_applies_before_landing_multiplier() {
-    assert_eq!(fall_damage(7., 5., None).0, 2.);
+    assert_eq!(block_landing(7., None).damage(5.), 2.);
     let hay = BlockState {
         name: "minecraft:hay_block".into(),
         properties: vec![],
     };
-    assert_eq!(fall_damage(8., 5., Some(&hay)).0, 0.);
-    assert_eq!(fall_damage(10., 5., Some(&hay)).0, 1.);
+    assert_eq!(block_landing(8., Some(&hay)).damage(5.), 0.);
+    assert_eq!(block_landing(10., Some(&hay)).damage(5.), 1.);
 }
 
 #[test]
@@ -779,5 +820,31 @@ fn mob_powder_snow_slows_freezes_and_thaws() -> io::Result<()> {
     let mut skeleton = Mob::new(3, Kind::Skeleton, pose, false)?;
     tick(&mut skeleton, snow, true)?;
     assert_eq!(skeleton.frozen, 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn mob_travel_slides_against_honey_after_drag_and_clears_the_fall() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let honey = registry
+        .default_block_state("minecraft:honey_block")
+        .unwrap();
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    let blocks = |x, y, z| Some(if [x, y, z] == [0, 64, 0] { honey } else { air });
+    let mut mob = Mob::with_uuid(1, [1; 16], Kind::Cow, EntityPose::default(), false);
+    mob.pose.pos = [0.9375 + mob.dimensions()[0] * 0.5, 65., 0.4];
+    mob.pose.motion = [0., -0.4, 0.1];
+    mob.fall_distance = 8.;
+    let start = mob.clone();
+    mob.travel(&registry, None, &blocks, [0.; 2], false)?;
+    let before = mob.pose.motion;
+    mob.environment(&registry, None, &blocks, &start, |_, _, _| unreachable!())?;
+    let drag = f64::from(0.98_f32);
+    assert_eq!(mob.pose.motion[1], -0.13 * drag);
+    assert!((mob.pose.motion[2] - before[2] * 0.125).abs() < 1e-8);
+    assert_eq!(mob.fall_distance, 0.);
+    let state = registry.block_state(honey).unwrap();
+    assert_eq!(block_landing(13., Some(state)).damage(3.), 2.);
     Ok(())
 }

@@ -76,8 +76,7 @@ pub(super) struct Contact {
     wall: bool,
     cactus: bool,
     wither_rose: bool,
-    /// Body is against a honey block it is sliding down.
-    pub honey: bool,
+    pub honey_slide: Option<[f64; 3]>,
     fire: u8,
 }
 
@@ -154,19 +153,14 @@ impl Contact {
                         }
                         "minecraft:cactus" => out.cactus = true,
                         "minecraft:wither_rose" => out.wither_rose = true,
-                        // HoneyBlock.isSlidingDown: airborne, at or below the
-                        // block's top face and pressed against a side.
-                        "minecraft:honey_block"
-                            if !player.pose.grounded
-                                && py <= f64::from(y) + 0.9375 - 1.0e-7
-                                && {
-                                    let limit = 0.4375
-                                        + f64::from(player.geometry().dimensions()[0] as f32) / 2.;
-                                    (f64::from(x) + 0.5 - px).abs() + 1.0e-7 > limit
-                                        || (f64::from(z) + 0.5 - pz).abs() + 1.0e-7 > limit
-                                } =>
-                        {
-                            out.honey = true
+                        "minecraft:honey_block" if out.honey_slide.is_none() => {
+                            let velocity = if player.gliding() || player.spinning() {
+                                player.flight_motion()
+                            } else {
+                                player.velocity
+                            };
+                            out.honey_slide =
+                                body.honey_slide([x, y, z], player.pose.grounded, velocity);
                         }
                         "minecraft:powder_snow" => {
                             out.powder = true;
@@ -764,6 +758,43 @@ fn turtle_helmet_refreshes_only_while_equipped_and_eyes_are_outside_water() -> i
         assert_eq!(player.life.exposure.air, 300);
         tick(player, session)?;
         assert_eq!(player.life.exposure.air, 299);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn honey_wall_uses_tracked_player_velocity_and_preserves_top_landings() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        session.world.set_block(
+            &session.view,
+            [40, 65, 40],
+            BlockState::new("minecraft:honey_block"),
+        )?;
+        player.pose.pos = [
+            40.9375 + player.geometry().dimensions()[0] * 0.5,
+            65.5,
+            40.5,
+        ];
+        player.pose.grounded = false;
+        let mut old = player.pose;
+        old.pos[1] += 0.5;
+        player.life.state.fall_distance = 5.;
+        player.velocity = [0., -0.12, 0.];
+        player.fall(session, old)?;
+        assert_eq!(player.life.state.fall_distance, 5.5);
+        let drag = f64::from(0.98_f32);
+        player.velocity = [0., (-0.4 - 0.08) * drag, 0.2];
+        player.fall(session, old)?;
+        assert_eq!(player.velocity, [0., -0.13 * drag, 0.025]);
+        assert_eq!(player.life.state.fall_distance, 0.);
+        player.pose.pos = [40.5, 65.9375, 40.5];
+        player.pose.grounded = true;
+        old.pos = [40.5, 66.4375, 40.5];
+        player.life.state.fall_distance = 12.5;
+        player.fall(session, old)?;
+        assert_eq!(player.life.state.health, 18.);
         Ok(())
     })
 }

@@ -1118,7 +1118,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             18 => LifeChange::Food(text.strip_prefix("food ")?.parse().ok()?),
             20 => {
                 let amount: f32 = text.strip_prefix("exhaust ")?.parse().ok()?;
-                if !amount.is_finite() || amount < 0. {
+                if !amount.is_finite() {
                     return None;
                 }
                 LifeChange::Exhaust(amount)
@@ -1141,4 +1141,38 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
         }),
     };
     Some(reply)
+}
+
+#[test]
+fn exhaustion_bridge_distinguishes_signed_edits_from_cancellation() {
+    extern "C" fn dispatch(id: i32, kind: i32, _: i32) -> i32 {
+        if kind != 20 {
+            return 0;
+        }
+        let decision = match id {
+            1 => "exhaust -2.75",
+            2 => "cancel",
+            3 => "exhaust NaN",
+            _ => "exhaust -inf",
+        };
+        FRAME.with_borrow_mut(|frame| {
+            if let Some(frame) = frame {
+                frame.output.push(decision.into());
+            }
+        });
+        1
+    }
+
+    let event = || PlayerControl::Exhaust {
+        amount: 0.1,
+        reason: "JUMP",
+    };
+    let edit = send(dispatch, 1, event());
+    assert!(!edit.cancelled);
+    assert!(matches!(edit.life, Some(LifeChange::Exhaust(-2.75))));
+    let veto = checked(dispatch, 2, event()).unwrap();
+    assert!(veto.cancelled && veto.life.is_none());
+    for id in [3, 4] {
+        assert!(checked(dispatch, id, event()).is_none());
+    }
 }

@@ -196,6 +196,7 @@ impl Orb {
         next.validate()?;
         self.fire_contact(settings, &mut blocks, &mut next, z_first, immersed, inside)?;
         self.pose = next;
+        sync |= blocks.slide_on_honey(self.bounds(), &mut self.pose)?;
         if sync {
             self.hints.syncs = self.hints.syncs.wrapping_add(1);
         }

@@ -43,6 +43,37 @@ impl<'a, F: FnMut(i32, i32, i32) -> Option<u32>> Blocks<'a, F> {
             .ok_or_else(|| invalid("invalid block state in item collision"))
     }
 
+    /// Non-living movers share the same HoneyBlock velocity rule as mobs.
+    /// Only inspect cells inside the final, clipped box.
+    pub(crate) fn slide_on_honey(
+        &mut self,
+        body: CollisionBox,
+        pose: &mut EntityPose,
+    ) -> io::Result<bool> {
+        if pose.grounded || pose.motion[1] >= 0. {
+            return Ok(false);
+        }
+        let inset = f64::from(1.0e-5_f32);
+        let [x0, y0, z0] = cell(body.min.map(|v| v + inset));
+        let [x1, y1, z1] = cell(body.max.map(|v| v - inset));
+        for z in z0..=z1 {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let pos = [x, y, z];
+                    if self
+                        .at(pos)?
+                        .is_some_and(|(s, _)| s.name == "minecraft:honey_block")
+                        && let Some(velocity) = body.honey_slide(pos, pose.grounded, pose.motion)
+                    {
+                        pose.motion = velocity;
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn obstacles(&mut self, sweep: CollisionBox) -> io::Result<Vec<CollisionBox>> {
         self.obstacles_with(sweep, |_, _| None)
     }
@@ -498,6 +529,7 @@ impl GroundItem {
         } else {
             self.pose = next;
         }
+        needs_sync |= blocks.slide_on_honey(self.bounds(), &mut self.pose)?;
         let crossed = cell(old.pos) != cell(next.pos);
         let rate = if crossed && !settings.always_wait_for_merge {
             2
@@ -523,4 +555,36 @@ impl GroundItem {
             removed: self.is_removed(),
         })
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn dropped_item_and_orb_slide_only_in_the_honey_wall_cell() -> io::Result<()> {
+    use crate::experience::{Orb, OrbSettings};
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let honey = registry
+        .default_block_state("minecraft:honey_block")
+        .unwrap();
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    let blocks = |x, y, z| Some(if [x, y, z] == [0, 64, 0] { honey } else { air });
+    let motion = [0., -0.4, 0.1];
+    let mut drop = GroundItem::new(
+        1,
+        [1; 16],
+        crate::player_data::Item::new("stone", 1)?,
+        [1.0625, 65., 0.5],
+        motion,
+        &registry,
+    )?;
+    drop.tick(&Default::default(), &registry, blocks)?;
+    let mut orb = Orb::new(2, [2; 16], 1, [1.1875, 65., 0.5], motion)?;
+    orb.tick(&OrbSettings::default(), &registry, &[], blocks)?;
+    for velocity in [drop.motion(), orb.motion()] {
+        assert_eq!(velocity[1], -0.13 * f64::from(0.98_f32));
+        assert!(velocity[2] > 0. && velocity[2] < 0.02);
+    }
+    let mut clear = Orb::new(3, [3; 16], 1, [1.26, 65., 0.5], motion)?;
+    clear.tick(&OrbSettings::default(), &registry, &[], blocks)?;
+    assert!(clear.motion()[1] < -0.4);
+    Ok(())
 }

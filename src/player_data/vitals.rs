@@ -43,7 +43,8 @@ impl Vitals {
         if !(0.0..=max).contains(&self.health)
             || !(0..=20).contains(&self.food)
             || !(0.0..=20.).contains(&self.saturation)
-            || !(0.0..=40.).contains(&self.exhaustion)
+            || !self.exhaustion.is_finite()
+            || self.exhaustion > 40.
             || self.timer < 0
             || !self.fall_distance.is_finite()
             || self.fall_distance < 0.
@@ -61,7 +62,9 @@ impl Vitals {
     }
 
     pub fn exhaust(&mut self, amount: f32) {
-        self.exhaustion = (self.exhaustion + amount).min(40.);
+        if amount.is_finite() {
+            self.exhaustion = (self.exhaustion + amount).min(40.);
+        }
     }
 
     pub fn eat(&mut self, nutrition: i32, saturation: f32) {
@@ -135,8 +138,6 @@ impl Vitals {
                 // FoodData dispatches exhaustion even when healing is vetoed.
                 if let Some(FoodChange::Exhaust(amount)) =
                     notify(*self, FoodChange::Exhaust(spent))?
-                    && amount.is_finite()
-                    && amount >= 0.
                 {
                     self.exhaust(amount);
                 }
@@ -409,6 +410,40 @@ impl PlayerData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_regeneration_exhaustion_survives_save_and_keeps_the_upper_bound() -> io::Result<()> {
+        let mut state = Vitals {
+            health: 16.,
+            timer: 9,
+            exhaustion: 1.,
+            ..Default::default()
+        };
+        state.tick_food_with(Difficulty::Normal, true, 20., |_, event| {
+            Ok(Some(match event {
+                FoodChange::Exhaust(_) => FoodChange::Exhaust(-3.5),
+                other => other,
+            }))
+        })?;
+        assert_eq!(state.exhaustion, -2.5);
+        let mut data = PlayerData::new_creative(
+            "Food",
+            [1; 16],
+            PlayerPose {
+                pos: [0., 64., 0.],
+                rotation: [0.; 2],
+                grounded: true,
+            },
+        )?;
+        data.set_vitals(state)?;
+        let mut restored = PlayerData::from_nbt(data.into_nbt(), [1; 16])?.vitals()?;
+        assert_eq!(restored, state);
+        restored.exhaust(f32::NEG_INFINITY);
+        assert_eq!(restored.exhaustion, -2.5);
+        restored.exhaust(50.);
+        assert_eq!(restored.exhaustion, 40.);
+        Ok(())
+    }
+
     #[test]
     fn cooldown_and_exhaustion_thresholds_match_food_data() {
         let mut state = Vitals {

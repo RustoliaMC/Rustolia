@@ -330,6 +330,7 @@ impl Worlds {
                 executors.push(executor);
             }
         }
+        let minecart_improvements = primary.minecart_experiment();
         let default_mode = primary.default_mode.clone();
         pending.insert(0, (primary, settings.clone(), root.to_owned()));
         let keys: Arc<[_]> = pending
@@ -352,6 +353,7 @@ impl Worlds {
                 directory.as_path()
             };
             world.install_play(&settings, registry, store)?;
+            world.install_minecart_rules(minecart_improvements);
             world.install_mobs(
                 store,
                 registry.clone(),

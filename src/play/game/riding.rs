@@ -635,12 +635,14 @@ impl Player {
             return Ok(false);
         };
         let landing = ride.seat.landing.lock().unwrap().take();
-        if let Some(landing) = landing
+        if let Some(mut landing) = landing
             && self.vulnerable()
             && !self.dead()
         {
             let boost = self.life.effects.level(crate::effects::Kind::JumpBoost);
-            let damage = landing.damage(3. + f64::from(boost));
+            let safe = self.command_value(crate::attributes::Key::SafeFall, 3. + f64::from(boost));
+            landing.modifier *= self.command_value(crate::attributes::Key::FallDamage, 1.) as f32;
+            let damage = landing.damage(safe);
             if damage > 0. {
                 self.hurt(
                     session,
@@ -863,4 +865,25 @@ mod floating_tests {
         executor.shutdown().unwrap();
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn minecart_seat_delivers_one_fall_hit_to_the_player() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        let pose = EntityPose {
+            pos: [40.5, 64., 40.5],
+            grounded: true,
+            ..Default::default()
+        };
+        let seat = Arc::new(Seat::new(123, session.slot.id, [3; 16]));
+        let cart = world::Boat::new(123, [1; 16], world::Boat::CART, pose);
+        player.attach(session, seat.clone(), Vehicle::Boat(Box::new(cart)), pose);
+        seat.land_on(7., None);
+        player.poll_ride(session)?;
+        assert!(seat.landing.lock().unwrap().is_none());
+        assert_eq!(player.life.state.health, 16.);
+        Ok(())
+    })
 }

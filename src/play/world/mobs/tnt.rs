@@ -137,6 +137,7 @@ impl Primed {
             }
         }
         self.pose.motion = crate::drops::motion::bounded_motion(velocity);
+        self.precise |= blocks.slide_on_honey(self.body(), &mut self.pose)?;
         Ok(())
     }
 }
@@ -439,4 +440,30 @@ impl World {
             })
             .collect()
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn primed_tnt_slides_on_honey_after_motion_drag() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let host = crate::play::LocalServer::start(root.path(), 0, registry)?;
+    let key = ChunkPos::new(2, 2);
+    let (view, _) = host.world.watch(key)?;
+    host.world_command("setblock 40 65 40 honey_block")?;
+    let terrain = HashMap::from([(key, view.chunk(key).unwrap())]);
+    let simulation = host.world.mobs.clone();
+    let live = host.world.live.clone();
+    let motion = host.world.call(key, move |chunks| -> io::Result<_> {
+        let sim = simulation.get().unwrap();
+        let mut tnt = sim.new_tnt([40, 66, 40], None, false)?;
+        tnt.pose.pos[0] = 40.9375 + HEIGHT * 0.5;
+        tnt.pose.motion = [0., -0.4, 0.1];
+        tnt.move_tick(sim, chunks, sim.tnt_settings, &live, &terrain, &[])?;
+        Ok(tnt.pose.motion)
+    })??;
+    assert_eq!(motion[1], -0.13 * f64::from(0.98_f32));
+    assert!(motion[2] > 0. && motion[2] < 0.02);
+    drop(view);
+    host.shutdown()
 }

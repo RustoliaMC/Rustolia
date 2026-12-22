@@ -27,6 +27,19 @@ fn resets(registry: &RegistrySnapshot, block: &BlockState, y: i32, end: f64) -> 
     ))
 }
 
+fn powder_collision(distance: f64) -> CollisionBox {
+    // FallingBlockEntity always collides, but the long-fall shape takes precedence.
+    let height = if distance > 2.5 {
+        f64::from(0.9_f32)
+    } else {
+        1.
+    };
+    CollisionBox {
+        min: [0.; 3],
+        max: [1., height, 1.],
+    }
+}
+
 impl Falling {
     fn wet_cell(
         &self,
@@ -117,7 +130,9 @@ impl Falling {
             }
         };
         let mut blocks = crate::drops::motion::Blocks { registry, block };
-        let mut shapes = blocks.obstacles(sweep)?;
+        let mut shapes = blocks.obstacles_with(sweep, |state, _| {
+            (state.name == "minecraft:powder_snow").then(|| powder_collision(self.distance))
+        })?;
         shapes.extend(
             lids.iter()
                 .copied()
@@ -165,6 +180,9 @@ impl Falling {
                 }
             }
         }
+        if blocks.slide_on_honey(self.body(), &mut self.pose)? {
+            self.distance = 0.;
+        }
         let water = self.wet_cell(registry, start, |[x, y, z]| block(x, y, z));
         Ok(Some(water))
     }
@@ -190,6 +208,9 @@ impl Falling {
         let mut distance = self.distance;
         if let Some(floor) = chunk.block(x, y, z) {
             let name = floor.name().to_string_lossy();
+            if name == "minecraft:powder_snow" {
+                return None;
+            }
             if name.ends_with("_bed") || name == "minecraft:shelf_mushroom" {
                 distance *= 0.5;
             } else if name == farming::pointed::ID
@@ -205,4 +226,10 @@ impl Falling {
         let damage = (blocks * self.hurt).floor().min(self.hurt_max as f32);
         (damage > 0.).then_some(damage)
     }
+}
+
+#[test]
+fn falling_block_uses_full_powder_support_until_the_long_fall_threshold() {
+    assert_eq!(powder_collision(2.5).max, [1.; 3]);
+    assert_eq!(powder_collision(2.50001).max, [1., f64::from(0.9_f32), 1.]);
 }

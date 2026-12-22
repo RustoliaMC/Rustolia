@@ -479,6 +479,37 @@ impl Boat {
         }
     }
 
+    fn cart_descent(&mut self, dy: f64, rail: bool, wet: bool) {
+        if self.kind != Self::CART {
+            return;
+        }
+        if rail || wet {
+            self.cart_fall_distance = 0.;
+        } else if dy < 0. {
+            // Entity.checkFallDamage includes the clipped landing step.
+            self.cart_fall_distance -= f64::from(dy as f32);
+        }
+    }
+
+    pub(super) fn publish_cart_landing(
+        &mut self,
+        registry: &RegistrySnapshot,
+        terrain: &Terrain,
+        riders: &mut passengers::Riders,
+    ) {
+        if !self.pose.grounded || self.cart_fall_distance <= 0. {
+            return;
+        }
+        let distance = std::mem::take(&mut self.cart_fall_distance);
+        let [x, y, z] = self.pose.pos;
+        let [x, y, z] = [x, y - f64::from(0.2_f32), z].map(|v| v.floor() as i32);
+        let support = (blocks(registry, terrain).block)(x, y, z);
+        for seat in self.driver_seats() {
+            seat.land_on(distance, support.and_then(|id| registry.block_state(id)));
+        }
+        riders.cart_landing(self, distance, support);
+    }
+
     pub(super) fn roll(
         &mut self,
         sim: &Simulation,
@@ -547,6 +578,7 @@ impl Boat {
         if movement[1] != 0. {
             self.pose.grounded = movement[1] < 0. && actual[1] != movement[1];
         }
+        self.cart_descent(actual[1], track.is_some(), wet);
         if let Some(charge) = &mut self.charge {
             charge.moved(movement, actual, track.is_some(), self.pose.grounded, wet);
         }
@@ -587,7 +619,7 @@ impl Boat {
     }
 }
 
-// Only the world's global owner publishes rules. A weak identity keeps a
+// After startup only the global owner publishes rules. A weak identity keeps a
 // reopened world independent even if it reuses a dimension or save name.
 #[derive(Clone)]
 struct CartRules {
@@ -641,16 +673,42 @@ impl crate::play::WorldAccess {
         {
             return false;
         }
-        let mut rules = IMPROVED.write().unwrap();
-        rules.retain(|r| r.world.strong_count() != 0 && !r.world.ptr_eq(&self.dirty));
-        if minecart_improvements {
-            rules.push(CartRules {
-                world: self.dirty.clone(),
-                minecart_max_speed,
-                frames,
-            });
-        }
+        publish_rules(
+            self.dirty.clone(),
+            minecart_improvements,
+            minecart_max_speed,
+            frames,
+        );
         true
+    }
+}
+
+impl World {
+    /// Dimensions share the primary feature set, but have independent runtime rules.
+    pub(in crate::play) fn install_minecart_rules(&self, enabled: bool) {
+        publish_rules(
+            Arc::downgrade(&self.dirty),
+            enabled,
+            MinecartSettings::default().speed_rule,
+            None,
+        );
+    }
+}
+
+fn publish_rules(
+    world: Weak<Dirty>,
+    enabled: bool,
+    minecart_max_speed: i32,
+    frames: Option<mpsc::SyncSender<(i32, MinecartInterpolation)>>,
+) {
+    let mut rules = IMPROVED.write().unwrap();
+    rules.retain(|r| r.world.strong_count() != 0 && !r.world.ptr_eq(&world));
+    if enabled {
+        rules.push(CartRules {
+            world,
+            minecart_max_speed,
+            frames,
+        });
     }
 }
 
@@ -777,6 +835,7 @@ impl LiveRails<'_, '_> {
         if movement[1] != 0. {
             cart.on_ground = movement[1] < 0. && cart.vertical_collision;
         }
+        vehicle.cart_descent(actual[1], cart.on_rails, cart.in_water);
         if let Some(charge) = &mut vehicle.charge {
             charge.moved(
                 movement,
@@ -918,6 +977,7 @@ impl Boat {
         // A restored cart may be facing either way on a slope. Compute its
         // height from the two fixed exits, independently of travel direction.
         if let Some(track) = Track::at(terrain, &sim.registry, self.pose.pos)? {
+            self.cart_fall_distance = 0.;
             let mut aligned = track.project(self.pose.pos);
             aligned[1] += NewMinecartBehavior::ON_RAIL_Y_OFFSET - 0.0625;
             if slope(track.shape) {
@@ -975,4 +1035,126 @@ impl Boat {
         }
         Ok(())
     }
+}
+
+#[test]
+fn plain_cart_counts_clipped_landing_once_and_discards_rail_and_water_falls() {
+    let registry = crate::registry::terrain_registry(&[]);
+    let terrain = Terrain::new();
+    let mut cart = Boat::new(1, [1; 16], Boat::CART, EntityPose::default());
+    let seat = Arc::new(Seat::new(1, 2, [2; 16]));
+    cart.attach_saved(&seat);
+    let mut riders = passengers::Riders::default();
+    for (distance, expected) in [(3.99, 0.), (4., 1.), (8., 5.)] {
+        cart.pose.grounded = false;
+        cart.cart_descent(-7., false, false);
+        cart.cart_descent(-0.1, true, false);
+        cart.cart_descent(-7., false, false);
+        cart.cart_descent(-0.1, false, true);
+        cart.cart_descent(-distance + 0.25, false, false);
+        cart.publish_cart_landing(&registry, &terrain, &mut riders);
+        assert!(seat.landing.lock().unwrap().is_none());
+        cart.cart_descent(-0.25, false, false);
+        cart.pose.grounded = true;
+        cart.publish_cart_landing(&registry, &terrain, &mut riders);
+        let landing = seat.landing.lock().unwrap().take().unwrap();
+        assert_eq!(landing.damage(3.), expected);
+        assert_eq!(landing.damage(4.), (expected - 1.).max(0.));
+        cart.publish_cart_landing(&registry, &terrain, &mut riders);
+        assert!(seat.landing.lock().unwrap().is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn minecart_world_startup_and_off_rail_landing_use_both_motion_models() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    for enabled in [false, true] {
+        if enabled {
+            let pack = root.path().join("datapacks/rails");
+            std::fs::create_dir_all(&pack)?;
+            std::fs::write(
+                pack.join("pack.mcmeta"),
+                r#"{"pack":{"description":"rails","min_format":[121,0],"max_format":[121,1]},"features":{"enabled":["minecraft:minecart_improvements"]}}"#,
+            )?;
+        }
+        let host = crate::play::LocalServer::start(root.path(), 0, registry.clone())?;
+        let sim = host.world.mobs.get().unwrap();
+        assert_eq!(host.world.access().minecart_rules(), (enabled, 8));
+        assert_eq!(improved_rules(sim).is_some(), enabled);
+        let key = ChunkPos::new(2, 2);
+        let (view, _) = host.world.watch(key)?;
+        let terrain = Terrain::from([(key, view.chunk(key).unwrap())]);
+        let hulls = moving::Hulls {
+            groups: &HashMap::new(),
+            shapes: &[],
+        };
+        let seat = Arc::new(Seat::new(1, 2, [2; 16]));
+        let mut cart = Boat::new(
+            1,
+            [1; 16],
+            Boat::CART,
+            EntityPose {
+                pos: [40.5, 71., 40.5],
+                grounded: false,
+                ..Default::default()
+            },
+        );
+        cart.attach_saved(&seat);
+        let mut riders = passengers::Riders::default();
+        for _ in 0..60 {
+            cart.roll(sim, &terrain, &hulls)?;
+            cart.publish_cart_landing(&registry, &terrain, &mut riders);
+            if cart.pose.grounded {
+                break;
+            }
+        }
+        assert!(cart.pose.grounded);
+        let landing = seat.landing.lock().unwrap().take().unwrap();
+        assert_eq!(landing.damage(3.), 4.);
+        assert_eq!(landing.cause, "minecraft:fall");
+        drop(view);
+        host.shutdown()?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn minecart_mob_passenger_takes_the_landing_during_rider_publication() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let host = crate::play::LocalServer::start(root.path(), 0, registry)?;
+    let key = ChunkPos::new(2, 2);
+    let (view, _) = host.world.watch(key)?;
+    let terrain = Terrain::from([(key, view.chunk(key).unwrap())]);
+    let simulation = host.world.mobs.clone();
+    let live = host.world.live.clone();
+    let health = host.world.call(key, move |_| {
+        let sim = simulation.get().unwrap();
+        let pose = EntityPose {
+            pos: [40.5, 64., 40.5],
+            grounded: true,
+            ..Default::default()
+        };
+        let mut cart = Boat::new(1, [1; 16], Boat::CART, pose);
+        let mut mob = Mob::new(2, Kind::Cow, pose, false).unwrap();
+        let uuid = mob.uuid;
+        cart.seat_mob(&mut mob);
+        sim.state.lock().unwrap().insert(mob);
+        let mut riders =
+            passengers::Riders::nearby(sim, &terrain, std::slice::from_ref(&cart), &live);
+        cart.cart_descent(-7., false, false);
+        riders.position(&mut cart);
+        cart.publish_cart_landing(&sim.registry, &terrain, &mut riders);
+        riders.publish(sim);
+        let mut state = sim.state.lock().unwrap();
+        let group = Arc::make_mut(state.by_chunk.get_mut(&key).unwrap());
+        let index = group.iter().position(|m| m.uuid == uuid).unwrap();
+        group.remove(index).health
+    })?;
+    assert_eq!(health, Kind::Cow.max_health() - 4.);
+    drop(view);
+    host.shutdown()
 }

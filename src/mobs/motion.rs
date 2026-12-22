@@ -94,6 +94,41 @@ fn disabled_collision_excludes_both_directions_and_preserves_order() -> io::Resu
     Ok(())
 }
 
+impl CollisionBox {
+    /// The contact scan already established that this body overlaps the cell.
+    /// HoneyBlock reconstructs the pre-gravity speed from post-travel motion.
+    pub(crate) fn honey_slide(
+        self,
+        block: [i32; 3],
+        grounded: bool,
+        velocity: [f64; 3],
+    ) -> Option<[f64; 3]> {
+        use crate::blocks_extra::mechanics::{HoneyBlock, HoneyEntity};
+        let entity = HoneyEntity {
+            position: [
+                (self.min[0] + self.max[0]) * 0.5,
+                self.min[1],
+                (self.min[2] + self.max[2]) * 0.5,
+            ],
+            width: (self.max[0] - self.min[0]) as f32,
+            velocity,
+            on_ground: grounded,
+            server_player: false,
+            slide_effects: false,
+        };
+        // Physics only. With effects disabled the model consumes no random draws.
+        HoneyBlock::slide(
+            block,
+            entity,
+            0,
+            false,
+            true,
+            &mut crate::random::LegacyRandomSource::new(0),
+        )
+        .map(|slide| slide.velocity)
+    }
+}
+
 pub(super) fn body([width, height]: [f64; 2], [x, y, z]: [f64; 3]) -> CollisionBox {
     CollisionBox {
         min: [x - width * 0.5, y, z - width * 0.5],
@@ -1702,4 +1737,28 @@ mod potion_tests {
         }
         Ok(())
     }
+}
+
+#[test]
+fn honey_slide_requires_a_falling_wall_contact_and_scales_only_fast_motion() {
+    let drag = f64::from(0.98_f32);
+    let slide = |x, y, z, grounded, old_y| {
+        body([0.5, 1.8], [x, y, z]).honey_slide(
+            [0; 3],
+            grounded,
+            [0.4, (old_y - 0.08) * drag, -0.2],
+        )
+    };
+    assert_eq!(
+        slide(1.1875, 0., 0.5, false, -0.4),
+        Some([0.05, -0.13 * drag, -0.025])
+    );
+    assert_eq!(
+        slide(0.5, 0., -0.1875, false, -0.1),
+        Some([0.4, -0.13 * drag, -0.2])
+    );
+    assert_eq!(slide(1.1875, 0., 0.5, false, -0.08), None);
+    assert_eq!(slide(1.1875, 0., 0.5, true, -0.4), None);
+    assert_eq!(slide(1.1875, 0.9375, 0.5, false, -0.4), None);
+    assert_eq!(slide(0.5, 0., 0.5, false, -0.4), None);
 }

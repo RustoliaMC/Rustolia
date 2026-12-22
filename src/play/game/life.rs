@@ -24,6 +24,16 @@ mod scoreboard;
 mod splash;
 mod strikes;
 
+fn powder_fall_sound(distance: f64) -> Option<&'static str> {
+    if distance >= 7. {
+        Some("minecraft:entity.player.big_fall")
+    } else if distance >= 4. {
+        Some("minecraft:entity.player.small_fall")
+    } else {
+        None
+    }
+}
+
 impl PlaySettings {
     // Hunger and meals enter through life_event. Cake calls the controls
     // provider directly on its owner, so join the two listeners here.
@@ -299,9 +309,7 @@ impl Player {
                 amount = replacement;
             }
         }
-        if amount.is_finite() && amount >= 0. {
-            self.life.state.exhaust(amount);
-        }
+        self.life.state.exhaust(amount);
         Ok(())
     }
 
@@ -741,7 +749,8 @@ impl Player {
         old: Pose,
         contact: &hazards::Contact,
     ) -> io::Result<()> {
-        let [x, y, z] = self.pose.pos.map(|v| v.floor() as i32);
+        let [x, y, z] = self.pose.pos;
+        let below = [x, y - f64::from(0.2_f32), z].map(|v| v.floor() as i32);
         let vulnerable = self.vulnerable();
         self.travel_exhaustion(session, old, contact)?;
         if self.pose.grounded
@@ -803,15 +812,7 @@ impl Player {
             return Ok(());
         }
         let dy = self.pose.pos[1] - old.pos[1];
-        // HoneyBlock.entityInside: sliding down a wall clamps the descent to
-        // -0.05, keeps the horizontal direction and resets the fall.
-        if contact.honey && dy < -0.08 {
-            let scale = if dy < -0.13 { -0.05 / dy } else { 1. };
-            let velocity = [
-                (self.pose.pos[0] - old.pos[0]) * scale,
-                -0.05,
-                (self.pose.pos[2] - old.pos[2]) * scale,
-            ];
+        if let Some(velocity) = contact.honey_slide {
             self.life.state.fall_distance = 0.;
             self.set_flight_motion(velocity);
             session.entity_event(
@@ -826,7 +827,29 @@ impl Player {
         let farmland = self.landing_farmland(session, old, distance);
         let block = session
             .view
-            .block(farmland.as_ref().map_or([x, y - 1, z], |(pos, _)| *pos));
+            .block(farmland.as_ref().map_or(below, |(pos, _)| *pos));
+        // PowderSnowBlock.fallOn plays only the entity sound, without calling
+        // causeFallDamage or playing the ordinary block impact sound.
+        if self.pose.grounded
+            && block
+                .as_ref()
+                .is_some_and(|s| *s.name() == "minecraft:powder_snow")
+        {
+            if let Some(key) = powder_fall_sound(distance)
+                && let Some(id) = session.registry.id("minecraft:sound_event", key)
+            {
+                session.world.effects.sound_at(
+                    self.pose.pos,
+                    id,
+                    crate::protocol::sound::PLAYERS,
+                    1.,
+                    1.,
+                    Some(session.slot.id),
+                );
+            }
+            self.life.state.fall_distance = 0.;
+            return Ok(());
+        }
         let stalagmite =
             self.pose.grounded && distance > 0. && self.landed_on_stalagmite(session, old);
         let modifier = match block
@@ -2389,4 +2412,75 @@ fn datapack_damage_reaches_player_and_mob_armor_and_shields() -> io::Result<()> 
     drop(victim);
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn exhaustion_event_applies_signed_edits_only_when_allowed() -> io::Result<()> {
+    let settings = PlaySettings {
+        controls: Some(Arc::new(|_, action| match action {
+            PlayerControl::Exhaust { reason, .. } => ControlReply {
+                cancelled: reason == "JUMP",
+                life: Some(LifeChange::Exhaust(-2.5)),
+                ..Default::default()
+            },
+            _ => Default::default(),
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        player.exhaust(session, "JUMP_SPRINT", 0.2)?;
+        assert_eq!(player.life.state.exhaustion, -2.5);
+        player.exhaust(session, "JUMP", 0.05)?;
+        assert_eq!(player.life.state.exhaustion, -2.5);
+        Ok(())
+    })
+}
+
+#[test]
+fn powder_snow_landing_sound_thresholds() {
+    assert_eq!(powder_fall_sound(3.999), None);
+    assert_eq!(
+        powder_fall_sound(4.),
+        Some("minecraft:entity.player.small_fall")
+    );
+    assert_eq!(
+        powder_fall_sound(6.999),
+        Some("minecraft:entity.player.small_fall")
+    );
+    assert_eq!(
+        powder_fall_sound(7.),
+        Some("minecraft:entity.player.big_fall")
+    );
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn powder_snow_catches_a_long_fall_without_ordinary_damage() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        session.world.set_block(
+            &session.view,
+            [40, 65, 40],
+            BlockState::new("minecraft:powder_snow"),
+        )?;
+        player.pose.pos = [40.5, 66.3, 40.5];
+        player.pose.grounded = false;
+        player.life.state.fall_distance = 9.;
+        let old = player.pose;
+        let landing = Pose {
+            pos: [40.5, 65. + f64::from(0.9f32), 40.5],
+            grounded: true,
+            ..old
+        };
+        assert!(!player.checked_movement(0, landing, session)?);
+        player.fall(session, old)?;
+        assert_eq!(player.life.state.health, 20.);
+        assert_eq!(player.life.state.fall_distance, 0.);
+        assert!(hazards::Contact::at(session, player, false)?.powder);
+        player.inventory[36] = Some(Item::new("leather_boots", 1)?);
+        player.pose.pos[1] = 66.;
+        assert!(player.checked_movement(0, landing, session)?);
+        Ok(())
+    })
 }

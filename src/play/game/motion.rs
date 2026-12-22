@@ -21,13 +21,38 @@ pub(super) fn obstacles(
     Ok(boxes)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct MovementContext {
     feet: f64,
     descending: bool,
+    leather_boots: bool,
+    fall_distance: f64,
 }
 
 impl MovementContext {
+    fn above(self, y: i32, top: f64) -> bool {
+        // EntityCollisionContext.isAbove compares the pre-move feet with a float epsilon.
+        self.feet > f64::from(y) + top - f64::from(1.0e-5_f32)
+    }
+
+    fn powder_boxes(self, y: i32) -> &'static [CollisionBox] {
+        const FALLING: [CollisionBox; 1] = [CollisionBox {
+            min: [0.; 3],
+            max: [1., 0.9_f32 as f64, 1.],
+        }];
+        const FULL: [CollisionBox; 1] = [CollisionBox {
+            min: [0.; 3],
+            max: [1.; 3],
+        }];
+        if self.fall_distance > 2.5 {
+            &FALLING
+        } else if self.leather_boots && !self.descending && self.above(y, 1.) {
+            &FULL
+        } else {
+            &[]
+        }
+    }
+
     fn scaffold_boxes<'a>(
         self,
         state: &BlockState,
@@ -38,11 +63,9 @@ impl MovementContext {
             min: [0.; 3],
             max: [1., 2. / 16., 1.],
         }];
-        // EntityCollisionContext.isAbove uses the pre-move feet and a float epsilon.
-        let above = |top| self.feet > f64::from(y) + top - f64::from(1.0e-5_f32);
-        if above(1.) && !self.descending {
+        if self.above(y, 1.) && !self.descending {
             stable
-        } else if above(0.)
+        } else if self.above(y, 0.)
             && state.property("distance").is_some_and(|v| *v != "0")
             && state.property("bottom").is_some_and(|v| *v == "true")
         {
@@ -92,10 +115,12 @@ fn block_obstacles(
                             continue;
                         };
                         let mut collision = &*metadata.collision;
-                        if let Some(context) = context
-                            && *state.name() == world::farming::scaffold::ID
-                        {
-                            collision = context.scaffold_boxes(state, y, collision);
+                        if let Some(context) = context {
+                            if *state.name() == world::farming::scaffold::ID {
+                                collision = context.scaffold_boxes(state, y, collision);
+                            } else if *state.name() == "minecraft:powder_snow" {
+                                collision = context.powder_boxes(y);
+                            }
                         }
                         for local in collision {
                             let target = local.translated([x as f64, y as f64, z as f64]);
@@ -116,6 +141,10 @@ impl Player {
         MovementContext {
             feet,
             descending: self.motion.shift,
+            leather_boots: self.inventory[36]
+                .as_ref()
+                .is_some_and(|item| item.id == "minecraft:leather_boots"),
+            fall_distance: self.life.state.fall_distance,
         }
     }
 
@@ -639,6 +668,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn powder_snow_support_depends_on_boot_slot_previous_feet_and_fall() -> io::Result<()> {
+        let mut player = Player::default();
+        player.inventory[37] = Some(Item::new("leather_leggings", 1)?);
+        assert!(player.movement_context(65.).powder_boxes(64).is_empty());
+        player.inventory[36] = Some(Item::new("leather_boots", 1)?);
+        player.life.state.fall_distance = 2.5;
+        assert_eq!(
+            player.movement_context(65.).powder_boxes(64)[0].max,
+            [1.; 3]
+        );
+        assert!(player.movement_context(64.99).powder_boxes(64).is_empty());
+        player.motion.shift = true;
+        assert!(player.movement_context(65.).powder_boxes(64).is_empty());
+        player.life.state.fall_distance = 2.5001;
+        for boots in [player.inventory[36].take(), None] {
+            player.inventory[36] = boots;
+            let shape = player.movement_context(65.).powder_boxes(64)[0];
+            assert_eq!(shape.max, [1., f64::from(0.9f32), 1.]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn scaffold_collision_uses_previous_feet_shift_and_lower_support() {
         use world::farming::scaffold;
         let stable = [CollisionBox {
@@ -646,11 +698,12 @@ mod tests {
             max: [1.; 3],
         }];
         let boxes = |feet, descending, distance, bottom| {
-            MovementContext { feet, descending }.scaffold_boxes(
-                &scaffold::state(distance, bottom, false),
-                64,
-                &stable,
-            )
+            MovementContext {
+                feet,
+                descending,
+                ..Default::default()
+            }
+            .scaffold_boxes(&scaffold::state(distance, bottom, false), 64, &stable)
         };
         assert_eq!(boxes(65., false, 0, false), stable);
         assert_eq!(boxes(65. - 0.000001, false, 3, true), stable);

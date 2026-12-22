@@ -98,6 +98,7 @@ impl ArmorStand {
                 column.apply(&mut self.pose.motion);
             }
         }
+        blocks.slide_on_honey(self.body(), &mut self.pose)?;
         Ok(moved)
     }
 }
@@ -281,4 +282,33 @@ impl Simulation {
         }
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn armor_stand_honey_slide_uses_post_travel_velocity() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let host = crate::play::LocalServer::start(root.path(), 0, registry)?;
+    let key = ChunkPos::new(2, 2);
+    let (view, _) = host.world.watch(key)?;
+    host.world_command("setblock 40 65 40 honey_block")?;
+    let simulation = host.world.mobs.clone();
+    let live = host.world.live.clone();
+    let motion = host.world.call(key, move |chunks| -> io::Result<_> {
+        let mut stand = ArmorStand::new(
+            1,
+            EntityPose {
+                pos: [41.1875, 66., 40.5],
+                motion: [0., -0.4, 0.1],
+                ..Default::default()
+            },
+        )?;
+        stand.travel(simulation.get().unwrap(), chunks, &live, &[])?;
+        Ok(stand.pose.motion)
+    })??;
+    assert_eq!(motion[1], -0.13 * f64::from(0.98_f32));
+    assert!(motion[2] > 0. && motion[2] < 0.02);
+    drop(view);
+    host.shutdown()
 }

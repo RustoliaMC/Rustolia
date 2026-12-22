@@ -94,6 +94,7 @@ pub(in crate::play) struct Boat {
     submerged: u8,
     turn: f32,
     last_y: f64,
+    cart_fall_distance: f64,
     status: Option<motion::Status>,
     stroke: [f32; 2],
     pub(super) java_nbt: store::JavaNbt,
@@ -174,6 +175,7 @@ impl Boat {
             submerged: 0,
             turn: 0.,
             last_y: 0.,
+            cart_fall_distance: 0.,
             status: None,
             stroke: [0.; 2],
             java_nbt: Default::default(),
@@ -458,6 +460,13 @@ impl Simulation {
                 self.boat_lead_drop(chunks, ground, &vehicle, &mut leads)?;
                 continue;
             };
+            if blocks(&self.registry, &terrain).slide_on_honey(vehicle.body(), &mut vehicle.pose)? {
+                vehicle.cart_fall_distance = 0.;
+                if let Some(charge) = &mut vehicle.charge {
+                    charge.reset_fall();
+                }
+            }
+            vehicle.publish_cart_landing(&self.registry, &terrain, &mut riders);
             if vehicle.charge.is_some()
                 && !vehicle.tick_charge(self, chunks, live, &mut explosions)?
             {

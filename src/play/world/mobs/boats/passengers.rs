@@ -68,6 +68,7 @@ struct Rider {
     bounds: CollisionBox,
     cart: Option<i32>,
     can_board: bool,
+    landing: Option<(f64, Option<u32>)>,
     changed: bool,
     collisions: usize,
 }
@@ -174,6 +175,7 @@ impl Riders {
                         cart: mob.brain.cart,
                         can_board: mob.brain.boarding_cooldown == 0,
                         changed: false,
+                        landing: None,
                         collisions: mob.brain.collisions.clamp(0, MAX_VEHICLE_COLLISIONS as i32)
                             as usize,
                     },
@@ -397,6 +399,16 @@ impl Riders {
         result
     }
 
+    pub(super) fn cart_landing(&mut self, cart: &Boat, distance: f64, support: Option<u32>) {
+        if let Some((id, actor)) = cart.occupant.as_deref()
+            && let Some(rider) = self.actors.get_mut(id)
+            && rider.mob.uuid == actor.uuid
+            && rider.cart == Some(cart.id)
+        {
+            rider.landing = Some((distance, support));
+        }
+    }
+
     pub(super) fn publish(self, sim: &Simulation) {
         let mut changed = self
             .actors
@@ -421,6 +433,16 @@ impl Riders {
             };
             let mob = &mut group[index];
             mob.pose = m.mob.pose;
+            // A passenger picked up after the collision did not share this fall.
+            if let Some((distance, support)) = m.landing
+                && mob.brain.cart == m.cart
+            {
+                mob.land_on(
+                    &sim.registry,
+                    distance,
+                    support.and_then(|id| sim.registry.block_state(id)),
+                );
+            }
             if mob.brain.cart.is_some() && m.cart.is_none() {
                 mob.brain.boarding_cooldown = 60;
             }
