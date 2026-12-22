@@ -157,34 +157,53 @@ pub(in crate::play::world) fn inside(
     Ok(true)
 }
 
+fn player_column(
+    pos: Pos,
+    state: &BlockState,
+    above: Option<&crate::registry::BlockMetadata>,
+    flying: bool,
+) -> crate::drops::contact::Column {
+    crate::drops::contact::Column {
+        pos,
+        open: !flying && above.is_none_or(|m| m.collision.is_empty() && !m.has_fluid),
+        down: state.property("drag").is_none_or(|v| *v == "true"),
+        precise: true,
+    }
+}
+
 impl World {
-    /// Player motion is client-authoritative. Do not add a second impulse
-    /// to the checked position. Re-read the column before dispatching the
-    /// event and the server's surface particles on its owner.
+    pub(in crate::play) fn player_fluids(&self) -> Option<&crate::fluids::Fluids> {
+        self.liquid
+            .get()
+            .map(|sim| sim.tables.as_ref())
+            .or_else(|| self.mobs.get()?.fluids.as_deref())
+            .or(self.copied_materials.as_deref())
+    }
+
+    /// Recheck each cell and dispatch its event on the owner. Only accepted
+    /// contacts change the server velocity. Position remains client-reported.
     pub(in crate::play) fn player_columns(
         &self,
         view: &View,
         slot: &roster::Slot,
         mut cells: Vec<Pos>,
         flying: bool,
-    ) -> io::Result<()> {
-        if cells.is_empty() || self.mobs.get().is_none() {
-            return Ok(());
-        }
+        mut motion: [f64; 3],
+    ) -> io::Result<[f64; 3]> {
         let center = view.center;
         let simulation = self.mobs.clone();
+        let registry = self.registry.clone();
+        let owner = self.live.clone();
         let actor = slot.entity_handle();
         let id = slot.id;
         cells.sort_unstable_by_key(|&[x, y, z]| (z, y, x));
         self.call(center, move |chunks| {
-            let Some(sim) = simulation.get() else {
-                return Ok(());
-            };
-            let Some(owner) = sim.owner.upgrade() else {
-                return Ok(());
+            let sim = simulation.get();
+            let Some(registry) = sim.map(|s| &s.registry).or(registry.as_ref()) else {
+                return Ok(motion);
             };
             if actor.attached_chunk() != Some(center) || !owner.owns(center) {
-                return Ok(());
+                return Ok(motion);
             }
             for pos @ [x, y, z] in cells {
                 let key = cell(pos);
@@ -195,21 +214,46 @@ impl World {
                 let Some(state) = data.block(x, y, z).filter(|s| *s.name() == COLUMN) else {
                     continue;
                 };
-                let open = !flying
-                    && data
-                        .block(x, y + 1, z)
-                        .and_then(|s| sim.registry.chunk_metadata(s))
-                        .is_none_or(|m| m.collision.is_empty() && !m.has_fluid);
-                let column = crate::drops::contact::Column {
-                    pos,
-                    open,
-                    down: state.property("drag").is_none_or(|v| *v == "true"),
-                    // Player contacts come from the current hitbox.
-                    precise: true,
-                };
-                inside(sim, chunks, column, || crate::play::PlateEntity::Player(id))?;
+                let above = data
+                    .block(x, y + 1, z)
+                    .and_then(|s| registry.chunk_metadata(s));
+                let column = player_column(pos, state, above, flying);
+                if let Some(sim) = sim
+                    && !inside(sim, chunks, column, || crate::play::PlateEntity::Player(id))?
+                {
+                    continue;
+                }
+                if !flying {
+                    column.apply(&mut motion);
+                }
             }
-            Ok(())
+            Ok(motion)
         })?
+    }
+}
+
+#[test]
+fn player_columns_use_distinct_surface_and_submerged_limits() {
+    let registry = crate::registry::heightmap_registry();
+    // The terrain fixture assigns one unit collision box to every state.
+    let mut air = registry.block_metadata(0).unwrap().clone();
+    air.collision = Arc::from([]);
+    let mut water = air.clone();
+    water.has_fluid = true;
+    for (above, drag, delta, cap) in [
+        (&water, "false", 0.06, 0.7),
+        (&water, "true", -0.03, -0.3),
+        (&air, "false", 0.1, 1.8),
+        (&air, "true", -0.03, -0.9),
+    ] {
+        let state = BlockState::new(COLUMN).with_property("drag", drag);
+        let column = player_column([0; 3], &state, Some(above), false);
+        let mut motion = [0.2, 0., -0.1];
+        column.apply(&mut motion);
+        assert_eq!(motion, [0.2, delta, -0.1]);
+        for _ in 0..40 {
+            column.apply(&mut motion);
+        }
+        assert_eq!(motion, [0.2, cap, -0.1]);
     }
 }

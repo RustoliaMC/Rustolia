@@ -6,8 +6,26 @@ use super::*;
 use crate::effects::Kind;
 use crate::random::RandomSource;
 
-const CHEST: usize = 38;
-const DURABILITY: u32 = 432;
+fn glider_durability(item: &Item, ordinal: usize, registry: &RegistrySnapshot) -> Option<u32> {
+    let patch = item.components();
+    if patch.get("!minecraft:glider").is_some() {
+        return None;
+    }
+    let base = crate::item_behaviors_inventory::Items::by_name(&item.id);
+    let glider = match patch.get("minecraft:glider") {
+        Some(crate::nbt::Tag::Compound(unit)) => unit.is_empty(),
+        Some(_) => false,
+        None => base?.component("glider").is_some(),
+    };
+    if !glider || item.equippable(registry)?.slot != crate::armor::EQUIPMENT_SLOTS[ordinal] {
+        return None;
+    }
+    let max = item.durability(base.map_or(0, |item| u32::from(item.max_damage)));
+    if item.unbreakable() || max == 0 || patch.get("!minecraft:damage").is_some() {
+        return Some(0);
+    }
+    (item.damage() < max - 1).then_some(max)
+}
 
 #[derive(Default)]
 pub(super) struct Glide {
@@ -104,23 +122,32 @@ impl Player {
         }
     }
 
-    fn can_glide(&self) -> bool {
-        !self.abilities.flying
-            && !self.pose.grounded
-            && self.ride.is_none()
-            && self.life.effects.level(Kind::Levitation) == 0
-            && self.inventory[CHEST].as_ref().is_some_and(|item| {
-                item.id == "minecraft:elytra"
-                    && (item.unbreakable()
-                        || item.damage() < item.durability(DURABILITY).saturating_sub(1))
+    fn gliders(&self, registry: &RegistrySnapshot) -> Vec<(usize, u32)> {
+        if self.abilities.flying
+            || self.pose.grounded
+            || self.ride.is_some()
+            || self.life.effects.level(Kind::Levitation) != 0
+        {
+            return Vec::new();
+        }
+        self.equipment_indices()
+            .into_iter()
+            .zip(self.equipped_stacks())
+            .enumerate()
+            .filter_map(|(ordinal, (slot, item))| {
+                Some((slot, glider_durability(item?, ordinal, registry)?))
             })
+            .collect()
     }
 
     pub(super) fn try_glide(&mut self, session: &mut Session<'_>) -> io::Result<()> {
-        let start = !self.dead() && !self.gliding() && self.can_glide() && {
-            let contact = hazards::Contact::at(session, self, false)?;
-            !contact.water && !contact.lava
-        };
+        let start = !self.dead()
+            && !self.gliding()
+            && !self.gliders(session.registry).is_empty()
+            && {
+                let contact = hazards::Contact::at(session, self, false)?;
+                !contact.water && !contact.lava
+            };
         let veto = session
             .control(PlayerControl::ToggleGlide(start))?
             .cancelled;
@@ -156,7 +183,8 @@ impl Player {
             self.life.state.fall_distance = self.life.state.fall_distance.min(1.);
         }
         let ticks = self.motion.glide.ticks.wrapping_add(1);
-        if !self.can_glide() {
+        let gliders = self.gliders(session.registry);
+        if gliders.is_empty() {
             if !session
                 .control(PlayerControl::ToggleGlide(false))?
                 .cancelled
@@ -166,8 +194,9 @@ impl Player {
             }
         } else if ticks.is_multiple_of(20) {
             // Util.getRandom still draws with a single eligible slot.
-            self.random.next_bounded(1);
-            self.wear_equipment(session, CHEST, 1, DURABILITY)?;
+            let index = self.random.next_bounded(gliders.len() as i32) as usize;
+            let (slot, max) = gliders[index];
+            self.wear_equipment(session, slot, 1, max)?;
         }
         self.motion.glide.ticks = ticks;
         if self.ride.is_some() || self.abilities.flying {
@@ -226,7 +255,7 @@ fn glide_keeps_the_server_impulse_across_takeoff_and_landing() -> io::Result<()>
         player.abilities = PlayerAbilities::new(GameMode::Survival);
         player.pose.pos = [40.5, 72., 40.5];
         player.pose.grounded = false;
-        player.inventory[CHEST] = Some(Item::new("minecraft:elytra", 1)?);
+        player.inventory[38] = Some(Item::new("minecraft:elytra", 1)?);
         player.attack.moved([40.5, 74., 40.5], player.pose.pos);
         let impulse = [0.2, 0.3, 0.];
         player.set_flight_motion(impulse);
@@ -244,4 +273,61 @@ fn glide_keeps_the_server_impulse_across_takeoff_and_landing() -> io::Result<()>
         assert_eq!(player.flight_motion(), expected);
         Ok(())
     })
+}
+
+#[test]
+fn glider_wear_candidates_follow_equipment_order_and_remaining_durability() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+    let registry = crate::registry::component_test_registry();
+    let glider = |slot: &str| -> io::Result<Item> {
+        let mut item = Item::new("stone", 1)?;
+        let mut fields = Compound::new();
+        fields.insert("slot", Tag::String(slot.into()));
+        fields.insert("swappable", Tag::Byte(0));
+        item.insert_patch_component(Item::EQUIPPABLE, Tag::Compound(fields));
+        item.insert_patch_component("minecraft:glider", Tag::Compound(Compound::new()));
+        item.set_stack_size(1, 64, false);
+        item.set_durability(7, 0)?;
+        item.set_damage(5)?;
+        Ok(item)
+    };
+    let mut player = Player::default();
+    player.abilities = PlayerAbilities::new(GameMode::Survival);
+    player.pose.grounded = false;
+    player.selected = 4;
+    player.inventory[4] = Some(glider("mainhand")?);
+    player.inventory[40] = Some(glider("offhand")?);
+    player.inventory[36] = Some(glider("head")?);
+    player.inventory[39] = Some(glider("head")?);
+    player.hidden_equipment[1] = Some(glider("saddle")?);
+    assert_eq!(player.gliders(&registry), [(4, 7), (40, 7), (39, 7), (42, 7)]);
+    let (slot, max_damage) = player.gliders(&registry)[2];
+    let wear = crate::armor::wear::Wear {
+        slot,
+        amount: 1,
+        max_damage,
+        armor: false,
+    };
+    assert!(wear.apply(&mut player.inventory, &mut player.random, |_, _, _| Ok(None))?);
+    assert_eq!(player.inventory[39].as_ref().unwrap().damage(), 6);
+    assert_eq!(player.gliders(&registry), [(4, 7), (40, 7), (42, 7)]);
+    player.inventory[39].as_mut().unwrap().set_unbreakable();
+    assert_eq!(player.gliders(&registry)[2], (39, 0));
+    player.pose.grounded = true;
+    assert!(player.gliders(&registry).is_empty());
+    Ok(())
+}
+
+#[test]
+fn vanilla_glider_defaults_respect_component_removals() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+    let registry = crate::registry::component_test_registry();
+    let wings = Item::new("elytra", 1)?;
+    assert_eq!(glider_durability(&wings, 4, &registry), Some(432));
+    for key in ["!minecraft:glider", "!minecraft:equippable"] {
+        let mut removed = wings.clone();
+        removed.insert_patch_component(key, Tag::Compound(Compound::new()));
+        assert_eq!(glider_durability(&removed, 4, &registry), None);
+    }
+    Ok(())
 }

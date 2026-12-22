@@ -274,20 +274,69 @@ impl World {
             .as_ref()
             .is_some_and(|clock| clock.rules().universal_anger);
         self.mob_snapshot(key(head)).iter().any(|group| {
-            group.iter().any(|mob| {
-                if mob.kind == crate::mobs::Kind::ZombifiedPiglin {
-                    let mind = &mob.brain.piglin;
-                    if mind.anger_end <= now
-                        || !(mind.angry_at == Some(player)
-                            || (mind.angry_at.is_none() && universal))
-                    {
-                        return false;
-                    }
-                }
-                mob.kind.hostile() && bounds.intersects_entity(&mob.kind.body(mob.pose.pos))
-            })
+            group
+                .iter()
+                .any(|mob| prevents_rest(mob, &bounds, player, now, universal))
         })
     }
+}
+
+fn prevents_rest(
+    mob: &crate::mobs::Mob,
+    bounds: &CollisionBox,
+    player: [u8; 16],
+    now: i64,
+    universal: bool,
+) -> bool {
+    if !mob.kind.monster() || !bounds.intersects_entity(&mob.body(mob.pose.pos)) {
+        return false;
+    }
+    if mob.kind == crate::mobs::Kind::ZombifiedPiglin {
+        let mind = &mob.brain.piglin;
+        return mind.anger_end > now && mind.angry_at.map_or(universal, |id| id == player);
+    }
+    true
+}
+
+#[test]
+fn rest_requires_a_monster_intersecting_the_search_with_its_live_body() -> io::Result<()> {
+    use crate::mobs::{Kind, Mob};
+    let bounds = CollisionBox {
+        min: [-8., -5., -8.],
+        max: [8., 5., 8.],
+    };
+    for kind in [
+        Kind::Phantom(0),
+        Kind::Ghast,
+        Kind::Hoglin,
+        Kind::Slime(1),
+        Kind::MagmaCube(1),
+    ] {
+        let mob = Mob::new(1, kind, Default::default(), false)?;
+        assert!(kind.hostile());
+        assert!(!prevents_rest(&mob, &bounds, [1; 16], 0, false));
+    }
+    let mut zombie = Mob::new(2, Kind::Zombie, Default::default(), false)?;
+    zombie.pose.pos[0] = 8.27;
+    assert!(prevents_rest(&zombie, &bounds, [1; 16], 0, false));
+    zombie.baby_zombie = true;
+    assert!(!prevents_rest(&zombie, &bounds, [1; 16], 0, false));
+    Ok(())
+}
+
+#[test]
+fn zombified_piglin_blocks_only_the_target_of_active_anger() -> io::Result<()> {
+    use crate::mobs::{Kind, Mob};
+    let mut mob = Mob::new(1, Kind::ZombifiedPiglin, Default::default(), false)?;
+    let bounds = mob.body(mob.pose.pos);
+    mob.brain.piglin.anger_end = 12;
+    assert!(!prevents_rest(&mob, &bounds, [1; 16], 11, false));
+    assert!(prevents_rest(&mob, &bounds, [1; 16], 11, true));
+    mob.brain.piglin.angry_at = Some([1; 16]);
+    assert!(prevents_rest(&mob, &bounds, [1; 16], 11, false));
+    assert!(!prevents_rest(&mob, &bounds, [2; 16], 11, true));
+    assert!(!prevents_rest(&mob, &bounds, [1; 16], 12, true));
+    Ok(())
 }
 
 #[test]

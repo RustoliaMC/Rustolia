@@ -1,5 +1,5 @@
 //! ItemStack.hurtAndBreak for the player's damageable equipment.
-use super::{Inventory, RandomSource, io};
+use super::{Item, RandomSource, io};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -18,11 +18,11 @@ pub(crate) struct Wear {
 impl Wear {
     /// A damage listener can replace the amount. Cancellation is equivalent
     /// to zero. The break event runs after clamping but before removal.
-    pub fn apply(
+    pub fn apply<const N: usize>(
         self,
-        inventory: &mut Inventory,
+        inventory: &mut [Option<Item>; N],
         random: &mut impl RandomSource,
-        mut event: impl FnMut(&Inventory, usize, Event) -> io::Result<Option<i32>>,
+        mut event: impl FnMut(&[Option<Item>; N], usize, Event) -> io::Result<Option<i32>>,
     ) -> io::Result<bool> {
         let slot = self.slot;
         let Some(item) = &inventory[slot] else {
@@ -67,7 +67,7 @@ fn wear_events_follow_unbreaking_and_precede_removal() -> io::Result<()> {
     use crate::player_data::Item;
     use crate::random::LegacyRandomSource;
 
-    let mut inventory: Inventory = std::array::from_fn(|_| None);
+    let mut inventory: crate::menu::Inventory = std::array::from_fn(|_| None);
     let mut axe = Item::new("iron_axe", 1)?;
     axe.set_damage(248)?;
     axe.set_exact_levels(

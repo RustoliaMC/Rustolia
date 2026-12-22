@@ -376,13 +376,55 @@ impl Player {
         Ok(())
     }
 
+    fn push_current(
+        &mut self,
+        registry: &RegistrySnapshot,
+        fluids: &crate::fluids::Fluids,
+        fast_lava: bool,
+        block: impl FnMut(i32, i32, i32) -> Option<u32>,
+    ) -> io::Result<()> {
+        if self.abilities.flying {
+            return Ok(());
+        }
+        let mut bounds = self.geometry().body(self.pose.pos);
+        if let Some(top) = self.ride.as_ref().and_then(|ride| ride.hull_top()) {
+            bounds.min[1] = bounds.min[1].max(top);
+            if bounds.max[1] - bounds.min[1] < 0.002 {
+                return Ok(());
+            }
+        }
+        let body = crate::fluids::FluidBody {
+            bounds,
+            eye_y: self.pose.pos[1] + self.geometry().eye(),
+        };
+        let currents = fluids.contact(registry, body, block)?;
+        self.velocity = currents.push(self.velocity, true, fast_lava);
+        Ok(())
+    }
+
     fn apply_contacts(&mut self, session: &mut Session<'_>, mut c: Contact) -> io::Result<()> {
+        // Sample once per simulation tick. Contact::at is also used for
+        // queries such as takeoff, which must never apply a second impulse.
+        if (c.water || c.lava)
+            && let Some(fluids) = session.world.player_fluids()
+        {
+            self.push_current(
+                session.registry,
+                fluids,
+                session.world.dimension() == BuiltinDimension::Nether,
+                |x, y, z| {
+                    let chunk = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))?;
+                    session.registry.block_id(chunk.block(x, y, z)?)
+                },
+            )?;
+        }
         if !c.columns.is_empty() {
-            session.world.player_columns(
+            self.velocity = session.world.player_columns(
                 &session.view,
                 session.slot,
                 std::mem::take(&mut c.columns),
                 self.abilities.flying,
+                self.velocity,
             )?;
         }
         self.motion.liquid = if c.water {
@@ -586,6 +628,54 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_currents_average_still_cells_scale_shallows_and_skip_flight() -> io::Result<()> {
+        let (registry, fluids) = crate::fluids::Fluids::spread_fixture();
+        let mut player = Player::default();
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.pose.pos = [1., 64., 0.5];
+        // Only the eastern of two intersected sources flows over the ledge.
+        let blocks = |x, y, z| Some(match [x, y, z] {
+            [0 | 1, 64, 0] | [2, 63, 0] => 1,
+            _ => 0,
+        });
+        player.velocity = [0.1, 0.2, 0.];
+        player.push_current(&registry, &fluids, false, blocks)?;
+        assert!((player.velocity[0] - 0.107).abs() < 1e-10);
+        assert_eq!(player.velocity[1], 0.2);
+        player.pose.pos[1] += 0.7;
+        player.push_current(&registry, &fluids, false, blocks)?;
+        let shallow = 0.107 + 0.007 * (f64::from(8.0f32 / 9.) - 0.7);
+        assert!((player.velocity[0] - shallow).abs() < 1e-9);
+        let before = player.velocity;
+        player.abilities.flying = true;
+        player.push_current(&registry, &fluids, false, blocks)?;
+        assert_eq!(player.velocity, before);
+        Ok(())
+    }
+
+    #[test]
+    fn lava_current_uses_dimension_scale_and_minimum_stationary_push() -> io::Result<()> {
+        let (registry, fluids) = crate::fluids::Fluids::spread_fixture();
+        let mut player = Player::default();
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.pose.pos = [0.5, 64., 0.5];
+        let blocks = |x, y, z| Some(match [x, y, z] {
+            [0, 64, 0] | [1, 63, 0] => 2,
+            _ => 0,
+        });
+        for (fast, start, impulse) in [
+            (false, 0., 0.0045),
+            (false, 0.1, 0.007 / 3.),
+            (true, 0.1, 0.007),
+        ] {
+            player.velocity = [start, 0., 0.];
+            player.push_current(&registry, &fluids, fast, blocks)?;
+            assert!((player.velocity[0] - start - impulse).abs() < 1e-10);
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the vanilla registry and brewing snapshots"]

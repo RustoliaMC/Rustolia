@@ -8,10 +8,7 @@ const CHEST: &str = "minecraft:chest";
 
 pub(super) fn can_dispense(stack: &Item, registry: &RegistrySnapshot) -> bool {
     stack.id == CHEST
-        || registry
-            .id("minecraft:item", &stack.id)
-            .and_then(|id| registry.item_metadata(id))
-            .is_some_and(|meta| meta.equipment_slot.is_some())
+        || stack.equippable(registry).is_some_and(|gear| gear.dispensable)
 }
 
 #[derive(Clone)]
@@ -129,7 +126,9 @@ impl Device<'_> {
                 )
             })
         };
-        let player = if request.item.id == CHEST {
+        let player = if request.item.id == CHEST
+            || request.item.player_equipment(&sim.registry).is_none()
+        {
             None
         } else {
             sim.players.offer_equipment(live, &request, |id| {

@@ -286,7 +286,10 @@ impl Action<'_> {
             return 0;
         }
         if self.menu.id == 0 && (5..=8).contains(&slot) {
-            return u8::from(meta.equipment_slot == Some(10 - slot as u8));
+            return u8::from(
+                meta.equipment_slot == Some(10 - slot as u8)
+                    && item.player_equipment(self.registry).is_some(),
+            );
         }
         if slot < self.menu.top.len() {
             return meta
@@ -579,6 +582,12 @@ impl Action<'_> {
         };
         if let Some(i) = equip
             && self.get(i).is_none()
+            && self
+                .get(slot)
+                .as_ref()
+                .unwrap()
+                .player_equipment(self.registry)
+                .is_some()
         {
             return (i..i + 1, false);
         }
@@ -780,5 +789,52 @@ fn full_storage_allows_chest_pickup_and_returns_cursor_overflow_on_close() -> st
     assert_eq!(menu.close(&mut inventory, &registry)?, [stack]);
     assert!(menu.cursor().is_none());
     assert_eq!(inventory, before);
+    Ok(())
+}
+
+#[test]
+fn custom_head_slot_accepts_one_and_quick_moves_without_swapping_on_use() -> std::io::Result<()> {
+    use crate::item_components_crafting::{
+        Identifier,
+        equipment::{EquipmentSlot, Equippable, Sound},
+        wire::StreamCodec,
+    };
+    use crate::nbt::Tag;
+    let registry = crate::registry::component_test_registry();
+    let mut gear = Equippable::new(EquipmentSlot::Head);
+    gear.swappable = false;
+    gear.equip_sound = Sound::Direct {
+        sound_id: Identifier::parse("test:hat").unwrap(),
+        range: None,
+    };
+    gear.shearing_sound = gear.equip_sound.clone();
+    let mut item = Item::new("stone", 2)?;
+    item.insert_patch_component(Item::EQUIPPABLE, Tag::ByteArray(gear.encode(&registry).unwrap()));
+    let mut inventory: Inventory = std::array::from_fn(|_| None);
+    inventory[9] = Some(item.clone());
+    let mut menu = Menu::inventory();
+    let mut action = Action {
+        menu: &mut menu,
+        inventory: &mut inventory,
+        registry: &registry,
+    };
+    let meta = action.meta(&item);
+    assert_eq!(action.limit(5, &item, meta), 1);
+    assert_eq!(action.limit(6, &item, meta), 0);
+    action.shift(9);
+    item.count = 1;
+    assert_eq!(action.inventory[39].as_ref(), Some(&item));
+    assert_eq!(action.inventory[0].as_ref(), Some(&item));
+    assert!(action.inventory[9].is_none());
+
+    let armor = crate::armor::Armor::from_bytes(
+        serde_json::json!({
+            "format": 2, "protocol": registry.protocol_version(),
+            "data_version": registry.data_version(), "base": [0, 0, 0],
+            "causes": [], "items": []
+        }).to_string().as_bytes(),
+        &registry,
+    )?;
+    armor.stats(action.inventory, &registry)?;
     Ok(())
 }

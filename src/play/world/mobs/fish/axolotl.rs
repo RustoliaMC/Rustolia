@@ -97,6 +97,41 @@ fn amphibious_point([x, y, z]: Cell, kind: PathType) -> Point {
     ]
 }
 
+fn nearest_prey<'a>(
+    mob: &Mob,
+    teams: &crate::play::time::teams::Teams,
+    candidates: impl Iterator<Item = &'a Mob>,
+    in_water_and_visible: impl Fn(&Mob) -> bool,
+) -> Option<Target> {
+    let pos = mob.pose.pos;
+    let old = mob.brain.prey;
+    let enemy = hunt::opponents(teams, mob);
+    candidates
+        .filter(|m| {
+            if let Some(id) = old {
+                // Keep dead prey visible to the support callback.
+                return id == m.id && enemy(m);
+            }
+            (m.kind.guardian()
+                || m.kind == Kind::Drowned
+                || mob.fish.hunting == 0 && (m.kind.fish() || m.kind.squid()))
+                && m.health > 0.
+                && distance(pos, m.pose.pos) <= 64.
+                && enemy(m)
+                && in_water_and_visible(m)
+        })
+        .min_by(|a, b| distance(pos, a.pose.pos).total_cmp(&distance(pos, b.pose.pos)))
+        .map(|m| Target {
+            id: m.id,
+            eye: m.eyes()[1],
+            body: m.body(m.pose.pos),
+            pos: m.pose.pos,
+            vulnerable: m.health > 0.,
+            lures: 0,
+            tempt_range: 0.,
+        })
+}
+
 impl Schools<'_> {
     fn amphibious_type(&self, pos: Cell) -> PathType {
         amphibious_type(pos, |at @ [x, y, z]| {
@@ -126,35 +161,13 @@ impl Schools<'_> {
     }
 
     fn prey(&self, mob: &Mob) -> Option<Target> {
-        let pos = mob.pose.pos;
-        let old = mob.brain.prey;
         let candidates = grid(mob.pose.chunk())
             .filter(|&key| self.active(key))
             .filter_map(|key| self.groups.binary_search_by_key(&key, |(k, _)| *k).ok())
             .flat_map(|i| self.groups[i].1.iter());
-        candidates
-            .filter(|m| {
-                if let Some(id) = old {
-                    return id == m.id;
-                }
-                (m.kind.guardian()
-                    || m.kind == Kind::Drowned
-                    || mob.fish.hunting == 0 && (m.kind.fish() || m.kind.squid()))
-                    && m.health > 0.
-                    && distance(pos, m.pose.pos) <= 64.
-                    && m.immersion(&self.sim.registry, self.block)[0] > 0.
-                    && self.visible(mob, m)
-            })
-            .min_by(|a, b| distance(pos, a.pose.pos).total_cmp(&distance(pos, b.pose.pos)))
-            .map(|m| Target {
-                id: m.id,
-                eye: m.eyes()[1],
-                body: m.body(m.pose.pos),
-                pos: m.pose.pos,
-                vulnerable: m.health > 0.,
-                lures: 0,
-                tempt_range: 0.,
-            })
+        nearest_prey(mob, &self.sim.clock.teams(), candidates, |m| {
+            m.immersion(&self.sim.registry, self.block)[0] > 0. && self.visible(mob, m)
+        })
     }
 
     pub(super) fn visible(&self, source: &Mob, target: &Mob) -> bool {
@@ -363,6 +376,29 @@ pub(super) fn contact(mob: &Mob, target: i32) -> Strike {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn axolotl_checks_alliance_before_ranking_and_retaining_prey() -> io::Result<()> {
+        use crate::play::operators::format_uuid;
+        use crate::play::time::teams::{TeamAction, Teams};
+        let mut teams = Teams::default();
+        let mut hunter = Mob::new(1, Kind::Axolotl, Default::default(), false)?;
+        let mut ally = Mob::new(2, Kind::Cod, Default::default(), false)?;
+        let mut fish = Mob::new(3, Kind::Cod, Default::default(), false)?;
+        ally.pose.pos[0] = 1.;
+        fish.pose.pos[0] = 2.;
+        teams.apply(TeamAction::Add("blue".into(), None))?;
+        for uuid in [hunter.uuid, ally.uuid] {
+            teams.apply(TeamAction::Join("blue".into(), format_uuid(uuid)))?;
+        }
+        let nearby = [&ally, &fish];
+        let prey = nearest_prey(&hunter, &teams, nearby.into_iter(), |_| true).unwrap();
+        assert_eq!(prey.id, fish.id);
+        hunter.brain.prey = Some(prey.id);
+        teams.apply(TeamAction::Join("blue".into(), format_uuid(fish.uuid)))?;
+        assert!(nearest_prey(&hunter, &teams, nearby.into_iter(), |_| true).is_none());
+        Ok(())
+    }
 
     #[test]
     fn axolotl_route_prefers_open_water_over_dry_and_shore_shortcuts() {

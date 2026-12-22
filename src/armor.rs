@@ -416,6 +416,13 @@ impl Armor {
         self.source(registry, cause).map(|(_, ty)| ty)
     }
 
+    pub(crate) fn armor_enchantable(&self, item: &Item, registry: &RegistrySnapshot) -> bool {
+        registry
+            .id("minecraft:item", &item.id)
+            .and_then(|id| self.pieces.get(id as usize)?.as_ref())
+            .is_some_and(|piece| piece.armor_enchantable)
+    }
+
     fn equipped(
         &self,
         inventory: &Inventory,
@@ -439,24 +446,36 @@ impl Armor {
                 || if overrides_attributes(item) {
                     item.count > meta.max_stack_size
                 } else {
-                    item.count != 1 || !matches!(meta.equipment_slot, Some(2..=5))
+                    item.count != 1 || meta.equipment_slot != Some((i + 2) as u8)
                 }
             {
                 return Err(invalid("invalid or unsupported equipped item"));
             }
             let piece = self.pieces.get(id as usize).copied().flatten();
-            let Some(mut piece) = piece.filter(|piece| piece.slot == i) else {
-                if overrides_attributes(item) {
-                    continue;
+            let mut piece = if item.components().get(Item::EQUIPPABLE).is_some() {
+                let gear = item
+                    .player_equipment(registry)
+                    .filter(|gear| gear.slot == EQUIPMENT_SLOTS[i + 2])
+                    .ok_or_else(|| invalid("invalid player equipment slot"))?;
+                // A relocated item keeps its own resistances, but its native
+                // armor modifiers only apply to their original slot.
+                Piece {
+                    slot: i,
+                    wear: gear.damage_on_hurt,
+                    armor_enchantable: piece.is_some_and(|p| p.armor_enchantable),
+                    durability: meta.max_damage,
+                    resistant: piece.map_or(0, |p| p.resistant),
+                    modifiers: piece.filter(|p| p.slot == i).and_then(|p| p.modifiers),
                 }
-                return Err(invalid(if piece.is_some() {
-                    "wrong armor slot"
-                } else {
-                    "missing armor rule"
-                }));
+            } else if let Some(piece) = piece.filter(|p| p.slot == i) {
+                piece
+            } else if overrides_attributes(item) {
+                continue;
+            } else {
+                return Err(invalid("missing armor rule"));
             };
             piece.durability = meta.max_damage;
-            piece.wear &= !item.unbreakable();
+            piece.wear &= !item.unbreakable() && piece.durability > 0;
             if !overrides_attributes(item)
                 && (piece.durability == 0 || item.unbreakable() || item.damage() < piece.durability)
             {

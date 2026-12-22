@@ -3,6 +3,36 @@
 use super::*;
 use crate::play::operators::format_uuid;
 use crate::play::roster::MobContact;
+use crate::play::time::teams::Teams;
+
+// TargetingConditions tests alliance even when the team allows friendly fire.
+// Resolve the source once per search, against the same snapshot as all candidates.
+pub(super) fn opponents<'a>(teams: &'a Teams, source: &Mob) -> impl Fn(&Mob) -> bool + use<'a> {
+    let team = teams.by_member(&format_uuid(source.uuid));
+    let id = source.id;
+    move |target: &Mob| {
+        target.id != id
+            && !target.invulnerable
+            && !team.is_some_and(|ours| {
+                teams.by_member(&format_uuid(target.uuid))
+                    .is_some_and(|theirs| std::ptr::eq(ours, theirs))
+            })
+    }
+}
+
+fn guardian_targets<'a>(
+    teams: &Teams,
+    mob: &Mob,
+    nearby: impl Iterator<Item = &'a Mob>,
+) -> impl Iterator<Item = Target> {
+    let enemy = opponents(teams, mob);
+    nearby
+        .filter(move |m| {
+            (m.kind.squid() || m.kind == Kind::Axolotl && m.fish.playing_dead == 0)
+                && enemy(m)
+        })
+        .map(illagers::target)
+}
 
 impl Schools<'_> {
     pub(in crate::play::world::mobs) fn guardian(
@@ -11,20 +41,18 @@ impl Schools<'_> {
     ) -> ([f32; 2], bool, Option<Strike>) {
         // GuardianAttackSelector includes squid, glow squid and live
         // axolotls. Keep the existing goal's chance and beam warmup.
+        let teams = self.sim.clock.teams();
         let mut targets = self.players.to_vec();
-        targets.extend(
-            self.nearby(mob.pose.chunk())
-                .filter(|m| m.kind.squid() || m.kind == Kind::Axolotl && m.fish.playing_dead == 0)
-                .map(|m| Target {
-                    id: m.id,
-                    pos: m.pose.pos,
-                    vulnerable: true,
-                    eye: m.eyes()[1],
-                    body: m.body(m.pose.pos),
-                    lures: 0,
-                    tempt_range: 0.,
-                }),
-        );
+        if let Some(ours) = teams.by_member(&format_uuid(mob.uuid)) {
+            targets.retain(|p| {
+                self.sim.players.mob_target_name(p.id).is_some_and(|name| {
+                    teams
+                        .by_member(&name)
+                        .is_none_or(|team| !std::ptr::eq(team, ours))
+                })
+            });
+        }
+        targets.extend(guardian_targets(&teams, mob, self.nearby(mob.pose.chunk())));
         let (input, jump, hit) = mob.guardian_attack(&self.sim.registry, self.block, &targets);
         if let Some(strike) = hit
             && !self.players.iter().any(|p| p.id == strike.target)
@@ -169,4 +197,36 @@ impl Schools<'_> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn guardian_skips_nearer_ally_and_drops_a_beam_after_team_change() -> io::Result<()> {
+    use crate::play::time::teams::TeamAction::{Add, Join};
+    let mut teams = Teams::default();
+    let mut guardian = Mob::new(1, Kind::Guardian, Default::default(), false)?;
+    let mut ally = Mob::new(2, Kind::Squid, Default::default(), false)?;
+    let mut enemy = Mob::new(3, Kind::Axolotl, Default::default(), false)?;
+    ally.pose.pos[0] = 4.;
+    enemy.pose.pos[0] = 6.;
+    teams.apply(Add("blue".into(), None))?;
+    for uuid in [guardian.uuid, ally.uuid] {
+        teams.apply(Join("blue".into(), format_uuid(uuid)))?;
+    }
+    let nearby = [&ally, &enemy];
+    let targets: Vec<_> = guardian_targets(&teams, &guardian, nearby.into_iter()).collect();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].id, enemy.id);
+
+    guardian.brain.prey = Some(enemy.id);
+    guardian.brain.guardian.target = enemy.id;
+    guardian.brain.guardian.attack_time = 79;
+    teams.apply(Join("blue".into(), format_uuid(enemy.uuid)))?;
+    let targets: Vec<_> = guardian_targets(&teams, &guardian, nearby.into_iter()).collect();
+    assert!(targets.is_empty());
+    let registry = crate::registry::terrain_registry(&[]);
+    let (_, _, hit) = guardian.guardian_attack(&registry, &|_, _, _| Some(0), &targets);
+    assert!(hit.is_none());
+    assert_eq!(guardian.brain.prey, None);
+    assert_eq!(guardian.brain.guardian.target, 0);
+    Ok(())
 }

@@ -3,7 +3,11 @@ use crate::books::{self, RichWritten, Writable};
 use crate::crafting::fireworks::{self, Explosion, Fireworks};
 use crate::crafting::pot;
 use crate::crafting::stew::{self, StewEffect};
-use crate::item_components_crafting::{Identifier, equipment::Sound};
+use crate::item_components_crafting::{
+    HolderSet, Identifier,
+    equipment::{Equippable, Sound},
+    wire::StreamCodec,
+};
 use crate::nbt::{Compound, Tag};
 use crate::registry::{ItemMetadata, RegistrySnapshot};
 use std::io;
@@ -413,12 +417,71 @@ impl Item {
         }
     }
 
+    pub(crate) const EQUIPPABLE: &str = "minecraft:equippable";
+
+    pub(crate) fn equipment_fields(tag: &Tag) -> Option<Equippable> {
+        let Tag::Compound(fields) = tag else { return None };
+        let mut json = crate::paper_components_moonrise::adventure::tag_as_json(tag);
+        for key in [
+            "dispensable",
+            "swappable",
+            "damage_on_hurt",
+            "equip_on_interact",
+            "can_be_sheared",
+        ] {
+            if let Some(Tag::Byte(value)) = fields.get(key) {
+                json[key] = (*value != 0).into();
+            }
+        }
+        serde_json::from_value(json).ok()
+    }
+
+    pub(crate) fn equippable(&self, registry: &RegistrySnapshot) -> Option<Equippable> {
+        if self.components.get("!minecraft:equippable").is_some() {
+            return None;
+        }
+        match self.components.get(Self::EQUIPPABLE) {
+            Some(Tag::ByteArray(bytes)) => Equippable::decode(bytes, registry).ok(),
+            Some(tag) => Self::equipment_fields(tag),
+            None => {
+                let base = crate::item_behaviors_inventory::Items::by_name(&self.id)?;
+                serde_json::from_str(base.component(Self::EQUIPPABLE)?).ok()
+            }
+        }
+    }
+
+    pub(crate) fn player_equipment(&self, registry: &RegistrySnapshot) -> Option<Equippable> {
+        let gear = self.equippable(registry)?;
+        let allowed = match &gear.allowed_entities {
+            None => true,
+            Some(HolderSet::Direct(ids)) => ids.iter().any(|id| id.as_str() == "minecraft:player"),
+            Some(HolderSet::Tag(tag)) => {
+                let player = registry.id("minecraft:entity_type", "minecraft:player")?;
+                registry
+                    .tag_ids("minecraft:entity_type", tag.as_str())
+                    .ok()??
+                    .contains(&player)
+            }
+        };
+        allowed.then_some(gear)
+    }
+
     /// ItemStack.validateComponents forbids combining MAX_DAMAGE and
     /// a stack size greater than one. Inventory-bearing containers must
     /// also stay single until their mutation can split a stacked holder.
     pub(crate) fn metadata(&self, registry: &RegistrySnapshot) -> Option<ItemMetadata> {
         let id = registry.id("minecraft:item", &self.id)?;
         let mut meta = *registry.item_metadata(id)?;
+        if self.components.get("!minecraft:equippable").is_some() {
+            meta.equipment_slot = None;
+        } else if self.components.get(Self::EQUIPPABLE).is_some() {
+            // EquipmentSlot stream IDs differ from the Java enum ordinals.
+            let gear = self.equippable(registry)?;
+            meta.equipment_slot = crate::armor::EQUIPMENT_SLOTS
+                .iter()
+                .position(|&slot| slot == gear.slot)
+                .map(|slot| slot as u8);
+        }
         if self.components.get("!minecraft:max_damage").is_some() {
             meta.max_damage = 0;
         }

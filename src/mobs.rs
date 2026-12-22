@@ -522,14 +522,21 @@ impl Kind {
     // A shulker is an AbstractGolem. Its sound category is hostile but
     // EntityTypes.SHULKER allows peaceful difficulty and it never despawns.
     pub(crate) fn hostile(self) -> bool {
+        self.monster()
+            || matches!(
+                self,
+                Self::Hoglin | Self::Phantom(_) | Self::Ghast | Self::Slime(_) | Self::MagmaCube(_)
+            )
+    }
+
+    /// Subclasses of Monster, as queried by ServerPlayer.getBedResult.
+    pub(crate) fn monster(self) -> bool {
         matches!(
             self,
             Self::Witch
                 | Self::Piglin
                 | Self::PiglinBrute
-                | Self::Hoglin
                 | Self::Zoglin
-                | Self::Phantom(_)
                 | Self::Ravager
                 | Self::Warden
                 | Self::Guardian
@@ -541,7 +548,6 @@ impl Kind {
                 | Self::Illusioner
                 | Self::Giant
                 | Self::Blaze
-                | Self::Ghast
                 | Self::Breeze
                 | Self::Creeper
                 | Self::Zombie
@@ -561,8 +567,6 @@ impl Kind {
                 | Self::Creaking
                 | Self::Wither
                 | Self::Silverfish
-                | Self::Slime(_)
-                | Self::MagmaCube(_)
         )
     }
 

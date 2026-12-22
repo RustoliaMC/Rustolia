@@ -533,7 +533,13 @@ const UNIT_COMPONENTS: &[&str] = &[
     "minecraft:creative_slot_lock",
 ];
 
+// Structured equipment patches need the registry-aware writer. Keep their
+// delimited payloads on the normal path for holder and boundary checks.
 fn plugin_field(key: &str) -> bool {
+    key == Item::EQUIPPABLE || plugin_value(key)
+}
+
+fn plugin_value(key: &str) -> bool {
     matches!(key, CUSTOM_DATA | MODEL_DATA | GLINT | Item::PATROL_NAME) || extended_field(key)
 }
 
@@ -570,7 +576,7 @@ fn read_plugin_patch(
     registry: &RegistrySnapshot,
     item: &mut Item,
 ) -> io::Result<bool> {
-    read_delimited_patch(data, registry, item, plugin_field)
+    read_delimited_patch(data, registry, item, plugin_value)
 }
 
 fn read_delimited_patch(
@@ -717,7 +723,7 @@ fn read_other_component(
             registry.decode_json(name, &json)
         }
         _ if UNIT_COMPONENTS.contains(&name) => Ok(Tag::Compound(Compound::new())),
-        _ if plugin_field(name) => read_plugin_field(name, bytes),
+        _ if plugin_value(name) => read_plugin_field(name, bytes),
         _ => Ok(Tag::ByteArray(bytes.to_vec())),
     }
 }
@@ -766,6 +772,12 @@ fn write_other_component(
                 bytes.extend(writer.into_bytes());
             }
         }
+        (Item::EQUIPPABLE, Tag::Compound(_)) => {
+            let gear = Item::equipment_fields(tag).ok_or_else(|| invalid("invalid equippable"))?;
+            if let Some(registry) = registry {
+                bytes.extend(gear.encode(registry).map_err(io::Error::other)?);
+            }
+        }
         (name, Tag::Compound(fields)) if UNIT_COMPONENTS.contains(&name) && fields.is_empty() => {}
         (name, Tag::ByteArray(payload))
             if crate::components::builtin_type(name).is_some()
@@ -774,14 +786,14 @@ fn write_other_component(
                     ITEM_MODEL | ATTRIBUTE_MODIFIERS | TOOLTIP_STYLE | Item::HIDE_PATTERNS
                 )
                 && !UNIT_COMPONENTS.contains(&name)
-                && !plugin_field(name) =>
+                && !plugin_value(name) =>
         {
             let mut body = payload.as_slice();
             crate::protocol_game::read_component_payload(&mut body, name, 0, registry)?;
             finish(body)?;
             bytes.extend(payload);
         }
-        (name, _) if plugin_field(name) => write_plugin_field(bytes, name, tag)?,
+        (name, _) if plugin_value(name) => write_plugin_field(bytes, name, tag)?,
         _ => return Err(invalid("unsupported item component value")),
     }
     Ok(())
