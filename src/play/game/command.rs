@@ -277,13 +277,10 @@ pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bo
     if !regionbar && level.is_some_and(|level| level < 3) {
         commands = commands.without(RegionBar);
     }
-    if world
-        .recipes
-        .as_ref()
-        .is_none_or(|book| book.displays().is_empty())
-        && world
-            .furnaces()
-            .is_none_or(|tables| tables.displays().is_empty())
+    let recipes = world.active_recipes();
+    if recipes.crafting.as_ref().is_none_or(|book| {
+        book.displays().is_empty() && book.station_displays().is_empty()
+    }) && recipes.cooking.as_ref().is_none_or(|tables| tables.displays().is_empty())
     {
         commands = commands.without(Recipe);
     }
@@ -585,7 +582,7 @@ impl Session<'_> {
                     id,
                     input,
                     &self.slot.names(),
-                    recipe::names(self.world),
+                    self.world.active_recipes().names().into_iter(),
                 )
             }
             None if commands.contains(CommandKind::Tag)

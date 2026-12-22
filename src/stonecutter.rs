@@ -48,8 +48,6 @@ pub struct OptionDisplay {
 pub struct Stonecutters {
     inputs: HashMap<String, Vec<OptionDisplay>>,
     update: Vec<u8>,
-    properties: Vec<u8>,
-    recipes: Vec<(Vec<String>, OptionDisplay)>,
 }
 
 impl Stonecutters {
@@ -121,8 +119,6 @@ impl Stonecutters {
             }
         }
 
-        let properties = update.clone();
-        let mut recipes = Vec::new();
         put_varint(&mut update, data.rules.len());
         let mut inputs = HashMap::<String, Vec<OptionDisplay>>::new();
         let mut names = HashSet::new();
@@ -147,14 +143,11 @@ impl Stonecutters {
                 recipe: rule.name,
                 result,
             };
-            recipes.push((vec![rule.input.clone()], option.clone()));
             inputs.entry(rule.input).or_default().push(option);
         }
         Ok(Self {
             inputs,
             update,
-            properties,
-            recipes,
         })
     }
 
@@ -163,54 +156,42 @@ impl Stonecutters {
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
     ) -> Self {
-        use crate::crafting::{ingredient_names, recipe_result, recipe_retained};
+        let active = crate::crafting::ActiveRecipes::build(overlay, registry);
+        self.with_recipes(&active, registry)
+    }
+
+    pub(crate) fn with_recipes(
+        &self,
+        active: &crate::crafting::ActiveRecipes,
+        registry: &RegistrySnapshot,
+    ) -> Self {
         let Some(display) = registry.id("minecraft:slot_display", "minecraft:item_stack") else {
             return self.clone();
         };
-        let definitions = overlay.custom_recipes();
-        let mut recipes = Vec::new();
-        for (id, raw) in &definitions {
-            if raw["type"] != "minecraft:stonecutting" {
-                continue;
-            }
-            match ingredient_names(&raw["ingredient"], overlay, registry).and_then(|names| {
-                let result = recipe_result(&raw["result"], registry)?;
-                // Reject results whose patch cannot be sent to clients.
-                menu::write_patch(&mut Vec::new(), registry, &result)?;
-                Ok((
-                    names,
-                    OptionDisplay {
-                        recipe: id.to_string(),
-                        result,
-                    },
-                ))
-            }) {
-                Ok(recipe) => recipes.push(recipe),
-                Err(error) => eprintln!("Ignoring stonecutting recipe {id}: {error}"),
+        let mut update = Vec::new();
+        put_varint(&mut update, active.properties.len());
+        for (key, entries) in &active.properties {
+            put_string(&mut update, key);
+            put_varint(&mut update, entries.len());
+            for &id in entries {
+                put_varint(&mut update, id as usize);
             }
         }
-        recipes.extend(
-            self.recipes
-                .iter()
-                .filter(|(_, option)| {
-                    let replaced = crate::data_core::Identifier::parse(&option.recipe)
-                        .is_ok_and(|id| definitions.contains_key(&id));
-                    recipe_retained(overlay, &option.recipe, replaced)
-                })
-                .cloned(),
-        );
-        let mut update = self.properties.clone();
+        let recipes = &active.stonecutting;
         put_varint(&mut update, recipes.len());
         let mut inputs = HashMap::<String, Vec<OptionDisplay>>::new();
-        for (names, option) in &recipes {
-            put_varint(&mut update, names.len() + 1);
+        for (names, tag, option) in recipes {
+            if let Some(key) = tag {
+                update.push(0);
+                put_string(&mut update, key);
+            } else {
+                put_varint(&mut update, names.len() + 1);
+                for name in names {
+                    let id = registry.id("minecraft:item", name).expect("validated ingredient");
+                    put_varint(&mut update, id as usize);
+                }
+            }
             for name in names {
-                put_varint(
-                    &mut update,
-                    registry
-                        .id("minecraft:item", name)
-                        .expect("validated ingredient") as usize,
-                );
                 inputs.entry(name.clone()).or_default().push(option.clone());
             }
             put_varint(&mut update, display as usize);
@@ -228,8 +209,6 @@ impl Stonecutters {
         Self {
             inputs,
             update,
-            properties: self.properties.clone(),
-            recipes,
         }
     }
 

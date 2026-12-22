@@ -538,7 +538,10 @@ fn plugin_field(key: &str) -> bool {
 }
 
 fn extended_field(key: &str) -> bool {
-    matches!(key, LODESTONE_TRACKER | WRITTEN_CONTENT)
+    matches!(
+        key,
+        LODESTONE_TRACKER | WRITTEN_CONTENT | crate::furnace::COOKING_FUEL | crate::furnace::BREWING_FUEL
+    )
 }
 
 /// Decode the shared, delimited patch used by imported item stacks.
@@ -651,6 +654,9 @@ fn read_plugin_field(key: &str, mut data: &[u8]) -> io::Result<Tag> {
             Tag::Compound(fields)
         }
         WRITTEN_CONTENT => read_book(&mut data)?,
+        crate::furnace::COOKING_FUEL | crate::furnace::BREWING_FUEL => {
+            return crate::furnace::FuelComponent::read_tag(key, data);
+        }
         MODEL_DATA => {
             let mut fields = Compound::new();
             for key in ["floats", "flags", "strings", "colors"] {
@@ -723,6 +729,9 @@ fn write_other_component(
     tag: &Tag,
 ) -> io::Result<()> {
     match (name, tag) {
+        (crate::furnace::COOKING_FUEL | crate::furnace::BREWING_FUEL, _) => {
+            crate::furnace::FuelComponent::decode(name, tag)?.write(bytes);
+        }
         (ITEM_MODEL | TOOLTIP_STYLE, Tag::String(model)) => {
             let mut writer = ComponentWriter::default();
             Identifier::parse(&model.to_string_lossy())

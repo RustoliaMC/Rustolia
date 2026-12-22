@@ -484,7 +484,8 @@ fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::R
     conn.send(10, &level_info::difficulty(session.difficulty))?;
     conn.send(65, &abilities.packet())?;
     conn.send(107, &[player.selected as u8])?;
-    if let Some(tables) = &world.stonecutters {
+    let recipes = world.active_recipes();
+    if let Some(tables) = &recipes.stonecutting {
         conn.send(crate::stonecutter::UPDATE_RECIPES, tables.update_packet())?;
     }
     let level = slot.operator_level();
@@ -494,7 +495,7 @@ fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::R
     conn.send(16, &commands.tree())?;
     session.sent_level = level;
     session.sent_commands = commands;
-    player.send_recipe_book(session)?;
+    player.send_recipe_book(session, &recipes)?;
     session.sync_scoreboard()?;
     session.conn.send(73, &position_packet(1, pose))?;
     // Paper sends level info both before adding the player to the

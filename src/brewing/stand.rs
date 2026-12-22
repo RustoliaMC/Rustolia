@@ -90,7 +90,8 @@ impl BrewingStand {
         let stack = self.slots[slot]
             .as_mut()
             .expect("nonempty brewing ingredient");
-        let remainder = tables.remainders.get(&stack.id).cloned();
+        let remainder = tables.remainders.get(&stack.id).cloned()
+            .or_else(|| crate::furnace::fuel_remainder(stack));
         stack.count -= 1;
         if stack.count == 0 {
             self.slots[slot] = remainder;
@@ -106,6 +107,19 @@ impl BrewingStand {
     pub(crate) fn tick_with_event(
         &mut self,
         tables: &Brewing,
+        allow: impl FnMut(
+            crate::play::ContainerAction,
+            &str,
+            &mut crate::furnace::MachineChange,
+        ) -> bool,
+    ) -> Tick {
+        self.tick_at(tables, None, allow)
+    }
+
+    pub(crate) fn tick_at(
+        &mut self,
+        tables: &Brewing,
+        site: Option<&crate::furnace::FuelSite<'_>>,
         mut allow: impl FnMut(
             crate::play::ContainerAction,
             &str,
@@ -113,17 +127,20 @@ impl BrewingStand {
         ) -> bool,
     ) -> Tick {
         use crate::{furnace::MachineChange, play::ContainerAction};
+        let active = tables.active();
+        let tables = active.as_deref().unwrap_or(tables);
         let mut step = Tick::default();
         if self.data[1] == 0
-            && let Some(fuel) = self.slots[4].as_ref().and_then(|i| tables.fuels.get(&i.id))
+            && let Some(fuel) = self.slots[4].as_ref()
+            && let Some((uses, speed)) = tables.fuel(fuel, site, &self.slots)
         {
-            let mut change = MachineChange::new(fuel.uses, &self.slots[4..]);
-            if !allow(ContainerAction::BrewingFuel, &fuel.item, &mut change) {
+            let mut change = MachineChange::new(uses, &self.slots[4..]);
+            if !allow(ContainerAction::BrewingFuel, &fuel.id, &mut change) {
                 return step;
             }
             self.data[1] = change.value.max(0);
             self.data[3] = self.data[1];
-            self.speed = fuel.speed;
+            self.speed = speed;
             if self.data[1] > 0 && change.consuming {
                 self.consume(4, tables, &mut step.dropped);
             }
@@ -181,6 +198,56 @@ impl BrewingStand {
         step.sleeping = !step.changed;
         step
     }
+}
+
+#[test]
+fn patched_brewing_fuel_controls_charges_and_batch_duration() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let item = Item::new("stone", 1)?;
+    let input = PotionIngredient {
+        items: vec![item.id.clone()],
+        predicate: None,
+    };
+    let mut tables = Brewing {
+        bottles: HashSet::from([item.id.clone()]),
+        reagents: HashSet::from([item.id.clone()]),
+        rules: Some(vec![BrewingRule {
+            input: input.clone(),
+            reagent: input,
+            output: item.clone(),
+        }]),
+        mixes: Default::default(),
+        providers: Default::default(),
+        fuels: Default::default(),
+        remainders: Default::default(),
+        potions: Default::default(),
+        live: None,
+    };
+    assert!(!tables.is_fuel(&item));
+    let fuel = crate::crafting::recipe_result(&serde_json::json!({
+        "id": "stone",
+        "components": {"minecraft:brewing_fuel": {"uses": 3, "speed_multiplier": 4.0}}
+    }), &registry)?;
+    for has_default in [false, true] {
+        if has_default {
+            tables.fuels.insert(item.id.clone(), Fuel {
+                item: item.id.clone(),
+                uses: 20,
+                speed: 1.,
+            });
+        }
+        let mut stand = BrewingStand::default();
+        let slots = [Some(item.clone()), None, None, Some(item.clone()), Some(fuel.clone())];
+        stand.set_slots(&slots, &tables, &registry)?;
+        assert!(stand.tick(&tables).changed);
+        assert_eq!(stand.data(), [100, 2, 100, 3]);
+        assert!(stand.slots()[4].is_none());
+        let saved = stand.to_nbt([0, 64, 0], &registry)?;
+        let restored = BrewingStand::from_nbt(&saved, &registry)?;
+        assert!(restored.compatible_copy(&tables));
+        assert_eq!(restored.data(), stand.data());
+    }
+    Ok(())
 }
 
 #[test]

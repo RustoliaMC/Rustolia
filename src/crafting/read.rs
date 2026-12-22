@@ -52,6 +52,7 @@ impl RecipeBook {
         let mut parser = Parser {
             registry,
             tags: HashMap::new(),
+            overlay: None,
         };
         for (name, items) in dump.item_tags {
             let tag = name
@@ -111,7 +112,8 @@ impl RecipeBook {
                 name,
                 id,
                 header.show_notification.unwrap_or(true),
-                parser.station(raw)?,
+                &parser.station(raw)?,
+                None,
             )?;
             book.station_unlocks.add(name, header.unlock, registry)?;
         }
@@ -125,6 +127,7 @@ impl RecipeBook {
 pub(super) struct Parser<'a> {
     pub(super) registry: &'a RegistrySnapshot,
     pub(super) tags: HashMap<String, Ingredient>,
+    pub(super) overlay: Option<&'a crate::datapack::DataPackOverlay>,
 }
 
 fn text(value: &Value) -> io::Result<&str> {
@@ -179,6 +182,11 @@ impl Parser<'_> {
     }
 
     fn ingredient(&self, value: &Value) -> io::Result<Ingredient> {
+        if let Some(overlay) = self.overlay {
+            let names = datapack::ingredient_names(value, overlay, self.registry)?;
+            let tag = datapack::ingredient_tag(value)?;
+            return self.choices(names.iter().map(String::as_str), tag.as_deref());
+        }
         if let Some(name) = value.as_str() {
             if name.starts_with('#') {
                 return self
@@ -196,7 +204,7 @@ impl Parser<'_> {
         self.choices(names.into_iter(), None)
     }
 
-    fn station(&self, raw: &Value) -> io::Result<display::Station> {
+    pub(super) fn station(&self, raw: &Value) -> io::Result<display::Station> {
         use display::Station;
         let result = || -> io::Result<Item> {
             let output = raw["result"]
@@ -229,9 +237,10 @@ impl Parser<'_> {
             )),
             "minecraft:smithing_transform" => Ok(Station::Upgrade(smithing()?, result()?)),
             "minecraft:smithing_trim" => {
+                let pattern = crate::data_core::Identifier::parse(text(&raw["pattern"])?)?;
                 let pattern = self
                     .registry
-                    .id(crate::smithing::PATTERN, text(&raw["pattern"])?)
+                    .id(crate::smithing::PATTERN, &pattern.to_string())
                     .ok_or_else(|| invalid("unknown smithing trim pattern"))?;
                 Ok(Station::Trim(smithing()?, pattern))
             }
@@ -315,7 +324,47 @@ impl Parser<'_> {
             return Err(invalid("unknown recipe result fields"));
         }
         let amount = output.get("count").map(count).transpose()?.unwrap_or(1);
-        let target = output.get("id").map(text).transpose()?;
+        let target = output.get("id")
+            .map(|v| crate::data_core::Identifier::parse(text(v)?).map(|id| id.to_string()))
+            .transpose()?;
+        if matches!(kind, "minecraft:crafting_special_mapextending" | "minecraft:crafting_transmute") {
+            let extending = kind == "minecraft:crafting_special_mapextending";
+            let input = self.ingredient(&raw[if extending { "map" } else { "input" }])?;
+            let material = self.ingredient(&raw["material"])?;
+            let mut template = raw["result"].clone();
+            if target.is_none() {
+                let name = self.registry.name(ITEMS, input.0.ids[0])
+                    .ok_or_else(|| invalid("unknown transmute source"))?;
+                template["id"] = name.into();
+            }
+            let item = datapack::recipe_result(&template, self.registry)?;
+            let result = TransmuteResult {
+                target,
+                count: amount,
+                patch: (!item.components().is_empty()).then_some(item),
+            };
+            if extending {
+                return Ok(Some(Rule::ExtendMap { map: input, material, result }));
+            }
+            let (min, max) = match raw.get("material_count") {
+                None => (1, 1),
+                Some(n) if n.is_number() => (count(n)?, count(n)?),
+                Some(range) => (count(&range["min"])?, count(&range["max"])?),
+            };
+            if min > max || max > 8 {
+                return Err(invalid("invalid crafting material count"));
+            }
+            let add_material = match raw.get("add_material_count_to_result") {
+                None => false,
+                Some(flag) => flag.as_bool().ok_or_else(|| invalid("invalid material count flag"))?,
+            };
+            return Ok(Some(Rule::Transmute {
+                input, material, result, add_material,
+                min: usize::from(min),
+                max: usize::from(max),
+            }));
+        }
+        let target = target.as_deref();
         let mut result = target.map(|name| Item::new(name, amount)).transpose()?;
         if let Some(patch) = output.get("components") {
             let fields = patch
@@ -349,42 +398,6 @@ impl Parser<'_> {
         }
         if let Some(item) = &result {
             metadata(self.registry, item)?;
-        }
-        if kind == "minecraft:crafting_special_mapextending" {
-            // The shipped TransmuteResult inherits the filled map's type.
-            if target.is_some_and(|id| id != "minecraft:filled_map") {
-                return Ok(None);
-            }
-            return Ok(Some(Rule::ExtendMap {
-                map: self.ingredient(&raw["map"])?,
-                material: self.ingredient(&raw["material"])?,
-                count: amount,
-            }));
-        }
-        if kind == "minecraft:crafting_transmute" {
-            let (min, max) = match raw.get("material_count") {
-                None => (1, 1),
-                Some(n) if n.is_number() => (count(n)?, count(n)?),
-                Some(range) => (count(&range["min"])?, count(&range["max"])?),
-            };
-            if min > max || max > 8 {
-                return Err(invalid("invalid crafting material count"));
-            }
-            let add_material = match raw.get("add_material_count_to_result") {
-                None => false,
-                Some(flag) => flag
-                    .as_bool()
-                    .ok_or_else(|| invalid("invalid material count flag"))?,
-            };
-            return Ok(Some(Rule::Transmute {
-                input: self.ingredient(&raw["input"])?,
-                material: self.ingredient(&raw["material"])?,
-                min: usize::from(min),
-                max: usize::from(max),
-                target: target.map(str::to_owned),
-                count: amount,
-                add_material,
-            }));
         }
         let result = result.ok_or_else(|| invalid("missing crafting result id"))?;
         let rule = match kind {

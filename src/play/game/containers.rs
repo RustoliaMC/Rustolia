@@ -880,7 +880,7 @@ impl Player {
                 (menu, screen, Some(data), "Loom")
             }
             "minecraft:stonecutter" => {
-                let Some(tables) = &world.stonecutters else {
+                let Some(tables) = &world.active_recipes().stonecutting else {
                     return Ok(false);
                 };
                 let menu = Menu::stonecutter(id, tables.clone())?;
@@ -889,7 +889,7 @@ impl Player {
                 (menu, screen, Some(data), "Stonecutter")
             }
             "minecraft:smithing_table" => {
-                let Some(tables) = &world.smithing else {
+                let Some(tables) = &world.active_recipes().smithing else {
                     return Ok(false);
                 };
                 let menu = Menu::smithing(id, tables.clone())?;
@@ -1631,6 +1631,26 @@ impl Player {
             })
     }
 
+    pub(super) fn refresh_recipe_menu(
+        &mut self,
+        session: &mut Session<'_>,
+        tables: &world::RecipeTables,
+    ) -> io::Result<()> {
+        let menu = &mut self.menus.active;
+        if menu.is_stonecutter() || menu.is_smithing() {
+            // A station selection is an index into the previous table.
+            return self.close_screen(session, true);
+        }
+        if !menu.crafting().is_empty()
+            && let Some(book) = &tables.crafting
+        {
+            menu.preview(book, tables.registry.as_deref().unwrap_or(session.registry))?;
+            let packet = menu.slot_sync(0, &self.inventory, session.registry)?;
+            session.conn.send(menu::SET_SLOT, &packet)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn refresh_crafting_limit(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         let state = self
             .recipe_book
@@ -1850,10 +1870,12 @@ impl Player {
         self.poll_menu(session)?;
         let world = session.world;
         let cooking = self.menus.active.is_furnace();
-        let book = world.recipes.as_deref();
+        let Some(tables) = self.recipe_book.as_ref().and_then(|book| book.placement_tables()) else {
+            return Ok(());
+        };
+        let book = tables.crafting.as_deref();
         let entry = if cooking {
-            world
-                .furnaces()
+            tables.cooking.as_ref()
                 .and_then(|tables| tables.display(display))
                 .filter(|entry| self.menus.active.accepts_cooking_recipe(&entry.recipe))
         } else if !self.menus.active.crafting().is_empty() {

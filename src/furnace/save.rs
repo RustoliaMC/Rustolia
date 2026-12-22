@@ -14,14 +14,14 @@ impl Furnace {
     /// describe a resumable tick, and every stored recipe must still have an
     /// XP entry in this kind's table before a result take clears the ledger.
     pub(crate) fn compatible_copy(&self, tables: &Furnaces) -> bool {
-        let kind = &tables.kinds[self.kind as usize];
+        let active = tables.active_datapacks();
+        let kind = &active.as_deref().unwrap_or(tables).kinds[self.kind as usize];
         self.lit_remaining <= self.lit_total
             && (self.cooking == 0
                 || (self.cooking < self.cooking_total
                     && self.slots[0]
                         .as_ref()
                         .is_some_and(|input| kind.recipes.contains_key(&input.id))))
-            && (self.speed == 1. || kind.fuels.values().any(|fuel| fuel.speed == self.speed))
             && self.used.iter().all(|(id, &count)| {
                 (1..i32::MAX).contains(&count)
                     && kind

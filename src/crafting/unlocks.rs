@@ -4,16 +4,16 @@ use super::*;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Unlock {
     #[serde(default)]
-    items: Vec<String>,
-    occupied: Option<u8>,
+    pub(super) items: Vec<String>,
+    pub(super) occupied: Option<u8>,
     #[serde(default)]
-    tick: bool,
+    pub(super) tick: bool,
     #[serde(default)]
-    water: bool,
+    pub(super) water: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -32,24 +32,6 @@ impl RecipeBook {
 }
 
 impl RecipeUnlocks {
-    pub(crate) fn retain(&mut self, retain: impl Fn(&str) -> bool) {
-        for names in self.items.values_mut() {
-            names.retain(|name| retain(name));
-        }
-        self.occupied.retain(|(_, name)| retain(name));
-        self.tick.retain(|name| retain(name));
-        self.water.retain(|name| retain(name));
-        self.count = self
-            .items
-            .values()
-            .flatten()
-            .chain(self.occupied.iter().map(|(_, name)| name))
-            .chain(&self.tick)
-            .chain(&self.water)
-            .collect::<std::collections::HashSet<_>>()
-            .len();
-    }
-
     pub(crate) fn add(
         &mut self,
         recipe: &str,

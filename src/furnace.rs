@@ -1,16 +1,371 @@
-//! Cooking block entities. Each owner ticks its own furnaces. Contextual fuel
-//! durations and speed multipliers come from the loaded vanilla server data.
+//! Cooking block entities. Each owner ticks its own furnaces.
+//! Stack patches override the exported per-machine fuel defaults.
 mod read;
 mod save;
 
 use crate::crafting::CraftingDisplay;
+use crate::loot_providers::{Evaluation, ResolvableFloat, ResolvableInt};
+use crate::loot_tables::params::LootParam;
+use crate::loot_tables::{LootContextParamSets, LootParams, LootRegistry, LootStack, LootWorld};
 use crate::menu;
+use crate::nbt::{Compound, Tag};
 use crate::player_data::Item;
+use crate::predicates::world::{
+    BlockEntityView, BlockPos, Position, PropertyDomain, StateKind, WorldView,
+};
 use crate::protocol::invalid;
-use crate::random::RandomSource;
-use crate::registry::RegistrySnapshot;
+use crate::random::{LegacyRandomSource, RandomSource};
+use crate::registry::{BlockState, RegistrySnapshot};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
+use std::sync::{Arc, LazyLock};
+
+pub(crate) const COOKING_FUEL: &str = "minecraft:cooking_fuel";
+pub(crate) const BREWING_FUEL: &str = "minecraft:brewing_fuel";
+
+/// Accept legacy opaque stream bytes as well as persistent components.
+/// New creative patches are stored as compounds for block entity saves.
+pub(crate) struct FuelComponent {
+    amount: ResolvableInt,
+    speed: ResolvableFloat,
+}
+
+impl FuelComponent {
+    fn from_json(key: &str, json: &serde_json::Value) -> io::Result<Self> {
+        let field = if key == COOKING_FUEL { "burn_time" } else { "uses" };
+        Ok(Self {
+            amount: ResolvableInt::from_json(&json[field])?,
+            speed: ResolvableFloat::from_json(&json["speed_multiplier"])?,
+        })
+    }
+
+    pub(crate) fn decode(key: &str, value: &Tag) -> io::Result<Self> {
+        match value {
+            Tag::Compound(_) => Self::from_json(key, &crate::paper_components_moonrise::adventure::tag_as_json(value)),
+            Tag::ByteArray(payload) => {
+                let mut input = payload.as_slice();
+                let amount = ResolvableInt::read(&mut input)?;
+                let speed = ResolvableFloat::read(&mut input)?;
+                if !input.is_empty() {
+                    return Err(invalid("trailing fuel component bytes"));
+                }
+                Ok(Self { amount, speed })
+            }
+            _ => Err(invalid("invalid fuel component")),
+        }
+    }
+
+    pub(crate) fn read_tag(key: &str, data: &[u8]) -> io::Result<Tag> {
+        use crate::components::ComponentValueCodec;
+        let value = Self::decode(key, &Tag::ByteArray(data.to_vec()))?;
+        let field = if key == COOKING_FUEL { "burn_time" } else { "uses" };
+        let json = serde_json::json!({
+            (field): value.amount.to_json()?,
+            "speed_multiplier": value.speed.to_json()?,
+        });
+        crate::components::NbtValues.decode_json(key, &json)
+    }
+
+    pub(crate) fn write(&self, bytes: &mut Vec<u8>) {
+        self.amount.write(bytes);
+        self.speed.write(bytes);
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct FuelProviders(Option<Arc<LootRegistry>>);
+
+impl std::fmt::Debug for FuelProviders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("FuelProviders").field(&self.0.is_some()).finish()
+    }
+}
+
+impl FuelProviders {
+    pub(crate) fn load(overlay: &crate::datapack::DataPackOverlay) -> Self {
+        use crate::components::NbtValues;
+        use crate::loot_providers::{
+            ContextFloatProvider, ContextIntProvider, DecodeContext, NumberProvider,
+        };
+        use crate::loot_tables::predicates::Condition;
+        let mut data = LootRegistry::vanilla().expect("valid bundled loot predicates");
+        let codecs = DecodeContext::new(&NbtValues);
+        let original = (data.providers.ints.len(), data.providers.floats.len(), data.predicates.len());
+        let retained = |directory, name: &str| {
+            !crate::data_core::Identifier::parse(name)
+                .is_ok_and(|id| overlay.filters_vanilla(directory, &id))
+        };
+        data.providers.ints.retain(|name, _| retained("context_int_provider", name));
+        data.providers.floats.retain(|name, _| retained("context_float_provider", name));
+        data.predicates.retain(|name, _| retained("predicate", name));
+        let ints = overlay.registry_entries(ContextIntProvider::REGISTRY, |id| {
+            data.providers.ints.contains_key(&id.to_string())
+        });
+        let floats = overlay.registry_entries(ContextFloatProvider::REGISTRY, |id| {
+            data.providers.floats.contains_key(&id.to_string())
+        });
+        let predicates = overlay.custom_predicates(|id| data.predicates.contains_key(&id.to_string()));
+        let remaining = (data.providers.ints.len(), data.providers.floats.len(), data.predicates.len());
+        if ints.is_empty() && floats.is_empty() && predicates.is_empty() && remaining == original {
+            return Self::default();
+        }
+        for (id, raw) in ints {
+            if let Ok(provider) = ContextIntProvider::decode(raw, &codecs) {
+                data.providers.ints.insert(id.to_string(), provider);
+            }
+        }
+        for (id, raw) in floats {
+            if let Ok(provider) = ContextFloatProvider::decode(raw, &codecs) {
+                data.providers.floats.insert(id.to_string(), provider);
+            }
+        }
+        for (id, raw) in predicates {
+            if let Ok(predicate) = Condition::from_json(raw, &NbtValues) {
+                data.predicates.insert(id.to_string(), predicate);
+            }
+        }
+        for key in overlay.tag_keys() {
+            let Some((kind, path)) = key.path().split_once('/') else { continue };
+            if !matches!(kind, "block" | "predicate" | "context_int_provider" | "context_float_provider") {
+                continue;
+            }
+            let name = format!("{}:{path}", key.namespace());
+            if let Ok(Some(values)) = overlay.resolve_tag(kind, &name) {
+                let tags = match kind {
+                    "context_int_provider" => &mut data.providers.int_tags,
+                    "context_float_provider" => &mut data.providers.float_tags,
+                    _ => data.tags.entry(format!("minecraft:{kind}")).or_default(),
+                };
+                tags.insert(name, values.iter().map(ToString::to_string).collect());
+            }
+        }
+        Self(Some(Arc::new(data)))
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        item: &Item,
+        machine: &str,
+        key: &str,
+        default: Option<(i32, f32)>,
+        site: Option<&FuelSite<'_>>,
+        slots: &[Option<Item>],
+    ) -> Option<(i32, f32)> {
+        static VANILLA: LazyLock<LootRegistry> = LazyLock::new(|| {
+            LootRegistry::vanilla().expect("valid bundled loot predicates")
+        });
+        let patch = item.components();
+        let removed = if key == COOKING_FUEL { "!minecraft:cooking_fuel" } else { "!minecraft:brewing_fuel" };
+        if patch.get(removed).is_some() {
+            return None;
+        }
+        let component = if let Some(value) = patch.get(key) {
+            FuelComponent::decode(key, value).ok()?
+        } else if self.0.is_some() && default.is_some() {
+            // A pack can override the provider referenced by an unpatched item.
+            let json = crate::item_behaviors_inventory::Items::by_name(&item.id)?.component(key)?;
+            FuelComponent::from_json(key, &serde_json::from_str(json).ok()?).ok()?
+        } else {
+            return default;
+        };
+        let data = self.0.as_deref().unwrap_or_else(|| &VANILLA);
+        let world = FuelContext::new(machine, site, data);
+        let contents: Vec<_> = slots.iter().map(|slot| {
+            slot.as_ref().map_or_else(|| LootStack::new("minecraft:air", 0), |item| {
+                let mut stack = LootStack::new(item.id.clone(), i32::from(item.count));
+                stack.components = crate::components::DataComponentPatch::from_nbt(
+                    item.components(), &crate::components::NbtValues,
+                ).unwrap_or_default();
+                stack
+            })
+        }).collect();
+        let params = LootParams::builder(&world, data)
+            .with(LootParam::BlockState(&world.state))
+            .with(LootParam::BlockEntity(&world))
+            .with(LootParam::Container(&contents))
+            .with(LootParam::Origin(world.pos.map(|n| f64::from(n) + 0.5)))
+            .build(LootContextParamSets::CONTAINER_PROCESS).ok()?;
+        let mut random = LegacyRandomSource::new(getrandom::u64().unwrap_or_default() as i64);
+        let mut eval = Evaluation::new(&mut random, &params, &data.providers);
+        let amount = component.amount.get(&mut eval, 0).unwrap_or(0);
+        let speed = component.speed.get(&mut eval, 1.).unwrap_or(1.);
+        speed.is_finite().then_some((amount, speed.max(0.)))
+    }
+}
+
+// Only pin a chunk for the duration of a provider evaluation. Most ticks
+// never need a context, and no chunk lock may be held across a plugin event.
+pub(crate) struct FuelSite<'a> {
+    pub pos: BlockPos,
+    pub dimension: &'static str,
+    pub registry: &'a RegistrySnapshot,
+    pub snapshot: &'a dyn Fn() -> Arc<crate::chunk::ChunkData>,
+}
+
+struct FuelContext<'a> {
+    data: &'a LootRegistry,
+    registry: Option<&'a RegistrySnapshot>,
+    chunk: Option<Arc<crate::chunk::ChunkData>>,
+    state: BlockState,
+    pos: BlockPos,
+    dimension: &'static str,
+    biome: String,
+    entity: Compound,
+    components: Compound,
+}
+
+impl<'a> FuelContext<'a> {
+    fn new(machine: &str, site: Option<&FuelSite<'a>>, data: &'a LootRegistry) -> Self {
+        use crate::chunk_wire::ChunkIds;
+        let pos @ [x, y, z] = site.map_or([0; 3], |s| s.pos);
+        let chunk = site.map(|s| (s.snapshot)());
+        let registry = site.map(|s| s.registry);
+        let state = registry.and_then(|r| {
+            let block = chunk.as_ref()?.block(x, y, z)?;
+            let id = r.block_id(block).or_else(|| r.default_block_state(machine))?;
+            r.block_state(id).cloned()
+        }).unwrap_or_else(|| BlockState { name: machine.into(), properties: Vec::new() });
+        let biome = chunk.as_ref().and_then(|c| c.biome(x, y, z))
+            .map(|name| name.to_string_lossy()).unwrap_or_default();
+        let entity = chunk.as_ref().and_then(|c| c.block_entities().ok())
+            .and_then(|entities| entities.iter().find_map(|tag| {
+                let Tag::Compound(fields) = tag else { return None };
+                (fields.get("x") == Some(&Tag::Int(x))
+                    && fields.get("y") == Some(&Tag::Int(y))
+                    && fields.get("z") == Some(&Tag::Int(z))).then(|| fields.clone())
+            })).unwrap_or_default();
+        let components = match entity.get("components") {
+            Some(Tag::Compound(fields)) => fields.clone(),
+            _ => Compound::new(),
+        };
+        Self {
+            data, registry, chunk, state, pos, biome, entity, components,
+            dimension: site.map_or("", |s| s.dimension),
+        }
+    }
+}
+
+impl BlockEntityView for FuelContext<'_> {
+    fn save_with_full_metadata(&self) -> Compound {
+        self.entity.clone()
+    }
+    fn components(&self) -> &dyn crate::components::DataComponentGetter {
+        &self.components
+    }
+}
+
+impl crate::components::predicates::PredicateContext for FuelContext<'_> {
+    fn in_tag(&self, registry: &str, tag: &str, value: &str) -> bool {
+        if let Some(members) = self.data.tag(registry, tag) {
+            return members.iter().any(|id| id == value);
+        }
+        self.registry.is_some_and(|r| {
+            r.id(registry, value).is_some_and(|id| {
+                r.tag_ids(registry, tag).ok().flatten().is_some_and(|ids| ids.contains(&id))
+            })
+        })
+    }
+}
+
+impl LootWorld for FuelContext<'_> {
+    fn entity_context(&self, origin: Option<Position>) -> crate::predicates::entity::EntityContext<'_> {
+        crate::predicates::entity::EntityContext { world: self, components: self, origin }
+    }
+}
+
+impl WorldView for FuelContext<'_> {
+    fn advancement_dimension(&self) -> &str { self.dimension }
+    fn is_loaded(&self, pos: BlockPos) -> bool {
+        self.chunk.as_ref().is_some_and(|chunk| chunk.block(pos[0], pos[1], pos[2]).is_some())
+    }
+    fn block_state(&self, [x, y, z]: BlockPos) -> &BlockState {
+        use crate::chunk_wire::ChunkIds;
+        self.registry.and_then(|r| {
+            r.block_state(r.block_id(self.chunk.as_ref()?.block(x, y, z)?)?)
+        }).unwrap_or(&self.state)
+    }
+    fn fluid_state(&self, [x, y, z]: BlockPos) -> &BlockState {
+        use crate::chunk_wire::ChunkIds;
+        self.registry.and_then(|registry| {
+            let fluid = self.chunk.as_ref()
+                .and_then(|chunk| chunk.block(x, y, z))
+                .and_then(|state| registry.block_id(state))
+                .and_then(|id| registry.block_metadata(id))
+                .map_or(0, |meta| meta.fluid_state);
+            registry.fluid_state(fluid)
+        }).unwrap_or(&self.state)
+    }
+    fn block_entity(&self, pos: BlockPos) -> Option<&dyn BlockEntityView> {
+        (pos == self.pos).then_some(self)
+    }
+    fn biome(&self, _: BlockPos) -> &str { &self.biome }
+    fn has_structure_piece(&self, pos: BlockPos, structures: &crate::components::predicates::HolderSet) -> bool {
+        let Some(chunk) = &self.chunk else { return false };
+        let contains = |id: &str| {
+            id == "minecraft:trial_chambers" && chunk.trial_piece_contains(pos)
+                || chunk.structure_start_boxes(id).is_some_and(|pieces| {
+                    pieces.iter().any(|bounds| {
+                        (0..3).all(|i| (bounds[i]..=bounds[i + 3]).contains(&pos[i]))
+                    })
+                })
+        };
+        use crate::components::predicates::HolderSet;
+        match structures {
+            HolderSet::Direct(ids) => ids.iter().any(|id| contains(id)),
+            HolderSet::Tag(name) => self.registry.is_some_and(|registry| {
+                let key = "minecraft:worldgen/structure";
+                registry.tag_ids(key, name).ok().flatten().is_some_and(|ids| {
+                    ids.into_iter().filter_map(|id| registry.name(key, id)).any(contains)
+                })
+            }),
+        }
+    }
+    fn is_smokey(&self, [x, y, z]: BlockPos) -> bool {
+        let Some(chunk) = &self.chunk else { return false };
+        let mut blocked = false;
+        for depth in 1..=6 {
+            let pos = [x, y.saturating_sub(depth), z];
+            let state = self.block_state(pos);
+            if matches!(state.name.as_str(), "minecraft:campfire" | "minecraft:soul_campfire")
+                && state.pairs().any(|(k, v)| k == "lit" && v == "true")
+            {
+                return depth <= 5 || blocked;
+            }
+            if blocked {
+                return false;
+            }
+            let post = crate::registry::CollisionBox {
+                min: [0.375, 0., 0.375],
+                max: [0.625, 1., 0.625],
+            };
+            blocked = chunk.block(x, pos[1], z)
+                .and_then(|block| self.registry?.chunk_metadata(block))
+                .is_some_and(|meta| meta.collision.iter().any(|shape| post.intersects(shape)));
+        }
+        false
+    }
+    fn raw_brightness(&self, [x, y, z]: BlockPos) -> i32 {
+        self.chunk.as_ref().map_or(0, |chunk| {
+            let sky = chunk.sky_light(x, y, z).unwrap_or(0);
+            i32::from(chunk.block_light(x, y, z).unwrap_or(0).max(sky))
+        })
+    }
+    fn can_see_sky(&self, [x, y, z]: BlockPos) -> bool {
+        self.chunk.as_ref().is_some_and(|chunk| chunk.sky_light(x, y, z) == Some(15))
+    }
+    fn property_domain(&self, _: StateKind, _: &BlockState, name: &str) -> Option<PropertyDomain<'_>> {
+        match name {
+            "lit" | "has_bottle_0" | "has_bottle_1" | "has_bottle_2" => Some(PropertyDomain::Boolean),
+            "facing" => Some(PropertyDomain::Enum(&["north", "south", "west", "east"])),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn fuel_remainder(item: &Item) -> Option<Item> {
+    let remainder = crate::item_behaviors_inventory::Items::by_name(&item.id)?.crafting_remainder?;
+    Item::new(remainder.item().name, 1).ok()
+}
 
 pub const VANILLA_FURNACES: &str = "target/registry/furnace.json";
 
@@ -43,12 +398,13 @@ pub struct Furnaces {
     kinds: [KindData; 3],
     displays: Vec<CraftingDisplay>,
     display_index: HashMap<String, usize>,
-    unlocks: crate::crafting::RecipeUnlocks,
+    pub(crate) unlocks: crate::crafting::RecipeUnlocks,
 }
 
 #[derive(Clone, Debug, Default)]
 struct KindData {
     fuels: HashMap<String, Fuel>,
+    providers: FuelProviders,
     campfire: std::sync::Arc<HashMap<String, Recipe>>,
     live: Option<crate::play::ActivePackTable<Furnaces>>,
     recipes: HashMap<String, Recipe>,
@@ -77,6 +433,9 @@ impl Furnaces {
     }
 
     pub(crate) fn supports_placement(&self, kind: FurnaceKind, recipe: &str) -> bool {
+        if let Some(active) = self.active_datapacks() {
+            return active.supports_placement(kind, recipe);
+        }
         self.display_index.contains_key(recipe)
             && self.kinds[kind as usize].experience.contains_key(recipe)
     }
@@ -100,8 +459,26 @@ impl Furnaces {
             .map_or(&[], |&index| std::slice::from_ref(&self.displays[index]))
     }
 
-    pub fn fuel(&self, kind: FurnaceKind, item: &Item) -> Option<&Fuel> {
-        self.kinds[kind as usize].fuels.get(&item.id)
+    pub fn fuel(&self, kind: FurnaceKind, item: &Item) -> Option<Fuel> {
+        if let Some(active) = self.active_datapacks() {
+            return active.fuel(kind, item);
+        }
+        self.fuel_at(kind, item, None, &[])
+    }
+
+    fn fuel_at(
+        &self,
+        kind: FurnaceKind,
+        item: &Item,
+        site: Option<&FuelSite<'_>>,
+        slots: &[Option<Item>],
+    ) -> Option<Fuel> {
+        let default = self.kinds[kind as usize].fuels.get(&item.id);
+        let (ticks, speed) = self.kinds[0].providers.resolve(
+            item, kind.name(), COOKING_FUEL, default.map(|f| (f.ticks, f.speed)), site, slots,
+        )?;
+        let remainder = default.map_or_else(|| fuel_remainder(item), |f| f.remainder.clone());
+        Some(Fuel { ticks, speed, remainder })
     }
     pub fn recipe(&self, kind: FurnaceKind, item: &Item) -> Option<Recipe> {
         if let Some(active) = self.active_datapacks() {
@@ -123,6 +500,12 @@ impl Furnaces {
 
     pub(crate) fn attach_datapacks(&mut self, active: crate::play::ActivePackTable<Self>) {
         self.kinds[0].live = Some(active);
+    }
+
+    pub(crate) fn with_campfire(&self, recipes: Arc<HashMap<String, Recipe>>) -> Self {
+        let mut next = self.clone();
+        next.kinds[0].campfire = recipes;
+        next
     }
 
     pub(crate) fn campfire_table(&self) -> std::sync::Arc<HashMap<String, Recipe>> {
@@ -147,7 +530,7 @@ impl Furnaces {
         recipes
     }
 
-    fn parse_cooking(
+    pub(crate) fn parse_cooking(
         id: &crate::data_core::Identifier,
         raw: &serde_json::Value,
         default_ticks: i64,
@@ -187,55 +570,38 @@ impl Furnaces {
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
     ) -> Self {
-        use crate::crafting::recipe_retained;
-        let mut next = self.clone();
-        next.kinds[0].live = None;
-        next.kinds[0].campfire = Self::campfire_recipes(overlay, registry).into();
-        let definitions = overlay.custom_recipes();
-        let keep = |name: &str| {
-            let replaced = crate::data_core::Identifier::parse(name)
-                .is_ok_and(|id| definitions.contains_key(&id));
-            recipe_retained(overlay, name, replaced)
-        };
-        next.displays.retain(|entry| keep(&entry.recipe));
-        next.display_index = next
-            .displays
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| (entry.recipe.clone(), i))
-            .collect();
-        next.unlocks.retain(keep);
-        for kind in &mut next.kinds {
-            kind.recipes.retain(|_, recipe| keep(&recipe.id));
-            kind.experience.retain(|id, _| keep(id));
-        }
-        let mut custom: [Vec<_>; 3] = Default::default();
-        for (id, raw) in definitions {
-            let (index, default_ticks) = match raw["type"].as_str() {
-                Some("minecraft:smelting") => (0, 200),
-                Some("minecraft:blasting") => (1, 100),
-                Some("minecraft:smoking") => (2, 100),
-                _ => continue,
-            };
-            match Self::parse_cooking(id, raw, default_ticks, overlay, registry) {
-                Ok(recipe) => custom[index].push(recipe),
-                Err(error) => eprintln!("Ignoring cooking recipe {id}: {error}"),
-            }
-        }
-        for (table, custom) in next.kinds.iter_mut().zip(custom) {
-            let mut overridden = HashMap::new();
-            for (names, recipe) in custom {
-                table
-                    .experience
-                    .insert(recipe.id.clone(), recipe.experience);
-                for name in names {
-                    overridden.entry(name).or_insert_with(|| recipe.clone());
-                }
-            }
-            table.recipes.extend(overridden);
-        }
+        let mut next = crate::crafting::ActiveRecipes::build(overlay, registry).cooking;
+        next.copy_fuels(self, FuelProviders::load(overlay));
         next
     }
+
+    pub(crate) fn copy_fuels(&mut self, base: &Self, providers: FuelProviders) {
+        self.kinds[0].providers = providers;
+        for (table, original) in self.kinds.iter_mut().zip(&base.kinds) {
+            table.fuels.clone_from(&original.fuels);
+        }
+    }
+
+    pub(crate) fn add_recipe(
+        &mut self,
+        display: Option<(FurnaceKind, CraftingDisplay)>,
+        inputs: Vec<String>,
+        recipe: Recipe,
+    ) {
+        let recipes = if let Some((kind, display)) = display {
+            self.display_index.insert(recipe.id.clone(), self.displays.len());
+            self.displays.push(display);
+            let table = &mut self.kinds[kind as usize];
+            table.experience.insert(recipe.id.clone(), recipe.experience);
+            &mut table.recipes
+        } else {
+            std::sync::Arc::make_mut(&mut self.kinds[0].campfire)
+        };
+        for input in inputs {
+            recipes.entry(input).or_insert_with(|| recipe.clone());
+        }
+    }
+
     pub fn recipe_count(&self, kind: FurnaceKind) -> usize {
         if let Some(active) = self.active_datapacks() {
             return active.recipe_count(kind);
@@ -541,6 +907,15 @@ impl Furnace {
     pub(crate) fn tick_with_events(
         &mut self,
         tables: &Furnaces,
+        allow: impl FnMut(crate::play::ContainerAction, &str, &mut MachineChange) -> bool,
+    ) -> Tick {
+        self.tick_at(tables, None, allow)
+    }
+
+    pub(crate) fn tick_at(
+        &mut self,
+        tables: &Furnaces,
+        site: Option<&FuelSite<'_>>,
         mut allow: impl FnMut(crate::play::ContainerAction, &str, &mut MachineChange) -> bool,
     ) -> Tick {
         use crate::play::ContainerAction;
@@ -558,16 +933,16 @@ impl Furnace {
                         if !self.is_lit() {
                             let fuel = self.slots[1]
                                 .as_ref()
-                                .and_then(|item| tables.fuel(self.kind, item));
+                                .and_then(|item| tables.fuel_at(self.kind, item, site, &self.slots));
                             let mut burn =
-                                MachineChange::new(fuel.map_or(0, |f| f.ticks), &self.slots[1..2]);
+                                MachineChange::new(fuel.as_ref().map_or(0, |f| f.ticks), &self.slots[1..2]);
                             if let Some(item) = &self.slots[1]
                                 && !allow(ContainerAction::FurnaceBurn, &item.id, &mut burn)
                             {
                                 update.lit_changed = was_lit;
                                 return update;
                             }
-                            self.light(&recipe, fuel, &burn, &mut update);
+                            self.light(&recipe, fuel.as_ref(), &burn, &mut update);
                             if !burn.burning || !self.is_lit() {
                                 self.cooking = 0;
                                 update.lit_changed = was_lit != self.is_lit();
@@ -624,6 +999,8 @@ impl Furnace {
         tables: &Furnaces,
         random: &mut impl RandomSource,
     ) -> ResultAwards {
+        let active = tables.active_datapacks();
+        let tables = active.as_deref().unwrap_or(tables);
         let recipes = tables
             .displays
             .iter()
@@ -846,5 +1223,35 @@ fn burn_start_and_smelt_edits_commit_once_without_consuming_fuel() -> io::Result
     let award = furnace.take_result_awards(&tables, &mut random);
     assert_eq!(award.rolls, [0]);
     assert!(award.points.is_empty());
+    Ok(())
+}
+
+#[test]
+fn patched_fuel_admission_and_tick_share_the_stack_value() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let stone = Item::new("stone", 1)?;
+    let mut tables = Furnaces::default();
+    tables.kinds[0].recipes.insert(stone.id.clone(), Recipe {
+        id: "test:smelt".into(),
+        output: stone.clone(),
+        ticks: 40,
+        experience: 0.,
+        limit: 64,
+    });
+    let mut furnace = Furnace::new(FurnaceKind::Furnace);
+    assert!(!furnace.can_place(1, &stone, &tables));
+    let fuel = crate::crafting::recipe_result(&serde_json::json!({
+        "id": "stone",
+        "components": {"minecraft:cooking_fuel": {"burn_time": 15, "speed_multiplier": 2.0}}
+    }), &registry)?;
+    assert!(furnace.can_place(1, &fuel, &tables));
+    furnace.set_slots(&[Some(stone), Some(fuel), None], &tables, &registry)?;
+    assert!(furnace.tick(&tables).lit_changed);
+    assert_eq!(furnace.data(), [15, 15, 1, 20]);
+    assert!(furnace.slots()[1].is_none());
+    let saved = furnace.to_nbt([0, 64, 0], &registry)?;
+    let restored = Furnace::from_nbt(&saved, &registry)?;
+    assert!(restored.compatible_copy(&tables));
+    assert_eq!(restored.data(), furnace.data());
     Ok(())
 }

@@ -436,9 +436,26 @@ impl Advancements {
     ) -> Self {
         use crate::data_core::Identifier;
         use std::collections::{BTreeMap, VecDeque};
-        let custom = overlay.registry_entries("minecraft:advancement", |id| {
+        let mut custom = overlay.registry_entries("minecraft:advancement", |id| {
             self.index.contains_key(&id.to_string()) && !overlay.filters_vanilla("advancement", id)
         });
+        // The exported inventory index expands tags. Re-decode recipe
+        // criteria that reference them so the old members cannot grant rewards.
+        if overlay.has_tag_changes() {
+            for (id, raw) in overlay.recipe_advancements() {
+                if self.index.contains_key(&id.to_string())
+                    && raw["rewards"]["recipes"].is_array()
+                    && raw["criteria"].as_object().is_some_and(|criteria| {
+                        criteria.values().any(|criterion| {
+                            criterion["conditions"]["items"][0]["items"]
+                                .as_str().is_some_and(|item| item.starts_with('#'))
+                        })
+                    })
+                {
+                    custom.insert(id, raw);
+                }
+            }
+        }
         let codecs = criteria::PackCodecs { overlay, registry };
         let mut pending = BTreeMap::new();
         let mut roots = VecDeque::new();

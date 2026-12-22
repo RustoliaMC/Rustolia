@@ -9,6 +9,10 @@ pub(in crate::crafting) enum Station {
 }
 
 impl RecipeBook {
+    pub(crate) fn station_displays(&self) -> &[CraftingDisplay] {
+        &self.stations.entries
+    }
+
     pub(crate) fn station_display(&self, id: u32) -> Option<&CraftingDisplay> {
         self.stations.lookup(id)
     }
@@ -29,12 +33,13 @@ impl Displays {
         name: &str,
         id: u32,
         show_notification: bool,
-        recipe: Station,
+        recipe: &Station,
+        group: Option<u32>,
     ) -> io::Result<()> {
         if self.entries.last().is_some_and(|entry| entry.id >= id) {
             return Err(invalid("duplicate or unordered station display"));
         }
-        let (category, station, inputs) = match &recipe {
+        let (category, station, inputs) = match recipe {
             Station::Stonecut(input, _) => (
                 "minecraft:stonecutter",
                 "minecraft:stonecutter",
@@ -54,7 +59,7 @@ impl Displays {
         for input in inputs {
             payload.input(input)?;
         }
-        match &recipe {
+        match recipe {
             Station::Stonecut(_, output) | Station::Upgrade(_, output) => payload.result(output)?,
             // SmithingTrimDemoSlotDisplay repeats the base and material,
             // followed by a holder reference. Zero denotes an inline pattern.
@@ -68,7 +73,7 @@ impl Displays {
         payload.slot("minecraft:item")?;
         payload.id(ITEMS, station)?;
         let display = std::mem::take(&mut payload.bytes);
-        payload.bytes.push(0); // Empty group.
+        put_varint(&mut payload.bytes, group.map_or(0, |n| n as usize + 1));
         payload.id("minecraft:recipe_book_category", category)?;
         payload.bytes.push(1); // Placement ingredients present.
         put_varint(&mut payload.bytes, inputs.len());

@@ -1,14 +1,11 @@
 use super::*;
 
 impl BrewingStand {
-    /// Copies admit the pinned vanilla timing profile only. A new stand
-    /// leaves the totals at zero until the first fuel charge or brew.
+    /// A consumed fuel stack may no longer be present. Validate the saved
+    /// counters against their own totals, including component overrides.
     pub(crate) fn compatible_copy(&self, tables: &Brewing) -> bool {
         let [remaining, fuel, duration, capacity] = self.data;
-        self.speed == 1.
-            && matches!(duration, 0 | 400)
-            && matches!(capacity, 0 | 20)
-            && (0..=duration).contains(&remaining)
+        (0..=duration).contains(&remaining)
             && (0..=capacity).contains(&fuel)
             && self.slots[..3].iter().flatten().all(|item| tables.is_bottle(item))
             // The last dragon's breath leaves an empty bottle in slot 3.
@@ -16,7 +13,7 @@ impl BrewingStand {
                 tables.is_reagent(item) || tables.remainders.values().any(|r| r == item)
             })
             && self.slots[4].as_ref().is_none_or(|item| {
-                tables.fuels.get(&item.id).is_some_and(|fuel| fuel.uses == 20 && fuel.speed == 1.)
+                tables.is_fuel(item) || tables.remainders.values().any(|r| r == item)
             })
     }
 

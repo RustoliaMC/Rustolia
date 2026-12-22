@@ -197,7 +197,7 @@ impl Menu {
     }
 
     /// Recompute the result without consuming a grid or allocating a map.
-    pub(super) fn preview(
+    pub(crate) fn preview(
         &mut self,
         recipes: &RecipeBook,
         registry: &RegistrySnapshot,

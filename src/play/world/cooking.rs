@@ -103,7 +103,13 @@ impl Cooking {
                 let (pos, furnace) = &mut active[index];
                 let [x, y, z] = *pos;
                 let before = furnace.data();
-                let step = furnace.tick_with_events(&self.tables, |action, metadata, change| {
+                let site = crate::furnace::FuelSite {
+                    pos: *pos,
+                    dimension: self.world.id(),
+                    registry: &ground.registry,
+                    snapshot: &|| loaded.chunk.read().unwrap().clone(),
+                };
+                let step = furnace.tick_at(&self.tables, Some(&site), |action, metadata, change| {
                     self.events.as_ref().is_none_or(|handler| {
                         ContainerEvent {
                             action,

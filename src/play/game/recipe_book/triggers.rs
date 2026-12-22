@@ -73,11 +73,11 @@ impl Player {
         if changes.is_empty() && !tick && !water {
             return Ok(());
         }
-        let world = session.world;
+        let tables = session.world.active_recipes();
         let sources = [
-            world.recipes.as_ref().map(|book| book.unlocks()),
-            world.furnaces().map(|tables| tables.unlocks()),
-            world.recipes.as_ref().map(|book| book.station_unlocks()),
+            tables.crafting.as_ref().map(|book| book.unlocks()),
+            tables.cooking.as_ref().map(|tables| tables.unlocks()),
+            tables.crafting.as_ref().map(|book| book.station_unlocks()),
         ];
         let occupied = self.inventory.iter().flatten().count();
         let mut awards = Vec::new();

@@ -67,7 +67,7 @@ struct Snapshot {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rule {
+pub(crate) struct Rule {
     name: String,
     inputs: [Vec<String>; 3],
     pattern: Option<String>,
@@ -157,52 +157,11 @@ impl Smithing {
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
     ) -> Self {
-        use crate::crafting::{ingredient_names, recipe_result, recipe_retained};
+        self.with_rules(crate::crafting::ActiveRecipes::build(overlay, registry).smithing)
+    }
+
+    pub(crate) fn with_rules(&self, rules: Vec<Rule>) -> Self {
         let mut next = self.clone();
-        let definitions = overlay.custom_recipes();
-        next.0.rules.retain(|rule| {
-            let replaced = crate::data_core::Identifier::parse(&rule.name)
-                .is_ok_and(|id| definitions.contains_key(&id));
-            recipe_retained(overlay, &rule.name, replaced)
-        });
-        let mut rules = Vec::new();
-        for (id, raw) in definitions {
-            let transform = match raw["type"].as_str() {
-                Some("minecraft:smithing_transform") => true,
-                Some("minecraft:smithing_trim") => false,
-                _ => continue,
-            };
-            let parsed = (|| {
-                let inputs = ["template", "base", "addition"]
-                    .map(|key| ingredient_names(&raw[key], overlay, registry));
-                let [template, base, addition] = inputs;
-                let (pattern, result) = if transform {
-                    (None, Some(recipe_result(&raw["result"], registry)?))
-                } else {
-                    let pattern = raw["pattern"]
-                        .as_str()
-                        .ok_or_else(|| invalid("missing smithing trim pattern"))?;
-                    let pattern = crate::data_core::Identifier::parse(pattern)?.to_string();
-                    registry
-                        .id(PATTERN, &pattern)
-                        .ok_or_else(|| invalid("unknown smithing trim pattern"))?;
-                    (Some(pattern), None)
-                };
-                Ok::<_, io::Error>(Rule {
-                    name: id.to_string(),
-                    inputs: [template?, base?, addition?],
-                    pattern,
-                    count: result.as_ref().map(|item| item.count),
-                    transform: result.as_ref().map(|item| item.id.clone()),
-                    patch: result.filter(|item| !item.components().is_empty()),
-                })
-            })();
-            match parsed {
-                Ok(rule) => rules.push(rule),
-                Err(error) => eprintln!("Ignoring smithing recipe {id}: {error}"),
-            }
-        }
-        rules.append(&mut next.0.rules);
         next.0.rules = rules;
         for (index, slot) in next.0.slots.iter_mut().enumerate() {
             *slot = next
@@ -282,5 +241,23 @@ impl Smithing {
         }
         menu::metadata(registry, &output)?;
         Ok(Some((&rule.name, output)))
+    }
+}
+
+impl Rule {
+    pub(crate) fn active(
+        name: String,
+        inputs: [Vec<String>; 3],
+        pattern: Option<String>,
+        result: Option<Item>,
+    ) -> Self {
+        Self {
+            name,
+            inputs,
+            pattern,
+            count: result.as_ref().map(|item| item.count),
+            transform: result.as_ref().map(|item| item.id.clone()),
+            patch: result.filter(|item| !item.components().is_empty()),
+        }
     }
 }

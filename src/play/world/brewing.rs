@@ -103,7 +103,13 @@ impl Brewers {
                 let pos = *pos;
                 let [x, y, z] = pos;
                 let fuel = stand.slots()[4].as_ref().map(|item| item.count);
-                let step = stand.tick_with_event(&self.tables, |action, metadata, change| {
+                let site = crate::furnace::FuelSite {
+                    pos,
+                    dimension: self.world.id(),
+                    registry: &ground.registry,
+                    snapshot: &|| loaded.chunk.read().unwrap().clone(),
+                };
+                let step = stand.tick_at(&self.tables, Some(&site), |action, metadata, change| {
                     self.events.as_ref().is_none_or(|handler| {
                         ContainerEvent {
                             action,

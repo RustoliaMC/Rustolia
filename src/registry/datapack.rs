@@ -211,7 +211,7 @@ fn merge_tags(
         }
         let path = registry.strip_prefix("minecraft:").unwrap_or(registry);
         let prefix = format!("{path}/");
-        let custom: BTreeSet<_> = keys
+        let mut custom: BTreeSet<_> = keys
             .iter()
             .filter_map(|key| {
                 let entry = key.path().strip_prefix(&prefix)?;
@@ -222,6 +222,11 @@ fn merge_tags(
             continue;
         }
 
+        let parents = if path == "item" {
+            overlay.vanilla_item_parents(&custom)
+        } else {
+            BTreeMap::new()
+        };
         let mut raw = BTreeMap::new();
         let mut members = BTreeMap::new();
         for (&name, ids) in vanilla.into_iter().flatten() {
@@ -232,7 +237,10 @@ fn merge_tags(
             } else {
                 members.insert(name.to_string(), ids.clone());
             }
-            if !custom.is_empty() {
+            if let Some(&tag) = parents.get(&key) {
+                custom.insert(name.to_string());
+                raw.insert(key.clone(), (key, tag.clone()));
+            } else if !custom.is_empty() || !parents.is_empty() {
                 let mut tag = TagAppender::default();
                 for &id in ids {
                     tag.add(Identifier::parse(&table.entries[id as usize])?);

@@ -14,42 +14,44 @@ pub(super) const SETTINGS: u32 = 47;
 pub(super) const SEEN: u32 = 48;
 const RECIPE_BOOK_SETTINGS: u32 = 77;
 
-pub(super) fn displays<'a>(world: &'a World, name: &str) -> &'a [CraftingDisplay] {
-    recipe_displays(
-        world.recipes.as_deref(),
-        world.furnaces().map(Arc::as_ref),
-        name,
-    )
-}
+use crate::play::world::RecipeTables;
 
-fn recipe_displays<'a>(
-    crafting: Option<&'a crate::crafting::RecipeBook>,
-    furnaces: Option<&'a crate::furnace::Furnaces>,
-    name: &str,
-) -> &'a [CraftingDisplay] {
-    if let Some(book) = crafting {
-        let entries = book.displays_for(name);
-        if !entries.is_empty() {
-            return entries;
+impl RecipeTables {
+    pub(in crate::play::game) fn displays(&self, name: &str) -> &[CraftingDisplay] {
+        if let Some(book) = &self.crafting {
+            let entries = book.displays_for(name);
+            if !entries.is_empty() {
+                return entries;
+            }
+            let stations = book.station_displays_for(name);
+            if !stations.is_empty() {
+                return stations;
+            }
         }
-        let stations = book.station_displays_for(name);
-        if !stations.is_empty() {
-            return stations;
-        }
+        self.cooking.as_ref().map_or(&[], |tables| tables.displays_for(name))
     }
-    furnaces.map_or(&[], |tables| tables.displays_for(name))
+
+    pub(in crate::play::game) fn names(&self) -> Vec<&str> {
+        let mut entries: Vec<_> = self.crafting.iter()
+            .flat_map(|book| book.displays().iter().chain(book.station_displays()))
+            .chain(self.cooking.iter().flat_map(|tables| tables.displays()))
+            .collect();
+        entries.sort_unstable_by_key(|entry| entry.id);
+        entries.dedup_by(|a, b| a.recipe == b.recipe);
+        entries.into_iter().map(|entry| entry.recipe.as_str()).collect()
+    }
 }
 
 // Shared by the login owner and its connection. The connection drains edits
 // in mutation order, including edits made by reentrant plugin listeners.
 pub(in crate::play) struct LiveBook {
-    crafting: Option<Arc<crate::crafting::RecipeBook>>,
-    furnaces: Option<Arc<crate::furnace::Furnaces>>,
+    live: crate::play::ActivePackTable<RecipeTables>,
     pub(super) state: Mutex<State>,
 }
 
 pub(super) struct State {
     pub(super) saved: RecipeBookState,
+    sent: Arc<RecipeTables>,
     discovering: HashSet<String>,
     edits: Vec<Edit>,
 }
@@ -70,9 +72,9 @@ impl Drop for Discovery<'_> {
 impl LiveBook {
     pub(super) fn new(world: &World, state: RecipeBookState) -> Arc<Self> {
         Arc::new(Self {
-            crafting: world.recipes.clone(),
-            furnaces: world.furnaces().cloned(),
+            live: world.live_recipes(),
             state: Mutex::new(State {
+                sent: world.active_recipes(),
                 saved: state,
                 discovering: HashSet::new(),
                 edits: Vec::new(),
@@ -80,8 +82,16 @@ impl LiveBook {
         })
     }
 
-    fn displays(&self, key: &str) -> &[CraftingDisplay] {
-        recipe_displays(self.crafting.as_deref(), self.furnaces.as_deref(), key)
+    fn current(&self) -> Arc<RecipeTables> {
+        self.live.get().unwrap_or_else(|| self.state.lock().unwrap().sent.clone())
+    }
+
+    // Incoming numeric IDs belong to the last book this connection received.
+    // Ignore placements during the gap between publication and resync.
+    pub(super) fn placement_tables(&self) -> Option<Arc<RecipeTables>> {
+        let current = self.current();
+        let state = self.state.lock().unwrap();
+        Arc::ptr_eq(&current, &state.sent).then_some(current)
     }
 
     pub(in crate::play) fn contains(&self, key: &str) -> bool {
@@ -97,7 +107,8 @@ impl LiveBook {
         key: &str,
         decide: impl FnOnce(bool) -> Result<Option<bool>, E>,
     ) -> Result<usize, E> {
-        let displays = self.displays(key);
+        let tables = self.current();
+        let displays = tables.displays(key);
         let Some(first) = displays.first() else {
             return Ok(0);
         };
@@ -122,7 +133,7 @@ impl LiveBook {
     }
 
     pub(in crate::play) fn undiscover(&self, key: &str) -> usize {
-        let count = self.displays(key).len();
+        let count = self.current().displays(key).len();
         let mut state = self.state.lock().unwrap();
         if count == 0 || !state.saved.known.remove(key) {
             return 0;
@@ -137,19 +148,24 @@ impl LiveBook {
 }
 
 impl Player {
-    pub(super) fn send_recipe_book(&self, session: &mut Session<'_>) -> io::Result<()> {
+    pub(super) fn send_recipe_book(
+        &self,
+        session: &mut Session<'_>,
+        tables: &Arc<RecipeTables>,
+    ) -> io::Result<()> {
         let Some(book) = &self.recipe_book else {
             return Ok(());
         };
         let (settings, packet) = {
-            let state = book.state.lock().unwrap();
+            let mut state = book.state.lock().unwrap();
+            state.sent = tables.clone();
             let saved = &state.saved;
             let mut entries: Vec<_> = saved
                 .known
                 .iter()
                 .flat_map(|key| {
                     let highlight = saved.highlight.contains(key);
-                    book.displays(key)
+                    tables.displays(key)
                         .iter()
                         .map(move |display| (display, highlight))
                 })
@@ -217,13 +233,33 @@ impl Player {
         let Some(book) = self.recipe_book.clone() else {
             return Ok(());
         };
-        let edits = std::mem::take(&mut book.state.lock().unwrap().edits);
-        for batch in edits.chunk_by(|a, b| a.notify.is_some() == b.notify.is_some()) {
+        let tables = book.current();
+        let (reload, edits) = {
+            let mut state = book.state.lock().unwrap();
+            (!Arc::ptr_eq(&tables, &state.sent), std::mem::take(&mut state.edits))
+        };
+        if reload {
+            // Named holder sets in the book refer to the new tag packet.
+            if let Some(tags) = tables.registry.as_ref()
+                .and_then(|registry| registry.configuration_packets().last())
+                .filter(|packet| packet.id == 14)
+            {
+                session.conn.send(137, &tags.payload)?;
+            }
+            if let Some(stone) = &tables.stonecutting {
+                session.conn.send(crate::stonecutter::UPDATE_RECIPES, stone.update_packet())?;
+            }
+            self.send_recipe_book(session, &tables)?;
+            self.refresh_recipe_menu(session, &tables)?;
+        }
+        // A full replacement already included the pending mutations.
+        let incremental = if reload { &[][..] } else { edits.as_slice() };
+        for batch in incremental.chunk_by(|a, b| a.notify.is_some() == b.notify.is_some()) {
             if batch[0].notify.is_some() {
                 let entries = batch
                     .iter()
                     .flat_map(|edit| {
-                        book.displays(&edit.key)
+                        tables.displays(&edit.key)
                             .iter()
                             .map(|entry| (entry, edit.notify.unwrap()))
                     })
@@ -232,7 +268,7 @@ impl Player {
             } else {
                 let entries = batch
                     .iter()
-                    .flat_map(|edit| book.displays(&edit.key))
+                    .flat_map(|edit| tables.displays(&edit.key))
                     .collect::<Vec<_>>();
                 session
                     .conn
@@ -283,18 +319,20 @@ impl Player {
 
     pub(super) fn mark_recipe_seen(
         &mut self,
-        session: &Session<'_>,
+        _session: &Session<'_>,
         mut data: &[u8],
     ) -> io::Result<()> {
         let id = varint(&mut data, 5)?;
         end(data)?;
-        if let Some(book) = &self.recipe_book
-            && let Some(display) = session
-                .world
-                .recipes
-                .as_ref()
-                .and_then(|book| book.display(id).or_else(|| book.station_display(id)))
-                .or_else(|| session.world.furnaces()?.display(id))
+        let Some(book) = &self.recipe_book else {
+            return Ok(());
+        };
+        let tables = book.state.lock().unwrap().sent.clone();
+        if let Some(display) = tables
+            .crafting
+            .as_ref()
+            .and_then(|book| book.display(id).or_else(|| book.station_display(id)))
+            .or_else(|| tables.cooking.as_ref()?.display(id))
         {
             // A single map-cloning variant clears the parent recipe's highlight.
             book.state

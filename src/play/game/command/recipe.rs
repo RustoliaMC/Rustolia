@@ -2,28 +2,17 @@
 //! targets share a resolved selection in RecipeManager order.
 use super::{Player, Session, World, mailbox, team};
 use crate::nbt::Tag;
-use crate::play::game::recipe_book::displays;
 use std::{io, sync::Arc};
 use team::{Arg, Reply, failure, string};
-
-pub(super) fn names(world: &World) -> impl Iterator<Item = &str> {
-    world
-        .registry
-        .as_deref()
-        .and_then(|r| r.entries("minecraft:recipe"))
-        .unwrap_or_default()
-        .iter()
-        .map(String::as_str)
-        .filter(move |name| !displays(world, name).is_empty())
-}
 
 pub(in crate::play) fn action(
     world: &World,
     give: bool,
     recipe: Option<String>,
 ) -> Result<mailbox::Action, Reply> {
+    let tables = world.active_recipes();
     let names = if let Some(recipe) = recipe {
-        if displays(world, &recipe).is_empty() {
+        if tables.displays(&recipe).is_empty() {
             return Err(team::argument_error(
                 "recipe.notFound",
                 vec![string(&recipe)],
@@ -32,9 +21,7 @@ pub(in crate::play) fn action(
         }
         vec![recipe]
     } else {
-        let mut names: Vec<_> = names(world).map(str::to_owned).collect();
-        names.sort_unstable_by_key(|name| displays(world, name)[0].id);
-        names
+        tables.names().into_iter().map(str::to_owned).collect()
     };
     Ok(mailbox::Action::Recipe(give, names.into()))
 }

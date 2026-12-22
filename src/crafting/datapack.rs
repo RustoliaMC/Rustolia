@@ -2,14 +2,18 @@ use super::*;
 use crate::components::DataComponentPatch;
 use crate::data_core::Identifier;
 use crate::datapack::DataPackOverlay;
+use crate::furnace::{FurnaceKind, Furnaces};
 use crate::nbt::{Compound, Tag};
+use crate::stonecutter::OptionDisplay;
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static GENERATIONS: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) fn recipe_retained(overlay: &DataPackOverlay, id: &str, custom: bool) -> bool {
-    Identifier::parse(id).is_ok_and(|id| !custom && !overlay.filters_vanilla("recipe", &id))
+pub(super) fn ingredient_tag(value: &Value) -> io::Result<Option<String>> {
+    value.as_str().and_then(|name| name.strip_prefix('#'))
+        .map(|tag| Identifier::parse(tag).map(|id| id.to_string())).transpose()
 }
 
 pub(crate) fn recipe_result(value: &Value, registry: &RegistrySnapshot) -> io::Result<Item> {
@@ -112,85 +116,230 @@ pub(crate) fn ingredient_names(
     Ok(names)
 }
 
-impl RecipeBook {
-    pub fn with_datapacks(&self, overlay: &DataPackOverlay, registry: &RegistrySnapshot) -> Self {
-        let mut book = self.clone();
-        book.live = None;
-        book.generation = GENERATIONS.fetch_add(1, Ordering::Relaxed);
-        let custom = overlay.custom_recipes();
-        let retain = |name: &str| {
-            recipe_retained(
-                overlay,
-                name,
-                Identifier::parse(name).is_ok_and(|id| custom.contains_key(&id)),
-            )
-        };
-        book.recipes.retain(|recipe| retain(&recipe.name));
-        book.unavailable.retain(|name| retain(name));
-        book.displays.retain(retain);
-        book.stations.retain(retain);
-        book.unlocks.retain(retain);
-        book.station_unlocks.retain(retain);
+/// Finalize one generation before publication. Display IDs and groups are
+/// global across crafting, cooking and the two station menus.
+pub(crate) struct ActiveRecipes {
+    pub book: RecipeBook,
+    pub cooking: Furnaces,
+    pub brewing: Vec<crate::brewing::BrewingRule>,
+    pub stonecutting: Vec<(Vec<String>, Option<String>, OptionDisplay)>,
+    pub smithing: Vec<crate::smithing::Rule>,
+    pub properties: BTreeMap<&'static str, BTreeSet<u32>>,
+}
 
-        let mut definitions = Vec::new();
-        for (id, value) in custom {
-            let kind = value["type"].as_str().unwrap_or_default();
-            if !matches!(
-                kind,
-                "minecraft:crafting_shaped" | "minecraft:crafting_shapeless"
-            ) {
+impl ActiveRecipes {
+    pub(crate) fn build(overlay: &DataPackOverlay, registry: &RegistrySnapshot) -> Self {
+        let mut active = Self {
+            book: RecipeBook {
+                generation: GENERATIONS.fetch_add(1, Ordering::Relaxed),
+                ..Default::default()
+            },
+            cooking: Furnaces::default(),
+            brewing: Vec::new(),
+            stonecutting: Vec::new(),
+            smithing: Vec::new(),
+            properties: [
+                "minecraft:smithing_template", "minecraft:smithing_base", "minecraft:smithing_addition",
+                "minecraft:furnace_input", "minecraft:blast_furnace_input", "minecraft:smoker_input",
+                "minecraft:campfire_input", "minecraft:brewing_input", "minecraft:brewing_reagent",
+            ].into_iter().map(|key| (key, BTreeSet::new())).collect(),
+        };
+        let parser = read::Parser {
+            registry,
+            overlay: Some(overlay),
+            tags: Default::default(),
+        };
+        let mut groups = HashMap::new();
+        let mut next = 0;
+        for (id, raw) in overlay.active_recipes() {
+            let group = raw["group"].as_str().filter(|g| !g.is_empty());
+            let group_id = group.map(|g| groups.get(g).copied().unwrap_or(groups.len() as u32));
+            match active.add(&parser, overlay, id, raw, next, group_id) {
+                Ok(count) => {
+                    next += count;
+                    if let (Some(group), Some(index)) = (group, group_id) {
+                        groups.insert(group, index);
+                    }
+                }
+                Err(error) => eprintln!("Ignoring recipe {id}: {error}"),
+            }
+        }
+        active.add_unlocks(overlay, registry);
+        active
+    }
+
+    fn add(
+        &mut self,
+        parser: &read::Parser<'_>,
+        overlay: &DataPackOverlay,
+        id: &Identifier,
+        raw: &Value,
+        next: u32,
+        group: Option<u32>,
+    ) -> io::Result<u32> {
+        let registry = parser.registry;
+        let name = id.to_string();
+        let serializer = raw["type"].as_str().ok_or_else(|| invalid("missing recipe type"))?;
+        let kind = Identifier::parse(serializer)?;
+        if kind.namespace() != "minecraft" {
+            return Err(invalid("unknown recipe namespace"));
+        }
+        let normalized = || {
+            let mut value = raw.clone();
+            value["type"] = kind.to_string().into();
+            if let Some(result) = raw["result"].as_str() {
+                value["result"] = serde_json::json!({"id": result});
+            }
+            value
+        };
+        match kind.path() {
+            "smelting" | "blasting" | "smoking" | "campfire_cooking" => {
+                let (machine, key, ticks) = match kind.path() {
+                    "smelting" => (Some(FurnaceKind::Furnace), "minecraft:furnace_input", 200),
+                    "blasting" => (Some(FurnaceKind::BlastFurnace), "minecraft:blast_furnace_input", 100),
+                    "smoking" => (Some(FurnaceKind::Smoker), "minecraft:smoker_input", 100),
+                    _ => (None, "minecraft:campfire_input", 600),
+                };
+                let (inputs, recipe) = Furnaces::parse_cooking(id, raw, ticks, overlay, registry)?;
+                let display = machine.map(|machine| {
+                    CookingHeader::active(next, group, raw)?
+                        .encode_active(registry, machine, &recipe, &inputs)
+                }).transpose()?;
+                self.property(key, &inputs, registry);
+                self.cooking.add_recipe(machine.zip(display), inputs, recipe);
+                Ok(u32::from(machine.is_some()))
+            }
+            "brewing" => {
+                use crate::brewing::{BrewingRule, PotionIngredient};
+                let input = PotionIngredient::parse(&raw["input"], overlay, registry)?;
+                let reagent = PotionIngredient::parse(&raw["reagent"], overlay, registry)?;
+                let output = recipe_result(&raw["output"], registry)?;
+                self.property("minecraft:brewing_input", &input.items, registry);
+                self.property("minecraft:brewing_reagent", &reagent.items, registry);
+                self.brewing.push(BrewingRule { input, reagent, output });
+                Ok(0)
+            }
+            "stonecutting" | "smithing_transform" | "smithing_trim" => {
+                let raw = normalized();
+                use display::Station;
+                let station = parser.station(&raw)?;
+                self.book.stations.add_station(
+                    registry, &name, next, raw["show_notification"].as_bool().unwrap_or(true),
+                    &station, group,
+                )?;
+                let names = |input: &Ingredient| {
+                    input.0.ids.iter().map(|&id| {
+                        registry.name(ITEMS, id).expect("validated item").to_owned()
+                    }).collect::<Vec<_>>()
+                };
+                let (inputs, pattern, result) = match station {
+                    Station::Stonecut(input, result) => {
+                        self.stonecutting.push((
+                            names(&input),
+                            input.0.tag.clone(),
+                            OptionDisplay { recipe: name, result },
+                        ));
+                        return Ok(1);
+                    }
+                    Station::Upgrade(inputs, output) => (inputs, None, Some(output)),
+                    Station::Trim(inputs, pattern) => {
+                        let key = registry.name(crate::smithing::PATTERN, pattern)
+                            .expect("validated trim pattern");
+                        (inputs, Some(key.to_owned()), None)
+                    }
+                };
+                let inputs = inputs.each_ref().map(names);
+                let keys = [
+                    "minecraft:smithing_template",
+                    "minecraft:smithing_base",
+                    "minecraft:smithing_addition",
+                ];
+                for (key, items) in keys.into_iter().zip(&inputs) {
+                    self.property(key, items, registry);
+                }
+                self.smithing.push(crate::smithing::Rule::active(name, inputs, pattern, result));
+                Ok(1)
+            }
+            path if path.starts_with("crafting_") => {
+                let raw = normalized();
+                let Some(rule) = parser.recipe(&raw)? else {
+                    self.book.unavailable.push(name);
+                    return Ok(0);
+                };
+                let count = self.book.displays
+                    .add_active(registry, &name, &rule, &raw, next, group)?;
+                for size in rule.counts() {
+                    self.book.by_count[size].push(self.book.recipes.len());
+                }
+                self.book.recipes.push(Recipe { name, rule });
+                Ok(count)
+            }
+            _ => Err(invalid("unknown recipe serializer")),
+        }
+    }
+
+    fn property(&mut self, key: &'static str, names: &[String], registry: &RegistrySnapshot) {
+        self.properties.get_mut(key).expect("known recipe property")
+            .extend(names.iter().filter_map(|name| registry.id(ITEMS, name)));
+    }
+
+    // The legacy recipe-only listener needs the same tag binding as the
+    // advancement rewards. A recipe without an advancement has no trigger.
+    fn add_unlocks(&mut self, overlay: &DataPackOverlay, registry: &RegistrySnapshot) {
+        for raw in overlay.recipe_advancements().into_values() {
+            let Some(recipes) = raw["rewards"]["recipes"].as_array() else { continue };
+            let Some(criteria) = raw["criteria"].as_object() else { continue };
+            if raw["requirements"].as_array().is_some_and(|groups| groups.len() != 1) {
                 continue;
             }
-            let name = id.to_string();
-            let parsed = (|| {
-                let mut raw = value.clone();
-                if let Some(result) = raw["result"]["id"].as_str() {
-                    raw["result"]["id"] = Identifier::parse(result)?.to_string().into();
-                }
-                let normalize = |value: &mut Value| {
-                    *value = serde_json::to_value(ingredient_names(value, overlay, registry)?)?;
-                    Ok::<_, io::Error>(())
-                };
-                if kind == "minecraft:crafting_shaped" {
-                    for ingredient in raw["key"]
-                        .as_object_mut()
-                        .ok_or_else(|| invalid("missing crafting pattern key"))?
-                        .values_mut()
-                    {
-                        normalize(ingredient)?;
+            let mut items = BTreeSet::new();
+            let mut unlock = Unlock::default();
+            for criterion in criteria.values() {
+                let conditions = &criterion["conditions"];
+                match criterion["trigger"].as_str() {
+                    Some("minecraft:inventory_changed") => {
+                        if let Some(min) = conditions["slots"]["occupied"].get("min") {
+                            unlock.occupied = min.as_u64().and_then(|value| value.try_into().ok());
+                        }
+                        if let Some([item]) = conditions["items"].as_array().map(Vec::as_slice)
+                            && let Ok(names) = ingredient_names(&item["items"], overlay, registry) {
+                            items.extend(names);
+                        }
                     }
+                    Some("minecraft:tick") => unlock.tick = true,
+                    Some("minecraft:enter_block") if conditions["blocks"] == "minecraft:water" => unlock.water = true,
+                    _ => {}
+                }
+            }
+            unlock.items = items.into_iter().collect();
+            for raw_name in recipes.iter().filter_map(Value::as_str) {
+                let Ok(id) = Identifier::parse(raw_name) else { continue };
+                let name = &id.to_string();
+                let target = if !self.book.displays_for(name).is_empty() {
+                    &mut self.book.unlocks
+                } else if !self.book.station_displays_for(name).is_empty() {
+                    &mut self.book.station_unlocks
+                } else if !self.cooking.displays_for(name).is_empty() {
+                    &mut self.cooking.unlocks
                 } else {
-                    for ingredient in raw["ingredients"]
-                        .as_array_mut()
-                        .ok_or_else(|| invalid("missing shapeless ingredients"))?
-                    {
-                        normalize(ingredient)?;
-                    }
-                }
-                read::Parser {
-                    registry,
-                    tags: Default::default(),
-                }
-                .recipe(&raw)
-            })();
-            match parsed {
-                Ok(Some(rule)) => definitions.push(Recipe { name, rule }),
-                Ok(None) => {}
-                Err(error) => eprintln!("Ignoring recipe {name}: {error}"),
+                    continue;
+                };
+                let _ = target.add(name, unlock.clone(), registry);
             }
         }
-        definitions.append(&mut book.recipes);
-        book.recipes = definitions;
-        book.by_count = Default::default();
-        for (index, recipe) in book.recipes.iter().enumerate() {
-            for count in recipe.rule.counts() {
-                book.by_count[count].push(index);
-            }
-        }
-        book
+    }
+}
+
+impl RecipeBook {
+    pub fn with_datapacks(&self, overlay: &DataPackOverlay, registry: &RegistrySnapshot) -> Self {
+        ActiveRecipes::build(overlay, registry).book
     }
 
     pub(crate) fn attach_datapacks(&mut self, active: crate::play::ActivePackTable<Self>) {
         self.live = Some(active);
     }
 }
+
+#[cfg(test)]
+#[path = "reload_tests.rs"]
+mod reload_tests;

@@ -316,13 +316,20 @@ impl<T> ActivePackTable<T> {
 }
 
 #[derive(Default)]
+pub(super) struct RecipeTables {
+    pub crafting: Option<Arc<crate::crafting::RecipeBook>>,
+    pub cooking: Option<Arc<crate::furnace::Furnaces>>,
+    pub smithing: Option<Arc<crate::smithing::Smithing>>,
+    pub stonecutting: Option<Arc<crate::stonecutter::Stonecutters>>,
+    pub brewing: Option<Arc<crate::brewing::Brewing>>,
+    pub registry: Option<Arc<RegistrySnapshot>>,
+}
+
+#[derive(Default)]
 struct PackTables {
-    crafting: Option<Arc<crate::crafting::RecipeBook>>,
-    cooking: Option<Arc<crate::furnace::Furnaces>>,
+    recipes: Arc<RecipeTables>,
     campfire: Arc<HashMap<String, crate::furnace::Recipe>>,
     trading: Option<Arc<crate::trading::Trading>>,
-    smithing: Option<Arc<crate::smithing::Smithing>>,
-    stonecutting: Option<Arc<crate::stonecutter::Stonecutters>>,
     loot: Option<Arc<crate::loot::LootTables>>,
     advancements: Option<Arc<crate::advancements::Advancements>>,
 }
@@ -331,70 +338,72 @@ impl PackTables {
     fn build(
         base: &Self,
         overlay: &DataPackOverlay,
-        registry: &RegistrySnapshot,
+        registry: &Arc<RegistrySnapshot>,
         custom: bool,
     ) -> io::Result<Self> {
-        let cooking = base
-            .cooking
-            .as_ref()
-            .map(|table| Arc::new(table.with_datapacks(overlay, registry)));
-        let campfire = cooking.as_ref().map_or_else(
-            || {
-                Arc::new(crate::furnace::Furnaces::campfire_recipes(
-                    overlay, registry,
-                ))
-            },
-            |table| table.campfire_table(),
-        );
+        let original = &base.recipes;
+        let (recipes, campfire) = if custom {
+            let mut active = crate::crafting::ActiveRecipes::build(overlay, registry);
+            let providers = crate::furnace::FuelProviders::load(overlay);
+            let stonecutting = original.stonecutting.as_ref()
+                .map(|base| Arc::new(base.with_recipes(&active, registry)));
+            let campfire = active.cooking.campfire_table();
+            let cooking = original.cooking.as_ref().map(|base| {
+                active.cooking.copy_fuels(base, providers.clone());
+                Arc::new(active.cooking)
+            });
+            let recipes = RecipeTables {
+                crafting: Some(Arc::new(active.book)),
+                cooking,
+                brewing: original.brewing.as_ref()
+                    .map(|table| Arc::new(table.with_rules(active.brewing, providers))),
+                smithing: original.smithing.as_ref()
+                    .map(|table| Arc::new(table.with_rules(active.smithing))),
+                stonecutting,
+                registry: Some(registry.clone()),
+            };
+            (recipes, campfire)
+        } else {
+            let campfire = Arc::new(crate::furnace::Furnaces::campfire_recipes(overlay, registry));
+            let cooking = original.cooking.as_ref()
+                .map(|table| Arc::new(table.with_campfire(campfire.clone())));
+            let recipes = RecipeTables {
+                crafting: original.crafting.clone(),
+                cooking,
+                brewing: original.brewing.clone(),
+                smithing: original.smithing.clone(),
+                stonecutting: original.stonecutting.clone(),
+                registry: Some(registry.clone()),
+            };
+            (recipes, campfire)
+        };
         let loot = Arc::new(
             base.loot
                 .as_deref()
                 .unwrap_or(&crate::loot::LootTables::default())
-                .with_datapack_cooking(overlay, registry, cooking.clone()),
+                .with_datapack_cooking(overlay, registry, recipes.cooking.clone()),
         );
         let trading = Some(Arc::new(crate::trading::Trading::with_datapacks(
             overlay,
             registry,
             loot.clone(),
         )?));
-        if !custom {
-            return Ok(Self {
-                campfire,
-                trading,
-                crafting: base.crafting.clone(),
-                cooking,
-                smithing: base.smithing.clone(),
-                stonecutting: base.stonecutting.clone(),
-                loot: Some(loot),
-                advancements: base.advancements.clone(),
-            });
-        }
-        let advancements = Arc::new(
-            base.advancements
-                .as_deref()
-                .unwrap_or(&crate::advancements::Advancements::default())
-                .with_datapacks(overlay, registry),
-        );
-        Ok(Self {
-            crafting: Some(Arc::new(
-                base.crafting
+        let advancements = if custom {
+            Some(Arc::new(
+                base.advancements
                     .as_deref()
-                    .unwrap_or(&crate::crafting::RecipeBook::default())
+                    .unwrap_or(&crate::advancements::Advancements::default())
                     .with_datapacks(overlay, registry),
-            )),
-            cooking,
+            ))
+        } else {
+            base.advancements.clone()
+        };
+        Ok(Self {
+            recipes: Arc::new(recipes),
             campfire,
             trading,
-            smithing: base
-                .smithing
-                .as_ref()
-                .map(|table| Arc::new(table.with_datapacks(overlay, registry))),
-            stonecutting: base
-                .stonecutting
-                .as_ref()
-                .map(|table| Arc::new(table.with_datapacks(overlay, registry))),
             loot: Some(loot),
-            advancements: Some(advancements),
+            advancements,
         })
     }
 }
@@ -433,7 +442,7 @@ impl PackRuntime {
     fn gameplay(
         &self,
         overlay: &DataPackOverlay,
-        registry: &RegistrySnapshot,
+        registry: &Arc<RegistrySnapshot>,
         custom: bool,
     ) -> io::Result<PackTables> {
         let mut tables = PackTables::build(&self.tables, overlay, registry, custom)?;
@@ -3139,6 +3148,25 @@ impl World {
         }))
     }
 
+    pub(super) fn active_recipes(&self) -> Arc<RecipeTables> {
+        let packs = self.current_datapacks().read().unwrap();
+        if packs.client.is_some() {
+            return packs.tables.recipes.clone();
+        }
+        Arc::new(RecipeTables {
+            crafting: self.recipes.clone(),
+            cooking: self.furnaces().cloned(),
+            brewing: self.brewing().cloned(),
+            stonecutting: self.stonecutters.clone(),
+            smithing: self.smithing.clone(),
+            registry: self.registry.clone(),
+        })
+    }
+
+    pub(super) fn live_recipes(&self) -> ActivePackTable<RecipeTables> {
+        self.live_pack_table(|tables| tables.recipes.registry.as_ref().map(|_| tables.recipes.clone()))
+    }
+
     fn active_trading(&self) -> Option<Arc<crate::trading::Trading>> {
         self.current_datapacks()
             .read()
@@ -3249,10 +3277,14 @@ impl World {
     ) -> io::Result<Arc<RegistrySnapshot>> {
         let runtime = PackRuntime {
             tables: PackTables {
-                crafting: settings.recipes.clone(),
-                cooking: settings.furnaces.clone(),
-                smithing: settings.smithing.clone(),
-                stonecutting: settings.stonecutters.clone(),
+                recipes: Arc::new(RecipeTables {
+                    crafting: settings.recipes.clone(),
+                    cooking: settings.furnaces.clone(),
+                    brewing: settings.brewing.clone(),
+                    smithing: settings.smithing.clone(),
+                    stonecutting: settings.stonecutters.clone(),
+                    registry: None,
+                }),
                 loot: settings.loot.clone(),
                 advancements: settings.advancements.clone(),
                 ..PackTables::default()
@@ -3268,23 +3300,27 @@ impl World {
         let registry = configuration.registry.clone();
         packs.tables =
             runtime.gameplay(&packs.overlay, &registry, packs.selection.enabled.len() > 1)?;
-        settings.recipes = packs.tables.crafting.clone().map(|mut book| {
+        settings.recipes = packs.tables.recipes.crafting.clone().map(|mut book| {
             Arc::make_mut(&mut book)
-                .attach_datapacks(self.live_pack_table(|tables| tables.crafting.clone()));
+                .attach_datapacks(self.live_pack_table(|tables| tables.recipes.crafting.clone()));
             book
         });
-        settings.furnaces = packs.tables.cooking.clone().map(|mut book| {
+        settings.furnaces = packs.tables.recipes.cooking.clone().map(|mut book| {
             Arc::make_mut(&mut book)
-                .attach_datapacks(self.live_pack_table(|tables| tables.cooking.clone()));
+                .attach_datapacks(self.live_pack_table(|tables| tables.recipes.cooking.clone()));
             book
+        });
+        settings.brewing = packs.tables.recipes.brewing.clone().map(|mut table| {
+            Arc::make_mut(&mut table).attach_datapacks(self.live_pack_table(|tables| tables.recipes.brewing.clone()));
+            table
         });
         settings.loot = packs.tables.loot.clone().map(|mut table| {
             Arc::make_mut(&mut table)
                 .attach_datapacks(self.live_pack_table(|tables| tables.loot.clone()));
             table
         });
-        settings.smithing = packs.tables.smithing.clone();
-        settings.stonecutters = packs.tables.stonecutting.clone();
+        settings.smithing = packs.tables.recipes.smithing.clone();
+        settings.stonecutters = packs.tables.recipes.stonecutting.clone();
         settings.advancements = packs.tables.advancements.clone();
         packs.client = Some(configuration);
         let _ = self.datapack_runtime.set(runtime);

@@ -33,10 +33,10 @@ pub struct DataPackOverlay {
 }
 
 static VANILLA: LazyLock<Layer> = LazyLock::new(|| {
+    let recipes = VanillaRecipeProvider::recipes().expect("valid bundled recipes");
     let mut layer = Layer {
-        recipes: VanillaRecipeProvider::recipes()
-            .expect("valid bundled recipes")
-            .recipes,
+        recipes: recipes.recipes,
+        json: BTreeMap::from([("minecraft:advancement".into(), recipes.advancements)]),
         ..Layer::default()
     };
     for entry in definitions(Pack::Vanilla, Registry::LootTable) {
@@ -277,6 +277,61 @@ impl DataPackOverlay {
             })
             .chain(&self.custom.recipes)
             .collect()
+    }
+
+    /// One resource per key, in registry order, including overrides of
+    /// vanilla definitions and lower-priority resources exposed by filters.
+    pub(crate) fn active_recipes(&self) -> BTreeMap<&Identifier, &Value> {
+        self.below_vanilla
+            .recipes
+            .iter()
+            .chain(
+                VANILLA.recipes.iter().filter(|(id, _)| !self.filters_vanilla("recipe", id)),
+            )
+            .chain(&self.custom.recipes)
+            .collect()
+    }
+
+    /// The registry export contains only flattened memberships. Restore the
+    /// source edges when resolving tags that depend on other item tags.
+    pub(crate) fn vanilla_item_parents(
+        &self,
+        custom: &BTreeSet<String>,
+    ) -> BTreeMap<Identifier, &'static TagAppender> {
+        let mut affected = custom.clone();
+        let mut parents = BTreeMap::new();
+        for (key, stack) in &VANILLA.tags {
+            let Some(path) = key.path().strip_prefix("item/") else { continue };
+            let name = format!("{}:{path}", key.namespace());
+            if self.filters_vanilla("tags", key) {
+                affected.insert(name);
+            } else if let Some((_, tag)) = stack.last()
+                && tag.values.iter().any(|entry| entry.is_tag)
+            {
+                parents.insert(key, (name, tag));
+            }
+        }
+        loop {
+            let previous = affected.len();
+            for (name, tag) in parents.values() {
+                if tag.values.iter().any(|entry| {
+                    entry.is_tag && affected.contains(&entry.id.to_string())
+                }) {
+                    affected.insert(name.clone());
+                }
+            }
+            if previous == affected.len() {
+                break;
+            }
+        }
+        parents.into_iter()
+            .filter(|(_, (name, _))| affected.contains(name))
+            .map(|(key, (_, tag))| (key.clone(), tag))
+            .collect()
+    }
+
+    pub(crate) fn recipe_advancements(&self) -> BTreeMap<&Identifier, &Value> {
+        self.trade_entries("advancement")
     }
 
     pub(crate) fn campfire_recipes(&self) -> BTreeMap<&Identifier, &Value> {

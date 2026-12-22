@@ -7,8 +7,8 @@ use crate::furnace::{FurnaceKind, Recipe};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CookingHeader {
-    id: u16,
-    group: Option<u16>,
+    id: u32,
+    group: Option<u32>,
     category: String,
     notify: bool,
     tag: Option<String>,
@@ -22,6 +22,27 @@ impl CookingHeader {
         recipe: &Recipe,
         input: &[String],
     ) -> io::Result<CraftingDisplay> {
+        if registry.id("minecraft:recipe", &recipe.id).is_none() {
+            return Err(invalid("incompatible cooking display"));
+        }
+        if let Some(name) = self.tag.as_deref()
+            && registry.tag_ids(ITEMS, name)? != Some(self.ids(registry, input)?)
+        {
+            return Err(invalid("incompatible cooking ingredient tag"));
+        }
+        self.encode_active(registry, kind, recipe, input)
+    }
+
+    pub(crate) fn active(id: u32, group: Option<u32>, raw: &serde_json::Value) -> io::Result<Self> {
+        Ok(Self {
+            id, group,
+            category: raw["category"].as_str().unwrap_or("misc").to_owned(),
+            notify: raw["show_notification"].as_bool().unwrap_or(true),
+            tag: datapack::ingredient_tag(&raw["ingredient"])?,
+        })
+    }
+
+    pub(crate) fn encode_active(self, registry: &RegistrySnapshot, kind: FurnaceKind, recipe: &Recipe, input: &[String]) -> io::Result<CraftingDisplay> {
         use FurnaceKind::*;
         let category = match (kind, self.category.as_str()) {
             (Furnace, "blocks") => "minecraft:furnace_blocks",
@@ -32,23 +53,8 @@ impl CookingHeader {
             (Smoker, "blocks" | "food" | "misc") => "minecraft:smoker_food",
             _ => return Err(invalid("unknown cooking category")),
         };
-        let ids = input
-            .iter()
-            .map(|item| {
-                registry
-                    .id(ITEMS, item)
-                    .ok_or_else(|| invalid("unknown cooking display input"))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+        let ids = self.ids(registry, input)?;
         let tag = self.tag.as_deref();
-        if registry.id("minecraft:recipe", &recipe.id).is_none() {
-            return Err(invalid("incompatible cooking display"));
-        }
-        if let Some(name) = tag
-            && registry.tag_ids(ITEMS, name)?.as_deref() != Some(ids.as_slice())
-        {
-            return Err(invalid("incompatible cooking ingredient tag"));
-        }
         let mut payload = Payload {
             registry,
             bytes: Vec::new(),
@@ -65,17 +71,28 @@ impl CookingHeader {
         let display = std::mem::take(&mut payload.bytes);
         put_varint(
             &mut payload.bytes,
-            self.group.map_or(0, |n| usize::from(n) + 1),
+            self.group.map_or(0, |n| n as usize + 1),
         );
         payload.id("minecraft:recipe_book_category", category)?;
         payload.bytes.extend([1, 1]); // present, one required ingredient
         payload.holder_set(tag, &ids);
         Ok(CraftingDisplay {
-            id: self.id.into(),
+            id: self.id,
             recipe: recipe.id.clone(),
             show_notification: self.notify,
             display,
             details: payload.bytes,
         })
+    }
+
+    fn ids(&self, registry: &RegistrySnapshot, input: &[String]) -> io::Result<Vec<u32>> {
+        input
+            .iter()
+            .map(|item| {
+                registry
+                    .id(ITEMS, item)
+                    .ok_or_else(|| invalid("unknown cooking display input"))
+            })
+            .collect::<io::Result<Vec<_>>>()
     }
 }

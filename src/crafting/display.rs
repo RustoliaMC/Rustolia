@@ -102,17 +102,6 @@ impl RecipeBook {
 }
 
 impl Displays {
-    pub(super) fn retain(&mut self, retain: impl Fn(&str) -> bool) {
-        self.entries.retain(|entry| retain(&entry.recipe));
-        self.ranges.clear();
-        for (index, entry) in self.entries.iter().enumerate() {
-            self.ranges
-                .entry(entry.recipe.clone())
-                .and_modify(|range| range.end = index + 1)
-                .or_insert(index..index + 1);
-        }
-    }
-
     fn lookup(&self, id: u32) -> Option<&CraftingDisplay> {
         let index = self
             .entries
@@ -130,8 +119,8 @@ impl Displays {
 
 #[derive(Deserialize)]
 struct Header<'a> {
-    display_ids: Vec<u16>,
-    display_group: Option<u16>,
+    display_ids: Vec<u32>,
+    display_group: Option<u32>,
     #[serde(borrow)]
     category: Option<&'a str>,
     show_notification: Option<bool>,
@@ -154,15 +143,39 @@ impl Displays {
         if header.display_ids.is_empty() {
             return Ok(());
         }
-        let expected = match rule {
-            Rule::Transmute { min, max, .. } => max - min + 1,
-            Rule::Shaped { .. }
-            | Rule::Shapeless { .. }
-            | Rule::Dye { .. }
-            | Rule::Imbue { .. } => 1,
+        if registry.id("minecraft:recipe", name).is_none() {
+            return Err(invalid("incompatible crafting display"));
+        }
+        self.encode(registry, name, rule, header)
+    }
+
+    pub(super) fn add_active(
+        &mut self, registry: &RegistrySnapshot, name: &str, rule: &Rule,
+        raw: &serde_json::Value, first: u32, group: Option<u32>,
+    ) -> io::Result<u32> {
+        let count = Self::variants(rule);
+        if count != 0 {
+            let header = Header {
+                display_ids: (first..first + count).collect(),
+                display_group: group,
+                category: raw["category"].as_str(),
+                show_notification: raw["show_notification"].as_bool(),
+            };
+            self.encode(registry, name, rule, header)?;
+        }
+        Ok(count)
+    }
+
+    fn variants(rule: &Rule) -> u32 {
+        match rule {
+            Rule::Transmute { min, max, .. } => (max - min + 1) as u32,
+            Rule::Shaped { .. } | Rule::Shapeless { .. } | Rule::Dye { .. } | Rule::Imbue { .. } => 1,
             _ => 0,
-        };
-        if header.display_ids.len() != expected || registry.id("minecraft:recipe", name).is_none() {
+        }
+    }
+
+    fn encode(&mut self, registry: &RegistrySnapshot, name: &str, rule: &Rule, header: Header<'_>) -> io::Result<()> {
+        if header.display_ids.len() != Self::variants(rule) as usize {
             return Err(invalid("incompatible crafting display"));
         }
         let category = match header.category.unwrap_or("misc") {
@@ -173,9 +186,9 @@ impl Displays {
             _ => return Err(invalid("unknown crafting display category")),
         };
         let start = self.entries.len();
-        for (variant, index) in header.display_ids.into_iter().enumerate() {
-            let id = u32::from(index);
-            if self.entries.last().is_some_and(|entry| entry.id >= id) {
+        let mut entries = Vec::new();
+        for (variant, id) in header.display_ids.into_iter().enumerate() {
+            if entries.last().or_else(|| self.entries.last()).is_some_and(|entry| entry.id >= id) {
                 return Err(invalid("duplicate or unordered crafting display"));
             }
             let mut payload = Payload {
@@ -188,7 +201,7 @@ impl Displays {
             let display = std::mem::take(&mut payload.bytes);
             put_varint(
                 &mut payload.bytes,
-                header.display_group.map_or(0, |n| usize::from(n) + 1),
+                header.display_group.map_or(0, |n| n as usize + 1),
             );
             payload.id("minecraft:recipe_book_category", category)?;
             // Every learnable crafting recipe has placement information.
@@ -197,7 +210,7 @@ impl Displays {
             for ingredient in required {
                 payload.holders(ingredient);
             }
-            self.entries.push(CraftingDisplay {
+            entries.push(CraftingDisplay {
                 id,
                 recipe: name.to_owned(),
                 show_notification: header.show_notification.unwrap_or(true),
@@ -205,6 +218,7 @@ impl Displays {
                 details: payload.bytes,
             });
         }
+        self.entries.extend(entries);
         self.ranges
             .insert(name.to_owned(), start..self.entries.len());
         Ok(())
@@ -340,8 +354,7 @@ impl Payload<'_> {
                 material,
                 min,
                 max,
-                target,
-                count,
+                result,
                 add_material,
             } => {
                 // TransmuteRecipe.display varies the number of materials,
@@ -352,24 +365,16 @@ impl Payload<'_> {
                 for _ in 0..amount {
                     self.input(material)?;
                 }
-                let count = if *add_material {
-                    count
-                        .checked_add(amount as u8)
-                        .ok_or_else(|| invalid("invalid transmute count"))?
-                } else {
-                    *count
-                };
-                if let Some(name) = target {
-                    self.result(&Item::new(name, count)?)?;
+                let extra = if *add_material { amount as u8 } else { 0 };
+                if let Some(name) = &result.target {
+                    self.result(&result.apply(&Item::new(name, 1)?, extra)?)?;
                 } else {
                     self.slot("minecraft:composite")?;
                     put_varint(&mut self.bytes, input.0.ids.len());
                     for &id in &input.0.ids {
-                        let name = self
-                            .registry
-                            .name(ITEMS, id)
+                        let name = self.registry.name(ITEMS, id)
                             .ok_or_else(|| invalid("invalid transmute item"))?;
-                        self.result(&Item::new(name, count)?)?;
+                        self.result(&result.apply(&Item::new(name, 1)?, extra)?)?;
                     }
                 }
                 let mut required = vec![material; max + 1];

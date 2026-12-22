@@ -17,7 +17,7 @@ pub(crate) use place::arrange_cooking;
 mod datapack;
 pub(crate) mod pot;
 mod read;
-pub(crate) use datapack::{ingredient_names, merge_result_patch, recipe_result, recipe_retained};
+pub(crate) use datapack::{ActiveRecipes, ingredient_names, merge_result_patch, recipe_result};
 mod unlocks;
 pub use unlocks::RecipeUnlocks;
 pub(crate) use unlocks::Unlock;
@@ -69,6 +69,31 @@ struct Choices {
     ids: Vec<u32>,
     sorted: Vec<u32>,
     tag: Option<String>,
+}
+
+/// An omitted result ID keeps the input type, including in the composite
+/// display. The result patch takes precedence over the source stack.
+#[derive(Clone, Debug)]
+struct TransmuteResult {
+    target: Option<String>,
+    count: u8,
+    patch: Option<Item>,
+}
+
+impl TransmuteResult {
+    fn apply(&self, source: &Item, extra: u8) -> io::Result<Item> {
+        let mut output = source.clone();
+        if let Some(name) = &self.target {
+            output.id.clone_from(name);
+        }
+        output.count = self.count.checked_add(extra)
+            .filter(|&count| count <= 99)
+            .ok_or_else(|| invalid("invalid transmute count"))?;
+        if let Some(patch) = &self.patch {
+            output = merge_result_patch(&output, patch)?;
+        }
+        Ok(output)
+    }
 }
 
 impl Ingredient {
@@ -137,15 +162,14 @@ enum Rule {
     ExtendMap {
         map: Ingredient,
         material: Ingredient,
-        count: u8,
+        result: TransmuteResult,
     },
     Transmute {
         input: Ingredient,
         material: Ingredient,
         min: usize,
         max: usize,
-        target: Option<String>,
-        count: u8,
+        result: TransmuteResult,
         add_material: bool,
     },
     Repair,
@@ -381,9 +405,7 @@ impl Rule {
                     (0, 1..=6) => second,
                     _ => return None,
                 };
-                // The loaded template has no component overrides. As in
-                // TransmuteRecipe, only the source's patch is inherited.
-                let mut output = source.clone();
+                let mut output = merge_result_patch(source, result).ok()?;
                 output.id.clone_from(&result.id);
                 output.count = result.count;
                 Some(output)
@@ -412,7 +434,7 @@ impl Rule {
                     .id
                     .strip_prefix("minecraft:")?
                     .strip_suffix("_banner")?;
-                let mut output = shield.clone();
+                let mut output = merge_result_patch(shield, result).ok()?;
                 output.id.clone_from(&result.id);
                 output.count = result.count;
                 output
@@ -424,11 +446,10 @@ impl Rule {
             Self::ExtendMap {
                 map,
                 material,
-                count,
+                result,
             } => {
-                let mut output = grid.surrounded(map, material)?.clone();
+                let mut output = result.apply(grid.surrounded(map, material)?, 0).ok()?;
                 output.map_id()?;
-                output.count = *count;
                 output
                     .set_map_post_processing(Some(MapPostProcessing::Scale))
                     .ok()?;
@@ -471,8 +492,7 @@ impl Rule {
             Self::Transmute {
                 input,
                 material,
-                target,
-                count,
+                result,
                 add_material,
                 ..
             } => {
@@ -487,16 +507,9 @@ impl Rule {
                     }
                 }
                 let source = source?;
-                let mut result = source.clone();
-                if let Some(name) = target {
-                    result.id.clone_from(name);
-                }
-                result.count = if *add_material {
-                    count.checked_add(grid.count as u8 - 1)?
-                } else {
-                    *count
-                };
-                if result.count == 1 && result.id == source.id {
+                let extra = if *add_material { grid.count as u8 - 1 } else { 0 };
+                let result = result.apply(source, extra).ok()?;
+                if result.count == 1 && result.id == source.id && result.components() == source.components() {
                     return None;
                 }
                 Some(result)

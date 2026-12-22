@@ -62,7 +62,7 @@ pub struct Effect {
     pub instant: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fuel {
     item: String,
@@ -98,8 +98,11 @@ struct Snapshot {
 
 type ByReagent = HashMap<String, Item>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Brewing {
+    providers: crate::furnace::FuelProviders,
+    rules: Option<Vec<BrewingRule>>,
+    live: Option<crate::play::ActivePackTable<Self>>,
     bottles: HashSet<String>,
     reagents: HashSet<String>,
     fuels: HashMap<String, Fuel>,
@@ -214,6 +217,9 @@ impl Brewing {
             }
         }
         Ok(Self {
+            providers: Default::default(),
+            rules: None,
+            live: None,
             bottles,
             reagents,
             fuels,
@@ -227,20 +233,120 @@ impl Brewing {
         self.potions.get(potion).map(Vec::as_slice)
     }
     pub fn is_bottle(&self, item: &Item) -> bool {
-        self.bottles.contains(&item.id)
+        self.active().as_deref().unwrap_or(self).bottles.contains(&item.id)
     }
     pub fn is_reagent(&self, item: &Item) -> bool {
-        self.reagents.contains(&item.id)
+        self.active().as_deref().unwrap_or(self).reagents.contains(&item.id)
     }
     pub fn is_fuel(&self, item: &Item) -> bool {
-        self.fuels.contains_key(&item.id)
+        self.fuel(item, None, &[]).is_some()
+    }
+
+    fn fuel(
+        &self,
+        item: &Item,
+        site: Option<&crate::furnace::FuelSite<'_>>,
+        slots: &[Option<Item>],
+    ) -> Option<(i32, f32)> {
+        if let Some(active) = self.active() {
+            return active.fuel(item, site, slots);
+        }
+        let default = self.fuels.get(&item.id).map(|f| (f.uses, f.speed));
+        self.providers.resolve(item, STAND, crate::furnace::BREWING_FUEL, default, site, slots)
+    }
+
+    fn active(&self) -> Option<std::sync::Arc<Self>> {
+        self.live.as_ref()?.get()
+    }
+
+    pub(crate) fn attach_datapacks(&mut self, active: crate::play::ActivePackTable<Self>) {
+        self.live = Some(active);
     }
 
     /// BrewingRecipe creates its output template without copying an input patch.
     pub fn resolve(&self, bottle: &Item, reagent: &Item) -> Option<&Item> {
+        if let Some(rules) = &self.rules {
+            return rules.iter()
+                .find(|rule| rule.input.matches(bottle, self) && rule.reagent.matches(reagent, self))
+                .map(|rule| &rule.output);
+        }
         self.mixes
             .get(&bottle.id)?
             .get(&bottle.base_potion()?)?
             .get(&reagent.id)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BrewingRule {
+    pub input: PotionIngredient,
+    pub reagent: PotionIngredient,
+    pub output: Item,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PotionIngredient {
+    pub items: Vec<String>,
+    predicate: Option<crate::components::predicates::DataComponentPredicate>,
+}
+
+impl PotionIngredient {
+    pub(crate) fn parse(
+        raw: &serde_json::Value,
+        overlay: &crate::datapack::DataPackOverlay,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Self> {
+        use crate::components::predicates::{DataComponentPredicate, HolderSet};
+        let items = crate::crafting::ingredient_names(&raw["item"], overlay, registry)?;
+        let mut predicate = raw.get("potion_contents")
+            .map(|value| DataComponentPredicate::from_json(CONTENTS, value, registry))
+            .transpose()?;
+        if let Some(DataComponentPredicate::Potions(potions)) = &mut predicate
+            && let Some(HolderSet::Tag(name)) = &potions.potions
+        {
+            let ids = registry.tag_ids(POTIONS, name)?
+                .ok_or_else(|| invalid("missing potion tag"))?;
+            let names = ids.into_iter()
+                .filter_map(|id| registry.name(POTIONS, id).map(str::to_owned))
+                .collect();
+            potions.potions = Some(HolderSet::Direct(names));
+        }
+        Ok(Self { items, predicate })
+    }
+
+    fn matches(&self, item: &Item, brewing: &Brewing) -> bool {
+        self.items.contains(&item.id)
+            && self.predicate.as_ref().is_none_or(|test| test.matches(item.components(), brewing))
+    }
+}
+
+impl crate::components::predicates::PredicateContext for Brewing {
+    fn potion_effects(&self, potion: &str) -> Option<&[Effect]> {
+        self.effects(potion)
+    }
+}
+
+impl Brewing {
+    pub(crate) fn with_rules(
+        &self,
+        rules: Vec<BrewingRule>,
+        providers: crate::furnace::FuelProviders,
+    ) -> Self {
+        Self {
+            bottles: rules.iter()
+                .flat_map(|rule| rule.input.items.iter().cloned())
+                .chain(std::iter::once("minecraft:glass_bottle".to_owned()))
+                .collect(),
+            reagents: rules.iter()
+                .flat_map(|rule| rule.reagent.items.iter().cloned())
+                .collect(),
+            mixes: Default::default(),
+            rules: Some(rules),
+            providers,
+            live: None,
+            fuels: self.fuels.clone(),
+            remainders: self.remainders.clone(),
+            potions: self.potions.clone(),
+        }
     }
 }
