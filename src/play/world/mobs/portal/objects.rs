@@ -292,6 +292,39 @@ fn mob_only_boat_accepts_two_live_seats() -> io::Result<()> {
 }
 
 impl Routes {
+    /// An expired token makes the source eligible for owner restoration
+    /// immediately. Pending entries also participate in shutdown snapshots.
+    pub(in crate::play::world::mobs) fn return_teleport(
+        &self,
+        entity: plugin_entities::TransferEntity,
+    ) {
+        use plugin_entities::TransferEntity;
+        let (uuid, object) = match entity {
+            TransferEntity::Mob(mob) => {
+                self.pending.lock().unwrap().insert(
+                    mob.uuid,
+                    Pending {
+                        source: Arc::new(vec![*mob]),
+                        token: Weak::new(),
+                        driver: None,
+                    },
+                );
+                return;
+            }
+            TransferEntity::Boat(boat) => (boat.uuid, Object::Vehicle(*boat)),
+            TransferEntity::Stand(stand) => (stand.uuid, Object::Stand(*stand)),
+        };
+        self.objects.0.lock().unwrap().insert(
+            uuid,
+            PendingObject {
+                value: Arc::new(object),
+                passenger: None,
+                driver: None,
+                token: Weak::new(),
+            },
+        );
+    }
+
     pub(in crate::play::world::mobs) fn checkpoint_objects(
         &self,
         mut out: store::ResidentGroups,

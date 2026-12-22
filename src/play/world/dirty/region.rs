@@ -49,7 +49,7 @@ impl SaveContext {
                 ));
             }
             ticket.wait()?;
-            context.checkpoint(&world.live, || {
+            context.checkpoint(&world.live, true, || {
                 // Ground items and player inventories share a dimension
                 // checkpoint. Keep their mutations and dirty columns together.
                 world.save_ground_and_chunks(PearlSave::All)?;
@@ -64,13 +64,16 @@ impl SaveContext {
     fn checkpoint(
         &self,
         live: &TickWorld,
+        players: bool,
         save: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let _disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
         if live.is_stopped() {
             return Err(io::Error::other("save after server shutdown"));
         }
-        let _pause = self.checkpoints.pause(CHECKPOINT_TIMEOUT)?;
+        let _pause = self
+            .checkpoints
+            .pause_selected(CHECKPOINT_TIMEOUT, players)?;
         save()
     }
 }
@@ -117,7 +120,9 @@ impl LocalServer {
             .name("rustolia-save-all".into())
             .spawn(move || {
                 let mut sink = worker_sink.lock().unwrap().take().unwrap();
-                let global = context.checkpoint(&context.worlds.primary().live, || {
+                // Only the dimension pass snapshots inventories and ground.
+                // Serialize global data without requesting another player save.
+                let global = context.checkpoint(&context.worlds.primary().live, false, || {
                     let primary = context.worlds.primary();
                     time.save()?;
                     if let Some(difficulty) = &primary.difficulty {
@@ -414,5 +419,50 @@ fn region_provider_checkpoints_dirty_data_after_parent_splits() -> io::Result<()
     let mut region = world.save.open_region(dirty.into())?.unwrap();
     assert!(region.read(dirty)?.is_some());
     assert!(!world.dirty.has_pending());
+    server.shutdown()
+}
+
+#[test]
+fn async_save_many_regions_requests_one_player_save() -> io::Result<()> {
+    struct Sink;
+    impl SaveAllSink for Sink {
+        fn message(&mut self, _: &str) {}
+        fn failure(&mut self, _: &str, error: &io::Error) {
+            panic!("{error}")
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(crate::registry::RegistrySnapshot::load(
+        crate::registry::VANILLA_SNAPSHOT,
+    )?);
+    let server = LocalServer::start(root.path(), 0, registry)?;
+    let world = server.worlds.primary();
+    for x in [0, 256, 512] {
+        world
+            .live
+            .load(crate::region::ChunkPos::new(x, 0))
+            .map_err(io::Error::other)?;
+    }
+    assert_eq!(world.live.region_ids().len(), 3);
+    let mut player = server.roster.checkpoints.register();
+    let mut writes = 0;
+    let job = server.save_all_async(false, true, Sink);
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| -> io::Result<()> {
+        scope.spawn(move || tx.send(job.wait()).unwrap());
+        loop {
+            player.poll(|| {
+                writes += 1;
+                Ok(())
+            });
+            match rx.recv_timeout(Duration::from_millis(1)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(err) => return Err(io::Error::other(err)),
+            }
+        }
+    })?;
+    assert_eq!(writes, 1);
+    drop(player);
     server.shutdown()
 }

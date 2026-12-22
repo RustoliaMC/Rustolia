@@ -50,6 +50,9 @@ pub(super) struct Containers {
     // InventoryMenu keeps its own state ID while a different container is
     // active. Its grid and cursor have already been returned on open.
     inventory_state: u16,
+    // A creative assignment can repopulate the personal grid while
+    // another window is open. Its input slots never alias that window.
+    hidden_grid: Option<Box<Menu>>,
     equipment_before: Option<Box<[Option<Item>; 5]>>,
     shared: Option<SharedMenu>,
     boat: Option<boat::Screen>,
@@ -110,10 +113,41 @@ impl Containers {
         if self.active.id() == 0 {
             self.inventory_state = self.active.state_id();
         }
-        self.active = Menu::inventory_at(self.inventory_state);
+        self.active = match self.hidden_grid.take() {
+            Some(mut grid) => {
+                grid.resume_inventory_at(self.inventory_state);
+                *grid
+            }
+            None => Menu::inventory_at(self.inventory_state),
+        };
         self.title_override = None;
         self.token = native_token();
         self.kind = "CRAFTING";
+    }
+
+    pub(super) fn personal_input(&self, index: usize) -> Option<Item> {
+        let menu = if self.active.id() == 0 {
+            &self.active
+        } else {
+            self.hidden_grid.as_deref()?
+        };
+        menu.crafting()[index].clone()
+    }
+
+    pub(super) fn edit_personal<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Menu) -> io::Result<T>,
+    ) -> io::Result<T> {
+        if self.active.id() == 0 {
+            return edit(&mut self.active);
+        }
+        let grid = self
+            .hidden_grid
+            .get_or_insert_with(|| Box::new(Menu::inventory()));
+        grid.resume_inventory_at(self.inventory_state);
+        let result = edit(grid);
+        self.inventory_state = grid.state_id();
+        result
     }
 
     pub(super) fn hidden_preview(
@@ -122,10 +156,7 @@ impl Containers {
         registry: &RegistrySnapshot,
     ) -> io::Result<Vec<u8>> {
         debug_assert_ne!(self.active.id(), 0);
-        let mut menu = Menu::inventory_at(self.inventory_state);
-        let packet = menu.slot_sync(0, inventory, registry)?;
-        self.inventory_state = menu.state_id();
-        Ok(packet)
+        self.edit_personal(|menu| menu.slot_sync(0, inventory, registry))
     }
 
     /// Keep the last visible equipment until the next container poll. A
@@ -170,6 +201,7 @@ impl Default for Containers {
             title_override: None,
             event_menu: None,
             inventory_state: 0,
+            hidden_grid: None,
             equipment_before: None,
             shared: None,
             boat: None,
@@ -349,20 +381,9 @@ impl Player {
         menu_slot: usize,
         blocking: Option<usize>,
     ) -> io::Result<()> {
-        let packet = if self.menus.active.id() == 0 {
-            self.menus.active.slot_sync_blocking(
-                menu_slot,
-                &self.inventory,
-                session.registry,
-                blocking,
-            )?
-        } else {
-            let mut menu = Menu::inventory_at(self.menus.inventory_state);
-            let packet =
-                menu.slot_sync_blocking(menu_slot, &self.inventory, session.registry, blocking)?;
-            self.menus.inventory_state = menu.state_id();
-            packet
-        };
+        let packet = self.menus.edit_personal(|menu| {
+            menu.slot_sync_blocking(menu_slot, &self.inventory, session.registry, blocking)
+        })?;
         session.conn.send(menu::SET_SLOT, &packet)
     }
 
@@ -412,18 +433,37 @@ impl Player {
         Ok(())
     }
 
+    // A connection can own both an external window and creative grid
+    // inputs. Only a normal return to inventory leaves those inputs live.
+    fn settle_windows(
+        &self,
+        active: Menu,
+        include_grid: bool,
+        registry: &RegistrySnapshot,
+        mut returned: impl FnMut(usize, &Item),
+    ) -> io::Result<(Inventory, Vec<Item>)> {
+        let (mut inventory, mut overflow) = settle_menu(
+            active,
+            self.inventory.clone(),
+            self.selected,
+            registry,
+            &mut returned,
+        )?;
+        if include_grid && let Some(grid) = self.menus.hidden_grid.as_deref() {
+            let (next, extra) =
+                settle_menu(grid.clone(), inventory, self.selected, registry, returned)?;
+            inventory = next;
+            overflow.extend(extra);
+        }
+        Ok((inventory, overflow))
+    }
+
     /// Save carried items and the transient station inputs as they would be
     /// returned on close. Do not disturb the open menu on periodic saves.
     pub(super) fn settled_inventory(&self, registry: &RegistrySnapshot) -> io::Result<Inventory> {
         // Overflow stays in the live menu until close or disconnect.
-        settle_menu(
-            self.menus.active.clone(),
-            self.inventory.clone(),
-            self.selected,
-            registry,
-            |_, _| {},
-        )
-        .map(|(inventory, _)| inventory)
+        self.settle_windows(self.menus.active.clone(), true, registry, |_, _| {})
+            .map(|(inventory, _)| inventory)
     }
 
     fn closing_inventory(
@@ -431,14 +471,12 @@ impl Player {
         registry: &RegistrySnapshot,
         returned: impl FnMut(usize, &Item),
     ) -> io::Result<Inventory> {
-        settle(
-            self.menus.active.clone(),
-            self.inventory.clone(),
-            self.selected,
-            registry,
-            returned,
-        )?
-        .ok_or_else(|| invalid("no room for transient inventory"))
+        let (inventory, overflow) =
+            self.settle_windows(self.menus.active.clone(), true, registry, returned)?;
+        overflow
+            .is_empty()
+            .then_some(inventory)
+            .ok_or_else(|| invalid("no room for transient inventory"))
     }
 
     /// Death must also dispose of overflow when all regular slots are full.
@@ -446,19 +484,19 @@ impl Player {
         &self,
         registry: &RegistrySnapshot,
     ) -> io::Result<(Inventory, Vec<Item>)> {
-        let (inventory, mut drops) = settle_menu(
-            self.menus.active.clone(),
-            self.inventory.clone(),
-            self.selected,
-            registry,
-            |_, _| {},
-        )?;
+        let (inventory, mut drops) =
+            self.settle_windows(self.menus.active.clone(), true, registry, |_, _| {})?;
         drops.extend(self.menus.close_overflow.iter().cloned());
         Ok((inventory, drops))
     }
 
     pub(super) fn has_transient_items(&self) -> bool {
         !self.menus.close_overflow.is_empty()
+            || self
+                .menus
+                .hidden_grid
+                .as_deref()
+                .is_some_and(|grid| grid.crafting().iter().any(Option::is_some))
             || self.menus.active.cursor().is_some()
             || self.menus.active.crafting().iter().any(Option::is_some)
             || (self.menus.station.is_some()
@@ -488,6 +526,7 @@ impl Player {
             if external || overflow {
                 self.inventory = inventory;
                 self.menus.close_overflow.clear();
+                self.menus.hidden_grid = None;
                 self.menus.return_to_inventory();
                 if session.player_details {
                     self.menus.publish(session.slot, &self.inventory);
@@ -650,10 +689,9 @@ impl Player {
         // Periodic snapshots still return both to the saved inventory.
         let mut closing = self.menus.active.clone();
         let payment = closing.take_beacon_payment();
-        let (inventory, mut overflow) = settle_menu(
+        let (inventory, mut overflow) = self.settle_windows(
             closing,
-            self.inventory.clone(),
-            self.selected,
+            reason == CloseReason::Replaced,
             session.registry,
             |index, item| updates.push((index, item.clone())),
         )?;
@@ -678,6 +716,9 @@ impl Player {
         self.release_menu_viewers(session)?;
         let id = self.menus.active.id();
         let title = self.menus.event_title.take();
+        if reason == CloseReason::Replaced {
+            self.menus.hidden_grid = None;
+        }
         self.menus.return_to_inventory();
         let lectern = self.menus.lectern.take();
         self.menus.shared = None;

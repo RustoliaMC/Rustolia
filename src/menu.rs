@@ -488,6 +488,11 @@ impl Menu {
     pub fn id(&self) -> u8 {
         self.id
     }
+    pub(crate) fn resume_inventory_at(&mut self, state: u16) {
+        debug_assert_eq!(self.id, 0);
+        self.state = state & 32767;
+    }
+
     pub fn state_id(&self) -> u16 {
         self.state
     }

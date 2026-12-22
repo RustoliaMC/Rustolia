@@ -7,7 +7,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Job = Box<dyn FnOnce(&World, &Arc<Checkpoints>) -> io::Result<()> + Send>;
 
@@ -18,7 +18,28 @@ pub(in crate::play) struct Queue {
     jobs: mpsc::SyncSender<(BuiltinDimension, Job)>,
 }
 
+/// Wake promptly when Worker::stop cancels a pending owner or loader wait.
+pub(in crate::play) fn receive<T>(
+    result: &mpsc::Receiver<T>,
+    timeout: Duration,
+    running: &AtomicBool,
+) -> Result<T, mpsc::RecvTimeoutError> {
+    let start = Instant::now();
+    while running.load(Ordering::Acquire) {
+        let remaining = timeout.saturating_sub(start.elapsed());
+        match result.recv_timeout(remaining.min(Duration::from_millis(25))) {
+            Err(mpsc::RecvTimeoutError::Timeout) if start.elapsed() < timeout => continue,
+            outcome => return outcome,
+        }
+    }
+    Err(mpsc::RecvTimeoutError::Disconnected)
+}
+
 impl Queue {
+    pub(in crate::play) fn running(&self) -> Arc<AtomicBool> {
+        self.running.clone()
+    }
+
     pub(in crate::play) fn mounted(&self, target: BuiltinDimension) -> bool {
         self.running.load(Ordering::Acquire)
             && self.destinations.iter().any(|(id, world)| {
@@ -112,4 +133,26 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Release);
     }
+}
+
+#[test]
+fn stop_interrupts_blocked_owner_wait() {
+    let running = Arc::new(AtomicBool::new(true));
+    let active = running.clone();
+    let (_sender, result) = mpsc::channel::<()>();
+    let (started, waiting) = mpsc::channel();
+    let worker = Worker {
+        running,
+        thread: Mutex::new(Some(thread::spawn(move || {
+            started.send(()).unwrap();
+            assert_eq!(
+                receive(&result, Duration::from_secs(10), &active),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+        }))),
+    };
+    waiting.recv().unwrap();
+    let start = Instant::now();
+    worker.stop().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(1));
 }

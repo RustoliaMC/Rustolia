@@ -97,6 +97,33 @@ fn missing() -> io::Error {
 }
 
 impl ChunkData {
+    // Keep debits at column level so replacing or breaking the hopper
+    // before the next ground checkpoint cannot erase the receipt.
+    pub(crate) fn pickup_debits(&self, epoch: i64) -> &[i64] {
+        match self.fields.get("rustolia:hopper_debits") {
+            Some(Tag::LongArray(values)) if values.first() == Some(&epoch) => &values[1..],
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn record_pickups(&mut self, epoch: i64, debits: &[([u8; 16], u8)]) {
+        if debits.is_empty() {
+            return;
+        }
+        let fields = Arc::make_mut(&mut self.fields);
+        if !matches!(fields.get("rustolia:hopper_debits"), Some(Tag::LongArray(values)) if values.first() == Some(&epoch))
+        {
+            fields.insert("rustolia:hopper_debits", Tag::LongArray(vec![epoch]));
+        }
+        let Some(Tag::LongArray(values)) = fields.get_mut("rustolia:hopper_debits") else {
+            unreachable!()
+        };
+        for &(uuid, count) in debits {
+            let id = i128::from_be_bytes(uuid);
+            values.extend([(id >> 64) as i64, id as i64, i64::from(count)]);
+        }
+    }
+
     /// Edited copies retain the current cooldown and never activate an
     /// automatic transfer. Require the pinned writer's complete record
     /// before permitting the menu to replace its slots.

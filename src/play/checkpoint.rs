@@ -20,6 +20,8 @@ pub(super) struct Checkpoints {
 struct State {
     saving: bool,
     transfers_paused: usize,
+    transfers: usize,
+    publishing: usize,
     generation: u64,
     sessions: usize,
     pending: usize,
@@ -45,24 +47,56 @@ impl Drop for TransferPause<'_> {
     }
 }
 
+pub(super) struct Reservation<'a> {
+    group: &'a Checkpoints,
+    publication: bool,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut state = self.group.state.lock().unwrap();
+        state.transfers -= 1;
+        if self.publication {
+            state.publishing -= 1;
+        }
+        self.group.changed.notify_all();
+    }
+}
+
 impl Checkpoints {
-    /// An owner must not publish a pearl in a world already visited by
-    /// the death sweep. Never retain the mutex while locking each world.
+    /// A death sweep must drain short portal publications (including
+    /// pearls), but never wait for a plugin teleport's owner dispatch.
     pub(super) fn pause_transfers(&self) -> TransferPause<'_> {
-        self.state.lock().unwrap().transfers_paused += 1;
+        let mut state = self.state.lock().unwrap();
+        state.transfers_paused += 1;
+        let _state = self
+            .changed
+            .wait_while(state, |s| s.publishing != 0)
+            .unwrap();
         TransferPause(self)
     }
 
-    /// Only an owner publishing a detached entity takes this short guard.
-    /// Both full and selective saves set saving across all dimension copies.
-    /// The owner retries via its loader if a checkpoint is in progress.
+    fn reserve(&self, publication: bool) -> Option<Reservation<'_>> {
+        let mut state = self.state.try_lock().ok()?;
+        if state.saving || state.transfers_paused != 0 {
+            return None;
+        }
+        state.transfers += 1;
+        state.publishing += usize::from(publication);
+        Some(Reservation {
+            group: self,
+            publication,
+        })
+    }
+
+    pub(super) fn reserve_teleport(&self) -> Option<Reservation<'_>> {
+        self.reserve(false)
+    }
+
     pub(super) fn try_transfer(&self, publish: impl FnOnce()) -> bool {
-        let Ok(state) = self.state.try_lock() else {
+        let Some(_reservation) = self.reserve(true) else {
             return false;
         };
-        if state.saving || state.transfers_paused != 0 {
-            return false;
-        }
         publish();
         true
     }
@@ -96,26 +130,26 @@ impl Checkpoints {
             group: self,
             save_ground_and_chunks: players || state.sessions == 0,
         };
-        if !players {
-            return Ok(pause);
+        if players {
+            state.generation = state.generation.wrapping_add(1);
+            state.pending = state.sessions;
+            state.error = None;
+            self.active.store(true, Ordering::Release);
         }
-        state.generation = state.generation.wrapping_add(1);
-        state.pending = state.sessions;
-        state.error = None;
-        self.active.store(true, Ordering::Release);
         let (mut state, _) = self
             .changed
             .wait_timeout_while(state, timeout, |state| {
-                state.pending != 0 && state.error.is_none()
+                (!players || state.error.is_none())
+                    && (state.transfers != 0 || players && state.pending != 0)
             })
             .unwrap();
         // Do not hold the mutex during any disk access. The guard releases
         // participants even on a save error, timeout, or unwinding.
-        let error = state.error.take().or_else(|| {
-            (state.pending != 0).then(|| {
+        let error = players.then(|| state.error.take()).flatten().or_else(|| {
+            (state.transfers != 0 || players && state.pending != 0).then(|| {
                 io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "timed out waiting for player saves",
+                    "timed out waiting for player saves or transfers",
                 )
             })
         });
@@ -285,4 +319,37 @@ mod tests {
             });
         }
     }
+}
+
+#[test]
+fn transfer_reservations_do_not_block_sessions_or_checkpoint_deadlines() {
+    let group = Checkpoints::default();
+    let first = group.reserve_teleport().unwrap();
+    let second = group.reserve_teleport().unwrap();
+    assert!(group.state.try_lock().is_ok());
+    drop(group.register());
+    for players in [false, true] {
+        assert_eq!(
+            group
+                .pause_selected(Duration::ZERO, players)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+    drop(first);
+    assert!(group.pause(Duration::ZERO).is_err());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !group.active.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            assert!(group.reserve_teleport().is_none());
+            drop(second);
+        });
+        let _paused = group.pause(Duration::from_secs(5)).unwrap();
+        assert!(!group.try_transfer(|| unreachable!()));
+    });
+    assert!(group.try_transfer(|| assert!(group.state.try_lock().is_ok())));
 }

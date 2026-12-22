@@ -1288,7 +1288,7 @@ impl WorldAccess {
     }
 }
 
-enum TransferEntity {
+pub(super) enum TransferEntity {
     Mob(Box<Mob>),
     Stand(Box<ArmorStand>),
     Boat(Box<Boat>),
@@ -1454,6 +1454,7 @@ impl TransferRequest {
         source: &Arc<World>,
         destination: &World,
         checkpoints: &crate::play::checkpoint::Checkpoints,
+        running: &Arc<AtomicBool>,
     ) -> io::Result<i32> {
         use crate::queue::Priority;
         let Some(_departure) = source.mount.arrive() else {
@@ -1478,7 +1479,9 @@ impl TransferRequest {
             access.load_chunk_async(target, true, true, move |success| {
                 let _ = loaded.send(success);
             })?;
-            if !ready.recv_timeout(Duration::from_secs(20)).unwrap_or(false) {
+            if !dimensions::transfer::receive(&ready, Duration::from_secs(20), running)
+                .unwrap_or(false)
+            {
                 return Ok(0);
             }
         }
@@ -1491,69 +1494,56 @@ impl TransferRequest {
             .then(|| to.allocate())
             .transpose()?;
         let mode = RequestMode::FullColumn(Priority::Higher);
-        let mut placed = 0;
-        // The cross-world checkpoint must see the entity on exactly one side.
-        // Neither owner waits for the other. The transfer worker coordinates
-        // the two publications and restores the source on a failed arrival.
-        checkpoints.try_transfer(|| {
-            let held = Arc::new(Mutex::new(Some(None)));
-            let outgoing = held.clone();
-            let mobs = source.mobs.clone();
-            let _ = source.dispatch(origin, mode, move |chunks| {
-                let mut slot = outgoing.lock().unwrap();
-                if let (Some(entry), Some(sim), true) =
-                    (slot.as_mut(), mobs.get(), editable_column(chunks, origin))
-                {
-                    *entry = TransferEntity::take(sim, origin, group, self.id, self.uuid);
-                }
-            });
+        let Some(_reservation) = checkpoints.reserve_teleport() else {
+            return Ok(0);
+        };
+        // The outer option closes the handoff to late owner callbacks. A
+        // timeout may race a task already removed from the dispatch queue.
+        let held = Arc::new(Mutex::new(Some(None)));
+        let outgoing = held.clone();
+        let mobs = source.mobs.clone();
+        let active = running.clone();
+        let _ = source.dispatch_while(origin, mode, Some(running), move |chunks| {
+            let mut slot = outgoing.lock().unwrap();
+            if let Some(entry) = slot.as_mut()
+                && active.load(Ordering::Acquire)
+                && editable_column(chunks, origin)
             {
-                let mut slot = held.lock().unwrap();
-                if slot.as_ref().is_none_or(Option::is_none) {
-                    *slot = None;
-                    return;
-                }
-            }
-            let incoming = held.clone();
-            let mobs = destination.mobs.clone();
-            let published = Arc::new(AtomicBool::new(false));
-            let did_publish = published.clone();
-            let _ = destination.dispatch(target, mode, move |chunks| {
-                let mut slot = incoming.lock().unwrap();
-                if let (Some(sim), Some(entity), true) = (
-                    mobs.get(),
-                    slot.as_mut().and_then(Option::as_mut),
-                    editable_column(chunks, target),
-                ) && entity.move_to(sim, new_id, self.location).is_ok()
-                {
-                    slot.take().flatten().unwrap().insert(sim);
-                    did_publish.store(true, Ordering::Release);
-                }
-            });
-            // If the dispatch timed out after it began, use the same slot
-            // lock as publication to decide which side has the entity.
-            let rollback = held.lock().unwrap().take().flatten();
-            if published.load(Ordering::Acquire) {
-                placed = new_id.unwrap_or(self.id);
-                return;
-            }
-            let Some(entity) = rollback else { return };
-            let rollback = Arc::new(Mutex::new(Some(entity)));
-            while !source.live.is_stopped() {
-                let restore = rollback.clone();
-                let mobs = source.mobs.clone();
-                let _ = source.dispatch(origin, mode, move |_| {
-                    if let Some(entity) = restore.lock().unwrap().take() {
-                        entity.insert(mobs.get().expect("source simulation retained by transfer"));
-                    }
-                });
-                if rollback.lock().unwrap().is_none() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
+                *entry =
+                    TransferEntity::take(mobs.get().unwrap(), origin, group, self.id, self.uuid);
             }
         });
-        Ok(placed)
+        {
+            let mut slot = held.lock().unwrap();
+            if slot.as_ref().is_none_or(Option::is_none) {
+                *slot = None;
+                return Ok(0);
+            }
+        }
+        if running.load(Ordering::Acquire) {
+            let incoming = held.clone();
+            let active = running.clone();
+            let mobs = destination.mobs.clone();
+            let _ = destination.dispatch_while(target, mode, Some(running), move |chunks| {
+                let mut slot = incoming.lock().unwrap();
+                if let Some(Some(entity)) = slot.as_mut()
+                    && active.load(Ordering::Acquire)
+                    && editable_column(chunks, target)
+                    && let Some(sim) = mobs.get()
+                    && entity.move_to(sim, new_id, self.location).is_ok()
+                {
+                    slot.take().flatten().unwrap().insert(sim);
+                }
+            });
+        }
+        // Failed arrival uses the source's checkpointed portal escrow.
+        // Its owner restores on the next available turn, even if the
+        // worker has stopped or the chunk first has to reload.
+        if let Some(entity) = held.lock().unwrap().take().flatten() {
+            from.portals.return_teleport(entity);
+            return Ok(0);
+        }
+        Ok(new_id.unwrap_or(self.id))
     }
 }
 
@@ -1752,8 +1742,9 @@ impl WorldAccess {
             return false;
         };
         let request = TransferRequest { id, uuid, location };
+        let running = queue.running();
         queue.submit(destination, move |target, checkpoints| {
-            let result = request.run(&source, target, checkpoints);
+            let result = request.run(&source, target, checkpoints, &running);
             complete(result.as_ref().copied().unwrap_or(0));
             result.map(|_| ())
         })
@@ -1934,4 +1925,100 @@ mod tests {
         executor.shutdown().unwrap();
         Ok(())
     }
+}
+
+#[test]
+fn failed_teleport_is_checkpointed_without_a_source_dispatch() -> io::Result<()> {
+    let routes = portal::Routes::new(&PlaySettings::default());
+    let cow = Mob::new(1, crate::mobs::Kind::Cow, Default::default(), false)?;
+    let stand = ArmorStand::new(2, Default::default())?;
+    let cart = Boat::new(3, [7; 16], Boat::CHEST_CART, Default::default());
+    routes.return_teleport(TransferEntity::Boat(Box::new(cart)));
+    let ids = (cow.uuid, stand.uuid);
+    routes.return_teleport(TransferEntity::Mob(Box::new(cow)));
+    routes.return_teleport(TransferEntity::Stand(Box::new(stand)));
+    for _ in 0..2 {
+        let mut groups = Vec::new();
+        routes.snapshot(&mut groups);
+        let residents = routes.checkpoint_objects(Default::default());
+        assert_eq!(residents.boats.len(), 1);
+        assert_eq!(residents.boats[0].uuid, [7; 16]);
+        assert_eq!(
+            groups
+                .iter()
+                .flat_map(|group| group.iter())
+                .map(|mob| mob.uuid)
+                .collect::<Vec<_>>(),
+            [ids.0]
+        );
+        assert_eq!(
+            residents
+                .stands
+                .iter()
+                .map(|stand| stand.uuid)
+                .collect::<Vec<_>>(),
+            [ids.1]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rejected_teleport_returns_one_resident_to_its_source_owner() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = LocalServer::start(root.path(), 0, registry)?;
+    let world = server.worlds.primary();
+    let (_view, _) = world.watch(CENTER)?;
+    let source = EntityPose {
+        pos: [40.5, 65., 40.5],
+        ..Default::default()
+    };
+    let dest = EntityPose {
+        pos: [56.5, 65., 40.5],
+        ..Default::default()
+    };
+    let mobs = world.mobs.clone();
+    let (id, uuid) = world.call(CENTER, move |_| -> io::Result<_> {
+        let sim = mobs.get().unwrap();
+        let stand = ArmorStand::new(sim.allocate()?, source)?;
+        let identity = (stand.id, stand.uuid);
+        TransferEntity::Stand(Box::new(stand)).insert(sim);
+        Ok(identity)
+    })??;
+    let writing = world.call(CENTER, move |chunks| {
+        chunks.get_mut(&dest.chunk()).unwrap().begin_write()
+    })?;
+    let (tx, rx) = mpsc::channel();
+    assert!(world.access().plugin_entity_teleport_async(
+        id,
+        uuid,
+        world.dimension(),
+        dest,
+        move |placed| tx.send(placed).unwrap()
+    ));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?,
+        0
+    );
+    drop(writing);
+    let mobs = world.mobs.clone();
+    world.call(CENTER, move |chunks| {
+        let sim = mobs.get().unwrap();
+        let owner = sim.owner.upgrade().unwrap();
+        for _ in 0..2 {
+            sim.restore_objects(chunks, &owner);
+        }
+        let stands = sim.stands.lock().unwrap();
+        let residents = stands
+            .values()
+            .flatten()
+            .filter(|s| s.uuid == uuid)
+            .collect::<Vec<_>>();
+        assert_eq!(residents.len(), 1);
+        assert_eq!(residents[0].pose.chunk(), CENTER);
+    })?;
+    drop(_view);
+    server.shutdown()
 }

@@ -186,6 +186,7 @@ impl Ground {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::play::world) fn pickup_hopper(
         &self,
         chunks: &mut Chunks,
@@ -210,6 +211,19 @@ impl Ground {
         hopper: &mut Hopper,
         events: Option<(&InventoryPickupEvents, &Weak<TickWorld>)>,
         commit: impl FnOnce(&mut Chunks, &Hopper) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        self.pickup_with_debits(chunks, source, hopper, events, |chunks, after, _| {
+            commit(chunks, after)
+        })
+    }
+
+    pub(in crate::play::world) fn pickup_with_debits(
+        &self,
+        chunks: &mut Chunks,
+        source: Pickup<'_>,
+        hopper: &mut Hopper,
+        events: Option<(&InventoryPickupEvents, &Weak<TickWorld>)>,
+        commit: impl FnOnce(&mut Chunks, &Hopper, &[([u8; 16], u8)]) -> io::Result<()>,
     ) -> io::Result<bool> {
         let (pos, cart) = match source {
             Pickup::Block(pos, ..) | Pickup::Contact(pos, ..) => (pos, None),
@@ -296,6 +310,7 @@ impl Ground {
         candidates.sort_unstable();
         let mut staged = hopper.clone();
         let mut removed = None;
+        let mut debits = Vec::new();
         for (_, _, cell, index) in candidates {
             let (_, _, after) = &mut cells[cell];
             // No ground or chunk lock spans plugin code. The identity
@@ -312,6 +327,8 @@ impl Ground {
                 continue;
             }
             let entity = &mut Arc::make_mut(after)[index];
+            let count = entity.item().unwrap().count - left.as_ref().map_or(0, |item| item.count);
+            debits.push((entity.uuid(), count));
             entity.replace_stack(left, &self.registry)?;
             // Java keeps scanning after a partial insertion. It stops
             // and starts the transfer cooldown on the first complete one.
@@ -341,7 +358,22 @@ impl Ground {
         }
         // The caller only publishes its prepared block changes and marks
         // them dirty. Keep ground snapshots out until both sides agree.
-        commit(chunks, &staged)?;
+        let mut receipts = Vec::new();
+        let mut updates = Vec::new();
+        for (uuid, count) in debits {
+            if let Some(mut parts) = state.durable_items.0.get(&uuid).cloned() {
+                DurableItems::take(&mut parts, count, &mut receipts);
+                updates.push((uuid, parts));
+            }
+        }
+        commit(chunks, &staged, &receipts)?;
+        for (uuid, parts) in updates {
+            if parts.is_empty() {
+                state.durable_items.0.remove(&uuid);
+            } else {
+                state.durable_items.0.insert(uuid, parts);
+            }
+        }
         *hopper = staged;
         for (cell, _, after) in cells {
             if after.is_empty() {
@@ -454,5 +486,52 @@ fn hopper_pickup_on_owner_keeps_partial_stack_and_rolls_back_failed_publish() ->
         })
     })??;
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn merged_ground_pickups_debit_original_uuids_once() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let ground = Ground::new(
+        root.path(),
+        registry,
+        Default::default(),
+        Default::default(),
+    );
+    let spawn = |id, count| {
+        GroundItem::new(
+            id,
+            [id as u8; 16],
+            Item::new("stone", count)?,
+            [40., 65., 40.],
+            [0.; 3],
+            &ground.registry,
+        )
+    };
+    let mut items = [(spawn(1, 3)?, true), (spawn(2, 5)?, false)];
+    let mut changes = Vec::new();
+    ground.merge_items(
+        &mut items,
+        &ground.drop_rules(),
+        |_| None,
+        &mut Vec::new(),
+        &mut changes,
+    )?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(items[1].0.item().unwrap().count, 8);
+    let mut saved = DurableItems::default();
+    saved.record([1; 16], 3);
+    saved.record([2; 16], 5);
+    saved.merge(changes[0]);
+    assert!(!saved.0.contains_key(&[1; 16]));
+    let parts = saved.0.get_mut(&[2; 16]).unwrap();
+    let mut receipts = Vec::new();
+    DurableItems::take(parts, 4, &mut receipts);
+    assert_eq!(receipts, [([1; 16], 3), ([2; 16], 1)]);
+    receipts.clear();
+    DurableItems::take(parts, 4, &mut receipts);
+    assert_eq!(receipts, [([2; 16], 4)]);
+    assert!(parts.is_empty());
     Ok(())
 }

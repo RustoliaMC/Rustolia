@@ -23,7 +23,7 @@ impl Player {
         let drop = raw < 0;
         let grid = (1..=4).contains(&raw);
         let index = menu_index(raw);
-        if !drop && index.is_none() && !(grid && self.menus.active.id() == 0) {
+        if !drop && index.is_none() && !grid {
             return Ok(());
         }
         let Ok(count) = varint(&mut data, 5) else {
@@ -44,7 +44,7 @@ impl Player {
             Some(stack)
         };
         let old = if grid {
-            self.menus.active.crafting()[raw as usize - 1].clone()
+            self.menus.personal_input(raw as usize - 1)
         } else {
             index.and_then(|i| self.inventory[i].clone())
         };
@@ -66,10 +66,17 @@ impl Player {
             return self.reject_creative(session, raw);
         };
         if drop {
-            if let Some(item) = stack
-                && self.menus.allow_creative_drop(session.time.global_tick())
+            if self.menus.allow_creative_drop(session.time.global_tick())
+                && let Some(item) = stack
             {
-                self.throw_items(session, vec![item])?;
+                session.world.drop_player_item(
+                    &session.view,
+                    session.slot,
+                    self.thrower(session),
+                    item,
+                    session.controls,
+                    true,
+                )?;
             }
             return Ok(());
         }
@@ -85,13 +92,15 @@ impl Player {
                 }
             }
             self.inventory[index] = stack;
-        } else if let Some(preview) = self.menus.active.replace_transient(
-            499 + raw as u16,
-            stack,
-            &self.inventory,
-            session.world.recipes.as_deref(),
-            session.registry,
-        )? {
+        } else if let Some(preview) = self.menus.edit_personal(|menu| {
+            menu.replace_transient(
+                499 + raw as u16,
+                stack,
+                &self.inventory,
+                session.world.recipes.as_deref(),
+                session.registry,
+            )
+        })? {
             session.conn.send(crate::menu::SET_SLOT, &preview)?;
         }
         if replaced {
@@ -327,4 +336,149 @@ fn live_creative_packet_accepts_component_removal_and_corrects_invalid_count() -
     assert_eq!(client.receive()?.id, crate::menu::SET_CURSOR_ITEM);
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[test]
+fn creative_grid_preserves_the_open_container_and_reconciles_denials() -> io::Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        container_events: Some(Arc::new(move |event| {
+            if event.action != ContainerAction::Creative {
+                return true;
+            }
+            event.edit_inventory(|old, next, _| {
+                tx.send((event.aux1, old.cloned(), next.cloned())).unwrap();
+                match next?.count {
+                    2 => Some(Some(Item::new("diamond", 3).unwrap())),
+                    5 => None,
+                    _ => Some(next.cloned()),
+                }
+            })
+        })),
+        ..Default::default()
+    };
+    super::containers::with_menu_session(&settings, |player, session| {
+        player.abilities.mode = GameMode::Creative;
+        let id = session
+            .registry
+            .id("minecraft:item", "minecraft:stone")
+            .unwrap();
+        let edit = |raw: i16, count: u8| {
+            let mut payload = raw.to_be_bytes().to_vec();
+            payload.push(count);
+            put_varint(&mut payload, id as usize);
+            payload.extend([0, 0]);
+            Packet { id: 57, payload }
+        };
+        player.menus.active = Menu::chest(7, 1, vec![Some(Item::new("apple", 1)?)])?;
+        player.handle(edit(1, 2), session)?;
+        player.handle(edit(1, 5), session)?;
+        let diamond = Item::new("diamond", 3)?;
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            (1, None, Some(Item::new("stone", 2)?))
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            (1, Some(diamond.clone()), Some(Item::new("stone", 5)?))
+        );
+        assert_eq!(
+            player.menus.active.container()[0],
+            Some(Item::new("apple", 1)?)
+        );
+        assert_eq!(
+            player.settled_inventory(session.registry)?[0],
+            Some(diamond.clone())
+        );
+        session.conn.flush_packets()?;
+        let transport::Transport::Memory(stream) = session.conn.stream() else {
+            unreachable!()
+        };
+        let mut client = Connection::new(io::Cursor::new(stream.get_ref().clone()));
+        for (state, slot) in [(1, 0), (2, 1), (3, 1)] {
+            let packet = client.receive()?;
+            assert_eq!(packet.id, crate::menu::SET_SLOT);
+            assert_eq!(&packet.payload[..4], &[0, state, 0, slot]);
+            if slot == 1 {
+                let mut expected = Vec::new();
+                crate::menu::write_stack(&mut expected, session.registry, Some(&diamond))?;
+                assert_eq!(&packet.payload[4..], expected);
+            }
+        }
+        let cursor = client.receive()?;
+        assert_eq!(
+            (cursor.id, cursor.payload),
+            (crate::menu::SET_CURSOR_ITEM, vec![0])
+        );
+        player.handle_close(session, &[7])?;
+        assert_eq!(player.menus.active.crafting()[0], Some(diamond));
+        for raw in 1..=4 {
+            player.handle(edit(raw, 1), session)?;
+            player.handle(edit(raw, 1), session)?;
+            assert_eq!(rx.try_recv().unwrap().0, i32::from(raw));
+            assert!(rx.try_recv().is_err());
+        }
+        for raw in [0, 46] {
+            player.handle(edit(raw, 1), session)?;
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(player.inventory.iter().all(Option::is_none));
+        Ok(())
+    })
+}
+
+#[test]
+fn creative_negative_slots_fire_outside_before_drop_throttling() -> io::Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        container_events: Some(Arc::new(move |event| {
+            if event.action != ContainerAction::Creative {
+                return true;
+            }
+            event.edit_inventory(|old, next, _| {
+                assert!(old.is_none());
+                tx.send(event.aux1).unwrap();
+                (next?.count != 1).then(|| Some(Item::new("diamond", 3).unwrap()))
+            })
+        })),
+        ..Default::default()
+    };
+    super::containers::with_menu_session(&settings, |player, session| {
+        player.abilities.mode = GameMode::Creative;
+        for (raw, count) in [(-1i16, 1), (i16::MIN, 2), (-99, 2)] {
+            if raw == -99 {
+                for _ in 0..74 {
+                    player
+                        .menus
+                        .allow_creative_drop(session.time.global_tick() + 100);
+                }
+            }
+            let mut payload = raw.to_be_bytes().to_vec();
+            payload.push(count);
+            put_varint(
+                &mut payload,
+                session
+                    .registry
+                    .id("minecraft:item", "minecraft:stone")
+                    .unwrap() as usize,
+            );
+            payload.extend([0, 0]);
+            player.handle(Packet { id: 57, payload }, session)?;
+            assert_eq!(rx.try_recv().unwrap(), i32::from(crate::menu::OUTSIDE));
+        }
+        let drops = session.world.drops(player.pose.chunk(), 0);
+        assert_eq!(drops.items.len(), 1);
+        assert_eq!(
+            drops.items.values().next().unwrap().item(),
+            Some(&Item::new("diamond", 3)?)
+        );
+        let mut menus = super::containers::Containers::default();
+        for _ in 0..74 {
+            assert!(menus.allow_creative_drop(20));
+        }
+        assert!(!menus.allow_creative_drop(20));
+        assert!(menus.allow_creative_drop(21));
+        assert!(!menus.allow_creative_drop(21));
+        Ok(())
+    })
 }

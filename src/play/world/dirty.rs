@@ -7,6 +7,58 @@ use std::thread::{self, ThreadId, current};
 
 mod region;
 
+/// Every writer of a native column (including a synchronous player edit
+/// overtaking an autosave) must index its pickup receipts before Anvil can
+/// publish the column. The index alone has no effect on recovery.
+pub(super) struct Terrain {
+    store: Save,
+    ground: Arc<OnceLock<ground::Ground>>,
+}
+
+impl std::ops::Deref for Terrain {
+    type Target = Save;
+    fn deref(&self) -> &Save {
+        &self.store
+    }
+}
+
+impl Terrain {
+    pub(super) fn new(store: Save, ground: Arc<OnceLock<ground::Ground>>) -> Self {
+        Self { store, ground }
+    }
+
+    fn prepare(&self, chunks: &[&ChunkData]) -> io::Result<()> {
+        if let Some(ground) = self.ground.get() {
+            ground.index_pickups(&self.store, chunks)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage(
+        &self,
+        chunks: &[&ChunkData],
+        menu: &[ChunkPos],
+    ) -> io::Result<Option<save::Receipt>> {
+        self.prepare(chunks)?;
+        self.store.stage(chunks, menu)
+    }
+
+    pub(super) fn stage_edit(&self, chunks: &[&ChunkData]) -> io::Result<save::Receipt> {
+        self.prepare(chunks)?;
+        self.store.stage_edit(chunks)
+    }
+
+    pub(super) fn write_group(&self, chunks: &[&ChunkData]) -> io::Result<()> {
+        self.prepare(chunks)?;
+        self.store.write_group(chunks)
+    }
+
+    pub(super) fn write(&self, chunk: &ChunkData) -> io::Result<()> {
+        self.prepare(&[chunk])?;
+        self.store.write(chunk)
+    }
+}
+
 type Snapshots = HashMap<ChunkPos, Arc<ChunkData>>;
 
 const MAX_AUTOSAVE_STRIPE_CHUNKS: usize = 16;
@@ -23,6 +75,9 @@ struct Capture {
 #[derive(Default)]
 struct Pending {
     chunks: HashMap<ChunkPos, Published>,
+    // Suppressing a normal unload write must not discard the only
+    // inventory credit for a ground debit that is still pending.
+    pickups: HashSet<ChunkPos>,
     owners: HashMap<ThreadId, Option<Capture>>,
 }
 
@@ -46,10 +101,11 @@ pub(super) fn discard(pos: ChunkPos, unloading: &Published) {
     PUBLISHING.set(owner);
     if let Some(pending) = pending {
         let mut state = pending.lock().unwrap();
-        if state
-            .chunks
-            .get(&pos)
-            .is_some_and(|chunk| Arc::ptr_eq(chunk, unloading))
+        if !state.pickups.contains(&pos)
+            && state
+                .chunks
+                .get(&pos)
+                .is_some_and(|chunk| Arc::ptr_eq(chunk, unloading))
         {
             state.chunks.remove(&pos);
             if let Some(Some(capture)) = state.owners.get_mut(&current().id()) {
@@ -93,6 +149,10 @@ impl Dirty {
         let id = current().id();
         self.pending.lock().unwrap().owners.insert(id, None);
         Publication(self, id, PUBLISHING.replace(Arc::downgrade(&self.pending)))
+    }
+
+    pub(super) fn retain_pickup(&self, pos: ChunkPos) {
+        self.pending.lock().unwrap().pickups.insert(pos);
     }
 
     pub(super) fn mark(&self, pos: ChunkPos, loaded: &Loaded) {
@@ -412,6 +472,7 @@ impl World {
         for snapshot in batch {
             if pending.contains_snapshot(&snapshot) {
                 pending.chunks.remove(&snapshot.pos());
+                pending.pickups.remove(&snapshot.pos());
             }
         }
         Ok(())

@@ -384,62 +384,59 @@ impl<'a> Context<'a> {
                 )?;
             }
         }
-        let mut commit = |chunks: &mut Chunks, after: &Hopper| -> io::Result<()> {
-            if !current(chunks, &guarded) {
-                // Ground::pickup_hopper must also discard its item debit.
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            if staged.is_empty() && !boats.changed() && after.slots == before.slots {
-                if after.cooldown != before.cooldown {
-                    let loaded = &chunks[&key];
-                    let mut data = loaded.chunk.write().unwrap();
-                    Arc::make_mut(&mut data).set_hopper_cooldown(pos, after.cooldown)?;
-                    drop(data);
-                    dirty.mark(key, loaded);
+        let mut commit =
+            |chunks: &mut Chunks, after: &Hopper, debits: &[([u8; 16], u8)]| -> io::Result<()> {
+                if !current(chunks, &guarded) {
+                    // Ground::pickup_hopper must also discard its item debit.
+                    return Err(io::ErrorKind::WouldBlock.into());
                 }
-                // A cancelled pull returns true from Paper's hopperPull.
-                if notify {
-                    chunks.get_mut(&key).unwrap().container_changed(pos);
+                if debits.is_empty()
+                    && staged.is_empty()
+                    && !boats.changed()
+                    && after.slots == before.slots
+                {
+                    if after.cooldown != before.cooldown {
+                        let loaded = &chunks[&key];
+                        let mut data = loaded.chunk.write().unwrap();
+                        Arc::make_mut(&mut data).set_hopper_cooldown(pos, after.cooldown)?;
+                        drop(data);
+                        dirty.mark(key, loaded);
+                    }
+                    // A cancelled pull returns true from Paper's hopperPull.
+                    if notify {
+                        chunks.get_mut(&key).unwrap().container_changed(pos);
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            staged_chunk(chunks, &mut staged, pos).update_hopper(pos, after, self.registry)?;
-            if boats.changed()
-                && let Some((sim, _)) = fleet
-                && !boats.commit(sim, ground)
-            {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            signals.push(pos);
-            publish(
-                chunks,
-                dirty,
-                std::mem::take(&mut staged),
-                &signals,
-                &changes,
-            );
-            Ok(())
-        };
-        if pickup {
-            let result = if let Phase::Contact(id) = phase {
-                ground.pickup_area(
+                let column = staged_chunk(chunks, &mut staged, pos);
+                column.update_hopper(pos, after, self.registry)?;
+                column.record_pickups(ground.pickup_epoch(), debits);
+                if boats.changed()
+                    && let Some((sim, _)) = fleet
+                    && !boats.commit(sim, ground)
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                signals.push(pos);
+                publish(
                     chunks,
-                    ground::HopperPickup::Contact(pos, id, settings.transfer),
-                    &mut next,
-                    self.pickup_events,
-                    &mut commit,
-                )
-            } else if denied_input || settings.transfer != hopper::TRANSFER {
-                ground.pickup_area(
-                    chunks,
-                    ground::HopperPickup::Block(pos, denied_input, settings.transfer),
-                    &mut next,
-                    self.pickup_events,
-                    &mut commit,
-                )
-            } else {
-                ground.pickup_hopper(chunks, pos, &mut next, self.pickup_events, &mut commit)
+                    dirty,
+                    std::mem::take(&mut staged),
+                    &signals,
+                    &changes,
+                );
+                if !debits.is_empty() {
+                    dirty.retain_pickup(key);
+                }
+                Ok(())
             };
+        if pickup {
+            let area = match phase {
+                Phase::Contact(id) => ground::HopperPickup::Contact(pos, id, settings.transfer),
+                Phase::Tick(_) => ground::HopperPickup::Block(pos, denied_input, settings.transfer),
+            };
+            let result =
+                ground.pickup_with_debits(chunks, area, &mut next, self.pickup_events, &mut commit);
             if !current(chunks, &guarded)
                 || result
                     .as_ref()
@@ -449,7 +446,7 @@ impl<'a> Context<'a> {
                 return Ok(());
             }
         }
-        match commit(chunks, &next) {
+        match commit(chunks, &next, &[]) {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
             status => status,
         }
@@ -514,4 +511,133 @@ fn publish(
     for &at in signals {
         chunks.get_mut(&chunk(at)).unwrap().container_changed(at);
     }
+}
+
+#[test]
+fn pickup_receipts_follow_the_durable_hopper_across_interrupted_saves() -> io::Result<()> {
+    use crate::player_data::Item;
+    use std::fs;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let pos = [40, 64, 40];
+    let open = |root: &Path| -> io::Result<_> {
+        let (world, executor) = World::open(root, TickRate::default())?;
+        world.install_ground(
+            root,
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        Ok((world, executor))
+    };
+    for (pass, partial) in [
+        ("incremental", false),
+        ("disconnect", true),
+        ("failed", false),
+        ("full", true),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (world, executor) = open(root)?;
+        let mut hopper = Hopper::default();
+        if partial {
+            hopper.slots.fill(Some(Item::new("stone", 64)?));
+            hopper.slots[0].as_mut().unwrap().count = 62;
+        }
+        let mut column = crate::storage::flat_chunk(CENTER);
+        column
+            .set_block(
+                40,
+                64,
+                40,
+                BlockState::new(HOPPER)
+                    .with_property("enabled", "true")
+                    .with_property("facing", "down"),
+            )
+            .map_err(io::Error::other)?;
+        column.set_hopper(40, 64, 40, &hopper, &registry)?;
+        world.save.write(&column)?;
+        let ground = world.ground.get().unwrap();
+        let item = crate::drops::GroundItem::new(
+            1,
+            [4; 16],
+            Item::new("stone", 5)?,
+            [40.5, 65., 40.5],
+            [0.; 3],
+            &registry,
+        )?;
+        ground.publish(vec![item]);
+        world.save_ground_and_chunks(PearlSave::All)?;
+        let old_ground = fs::read(root.join("rustolia.items.dat"))?;
+        let (view, _) = world.watch(CENTER)?;
+        let store = world.ground.clone();
+        let dirty = world.dirty.clone();
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let store = store.get().unwrap();
+            let context = Context {
+                registry: &store.registry,
+                barrel_rows: 3,
+                furnaces: None,
+                brewing: None,
+                events: None,
+                pickup_events: None,
+            };
+            context.step(chunks, store, &dirty, pos, &HashSet::new())?;
+            assert!(dirty.pending(CENTER).is_some());
+            Ok(())
+        })??;
+        match pass {
+            "incremental" => world.save_chunks_incremental()?,
+            "disconnect" => world.save_chunks()?,
+            "full" => world.save_ground_and_chunks(PearlSave::All)?,
+            _ => {
+                // Allow the index rename, then fail before publishing terrain.
+                let path = root.join(crate::storage::RegionPos::from(CENTER).name());
+                let backup = root.join("backup");
+                fs::rename(&path, &backup)?;
+                fs::create_dir(&path)?;
+                assert!(world.save_ground_and_chunks(PearlSave::All).is_err());
+                fs::remove_dir(&path)?;
+                fs::rename(backup, path)?;
+                assert!(world.dirty.has_pending());
+            }
+        }
+        assert!(root.join("rustolia.pickups.dat").is_file());
+        if pass != "full" {
+            assert_eq!(fs::read(root.join("rustolia.items.dat"))?, old_ground);
+        }
+        drop(view);
+        executor.shutdown().unwrap();
+        drop(world);
+        for round in 0..2 {
+            let (world, executor) = open(root)?;
+            let saved = world
+                .save
+                .open_region(CENTER.into())?
+                .unwrap()
+                .read_chunk(CENTER)?
+                .unwrap();
+            let contents = saved.hopper(40, 64, 40, &registry)?;
+            let remaining = world
+                .drops(CENTER, 0)
+                .items
+                .values()
+                .map(|item| item.item().unwrap().count)
+                .sum::<u8>();
+            let moved = if pass == "failed" {
+                0
+            } else if partial {
+                2
+            } else {
+                5
+            };
+            assert_eq!(remaining, 5 - moved, "{pass} restart {round}");
+            assert_eq!(
+                contents.slots[0].as_ref().map_or(0, |s| s.count),
+                if partial { 62 + moved } else { moved }
+            );
+            world.save_ground_and_chunks(PearlSave::All)?;
+            executor.shutdown().unwrap();
+        }
+    }
+    Ok(())
 }

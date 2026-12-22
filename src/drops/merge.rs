@@ -10,7 +10,7 @@ pub fn merge_neighbors(
     registry: &RegistrySnapshot,
     block: impl FnMut([i32; 3]) -> Option<u32>,
 ) -> io::Result<()> {
-    merge_tracking_removals(items, settings, registry, block, |_| {})
+    merge_tracking_removals(items, settings, registry, block, |_| {}, |_, _, _| {})
 }
 
 /// Record successful discards in the order they happened. Swapping the
@@ -21,6 +21,7 @@ pub(crate) fn merge_tracking_removals(
     registry: &RegistrySnapshot,
     mut block: impl FnMut([i32; 3]) -> Option<u32>,
     mut removed: impl FnMut(i32),
+    mut transfer: impl FnMut([u8; 16], [u8; 16], u8),
 ) -> io::Result<()> {
     items.sort_unstable_by_key(|(item, _)| item.id());
     if !items.iter().any(|(_, due)| *due) {
@@ -79,7 +80,14 @@ pub(crate) fn merge_tracking_removals(
                 std::cmp::Ordering::Equal => continue,
                 std::cmp::Ordering::Greater => &mut after[j - i - 1].0,
             };
+            let before = item.item().unwrap().count;
             if item.try_merge_with(other, settings, registry, &mut block)? {
+                let after = item.item().map_or(0, |stack| stack.count);
+                if after < before {
+                    transfer(item.uuid(), other.uuid(), before - after);
+                } else {
+                    transfer(other.uuid(), item.uuid(), after - before);
+                }
                 if item.is_removed() {
                     removed(item.id());
                     break;

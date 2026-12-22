@@ -2229,7 +2229,7 @@ pub(super) struct World {
     optimize_treasure_map_locating: bool,
     fluid_post_processing: Option<crate::config::FluidPostProcessingMode>,
     pub drop_window: Duration,
-    save: Save,
+    save: dirty::Terrain,
     treasure: Arc<treasure::Treasure>,
     pub players: Arc<crate::player_data::PlayerStore>,
     pub(super) levels: Arc<[crate::level::BuiltinDimension]>,
@@ -2917,7 +2917,7 @@ impl World {
                 forced,
                 mount: Default::default(),
                 weak: Default::default(),
-                ground,
+                ground: ground.clone(),
                 mobs,
                 cooking,
                 brewing,
@@ -3015,7 +3015,7 @@ impl World {
                 reload: Arc::default(),
                 distances: None,
                 spawn_limits: None,
-                save,
+                save: dirty::Terrain::new(save, ground),
                 live,
                 files: Default::default(),
                 barrel_rows: 3,
@@ -3570,6 +3570,16 @@ impl World {
         mode: RequestMode,
         action: impl FnOnce(&mut Chunks) -> T + Send + 'static,
     ) -> io::Result<T> {
+        self.dispatch_while(center, mode, None, action)
+    }
+
+    fn dispatch_while<T: Send + 'static>(
+        &self,
+        center: ChunkPos,
+        mode: RequestMode,
+        running: Option<&AtomicBool>,
+        action: impl FnOnce(&mut Chunks) -> T + Send + 'static,
+    ) -> io::Result<T> {
         // Tickets register holders before promotion. A new view may still
         // be promoting, but an untracked center has no tick to wait for.
         if matches!(mode, RequestMode::Resident | RequestMode::TickView)
@@ -3634,7 +3644,11 @@ impl World {
                 },
             );
         }
-        let result = result.recv_timeout(timeout.saturating_sub(queued_at.elapsed()));
+        let remaining = timeout.saturating_sub(queued_at.elapsed());
+        let result = match running {
+            Some(active) => dimensions::transfer::receive(&result, remaining, active),
+            None => result.recv_timeout(remaining),
+        };
         let elapsed = queued_at.elapsed();
         let warning = match result {
             Err(error) => {

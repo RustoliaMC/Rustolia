@@ -35,7 +35,7 @@ use crate::random::{RandomSource, XoroshiroRandomSource};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicI32, AtomicI64};
 pub(in crate::play::world) use xp::BreedingReward;
 pub(in crate::play) use xp::CollectorGuard;
 
@@ -70,8 +70,55 @@ impl PreparedMenuDrops<'_> {
     }
 }
 
+type Debit = ([u8; 16], u8);
+
+#[derive(Clone, Copy)]
+struct StackMerge {
+    source: [u8; 16],
+    target: [u8; 16],
+    moved: u8,
+}
+
+// A live stack can contain several saved UUIDs after a merge. Charge
+// each unit to its original stack only once, including partial pickups.
+#[derive(Default)]
+struct DurableItems(HashMap<[u8; 16], Vec<Debit>>);
+
+impl DurableItems {
+    fn record(&mut self, uuid: [u8; 16], count: u8) {
+        self.0.insert(uuid, vec![(uuid, count)]);
+    }
+
+    fn take(parts: &mut Vec<Debit>, mut count: u8, debits: &mut Vec<Debit>) {
+        while count > 0
+            && let Some((uuid, available)) = parts.last_mut()
+        {
+            let moved = count.min(*available);
+            debits.push((*uuid, moved));
+            count -= moved;
+            *available -= moved;
+            if *available == 0 {
+                parts.pop();
+            }
+        }
+    }
+
+    fn merge(&mut self, change: StackMerge) {
+        if let Some(parts) = self.0.get_mut(&change.source) {
+            let mut moved = Vec::new();
+            Self::take(parts, change.moved, &mut moved);
+            if parts.is_empty() {
+                self.0.remove(&change.source);
+            }
+            self.0.entry(change.target).or_default().extend(moved);
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
+    durable_items: DurableItems,
+    checkpoint_merges: Vec<StackMerge>,
     slices: slices::Slices,
     portals: portal::Reservations,
     visuals: HashMap<ChunkPos, give::Visuals>,
@@ -100,6 +147,9 @@ pub(super) struct Ground {
     pub(super) treasure: Option<Arc<treasure::Treasure>>,
     pub(super) in_place_java: bool,
     pause_hoppers: AtomicU32,
+    checkpoint: Mutex<()>,
+    pickup_epoch: AtomicI64,
+    pickup_columns: Mutex<HashSet<ChunkPos>>,
     reload: Arc<super::reload::LiveConfig>,
     settings: DropSettings,
     orb_settings: OrbSettings,
@@ -239,7 +289,7 @@ impl Ground {
         }
     }
 
-    // Keep the normal indexed merge pass when no listener is installed.
+    // Record the source of durable units even without plugin listeners.
     // With listeners, propose each eligible pair on detached stacks. A
     // veto leaves both available for the rest of the ordered scan.
     fn merge_items(
@@ -248,6 +298,7 @@ impl Ground {
         settings: &DropSettings,
         mut block: impl FnMut([i32; 3]) -> Option<u32>,
         merged: &mut Vec<i32>,
+        transfers: &mut Vec<StackMerge>,
     ) -> io::Result<()> {
         let mut removed = |id| {
             self.remove_notice(id, RemovalCause::Merge);
@@ -260,6 +311,13 @@ impl Ground {
                 &self.registry,
                 block,
                 removed,
+                |source, target, moved| {
+                    transfers.push(StackMerge {
+                        source,
+                        target,
+                        moved,
+                    })
+                },
             );
         };
         items.sort_unstable_by_key(|(item, _)| item.id());
@@ -311,6 +369,16 @@ impl Ground {
                 if !handler(self.actor(source), ItemLifecycle::Merge { target }) {
                     continue;
                 }
+                let (before, after, into) = if source == a.id() {
+                    (&items[i].0, &a, &b)
+                } else {
+                    (&items[j].0, &b, &a)
+                };
+                transfers.push(StackMerge {
+                    source: before.uuid(),
+                    target: into.uuid(),
+                    moved: before.item().unwrap().count - after.item().map_or(0, |item| item.count),
+                });
                 items[i].0 = a;
                 items[j].0 = b;
                 if items[i].0.is_removed() {
@@ -362,6 +430,9 @@ impl Ground {
             treasure: None,
             in_place_java: false,
             pause_hoppers: AtomicU32::new(0),
+            checkpoint: Mutex::default(),
+            pickup_epoch: AtomicI64::new(0),
+            pickup_columns: Mutex::default(),
             reload: Arc::default(),
             settings,
             orb_settings,
@@ -387,18 +458,124 @@ impl Ground {
         self.reload.get(self.orb_settings, |s| s.orb_settings)
     }
 
-    fn load_legacy(&mut self, staged_copy: bool) -> io::Result<()> {
-        let data = match crate::level::read_gzip(&self.path) {
+    pub(super) fn pickup_epoch(&self) -> i64 {
+        self.pickup_epoch.load(Ordering::Acquire)
+    }
+
+    // A directory of candidate columns is durable before any terrain write.
+    // The actual debits live in the same Anvil record as the inventory.
+    // A failed or rolled-back write therefore contributes no new debits.
+    pub(super) fn index_pickups(&self, save: &Save, chunks: &[&ChunkData]) -> io::Result<()> {
+        if save.is_copy()
+            || !chunks
+                .iter()
+                .any(|chunk| !chunk.pickup_debits(self.pickup_epoch()).is_empty())
+        {
+            return Ok(());
+        }
+        save.check_writer()?;
+        let mut indexed = self.pickup_columns.lock().unwrap();
+        let epoch = self.pickup_epoch();
+        let new = chunks
+            .iter()
+            .filter(|chunk| {
+                !chunk.pickup_debits(epoch).is_empty() && !indexed.contains(&chunk.pos())
+            })
+            .map(|chunk| chunk.pos());
+        let mut new = new.peekable();
+        if new.peek().is_none() {
+            return Ok(());
+        }
+        let mut next = indexed.clone();
+        next.extend(new);
+        let positions = next.iter().flat_map(|p| [p.x, p.z]).collect();
+        let root = [
+            ("Epoch", Tag::Long(epoch)),
+            ("Columns", Tag::IntArray(positions)),
+        ]
+        .into_iter()
+        .collect();
+        let directory = self.path.parent().unwrap();
+        let mut stage = tempfile::NamedTempFile::new_in(directory)?;
+        stage.write_all(&nbt::encode_gzip_save(&root)?)?;
+        stage.as_file().sync_all()?;
+        stage.persist(directory.join("rustolia.pickups.dat"))?;
+        #[cfg(unix)]
+        std::fs::File::open(directory)?.sync_all()?;
+        *indexed = next;
+        Ok(())
+    }
+
+    fn recover_pickups(&mut self, save: &Save) -> io::Result<HashMap<[u8; 16], u8>> {
+        let mut debits = HashMap::new();
+        let index = match crate::level::read_gzip(&self.path.with_file_name("rustolia.pickups.dat"))
+        {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(debits),
+            Err(e) => return Err(e),
+        };
+        let (Some(Tag::Long(epoch)), Some(Tag::IntArray(columns))) =
+            (index.get("Epoch"), index.get("Columns"))
+        else {
+            return Err(invalid("invalid hopper pickup index"));
+        };
+        if *epoch != self.pickup_epoch() {
+            return Ok(debits);
+        }
+        let (pairs, tail) = columns.as_chunks::<2>();
+        if !tail.is_empty() {
+            return Err(invalid("truncated hopper pickup index"));
+        }
+        for &[x, z] in pairs {
+            let pos = ChunkPos::new(x, z);
+            if !self.pickup_columns.get_mut().unwrap().insert(pos) {
+                return Err(invalid("duplicate hopper pickup column"));
+            }
+            let Some(mut file) = save.open_region(pos.into())? else {
+                continue;
+            };
+            let Some(column) = file.read_chunk(pos)? else {
+                continue;
+            };
+            let (entries, tail) = column.pickup_debits(*epoch).as_chunks::<3>();
+            if !tail.is_empty() {
+                return Err(invalid("truncated hopper debit"));
+            }
+            for &[hi, lo, count] in entries {
+                let uuid = ((i128::from(hi) << 64) | i128::from(lo as u64)).to_be_bytes();
+                let count = u8::try_from(count).map_err(|_| invalid("invalid hopper debit"))?;
+                let total = debits.entry(uuid).or_insert(0u8);
+                *total = total.saturating_add(count);
+            }
+        }
+        Ok(debits)
+    }
+
+    fn load_legacy(&mut self, save: &Save) -> io::Result<()> {
+        let mut data = match crate::level::read_gzip(&self.path) {
             Ok(data) => data,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         };
+        if !save.is_copy()
+            && let Some(value) = data.remove("PickupEpoch")
+        {
+            let Tag::Long(epoch) = value else {
+                return Err(invalid("invalid pickup epoch"));
+            };
+            *self.pickup_epoch.get_mut() = epoch;
+        }
         let items = legacy_records(&data)?;
-        if staged_copy && !items.is_empty() {
+        if save.is_copy() && !items.is_empty() {
             return Err(invalid(
                 "legacy rustolia.items.dat may duplicate copied Java entities, explicit migration required with rustolia migrate-ground <copy-dir>, files left intact",
             ));
         }
+        let debits = if save.is_copy() {
+            HashMap::new()
+        } else {
+            self.recover_pickups(save)?
+        };
         let mut ids = HashSet::new();
         for tag in items {
             let Tag::Compound(fields) = tag else {
@@ -413,11 +590,23 @@ impl Ground {
                 self.state.get_mut().unwrap().add_orb(orb);
                 continue;
             }
-            let item = GroundItem::from_nbt(self.id()?, fields, &self.registry)?;
+            let mut item = GroundItem::from_nbt(self.id()?, fields, &self.registry)?;
             if !ids.insert(item.uuid()) {
                 return Err(invalid("duplicate item entity UUID"));
             }
-            self.state.get_mut().unwrap().add_item(item);
+            if let Some(count) = debits.get(&item.uuid()) {
+                let mut remaining = item.item().unwrap().clone();
+                remaining.count = remaining.count.saturating_sub(*count);
+                if remaining.count == 0 {
+                    continue;
+                }
+                item.replace_stack(Some(remaining), &self.registry)?;
+            }
+            let state = self.state.get_mut().unwrap();
+            state
+                .durable_items
+                .record(item.uuid(), item.item().unwrap().count);
+            state.add_item(item);
         }
         Ok(())
     }
@@ -594,11 +783,13 @@ impl Ground {
             }
         }
         let mut merged = Vec::new();
+        let mut transfers = Vec::new();
         self.merge_items(
             &mut all,
             &settings,
             |[x, y, z]| self.block(chunks, x, y, z),
             &mut merged,
+            &mut transfers,
         )?;
         if let Some(sim) = climate {
             contacts.cauldrons.publish(sim, chunks)?;
@@ -636,6 +827,12 @@ impl Ground {
                     }
                 }
                 state.slices.remove(id);
+            }
+        }
+        for change in transfers {
+            state.durable_items.merge(change);
+            if self.hoppers_paused() {
+                state.checkpoint_merges.push(change);
             }
         }
         for id in merged {
@@ -1025,7 +1222,7 @@ impl World {
         // In-place Java worlds use the entity regions as their ground store.
         // Replaying a legacy file on each open could reintroduce saved drops.
         if !store.in_place_java {
-            store.load_legacy(self.save.is_copy())?;
+            store.load_legacy(&self.save)?;
         }
         if self.save.is_copy() {
             store.copied = Some(copied::Copied::load(&self.save, &mut store)?);
@@ -1043,19 +1240,31 @@ impl World {
     /// A pickup already holding that lock completes before capture().
     pub(in crate::play) fn save_ground_and_chunks(&self, pearls: PearlSave) -> io::Result<()> {
         self.save_dragon()?;
-        let paused = &self.ground.get().unwrap().pause_hoppers;
-        paused.fetch_add(1, Ordering::AcqRel);
-        let result = self
-            .save_ground_selected(pearls)
-            .and_then(|()| self.save_chunks())
-            .and_then(|()| self.save.flush_poi());
-        paused.fetch_sub(1, Ordering::Release);
-        result
+        let ground = self.ground.get().unwrap();
+        let _checkpoint = ground.checkpoint.lock().unwrap();
+        struct Paused<'a>(&'a AtomicU32);
+        impl Drop for Paused<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Release);
+            }
+        }
+        ground.pause_hoppers.fetch_add(1, Ordering::AcqRel);
+        let _paused = Paused(&ground.pause_hoppers);
+        // Drain any pickup which had already passed the pause check.
+        ground.state.lock().unwrap().checkpoint_merges.clear();
+        if ground.copied.is_some() {
+            self.save_ground_selected(pearls)?;
+            self.save_chunks()?;
+        } else {
+            self.save_chunks()?;
+            self.save_ground_selected(pearls)?;
+        }
+        self.save.flush_poi()
     }
 
     #[cfg(test)]
     pub(in crate::play) fn save_ground(&self) -> io::Result<()> {
-        self.save_ground_selected(PearlSave::All)
+        self.save_ground_and_chunks(PearlSave::All)
     }
 
     /// Connection workers have paused or drained. Region owners may still
@@ -1067,15 +1276,28 @@ impl World {
         if let Some(copied) = &ground.copied {
             return copied.save(&self.save, ground, |pos| self.ensure_java_mob_terrain(pos));
         }
+        // Only replay merges that follow this exact snapshot. A partial
+        // merge completed during the terrain write is already represented.
+        let capture = || {
+            let mut state = ground.state.lock().unwrap();
+            state.checkpoint_merges.clear();
+            Ground::capture_locked(&state)
+        };
         let snapshot = match self.mobs.get() {
             Some(mobs) => {
                 mobs.save_placed_crystals(self.save.root())?;
-                mobs.checkpoint(&self.save, pearls, || ground.capture())?
+                mobs.checkpoint(&self.save, pearls, capture)?
             }
-            None => ground.capture(),
+            None => capture(),
         };
         let mut list = Vec::new();
-        snapshot.encode(None, |_, _, fields| {
+        let mut durable = DurableItems::default();
+        snapshot.encode(None, |_, uuid, fields| {
+            if let Some(Tag::Compound(item)) = fields.get("Item")
+                && let Some(Tag::Int(count)) = item.get("count")
+            {
+                durable.record(uuid, *count as u8);
+            }
             list.push(Tag::Compound(fields));
             Ok(())
         })?;
@@ -1087,9 +1309,17 @@ impl World {
         if list.is_empty() && !exists {
             return Ok(());
         }
+        // Advance the epoch in the very same rename as the new ground
+        // snapshot. Old column receipts are now inert, even after a crash
+        // before the next index replacement.
+        let epoch = ground
+            .pickup_epoch()
+            .checked_add(1)
+            .ok_or_else(|| invalid("hopper epoch overflow"))?;
         let root = [
             ("DataVersion", Tag::Int(crate::chunk::DATA_VERSION)),
             ("Format", Tag::String(FORMAT.into())),
+            ("PickupEpoch", Tag::Long(epoch)),
             ("Entities", Tag::List(list)),
         ]
         .into_iter()
@@ -1099,10 +1329,21 @@ impl World {
         let mut stage = tempfile::NamedTempFile::new_in(directory)?;
         stage.write_all(&bytes)?;
         stage.as_file().sync_all()?;
+        let mut indexed = ground.pickup_columns.lock().unwrap();
         if exists {
             stage.persist(&ground.path)?;
         } else {
             stage.persist_noclobber(&ground.path)?;
+        }
+        ground.pickup_epoch.store(epoch, Ordering::Release);
+        indexed.clear();
+        drop(indexed);
+        {
+            let mut state = ground.state.lock().unwrap();
+            for change in state.checkpoint_merges.drain(..) {
+                durable.merge(change);
+            }
+            state.durable_items = durable;
         }
         #[cfg(unix)]
         std::fs::File::open(directory)?.sync_all()?;
@@ -1291,7 +1532,13 @@ fn gameplay_item_merge_veto_leaves_both_candidates() -> io::Result<()> {
             assert_eq!(event, ItemLifecycle::Merge { target });
             allow
         }));
-        ground.merge_items(&mut items, &ground.drop_rules(), |_| None, &mut removed)?;
+        ground.merge_items(
+            &mut items,
+            &ground.drop_rules(),
+            |_| None,
+            &mut removed,
+            &mut Vec::new(),
+        )?;
         if !allow {
             assert_eq!(items, original);
             assert!(removed.is_empty());

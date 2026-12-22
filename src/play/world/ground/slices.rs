@@ -97,6 +97,10 @@ impl Ground {
 
     pub(super) fn capture(&self) -> Captured {
         let state = self.state.lock().unwrap();
+        Self::capture_locked(&state)
+    }
+
+    pub(super) fn capture_locked(state: &State) -> Captured {
         let mut snapshot = Captured {
             arrays: state.slices.arrays.clone(),
             items: state.items.clone(),
