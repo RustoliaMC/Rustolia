@@ -19,6 +19,7 @@ pub mod bindings {
     wasmtime::component::bindgen!({
         path: "../../wit/rustolia-plugin",
         world: "runtime",
+        additional_derives: [PartialEq],
     });
 }
 pub use bindings::rustolia::plugin as abi;

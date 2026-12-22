@@ -513,6 +513,67 @@ pub(super) fn item_snapshot(item: &Item) -> ItemStack {
     }
 }
 
+fn same_item_metadata(mut current: ItemStack, mut requested: ItemStack) -> bool {
+    use abi::pdc::Value;
+
+    current.count = requested.count;
+    let mut current_pdc = std::mem::take(&mut current.pdc);
+    let mut requested_pdc = std::mem::take(&mut requested.pdc);
+    let sort = |data: &mut Vec<(NamespacedKey, Value)>| {
+        data.sort_by(|(a, _), (b, _)| (&a.namespace, &a.key).cmp(&(&b.namespace, &b.key)));
+    };
+    sort(&mut current_pdc);
+    sort(&mut requested_pdc);
+    current == requested
+        && current_pdc.len() == requested_pdc.len()
+        && current_pdc.iter().zip(&requested_pdc).all(
+            |((current_key, current), (requested_key, requested))| {
+                current_key == requested_key
+                    && match (current, requested) {
+                        (Value::Float(a), Value::Float(b)) => {
+                            a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+                        }
+                        (Value::Double(a), Value::Double(b)) => {
+                            a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+                        }
+                        _ => current == requested,
+                    }
+            },
+        )
+}
+
+fn slot_item_update(
+    registry: &RegistrySnapshot,
+    previous: Option<&Item>,
+    stack: Option<ItemStack>,
+) -> Result<Option<Item>, Error> {
+    let Some(stack) = stack else { return Ok(None) };
+    if let Some(previous) = previous.filter(|item| namespaced(&item.id) == stack.material) {
+        let snapshot = item_snapshot(previous);
+        if same_item_metadata(snapshot.clone(), stack.clone()) {
+            let mut item = previous.clone();
+            if stack.count != u32::from(item.count) {
+                item.count = u8::try_from(stack.count)
+                    .ok()
+                    .filter(|&count| {
+                        item.metadata(registry)
+                            .is_some_and(|meta| (1..=meta.max_stack_size).contains(&count))
+                    })
+                    .ok_or_else(|| invalid("item count out of bounds"))?;
+            }
+            return Ok(Some(item));
+        }
+        // A value-only ABI cannot tell which parts of a lossy projection a
+        // guest meant to replace. Keep the authoritative item on failure.
+        if item_from_abi(registry, snapshot).as_ref().ok() != Some(previous) {
+            return Err(invalid(
+                "item metadata cannot be safely edited through this ABI",
+            ));
+        }
+    }
+    item_from_abi(registry, stack).map(Some)
+}
+
 pub(super) enum PdcTarget<'a> {
     Player(&'a PlayerEntities, i32),
     Entity(&'a WorldAccess, i32),
@@ -1436,16 +1497,37 @@ impl abi::inventory::Host for Backend {
     fn set_slot(&mut self, handle: u64, slot: u32, stack: Option<ItemStack>) -> Result<(), Error> {
         if menus::custom(handle) {
             return self.menus.access(self, handle, |menu| {
-                menu.set(&self.live.registry, slot, stack)
+                let registry = &self.live.registry;
+                // Menu access holds the menu lock. Restore the slot before
+                // validating or publishing any replacement.
+                let previous = menu.replace(slot, None)?;
+                menu.replace(slot, previous.clone())?;
+                let item = slot_item_update(registry, previous.as_ref(), stack.clone())?;
+                if item == previous {
+                    return Ok(());
+                }
+                if stack
+                    .clone()
+                    .map(|stack| item_from_abi(registry, stack))
+                    .transpose()?
+                    != item
+                {
+                    return Err(invalid(
+                        "menu item cannot be safely edited through this ABI",
+                    ));
+                }
+                menu.set(registry, slot, stack)
             });
         }
         let (id, _, details) = self.player_inventory(handle)?;
-        if slot as usize >= details.inventory.len() {
-            return Err(invalid("inventory slot out of bounds"));
+        let previous = details
+            .inventory
+            .get(slot as usize)
+            .ok_or_else(|| invalid("inventory slot out of bounds"))?;
+        let item = slot_item_update(&self.live.registry, previous.as_ref(), stack)?;
+        if &item == previous {
+            return Ok(());
         }
-        let item = stack
-            .map(|stack| item_from_abi(&self.live.registry, stack))
-            .transpose()?;
         if item
             .as_ref()
             .is_some_and(|item| !crate::menu::supported_with_registry(item, &self.live.registry))
@@ -1453,6 +1535,111 @@ impl abi::inventory::Host for Backend {
             return Err(invalid("item components cannot be sent to a player"));
         }
         player_reply(self.live.players.plugin_set_item(id, slot as usize, item))
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    #[test]
+    fn slot_round_trip_keeps_rich_components_and_nested_items() {
+        let registry = crate::registry::terrain_registry(&[]);
+        let mut armor = Item::new("minecraft:diamond_chestplate", 1).unwrap();
+        armor = item_with_components(
+            &armor,
+            [
+                (
+                    crate::enchantments::ACTIVE,
+                    Tag::Compound(
+                        [("minecraft:protection", Tag::Int(4))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                ),
+                (
+                    "minecraft:trim",
+                    Tag::Compound(
+                        [
+                            ("material", Tag::String("minecraft:gold".into())),
+                            ("pattern", Tag::String("minecraft:sentry".into())),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+        let mut bundle = Item::new("minecraft:bundle", 1).unwrap();
+        bundle.set_bundle_contents(&[armor.clone()], false).unwrap();
+
+        let mut shulker = Item::new("minecraft:shulker_box", 1).unwrap();
+        shulker = item_with_components(
+            &shulker,
+            [
+                (Item::LORE, Tag::List(vec![Tag::String("Keepsakes".into())])),
+                (
+                    MODEL_DATA,
+                    Tag::Compound(
+                        [
+                            (
+                                "floats",
+                                Tag::List(vec![
+                                    Tag::Float(2.5_f32.to_bits()),
+                                    Tag::Float(7_f32.to_bits()),
+                                ]),
+                            ),
+                            ("strings", Tag::List(vec![Tag::String("alternate".into())])),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+                (
+                    CUSTOM_DATA,
+                    Tag::Compound(
+                        [
+                            ("other_data", Tag::Int(12)),
+                            (
+                                ITEM_PDC,
+                                Tag::Compound(
+                                    [
+                                        ("example:visible", Tag::Int(3)),
+                                        ("example:list", Tag::List(vec![Tag::Int(9)])),
+                                    ]
+                                    .into_iter()
+                                    .collect(),
+                                ),
+                            ),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+        shulker.set_container_items(&[None, Some(bundle)]).unwrap();
+
+        let snapshot = item_snapshot(&shulker);
+        assert_eq!(snapshot.custom_model_data, Some(2));
+        assert_eq!(snapshot.pdc.len(), 1);
+        assert_eq!(snapshot.pdc[0].0, namespaced("example:visible"));
+        let mut edit = snapshot.clone();
+        edit.lore.clear();
+        let restored = slot_item_update(&registry, Some(&shulker), Some(snapshot))
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.compound(None), shulker.compound(None));
+        let items = restored.container_items().unwrap();
+        let nested = items[1].as_ref().unwrap().bundle_contents().unwrap();
+        assert_eq!(nested, vec![armor]);
+        assert!(slot_item_update(&registry, Some(&shulker), Some(edit)).is_err());
     }
 }
 

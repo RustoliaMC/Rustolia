@@ -183,30 +183,25 @@ fn parse_descriptor(
     Ok((meta, folia, canvas))
 }
 
+fn select_descriptor(descriptors: &JarDescriptors) -> io::Result<(PluginMeta, bool, bool)> {
+    if let Some(yaml) = &descriptors.paper {
+        parse_descriptor(PluginKind::Paper, yaml, PAPER_DESCRIPTOR)
+    } else if let Some(yaml) = &descriptors.bukkit {
+        parse_descriptor(PluginKind::Spigot, yaml, SPIGOT_DESCRIPTOR)
+    } else {
+        Err(invalid(MetadataError::MissingDescriptor.to_string()))
+    }
+}
+
 fn preflight(paths: &[PathBuf], phases: &[DependencyPhase]) -> io::Result<PluginPreflightPlan> {
     let mut budget = BATCH_LIMIT;
     let mut plugins = Vec::new();
     let mut metas = Vec::new();
     let mut names: HashMap<String, usize> = HashMap::new();
     for path in discover_plugin_jars(paths)? {
-        let mut read = || {
-            let descriptors = zip::read(&path, &mut budget)?;
-            let paper = descriptors
-                .paper
-                .as_deref()
-                .map(|yaml| parse_descriptor(PluginKind::Paper, yaml, PAPER_DESCRIPTOR))
-                .transpose()?;
-            let bukkit = descriptors
-                .bukkit
-                .as_deref()
-                .map(|yaml| parse_descriptor(PluginKind::Spigot, yaml, SPIGOT_DESCRIPTOR))
-                .transpose()?;
-            paper
-                .or(bukkit)
-                .ok_or_else(|| invalid(MetadataError::MissingDescriptor.to_string()))
-        };
-        let (meta, folia_supported, canvas_supported) =
-            read().map_err(|error| at_path(&path, error))?;
+        let (meta, folia_supported, canvas_supported) = zip::read(&path, &mut budget)
+            .and_then(|descriptors| select_descriptor(&descriptors))
+            .map_err(|error| at_path(&path, error))?;
         for identifier in
             std::iter::once(meta.name()).chain(meta.provides.iter().map(String::as_str))
         {
@@ -397,6 +392,58 @@ fn invalid(message: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const VALID_DESCRIPTOR: &str = "name: Preferred\nmain: example.Plugin\nversion: '1.0'\n\
+        api-version: '26.3'\nfolia-supported: true\n";
+    const BROKEN_DESCRIPTOR: &str = "name: [";
+
+    #[test]
+    fn paper_descriptor_ignores_broken_bukkit_descriptor() {
+        for bukkit in [
+            BROKEN_DESCRIPTOR,
+            "name: Secondary\nmain: example.Plugin\nversion: '1.0'",
+        ] {
+            let (meta, folia, _) = select_descriptor(&JarDescriptors {
+                paper: Some(VALID_DESCRIPTOR.into()),
+                bukkit: Some(bukkit.into()),
+            })
+            .unwrap();
+            assert_eq!(meta.kind(), PluginKind::Paper);
+            assert_eq!(meta.name(), "Preferred");
+            assert!(folia);
+        }
+    }
+
+    #[test]
+    fn descriptor_selection_rejects_missing_or_invalid_selected_descriptor() {
+        assert_eq!(
+            select_descriptor(&JarDescriptors::default())
+                .unwrap_err()
+                .to_string(),
+            MetadataError::MissingDescriptor.to_string()
+        );
+        for (paper, bukkit, filename) in [
+            (
+                Some(BROKEN_DESCRIPTOR),
+                Some(VALID_DESCRIPTOR),
+                PAPER_DESCRIPTOR,
+            ),
+            (None, Some(BROKEN_DESCRIPTOR), SPIGOT_DESCRIPTOR),
+        ] {
+            let error = select_descriptor(&JarDescriptors {
+                paper: paper.map(str::to_owned),
+                bukkit: bukkit.map(str::to_owned),
+            })
+            .unwrap_err();
+            assert!(error.to_string().starts_with(filename), "{error}");
+        }
+        let (meta, _, _) = select_descriptor(&JarDescriptors {
+            paper: None,
+            bukkit: Some(VALID_DESCRIPTOR.into()),
+        })
+        .unwrap();
+        assert_eq!(meta.kind(), PluginKind::Spigot);
+    }
 
     #[test]
     fn directory_jars_are_discovered_in_filename_order() -> io::Result<()> {

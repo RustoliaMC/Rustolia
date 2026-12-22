@@ -19,6 +19,7 @@ import io.papermc.paper.plugin.provider.PluginProvider;
 import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
 import io.papermc.paper.plugin.provider.classloader.PaperClassLoaderStorage;
 import io.papermc.paper.plugin.provider.configuration.PaperPluginMeta;
+import io.papermc.paper.plugin.provider.type.PluginFileType;
 import io.papermc.paper.plugin.provider.type.paper.PaperPluginParent;
 import io.papermc.paper.plugin.provider.type.spigot.ManifestSpigotProvider;
 import io.papermc.paper.plugin.provider.type.spigot.SpigotPluginProvider;
@@ -73,9 +74,8 @@ final class PluginSet implements AutoCloseable {
     private Candidate inspect(Path path, int budget) throws Exception {
         if (!Files.isRegularFile(path)) throw new IllegalArgumentException("No plugin file " + path);
         var jar = resources.register(new JarFile(path.toFile()));
-        var paperEntry = jar.getJarEntry("paper-plugin.yml");
-        var bukkitEntry = jar.getJarEntry("plugin.yml");
-        if (paperEntry == null && bukkitEntry == null) {
+        var type = PluginFileType.guessType(jar);
+        if (type == null) {
             var rejected = new IllegalArgumentException("Expected a Bukkit plugin.yml JAR: " + path);
             try {
                 preflight(List.of(new Candidate(path, jar, null, null, new RustApiBridge.Descriptor(null, null))),
@@ -86,14 +86,12 @@ final class PluginSet implements AutoCloseable {
             throw rejected;
         }
 
-        var paper = readDescriptor(jar, "paper-plugin.yml", budget);
-        var bukkit = readDescriptor(jar, "plugin.yml", budget - (paper == null ? 0 : paper.length));
+        boolean paperPlugin = type == PluginFileType.PAPER;
+        var paper = paperPlugin ? readDescriptor(jar, PluginFileType.PAPER_PLUGIN_YML, budget) : null;
+        var bukkit = paperPlugin ? null : readDescriptor(jar, "plugin.yml", budget);
         var descriptor = new RustApiBridge.Descriptor(paper, bukkit);
         var companions = PluginLibraries.manifestPaths(path, jar);
-        var spigotFactory = SpigotPluginProvider.FACTORY;
-        var bukkitMeta = bukkitEntry == null ? null : spigotFactory.create(jar, bukkitEntry);
-        var paperMeta = paperEntry == null ? null : PaperPluginParent.FACTORY.create(jar, paperEntry);
-        PluginMeta meta = paperMeta == null ? bukkitMeta : paperMeta;
+        PluginMeta meta = type.getConfig(jar);
         var version = ApiVersion.getOrCreateVersion(meta.getAPIVersion());
         if (version.isNewerThan(ApiVersion.CURRENT) || version.isOlderThan(ApiVersion.FLATTENING)) {
             throw new IllegalArgumentException("Unsupported plugin API version: " + meta.getAPIVersion());
@@ -101,7 +99,7 @@ final class PluginSet implements AutoCloseable {
         if (meta.getName().equals(".") || meta.getName().equals("..")) {
             throw new IllegalArgumentException("Invalid plugin name: " + meta.getName());
         }
-        if (paperMeta == null ? !bukkitMeta.isFoliaSupported() : !paperMeta.isFoliaSupported()) {
+        if (!meta.isFoliaSupported()) {
             throw new IllegalArgumentException("Could not load plugin '" + meta.getDisplayName()
                 + "' as it is not marked as supporting Folia!");
         }
