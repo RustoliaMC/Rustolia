@@ -14,13 +14,12 @@ use tempfile::TempDir;
 
 const ACTIVE: &str = ".rustolia-pair";
 const MANIFEST: &str = "undo";
-const MAX_REGIONS: usize = 1024;
 fn pending(i: usize) -> String {
     format!("new-{i}")
 }
 const MAGIC: &[u8; 8] = b"RPAIR02\n";
 const OLD_MAGIC: &[u8; 8] = b"RPAIR01\n";
-const MAX_FILES: usize = MAX_REGIONS * (SLOTS + 1);
+const MAX_FILES: usize = PairJournal::MAX_REGIONS * (SLOTS + 1);
 type Digest = [u8; 32];
 
 /// Serialize publication of a region and all of its sidecars.
@@ -31,6 +30,8 @@ pub(crate) struct PairJournal {
 }
 
 impl PairJournal {
+    pub(crate) const MAX_REGIONS: usize = 1024;
+
     /// Other editors must never mutate a partially published file set.
     pub(crate) fn require_clean(directory: &Path) -> io::Result<()> {
         if active(directory)? {
@@ -285,7 +286,7 @@ fn grouped<'a>(records: impl IntoIterator<Item = RegionChunk<'a>>) -> io::Result
             return Err(invalid("too many writes for one region"));
         }
         group.push(record);
-        if groups.len() > MAX_REGIONS {
+        if groups.len() > PairJournal::MAX_REGIONS {
             return Err(invalid("too many regions for one write"));
         }
     }
@@ -387,7 +388,9 @@ fn read_manifest(journal: &Path) -> io::Result<Vec<Change>> {
     let size = if old { Change::OLD_SIZE } else { Change::SIZE };
     let entries = &body[MAGIC.len()..];
     let mut entries = entries.chunks_exact(size);
-    if !entries.remainder().is_empty() || old && !(2..=MAX_REGIONS).contains(&entries.len()) {
+    if !entries.remainder().is_empty()
+        || old && !(2..=PairJournal::MAX_REGIONS).contains(&entries.len())
+    {
         return Err(invalid("invalid region journal length"));
     }
     let mut seen = HashSet::new();

@@ -26,23 +26,15 @@ impl Default for Hopper {
 }
 
 impl Hopper {
-    fn read_cooldown(root: &Compound) -> io::Result<i32> {
-        // Only the ordinary, unpacked entity is editable. In particular,
-        // never replace deferred loot with an empty Items list.
+    pub(super) fn read_cooldown(root: &Compound) -> io::Result<i32> {
         if !matches!(root.get("id"), Some(Tag::String(id)) if *id == HOPPER)
-            || root.iter().any(|(key, value)| {
-                if *key == "components" {
-                    !matches!(value, Tag::Compound(c) if c.is_empty())
-                } else if *key == super::PUBLIC_BUKKIT_VALUES {
-                    !matches!(value, Tag::Compound(_))
-                } else if *key == "keepPacked" {
-                    !matches!(value, Tag::Byte(0))
-                } else if *key == "x" || *key == "y" || *key == "z" {
-                    !matches!(value, Tag::Int(_))
-                } else {
-                    !(*key == "id" || *key == "Items" || *key == "TransferCooldown")
-                }
-            })
+            || !matches!(
+                root.get(super::PUBLIC_BUKKIT_VALUES),
+                None | Some(Tag::Compound(_))
+            )
+            || ["x", "y", "z"]
+                .iter()
+                .any(|key| root.get(key).is_some_and(|tag| !matches!(tag, Tag::Int(_))))
         {
             return Err(invalid("unsupported hopper block entity"));
         }
@@ -55,6 +47,10 @@ impl Hopper {
 
     pub fn from_nbt(root: &Compound, registry: &RegistrySnapshot) -> io::Result<Self> {
         let cooldown = Self::read_cooldown(root)?;
+        chest::validate_access(root)?;
+        if root.get("LootTable").is_some() || root.get("LootTableSeed").is_some() {
+            return Err(invalid("unresolved hopper loot"));
+        }
         let slots = match root.get("Items") {
             // ContainerHelper.loadAllItems uses listOrEmpty.
             None => Default::default(),
@@ -202,22 +198,35 @@ impl ChunkData {
             unreachable!()
         };
         if let Some((index, _)) = previous {
-            if let Tag::Compound(fields) = &entities[index] {
-                if let Some(name) = fields.get("CustomName") {
-                    if !preserve_name {
-                        return Err(invalid("cannot replace a named hopper"));
-                    }
-                    next.insert("CustomName", name.clone());
-                }
-                if let Some(data) = fields.get(super::PUBLIC_BUKKIT_VALUES) {
-                    next.insert(super::PUBLIC_BUKKIT_VALUES, data.clone());
-                }
+            let Tag::Compound(fields) = &mut entities[index] else {
+                unreachable!()
+            };
+            if !preserve_name && Self::custom_hopper_data(fields) {
+                return Err(invalid("cannot replace a customized hopper"));
             }
-            entities[index] = Tag::Compound(next);
+            fields.insert("Items", next.remove("Items").unwrap());
+            fields.insert("TransferCooldown", Tag::Int(hopper.cooldown));
         } else {
             entities.push(Tag::Compound(next));
         }
         Ok(())
+    }
+
+    fn custom_hopper_data(fields: &Compound) -> bool {
+        fields.iter().any(|(key, _)| {
+            !matches!(
+                key.to_string_lossy().as_str(),
+                "Items"
+                    | "id"
+                    | "x"
+                    | "y"
+                    | "z"
+                    | "keepPacked"
+                    | "components"
+                    | "TransferCooldown"
+                    | super::PUBLIC_BUKKIT_VALUES
+            )
+        }) || matches!(fields.get("components"), Some(Tag::Compound(values)) if !values.is_empty())
     }
 
     pub fn remove_hopper(
@@ -232,9 +241,9 @@ impl ChunkData {
         else {
             unreachable!()
         };
-        if matches!(&entities[index],Tag::Compound(fields) if fields.get("CustomName").is_some() || fields.get(super::PUBLIC_BUKKIT_VALUES).is_some())
+        if matches!(&entities[index],Tag::Compound(fields) if Self::custom_hopper_data(fields) || fields.get(super::PUBLIC_BUKKIT_VALUES).is_some())
         {
-            return Err(invalid("removing hopper would lose its name"));
+            return Err(invalid("removing hopper would lose custom data"));
         }
         entities.remove(index);
         Ok(hopper)

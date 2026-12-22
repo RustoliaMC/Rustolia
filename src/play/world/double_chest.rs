@@ -5,7 +5,7 @@ use crate::chunk::{CHEST_SLOTS, ChestPair};
 use crate::loot::treasure::ChestRoll;
 use crate::player_data::Item;
 
-type Rolls = [Option<ChestRoll>; 2];
+type Rolls = [Option<ChestRoll<String>>; 2];
 
 enum Edit {
     Slots {
@@ -83,8 +83,8 @@ impl DoubleChest {
         let [first, second] = self.pair.positions();
         let grid = self.pair.grid(true);
         Ok([
-            grid.chest_roll(&self.snapshots[0], first)?,
-            grid.chest_roll(&self.snapshots[1], second)?,
+            grid.pending_loot(&self.snapshots[0], first)?,
+            grid.pending_loot(&self.snapshots[1], second)?,
         ])
     }
 
@@ -92,13 +92,17 @@ impl DoubleChest {
     // half. Validate the non-deferred halves before consuming any sequence.
     fn generate(
         &mut self,
-        rolls: Rolls,
+        rolls: &Rolls,
         treasure: &treasure::Treasure,
         registry: &RegistrySnapshot,
     ) -> io::Result<[bool; 2]> {
         let positions = self.pair.positions();
         for (i, pos) in positions.into_iter().enumerate() {
-            if rolls[i].is_none() {
+            if let Some(roll) = &rolls[i] {
+                if !treasure.registered(roll) {
+                    return Err(invalid("unregistered double chest loot table"));
+                }
+            } else {
                 self.pair
                     .grid(true)
                     .read(&self.snapshots[i], pos, registry)?;
@@ -132,7 +136,7 @@ impl DoubleChest {
         dirty: &Dirty,
     ) -> io::Result<bool> {
         let rolls = self.rolls()?;
-        if rolls == [None; 2] {
+        if rolls == [None, None] {
             return Ok(false);
         }
         for data in &self.snapshots {
@@ -144,7 +148,7 @@ impl DoubleChest {
                 return Ok(false);
             }
         }
-        let changed = self.generate(rolls, treasure, registry)?;
+        let changed = self.generate(&rolls, treasure, registry)?;
         for (i, data) in self.snapshots.iter().enumerate() {
             if changed[i] {
                 let loaded = &chunks[&data.pos()];
@@ -261,7 +265,7 @@ impl World {
                     if now.slots(&registry).ok().as_ref() != Some(&previous) {
                         return Ok(None);
                     }
-                    (now.apply(&slots, &registry)?, [None; 2])
+                    (now.apply(&slots, &registry)?, [None, None])
                 }
                 Edit::Generate { expected, treasure } => {
                     let Ok(rolls) = now.rolls() else {
@@ -275,7 +279,7 @@ impl World {
                             return Ok(None);
                         }
                     }
-                    let changed = match now.generate(rolls, &treasure, &registry) {
+                    let changed = match now.generate(&rolls, &treasure, &registry) {
                         Ok(changed) => changed,
                         Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(None),
                         Err(e) => return Err(e),
@@ -363,7 +367,7 @@ impl PartnerEdit {
         };
         let grid = pair.grid(!joining);
         if grid.read(&current, pos, registry).is_err()
-            && !matches!(grid.chest_roll(&current, pos), Ok(Some(_)))
+            && !matches!(grid.pending_loot(&current, pos), Ok(Some(_)))
         {
             return Ok(None);
         }
@@ -394,4 +398,52 @@ impl PartnerEdit {
         target.container_changed(self.pos);
         target.publish(self.pos, &self.previous, &self.state);
     }
+}
+
+#[test]
+fn missing_partner_table_leaves_both_deferred_halves_and_sequence_untouched() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(Arc::new(crate::registry::heightmap_registry()));
+    let table = crate::loot::treasure::ChestTable::Buried.key();
+    let right = [0, 64, 8];
+    for (pos, half, name) in [
+        (right, "right", table),
+        ([-1, 64, 8], "left", "missing:partner"),
+    ] {
+        let mut data = crate::storage::flat_chunk(key(pos));
+        let block = BlockState::new("minecraft:chest")
+            .with_property("facing", "north")
+            .with_property("type", half);
+        data.set_block(pos[0], pos[1], pos[2], block).unwrap();
+        let mut fields = crate::terrain::structure::GeneratedChest {
+            pos,
+            loot_table: name,
+            loot_seed: 0,
+        }
+        .to_nbt();
+        fields.insert("CustomName", Tag::String("Cache".into()));
+        data.install_template_record(pos, fields)?;
+        world.save.write(&data)?;
+    }
+    let (view, _) = world.watch(key(right))?;
+    let pair = ChestPair::from_half(right, &view.block(right).unwrap()).unwrap();
+    let original = world.double_chest(&view, pair)?.unwrap();
+    let rolls = original.rolls()?;
+    assert!(rolls.iter().all(Option::is_some));
+    assert!(world.unpack_double_chest(&view, pair, rolls)?.is_none());
+    assert!(!original.changed(&view));
+    for pos in pair.positions() {
+        let saved = world.save.read_disk_chunk(key(pos))?.unwrap();
+        assert!(pair.grid(true).pending_loot(&saved, pos)?.is_some());
+    }
+    use crate::random::RandomSource;
+    let mut expected = crate::random::XoroshiroRandomSource::for_sequence(0, Some(table));
+    assert_eq!(
+        world.random_draw(Some(table), 0, 10000)?,
+        expected.next_int_inclusive(0, 10000)
+    );
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
 }

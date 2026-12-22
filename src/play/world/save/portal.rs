@@ -81,28 +81,9 @@ impl Save {
                 continue;
             };
             budget -= bytes.len();
-            let mut nbt =
-                nbt::read_file(&bytes, nbt::Limits::uncompressed()).map_err(io::Error::other)?;
-            if self.is_copy() {
-                nbt = level::upgrade::upgrade_nbt_in_memory(
-                    nbt,
-                    crate::filefix::access::DataType::Chunk,
-                )?;
+            if let Some(chunk) = self.decode_column(pos, &bytes)? {
+                loaded.insert(pos, Arc::new(chunk));
             }
-            let mut chunk = ChunkData::from_nbt(nbt).map_err(io::Error::other)?;
-            if chunk.pos() != pos {
-                return Err(invalid("chunk coordinates disagree with the region index"));
-            }
-            if self.is_copy() && *chunk.status() != "minecraft:full" {
-                continue;
-            }
-            if let Some(generator) = self.preview_generator() {
-                chunk
-                    .prepare_preview(generator.stage())
-                    .map_err(io::Error::other)?;
-            }
-            Self::validate_dimension(&chunk, self.is_copy(), self.dimension())?;
-            loaded.insert(pos, Arc::new(chunk));
         }
         let mut generated = Vec::new();
         // Share the bounded generator and pristine output with streaming
@@ -153,5 +134,49 @@ fn portal_scan_reads_pinned_external_terrain_after_checkpoint() -> io::Result<()
     );
     assert_eq!(loaded[&pos].block(x, 65, 0), Some(&portal));
     assert!(fresh.is_empty());
+    Ok(())
+}
+
+#[test]
+fn cold_portal_and_streaming_upgrade_the_same_pinned_record_in_memory() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let save = Save::open(dir.path())?;
+    let pos = ChunkPos::new(-1, 0);
+    let mut fields = storage::flat_chunk(pos).into_nbt();
+    fields.insert("DataVersion", nbt::Tag::Int(4903));
+    fields.insert("fixture:preserved", nbt::Tag::Long(17));
+    let bytes = nbt::write_file(&fields).map_err(io::Error::other)?;
+    storage::write_new_region(
+        dir.path(),
+        pos.into(),
+        [RegionChunk {
+            chunk: pos,
+            timestamp: 1,
+            compression: Compression::Deflate,
+            bytes: &bytes,
+        }],
+    )?;
+    let columns = [(pos, FULL_CHUNK_LEVEL)];
+    let mut loaded = HashMap::new();
+    let mut fresh = HashSet::new();
+    let empty = save.load_portal(
+        save.portal_files(&columns)?,
+        &columns,
+        &mut loaded,
+        &mut fresh,
+    )?;
+    assert!(empty.is_empty() && fresh.is_empty());
+    let (streamed, missing) = save.read_columns(std::iter::once(pos), None)?;
+    assert!(missing.is_empty());
+    assert_eq!(loaded[&pos].data_version(), DATA_VERSION);
+    assert_eq!(loaded[&pos].to_nbt(), streamed[0].data.to_nbt());
+    assert_eq!(
+        loaded[&pos].to_nbt().get("fixture:preserved"),
+        Some(&nbt::Tag::Long(17))
+    );
+    assert_eq!(
+        save.open_region(pos.into())?.unwrap().read(pos)?,
+        Some(bytes)
+    );
     Ok(())
 }

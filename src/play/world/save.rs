@@ -1093,6 +1093,30 @@ impl Save {
         self.read_load_regions(columns, portal, generate, &mut LoadRegions::new())
     }
 
+    // Both streaming and cold portal scans decode pinned bytes here. An
+    // unfinished copied record is distinct from an absent region entry.
+    fn decode_column(&self, pos: ChunkPos, bytes: &[u8]) -> io::Result<Option<ChunkData>> {
+        let fields = nbt::read_file(bytes, nbt::Limits::uncompressed())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let fields =
+            level::upgrade::upgrade_nbt_in_memory(fields, crate::filefix::access::DataType::Chunk)?;
+        let mut chunk = ChunkData::from_nbt(fields)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if chunk.pos() != pos {
+            return Err(invalid("chunk coordinates disagree with the region index"));
+        }
+        if self.is_copy() && *chunk.status() != "minecraft:full" {
+            return Ok(None);
+        }
+        if let Some(generator) = self.preview_generator() {
+            chunk
+                .prepare_preview(generator.stage())
+                .map_err(io::Error::other)?;
+        }
+        Self::validate_dimension(&chunk, self.is_copy(), self.dimension())?;
+        Ok(Some(chunk))
+    }
+
     fn read_load_regions(
         &self,
         columns: impl Iterator<Item = ChunkPos>,
@@ -1107,8 +1131,7 @@ impl Save {
         let mut missing = Vec::new();
         let mut loaded = 0;
         for pos in columns {
-            let mut copy = None;
-            let bytes = {
+            let (external, bytes) = {
                 let _publication = self.journal.read()?;
                 let region = RegionPos::from(pos);
                 let file = self.load_region(regions, pos)?;
@@ -1116,7 +1139,7 @@ impl Save {
                     Some(file) => file.lock().unwrap().entry(pos)?.is_some_and(|r| r.external),
                     None => false,
                 };
-                if external {
+                let bytes = if external {
                     self.region_reader(region)?
                         .map(|file| file.lock().unwrap().read(pos))
                         .transpose()?
@@ -1125,45 +1148,32 @@ impl Save {
                     file.lock().unwrap().read(pos)?
                 } else {
                     None
-                }
+                };
+                (external, bytes)
             };
             // Only the seek-based file read needs the reader mutex. Parse
             // and validate the terrain while other reservations read Anvil.
-            let value = bytes
-                .map(|bytes| {
-                    let mut fields = nbt::read_file(&bytes, nbt::Limits::uncompressed())
-                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                    if copied {
-                        fields = crate::level::upgrade::upgrade_nbt_in_memory(
-                            fields,
-                            crate::filefix::access::DataType::Chunk,
-                        )?;
-                    }
-                    let chunk = ChunkData::from_nbt(fields)
-                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                    if chunk.pos() != pos {
-                        return Err(invalid("chunk coordinates disagree with the region index"));
-                    }
-                    if copied {
-                        // Hash the exact bytes decoded above, including unknown tags.
-                        copy = Some((self.copies.clone(), Some(sha256(&bytes))));
-                    }
-                    Ok::<_, io::Error>(chunk)
-                })
-                .transpose()?;
+            let value = match &bytes {
+                Some(bytes) => self.decode_column(pos, bytes)?,
+                None => None,
+            };
             match value {
-                Some(mut data) if !copied || *data.status() == "minecraft:full" => {
-                    if let Some(generator) = self.preview_generator() {
-                        data.prepare_preview(generator.stage())
-                            .map_err(io::Error::other)?;
+                Some(data) => {
+                    // Staged copies expose external terrain for viewing only.
+                    // Native and in-place worlds can journal sidecar replacements.
+                    let editable = !external || !copied || self.in_place_java();
+                    let mut prepared = Prepared::stored(data, editable);
+                    if copied
+                        && editable
+                        && let Some(bytes) = &bytes
+                    {
+                        // Hash the original bytes, before lazy data fixing.
+                        prepared.copy = Some((self.copies.clone(), Some(sha256(bytes))));
                     }
-                    Self::validate_dimension(&data, copied, self.dimension())?;
-                    let mut prepared = Prepared::stored(data, true);
-                    prepared.copy = copy;
                     chunks.push(prepared);
                     loaded += 1;
                 }
-                value if copied && (value.is_some() || self.generator.is_none()) => {
+                None if copied && (bytes.is_some() || self.generator.is_none()) => {
                     // Keep unfinished Anvil records and staged-copy holes read-only.
                     chunks.push(Prepared::stored(
                         self.empty_copy_chunk(pos).map_err(io::Error::other)?,
@@ -1435,6 +1445,15 @@ impl Save {
         nbt::write_file(&fields).map_err(io::Error::other)
     }
 
+    // A checkpoint must reserve space for light-only edits in other regions.
+    pub(super) fn write_footprint(chunk: &ChunkData) -> impl Iterator<Item = ChunkPos> {
+        let pos = chunk.pos();
+        let radius = i32::from(chunk.block_revision() != 0);
+        (-radius..=radius).flat_map(move |dz| {
+            (-radius..=radius).map(move |dx| ChunkPos::new(pos.x + dx, pos.z + dz))
+        })
+    }
+
     /// Collect saved columns whose light depended on changed blocks. The
     /// region journal publishes these light-only edits with the source.
     fn invalidate_neighbor_light(
@@ -1447,12 +1466,7 @@ impl Save {
         let affected: HashSet<_> = chunks
             .iter()
             .filter(|chunk| chunk.block_revision() != 0)
-            .flat_map(|chunk| {
-                let pos = chunk.pos();
-                (-1..=1).flat_map(move |dz| {
-                    (-1..=1).map(move |dx| ChunkPos::new(pos.x + dx, pos.z + dz))
-                })
-            })
+            .flat_map(|chunk| Self::write_footprint(chunk))
             .filter(|pos| !invalidated.contains_key(pos))
             .collect();
         drop(invalidated);

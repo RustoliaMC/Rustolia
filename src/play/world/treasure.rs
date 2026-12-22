@@ -247,6 +247,16 @@ impl Treasure {
         Ok(true)
     }
 
+    pub(super) fn registered(&self, roll: &ChestRoll<String>) -> bool {
+        roll.table == "minecraft:empty"
+            || roll.builtin().is_some()
+            || self
+                .0
+                .loot
+                .get()
+                .is_some_and(|loot| loot.contains_datapack_table(&roll.table))
+    }
+
     pub(super) fn unpack(
         &self,
         data: &mut ChunkData,
@@ -268,7 +278,7 @@ impl Treasure {
         let Some(grid) = data.block(x, y, z).and_then(StorageGrid::loot_grid) else {
             return Ok(false);
         };
-        let Some(roll) = grid.chest_roll(data, pos)? else {
+        let Some(roll) = grid.pending_loot(data, pos)? else {
             return Ok(false);
         };
         let grid = if grid.is_barrel() {
@@ -276,7 +286,52 @@ impl Treasure {
         } else {
             grid
         };
-        let slots = self.roll(roll, pos, registry)?;
+        // Evaluate pools and shuffle with one stream, using the destination's
+        // actual capacity even when the table normally fills a different block.
+        let fill = |rng: &mut crate::random::XoroshiroRandomSource| {
+            self.fill_container(data, pos, grid, &roll, registry, rng)
+        };
+        if roll.seed != 0 {
+            self.fill_container(
+                data,
+                pos,
+                grid,
+                &roll,
+                registry,
+                &mut crate::random::LegacyRandomSource::new(roll.seed),
+            )
+        } else if let Some(builtin) = roll.builtin() {
+            self.0.for_chest(builtin.table, fill)
+        } else {
+            self.0.by_key(&roll.table, fill)
+        }
+    }
+
+    fn fill_container(
+        &self,
+        data: &mut ChunkData,
+        pos: [i32; 3],
+        grid: StorageGrid,
+        roll: &ChestRoll<String>,
+        registry: &RegistrySnapshot,
+        rng: &mut impl crate::random::RandomSource,
+    ) -> io::Result<bool> {
+        let items = if let Some(items) = self
+            .0
+            .loot
+            .get()
+            .and_then(|loot| loot.roll_datapack(&roll.table, registry, rng))
+        {
+            items?
+        } else if roll.table == "minecraft:empty" {
+            Vec::new()
+        } else {
+            let builtin = roll
+                .builtin()
+                .ok_or_else(|| invalid("unregistered container loot table"))?;
+            self.0.items(builtin.table, pos, registry, rng)?
+        };
+        let slots = crate::loot::treasure::fill_datapack_slots(rng, items, grid.capacity())?;
         grid.unpack_loot(data, pos, roll, &slots, registry)
     }
 }
@@ -298,7 +353,7 @@ impl crate::trading::TradeRandom for Treasure {
 
 pub(in crate::play) struct OpenedChest {
     pub snapshot: Arc<ChunkData>,
-    pub generated: Option<ChestTable>,
+    pub generated: Option<String>,
 }
 
 impl std::ops::Deref for OpenedChest {
@@ -352,6 +407,13 @@ impl World {
         &self,
         registry: &RegistrySnapshot,
     ) -> io::Result<()> {
+        if let Some(loot) = &self.loot {
+            self.treasure
+                .0
+                .loot
+                .set(loot.clone())
+                .map_err(|_| invalid("duplicate container loot tables"))?;
+        }
         self.treasure
             .0
             .barrel_rows
@@ -390,9 +452,12 @@ impl World {
         expected: Arc<ChunkData>,
     ) -> io::Result<Option<OpenedChest>> {
         let key = ChunkPos::new(x >> 4, z >> 4);
-        let Some(grid) = expected.block(x, y, z).and_then(StorageGrid::loot_grid) else {
+        let Some(mut grid) = expected.block(x, y, z).and_then(StorageGrid::loot_grid) else {
             return Ok(None);
         };
+        if grid.is_barrel() {
+            grid = StorageGrid::barrel(self.barrel_rows)?;
+        }
         if grid.is_half()
             || !self.supports_chests()
             || !visible(view.center, key)
@@ -400,7 +465,7 @@ impl World {
         {
             return Ok(None);
         }
-        let Ok(Some(roll)) = grid.chest_roll(&expected, pos) else {
+        let Ok(Some(roll)) = grid.pending_loot(&expected, pos) else {
             return Ok(None);
         };
         // Serialize both racing visitors with the same file stripe as slot
@@ -408,6 +473,7 @@ impl World {
         let _guard = self.files[stripe(key)].lock().unwrap();
         let registry = self.registry.clone().unwrap();
         let treasure = self.treasure.clone();
+        let table = roll.table.clone();
         let candidate = self.call(view.center, move |chunks| -> io::Result<_> {
             let Some(loaded) = chunks.get_mut(&key) else {
                 return Ok(None);
@@ -419,7 +485,7 @@ impl World {
             if current.block(x, y, z) != expected.block(x, y, z) {
                 return Ok(None);
             }
-            match grid.chest_roll(&current, pos) {
+            match grid.pending_loot(&current, pos) {
                 Ok(Some(now)) if now == roll => {}
                 // A previous opener won the race. Always send the *current*
                 // slots, even if that player has already taken some items.
@@ -439,7 +505,7 @@ impl World {
         let Some((data, token)) = candidate else {
             return Ok(None);
         };
-        let generated = token.is_some().then_some(roll.table);
+        let generated = token.is_some().then_some(table);
         if let Some(_token) = token {
             self.save.write(&data)?;
             let published = data.clone();
@@ -454,4 +520,84 @@ impl World {
             generated,
         }))
     }
+}
+
+#[test]
+fn registered_container_loot_uses_destination_slots_and_preserves_metadata() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+    let root = tempfile::tempdir()?;
+    let save = Save::open(root.path())?;
+    let treasure = Treasure::open(root.path(), &save)?;
+    let registry = crate::registry::heightmap_registry();
+    let pack = root.path().join("datapacks/storage");
+    let tables = pack.join("data/example/loot_table");
+    std::fs::create_dir_all(&tables)?;
+    std::fs::write(
+        pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"Storage","min_format":[121,0],"max_format":[121,1]}}"#,
+    )?;
+    std::fs::write(
+        tables.join("supplies.json"),
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+    )?;
+    let pack = DataPackOverlay::discover(root.path(), &[], &[])?;
+    let loot = crate::loot::LootTables::default().with_datapacks(&pack.overlay, &registry);
+    assert!(loot.contains_datapack_table("example:supplies"));
+    assert!(treasure.0.loot.set(Arc::new(loot)).is_ok());
+    treasure.0.barrel_rows.set(4).unwrap();
+
+    let pos @ [x, y, z] = [42, 64, 40];
+    for (block, size) in [
+        ("minecraft:chest", 27),
+        ("minecraft:trapped_chest", 27),
+        ("minecraft:barrel", 36),
+        ("minecraft:dispenser", 9),
+        ("minecraft:dropper", 9),
+        ("minecraft:blue_shulker_box", 27),
+        ("minecraft:hopper", 5),
+    ] {
+        let mut data = crate::storage::flat_chunk(CENTER);
+        let state = BlockState::new(block);
+        let grid = StorageGrid::loot_grid(&state).unwrap();
+        data.set_block(x, y, z, state).unwrap();
+        let mut entity: Compound = [
+            ("id", Tag::String(grid.entity_id().into())),
+            ("CustomName", Tag::String("Supplies".into())),
+            ("example:extra", Tag::Int(55)),
+            ("LootTable", Tag::String("example:supplies".into())),
+            ("LootTableSeed", Tag::Long(42)),
+        ]
+        .into_iter()
+        .collect();
+        if block == crate::chunk::HOPPER {
+            entity.insert("TransferCooldown", Tag::Int(6));
+        }
+        data.install_template_record(pos, entity)?;
+        assert!(grid.read(&data, pos, &registry).is_err());
+        assert!(treasure.unpack(&mut data, pos, &registry)?, "{block}");
+        assert!(!treasure.unpack(&mut data, pos, &registry)?);
+        let grid = if grid.is_barrel() {
+            StorageGrid::barrel(4)?
+        } else {
+            grid
+        };
+        let slots = grid.read(&data, pos, &registry)?;
+        assert_eq!(slots.len(), size);
+        assert_eq!(
+            slots.into_iter().flatten().collect::<Vec<_>>(),
+            [crate::player_data::Item::new("stone", 1)?]
+        );
+        assert!(grid.write(&mut data, pos, &vec![None; size], &registry)?);
+        let (_, saved) = data.find_block_entity_id(pos, grid.entity_id())?.unwrap();
+        assert_eq!(saved.get("example:extra"), Some(&Tag::Int(55)));
+        assert_eq!(
+            saved.get("CustomName"),
+            Some(&Tag::String("Supplies".into()))
+        );
+        assert!(saved.get("LootTable").is_none() && saved.get("LootTableSeed").is_none());
+        if block == crate::chunk::HOPPER {
+            assert_eq!(saved.get("TransferCooldown"), Some(&Tag::Int(6)));
+        }
+    }
+    Ok(())
 }

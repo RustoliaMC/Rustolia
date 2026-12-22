@@ -2,13 +2,12 @@
 //! Preserve unrelated block entities, custom chest fields and component data.
 //! A stack with fields the inventory cannot carry must stay on disk unchanged.
 use super::{BlockState, ChunkData};
-use crate::loot::treasure::{ChestRoll, ChestTable};
+use crate::loot::treasure::ChestRoll;
 use crate::menu;
 use crate::nbt::{Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
-use crate::terrain::structure::GeneratedChest;
 use std::io;
 use std::sync::Arc;
 
@@ -55,29 +54,31 @@ pub(super) fn contents(
     read_contents(entity, capacity, registry, false)
 }
 
+// A name or persistent plugin data does not control inventory access.
+// Reject conflicting inventory sources and locks before drawing any loot.
+pub(super) fn validate_access(entity: &Compound) -> io::Result<()> {
+    if entity.get("Lock").is_some() || entity.get("lock").is_some()
+        || !matches!(entity.get("keepPacked"), None | Some(Tag::Byte(0)))
+        || !matches!(entity.get("Paper.LootableData"), None | Some(Tag::Compound(_)))
+        || entity.get("components").is_some_and(|tag| {
+            !matches!(tag, Tag::Compound(values) if ["minecraft:lock", "minecraft:container", "minecraft:container_loot"]
+                .iter().all(|key| values.get(key).is_none()))
+        })
+    {
+        return Err(invalid("locked, packed or conflicting container data"));
+    }
+    Ok(())
+}
+
 fn read_contents(
     entity: &Compound,
     capacity: usize,
     registry: &RegistrySnapshot,
     shulker: bool,
 ) -> io::Result<Vec<Option<Item>>> {
-    if [
-        "LootTable",
-        "LootTableSeed",
-        "Paper.LootableData",
-        "Lock",
-        "lock",
-    ]
-    .iter()
-    .any(|name| entity.get(name).is_some())
-        || !matches!(entity.get("keepPacked"), None | Some(Tag::Byte(0)))
-        || entity
-            .get("components")
-            .is_some_and(|tag| !matches!(tag,Tag::Compound(values) if values.is_empty()))
-    {
-        return Err(invalid(
-            "locked, lootable, packed or component-bearing container",
-        ));
+    validate_access(entity)?;
+    if entity.get("LootTable").is_some() || entity.get("LootTableSeed").is_some() {
+        return Err(invalid("unresolved container loot"));
     }
     let items = match entity.get("Items") {
         Some(Tag::List(items)) => items,
@@ -251,6 +252,9 @@ impl StorageGrid {
         chunk: &ChunkData,
         [x, y, z]: [i32; 3],
     ) -> io::Result<Option<(usize, &Compound)>> {
+        if self == Self::PLUGIN_HOPPER {
+            return chunk.find_block_entity([x, y, z], super::HOPPER);
+        }
         if chunk
             .block(x, y, z)
             .and_then(|state| Self::for_block(state, self.rows))
@@ -285,73 +289,52 @@ impl StorageGrid {
     }
 
     pub(crate) fn loot_grid(state: &BlockState) -> Option<Self> {
-        if *state.name() == BARREL {
-            Self::barrel(3).ok()
-        } else if *state.name() == DISPENSER {
-            Some(Self::DISPENSER)
+        if *state.name() == super::HOPPER {
+            Some(Self::PLUGIN_HOPPER)
         } else {
-            Self::for_block(state, 0)
-                .filter(|grid| matches!(*grid, Self::SINGLE_CHEST | Self::CHEST_HALF))
+            Self::for_block(state, 3)
         }
     }
 
-    fn deferred(self, chunk: &ChunkData, pos: [i32; 3]) -> io::Result<Option<(usize, ChestRoll)>> {
-        if !self.is_barrel()
-            && !matches!(
-                self,
-                Self::SINGLE_CHEST | Self::CHEST_HALF | Self::DISPENSER
-            )
-        {
-            return Ok(None);
-        }
+    fn deferred(
+        self,
+        chunk: &ChunkData,
+        pos: [i32; 3],
+    ) -> io::Result<Option<(usize, ChestRoll<String>)>> {
         let Some((index, fields)) = self.locate(chunk, pos)? else {
             return Ok(None);
         };
-        let Some(Tag::String(name)) = fields.get("LootTable") else {
-            return Ok(None);
+        let name = match fields.get("LootTable") {
+            None => return Ok(None),
+            Some(Tag::String(name)) => name.to_string_lossy(),
+            _ => return Err(invalid("invalid container loot table")),
         };
-        let Some(table) = ChestTable::all().find(|t| *name == t.key()) else {
-            return Ok(None);
-        };
+        let table = crate::data_core::Identifier::parse(&name)?.to_string();
         let seed = match fields.get("LootTableSeed") {
             None => 0,
             Some(&Tag::Long(seed)) => seed,
-            _ => return Err(invalid("invalid chest loot seed")),
+            _ => return Err(invalid("invalid container loot seed")),
         };
-        // Compare the entire deferred record, including empty Items and
-        // components. No lock, refill data or unrelated fields may be lost.
-        let dispenser = table == ChestTable::JungleDispenser
-            || table.key().starts_with("minecraft:dispensers/");
-        let barrel = matches!(table, ChestTable::Template(t) if t.in_barrel());
-        if dispenser != (self == Self::DISPENSER)
-            || barrel != self.is_barrel()
-            || table.key().starts_with("minecraft:pots/")
+        validate_access(fields)?;
+        super::filled::label(fields)?;
+        if self == Self::PLUGIN_HOPPER {
+            super::Hopper::read_cooldown(fields)?;
+        }
+        if fields
+            .get("Items")
+            .is_some_and(|items| !matches!(items, Tag::List(list) if list.is_empty()))
         {
-            return Err(invalid("loot table does not match container"));
-        }
-        let mut generated = if self == Self::DISPENSER {
-            crate::terrain::structure::TempleContainer {
-                pos,
-                id: DISPENSER,
-                loot_table: table.key(),
-                loot_seed: seed,
-            }
-            .to_nbt()
-        } else {
-            GeneratedChest {
-                pos,
-                loot_table: table.key(),
-                loot_seed: seed,
-            }
-            .to_nbt()
-        };
-        if self.is_barrel() {
-            generated.insert("id", Tag::String(BARREL.into()));
-        }
-        if generated != *fields {
-            return Err(invalid("unsupported loot chest data"));
+            return Err(invalid("deferred container already has items"));
         }
         Ok(Some((index, ChestRoll { table, seed })))
+    }
+
+    pub(crate) fn pending_loot(
+        self,
+        chunk: &ChunkData,
+        pos: [i32; 3],
+    ) -> io::Result<Option<ChestRoll<String>>> {
+        Ok(self.deferred(chunk, pos)?.map(|(_, roll)| roll))
     }
 
     pub(crate) fn chest_roll(
@@ -359,7 +342,9 @@ impl StorageGrid {
         chunk: &ChunkData,
         pos: [i32; 3],
     ) -> io::Result<Option<ChestRoll>> {
-        Ok(self.deferred(chunk, pos)?.map(|(_, roll)| roll))
+        Ok(self
+            .pending_loot(chunk, pos)?
+            .and_then(|roll| roll.builtin()))
     }
 
     /// Stage removal without sampling any loot. A cancelled break discards
@@ -372,6 +357,27 @@ impl StorageGrid {
         let Some((index, roll)) = self.deferred(chunk, pos)? else {
             return Ok(None);
         };
+        let roll = roll
+            .builtin()
+            .ok_or_else(|| invalid("unsupported loot removal"))?;
+        let (_, fields) = self.locate(chunk, pos)?.ok_or_else(missing)?;
+        if fields.iter().any(|(key, _)| {
+            !matches!(
+                key.to_string_lossy().as_str(),
+                "Items"
+                    | "id"
+                    | "x"
+                    | "y"
+                    | "z"
+                    | "keepPacked"
+                    | "components"
+                    | "LootTable"
+                    | "LootTableSeed"
+            )
+        }) || matches!(fields.get("components"), Some(Tag::Compound(values)) if !values.is_empty())
+        {
+            return Err(invalid("removing loot would discard custom block data"));
+        }
         let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
         else {
             unreachable!()
@@ -386,14 +392,14 @@ impl StorageGrid {
         self,
         chunk: &mut ChunkData,
         pos: [i32; 3],
-        roll: ChestRoll,
+        roll: &ChestRoll<String>,
         slots: &[Option<Item>],
         registry: &RegistrySnapshot,
     ) -> io::Result<bool> {
         let Some((index, current)) = self.deferred(chunk, pos)? else {
             return Ok(false);
         };
-        if current != roll {
+        if &current != roll {
             return Ok(false);
         }
         let items = self.encode_items(slots, registry)?;
@@ -406,7 +412,7 @@ impl StorageGrid {
         };
         entity.remove("LootTable");
         entity.remove("LootTableSeed");
-        entity.insert("Items", items);
+        self.store_items(entity, items);
         Ok(true)
     }
 
@@ -651,15 +657,17 @@ impl StorageGrid {
     ) -> io::Result<Vec<Option<Item>>> {
         let (index, entity) = self.locate(chunk, pos)?.ok_or_else(missing)?;
         let contents = read_contents(entity, self.capacity(), registry, self.is_shulker())?;
-        if entity.iter().any(|(key, _)| {
-            if preserve_name && *key == "CustomName" {
-                return false;
-            }
-            !matches!(
-                key.to_string_lossy().as_str(),
-                "Items" | "id" | "x" | "y" | "z" | "keepPacked" | "components"
-            )
-        }) {
+        if matches!(entity.get("components"), Some(Tag::Compound(values)) if !values.is_empty())
+            || entity.iter().any(|(key, _)| {
+                if preserve_name && *key == "CustomName" {
+                    return false;
+                }
+                !matches!(
+                    key.to_string_lossy().as_str(),
+                    "Items" | "id" | "x" | "y" | "z" | "keepPacked" | "components"
+                )
+            })
+        {
             return Err(invalid(
                 "removing the container would discard custom block data",
             ));
@@ -719,4 +727,65 @@ impl ChunkData {
     ) -> io::Result<Vec<Option<Item>>> {
         StorageGrid::SINGLE_CHEST.remove(self, [x, y, z], registry)
     }
+}
+
+#[test]
+fn deferred_storage_revalidates_seed_locks_and_inventory_before_consuming() -> io::Result<()> {
+    let registry = crate::registry::heightmap_registry();
+    let pos = [1, 64, 1];
+    let grid = StorageGrid::DROPPER;
+    let mut data = crate::storage::flat_chunk(crate::region::ChunkPos::new(0, 0));
+    data.set_block(1, 64, 1, BlockState::new(DROPPER)).unwrap();
+    let fields: Compound = [
+        ("id", Tag::String(DROPPER.into())),
+        ("LootTable", Tag::String("chests/buried_treasure".into())),
+        ("CustomName", Tag::String("Supply".into())),
+        ("Items", Tag::List(Vec::new())),
+    ]
+    .into_iter()
+    .collect();
+    data.install_template_record(pos, fields)?;
+    let roll = grid.pending_loot(&data, pos)?.unwrap();
+    assert_eq!(roll.table, "minecraft:chests/buried_treasure");
+    assert_eq!(roll.seed, 0);
+    let before = data.to_nbt();
+    let slots = vec![None; 9];
+    let stale = ChestRoll {
+        seed: 123,
+        ..roll.clone()
+    };
+    assert!(!grid.unpack_loot(&mut data, pos, &stale, &slots, &registry)?);
+    assert!(
+        grid.unpack_loot(&mut data, pos, &roll, &slots[..5], &registry)
+            .is_err()
+    );
+    assert_eq!(data.to_nbt(), before);
+    for (key, value) in [
+        ("lock", Tag::Compound(Compound::new())),
+        ("keepPacked", Tag::Byte(1)),
+        ("LootTableSeed", Tag::Int(42)),
+        (
+            "Items",
+            Tag::List(vec![Item::new("stone", 1)?.compound(Some(0))]),
+        ),
+    ] {
+        let mut blocked = data.clone();
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut blocked.fields).get_mut("block_entities")
+        else {
+            unreachable!()
+        };
+        let Tag::Compound(entity) = &mut entries[0] else {
+            unreachable!()
+        };
+        entity.insert(key, value);
+        let before = blocked.to_nbt();
+        assert!(
+            grid.unpack_loot(&mut blocked, pos, &roll, &slots, &registry)
+                .is_err()
+        );
+        assert_eq!(blocked.to_nbt(), before);
+    }
+    assert!(grid.unpack_loot(&mut data, pos, &roll, &slots, &registry)?);
+    assert_eq!(grid.read(&data, pos, &registry)?, slots);
+    Ok(())
 }

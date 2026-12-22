@@ -309,19 +309,9 @@ impl Session<'_> {
             let mut rolls = std::mem::take(&mut award.rolls);
             award.points = self.slot.on_owner(&self.world.live, move || {
                 for xp in &mut rolls {
-                    let event = ContainerEvent {
-                        action: ContainerAction::FurnaceExtract,
-                        player: Some(player),
-                        world,
-                        pos,
-                        aux1: i32::from(taken),
-                        aux2: *xp,
-                        metadata: &item.id,
-                    };
-                    let mut change = crate::furnace::MachineChange::new(*xp, &[Some(item.clone())]);
-                    if event.process(&handler, &registry, &mut change) {
-                        *xp = change.value;
-                    }
+                    *xp = ContainerEvent::extraction_experience(
+                        &handler, &registry, player, world, pos, &item, *xp,
+                    );
                 }
                 rolls.retain(|xp| *xp > 0);
                 rolls
@@ -1211,6 +1201,22 @@ impl Player {
         Ok(())
     }
 
+    fn open_loot(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+        snapshot: Arc<ChunkData>,
+    ) -> io::Result<Option<Arc<ChunkData>>> {
+        let Some(updated) = session.world.unpack_loot(&session.view, pos, snapshot)? else {
+            return Ok(None);
+        };
+        // Only the opener who won the race consumed a loot table.
+        if let Some(table) = updated.generated {
+            self.advance_event(session, crate::advancements::Event::Loot, &table)?;
+        }
+        Ok(Some(updated.snapshot))
+    }
+
     pub(super) fn open_chest(
         &mut self,
         session: &mut Session<'_>,
@@ -1250,10 +1256,8 @@ impl Player {
             return Ok(true);
         }
         let staged_copy = session.world.copied() && !session.world.in_place_java();
-        if (grid.is_barrel() || matches!(grid, StorageGrid::SINGLE_CHEST | StorageGrid::DISPENSER))
-            && !staged_copy
-        {
-            let Ok(roll) = grid.chest_roll(&snapshot, pos) else {
+        if !grid.is_half() && !staged_copy {
+            let Ok(roll) = grid.pending_loot(&snapshot, pos) else {
                 return Ok(false);
             };
             if roll.is_some() {
@@ -1261,15 +1265,10 @@ impl Player {
                     self.deny_spectator_loot(session)?;
                     return Ok(true);
                 }
-                let Some(updated) = session.world.unpack_loot(&session.view, pos, snapshot)? else {
+                let Some(updated) = self.open_loot(session, pos, snapshot)? else {
                     return Ok(false);
                 };
-                // RandomizableContainer.unpackLootTable grants this only to the
-                // player who caused the roll, never to a later or racing opener.
-                if let Some(table) = updated.generated {
-                    self.advance_event(session, crate::advancements::Event::Loot, table.key())?;
-                }
-                snapshot = updated.snapshot;
+                snapshot = updated;
             }
         }
         let (double, items) = if grid.is_half() {
@@ -1301,11 +1300,7 @@ impl Player {
                         return Ok(false);
                     };
                     for roll in generated.into_iter().flatten() {
-                        self.advance_event(
-                            session,
-                            crate::advancements::Event::Loot,
-                            roll.table.key(),
-                        )?;
+                        self.advance_event(session, crate::advancements::Event::Loot, &roll.table)?;
                     }
                     combined = opened;
                 }
@@ -1446,9 +1441,22 @@ impl Player {
         if !self.in_reach(pos) {
             return Ok(false);
         }
-        let Some(snapshot) = session.world.storage_snapshot(&session.view, pos)? else {
+        let Some(mut snapshot) = session.world.storage_snapshot(&session.view, pos)? else {
             return Ok(false);
         };
+        let Ok(roll) = StorageGrid::PLUGIN_HOPPER.pending_loot(&snapshot, pos) else {
+            return Ok(false);
+        };
+        if roll.is_some() {
+            if self.abilities.mode == GameMode::Spectator {
+                self.deny_spectator_loot(session)?;
+                return Ok(true);
+            }
+            let Some(updated) = self.open_loot(session, pos, snapshot)? else {
+                return Ok(false);
+            };
+            snapshot = updated;
+        }
         let [x, y, z] = pos;
         let Ok(hopper) = snapshot.hopper(x, y, z, session.registry) else {
             return Ok(false);
@@ -2480,6 +2488,15 @@ pub(super) fn with_menu_session(
     settings: &PlaySettings,
     test: impl FnOnce(&mut Player, &mut Session<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
+    with_menu_fixture(settings, |_, _, _| Ok(()), test)
+}
+
+#[cfg(test)]
+fn with_menu_fixture(
+    settings: &PlaySettings,
+    prepare: impl FnOnce(&World, &RegistrySnapshot, &std::path::Path) -> io::Result<()>,
+    test: impl FnOnce(&mut Player, &mut Session<'_>) -> io::Result<()>,
+) -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
     let (mut world, executor) = World::configured(root.path(), settings)?;
@@ -2490,6 +2507,7 @@ pub(super) fn with_menu_session(
         Default::default(),
         Default::default(),
     )?;
+    prepare(&world, &registry, root.path())?;
     let time = time::Time::start(root.path(), &registry, &world, None)?;
     let roster = Roster::default();
     let profile = Profile {
@@ -3175,4 +3193,184 @@ fn furnace_extraction_edits_each_recipe_roll_including_zero() -> io::Result<()> 
         assert_eq!(award.points, [7]);
         Ok(())
     })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry and furnace snapshots"]
+fn partial_furnace_result_click_spawns_only_overridden_experience() -> io::Result<()> {
+    use crate::furnace::{Furnace, FurnaceKind, Furnaces, VANILLA_FURNACES};
+    use crate::nbt::Tag;
+    const POS: [i32; 3] = [42, 64, 40];
+    let (tx, rx) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        container_events: Some(Arc::new(move |event| {
+            if event.action != ContainerAction::FurnaceExtract {
+                return true;
+            }
+            event.edit_changes(|change| {
+                tx.send((
+                    event.player,
+                    event.pos,
+                    event.aux1,
+                    event.aux2,
+                    change.machine.inputs[0].clone(),
+                ))
+                .unwrap();
+                change.machine.value = 7;
+                true
+            })
+        })),
+        ..Default::default()
+    };
+    with_menu_fixture(
+        &settings,
+        |world, registry, path| {
+            let tables = Arc::new(Furnaces::load(VANILLA_FURNACES, registry)?);
+            let mut furnace = Furnace::new(FurnaceKind::Furnace);
+            furnace.set_slots(
+                &[None, None, Some(Item::new("gold_ingot", 4)?)],
+                &tables,
+                registry,
+            )?;
+            world.install_cooking(tables);
+            let mut entity = furnace.to_nbt(POS, registry)?;
+            entity.insert(
+                "RecipesUsed",
+                Tag::Compound(
+                    [("minecraft:gold_ingot_from_smelting_raw_gold", Tag::Int(4))]
+                        .into_iter()
+                        .collect(),
+                ),
+            );
+            let state = crate::chunk::BlockState::new("minecraft:furnace")
+                .with_property("lit", "false")
+                .with_property("facing", "north");
+            save_menu_fixture(world, path, POS, state, entity)
+        },
+        |player, session| {
+            player.abilities.mode = GameMode::Survival;
+            assert!(player.open_furnace(session, POS)?);
+            let id = player.menus.active.id();
+            player.handle_click(session, &[id, 0, 0, 2, 1, 0, 0, 0])?;
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                (
+                    Some(session.slot.id),
+                    POS,
+                    2,
+                    4,
+                    Some(Item::new("gold_ingot", 2)?)
+                )
+            );
+            assert_eq!(
+                player.menus.active.container()[2],
+                Some(Item::new("gold_ingot", 2)?)
+            );
+            player.handle_click(session, &[id, 0, 0, 2, 0, 0, 0, 0])?;
+            assert!(player.menus.active.container()[2].is_none());
+            assert!(rx.try_recv().is_err());
+            let drops = session.world.drops(session.view.center, 0);
+            assert_eq!(
+                drops
+                    .orbs
+                    .values()
+                    .map(|orb| orb.value() * orb.count())
+                    .sum::<i32>(),
+                7
+            );
+            Ok(())
+        },
+    )
+}
+
+#[cfg(test)]
+fn save_menu_fixture(
+    world: &World,
+    path: &std::path::Path,
+    [x, y, z]: [i32; 3],
+    state: crate::chunk::BlockState,
+    entity: crate::nbt::Compound,
+) -> io::Result<()> {
+    let key = world.spawn().chunk();
+    let mut chunk = crate::storage::flat_chunk(key);
+    chunk.set_block(x, y, z, state).map_err(io::Error::other)?;
+    let mut fields = chunk.into_nbt();
+    fields.insert(
+        "block_entities",
+        crate::nbt::Tag::List(vec![crate::nbt::Tag::Compound(entity)]),
+    );
+    crate::storage::replace_inline(
+        path,
+        crate::storage::RegionChunk {
+            chunk: key,
+            timestamp: 1,
+            compression: crate::storage::Compression::Deflate,
+            bytes: &crate::nbt::write_file(&fields).map_err(io::Error::other)?,
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn spectator_cannot_roll_named_hopper_or_shulker_before_survival_open() -> io::Result<()> {
+    use crate::chunk::BlockState;
+    use crate::nbt::Tag;
+    const POS: [i32; 3] = [42, 64, 40];
+    for hopper in [true, false] {
+        let state = if hopper {
+            BlockState::new(crate::chunk::HOPPER)
+                .with_property("facing", "down")
+                .with_property("enabled", "false")
+        } else {
+            BlockState::new("minecraft:blue_shulker_box").with_property("facing", "up")
+        };
+        let grid = StorageGrid::loot_grid(&state).unwrap();
+        with_menu_fixture(
+            &PlaySettings::default(),
+            |world, _, path| {
+                let mut fields = crate::terrain::structure::GeneratedChest {
+                    pos: POS,
+                    loot_table: "minecraft:chests/jungle_temple_dispenser",
+                    loot_seed: 13,
+                }
+                .to_nbt();
+                fields.insert("id", Tag::String(grid.entity_id().into()));
+                fields.insert("CustomName", Tag::String("Arrows".into()));
+                fields.insert("example:marker", Tag::Long(123));
+                save_menu_fixture(world, path, POS, state, fields)
+            },
+            |player, session| {
+                let open = |player: &mut Player, session: &mut Session<'_>| {
+                    if hopper {
+                        player.open_hopper(session, POS)
+                    } else {
+                        player.open_chest(session, POS)
+                    }
+                };
+                player.abilities.mode = GameMode::Spectator;
+                assert!(open(player, session)?);
+                assert_eq!(player.menus.active.id(), 0);
+                let snapshot = session.view.chunk(session.view.center).unwrap();
+                assert!(grid.pending_loot(&snapshot, POS)?.is_some());
+                player.abilities.mode = GameMode::Survival;
+                assert!(open(player, session)?);
+                assert_eq!(player.menus.active.container().len(), grid.capacity());
+                let mut rng = crate::random::LegacyRandomSource::new(13);
+                let items = crate::loot::treasure::jungle_dispenser_items(&mut rng)?;
+                let expected =
+                    crate::loot::treasure::fill_datapack_slots(&mut rng, items, grid.capacity())?;
+                assert_eq!(player.menus.active.container(), expected);
+                let current = session.view.chunk(session.view.center).unwrap();
+                assert!(grid.pending_loot(&current, POS)?.is_none());
+                let (_, fields) = current
+                    .find_block_entity_id(POS, grid.entity_id())?
+                    .unwrap();
+                assert_eq!(fields.get("example:marker"), Some(&Tag::Long(123)));
+                assert_eq!(grid.menu_name(&current, POS)?.as_deref(), Some("Arrows"));
+                player.close_screen(session, true)?;
+                Ok(())
+            },
+        )?;
+    }
+    Ok(())
 }

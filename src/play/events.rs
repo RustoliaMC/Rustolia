@@ -261,6 +261,36 @@ thread_local! {
 }
 
 impl ContainerEvent<'_> {
+    // Result removal has committed. Only the XP proposal is editable, and
+    // a rejected exchange leaves this recipe's original roll intact.
+    pub(super) fn extraction_experience(
+        handler: &ContainerEvents,
+        registry: &Arc<crate::registry::RegistrySnapshot>,
+        player: i32,
+        world: crate::level::BuiltinDimension,
+        pos: [i32; 3],
+        taken: &Item,
+        xp: i32,
+    ) -> i32 {
+        let event = ContainerEvent {
+            action: ContainerAction::FurnaceExtract,
+            player: Some(player),
+            world,
+            pos,
+            aux1: i32::from(taken.count),
+            aux2: xp,
+            metadata: &taken.id,
+        };
+        let changes = ContainerChanges {
+            machine: crate::furnace::MachineChange::new(xp, &[Some(taken.clone())]),
+            registry: Some(registry.clone()),
+            title: None,
+        };
+        event
+            .dispatch(handler, changes)
+            .map_or(xp, |reply| reply.machine.value)
+    }
+
     pub(super) fn process(
         self,
         handler: &ContainerEvents,
@@ -2997,4 +3027,42 @@ mod tests {
             assert!(invalid.is_empty());
         }
     }
+}
+
+#[test]
+fn extraction_exchange_uses_only_accepted_points_and_actual_stack() -> std::io::Result<()> {
+    let registry = Arc::new(crate::registry::heightmap_registry());
+    let taken = Item::new("stone", 2)?;
+    for (accepted, expected) in [(true, 7), (false, 0)] {
+        let handler: ContainerEvents = Arc::new(move |event| {
+            assert_eq!(event.action as u8, 14);
+            assert_eq!((event.player, event.pos), (Some(19), [1, 65, 3]));
+            assert_eq!(
+                (event.metadata, event.aux1, event.aux2),
+                ("minecraft:stone", 2, 0)
+            );
+            event.edit_changes(|change| {
+                assert_eq!(
+                    change.machine.inputs,
+                    [Some(Item::new("stone", 2).unwrap())]
+                );
+                assert_eq!(change.machine.value, 0);
+                change.machine.value = 7;
+                accepted
+            })
+        });
+        assert_eq!(
+            ContainerEvent::extraction_experience(
+                &handler,
+                &registry,
+                19,
+                crate::level::BuiltinDimension::Overworld,
+                [1, 65, 3],
+                &taken,
+                0,
+            ),
+            expected
+        );
+    }
+    Ok(())
 }

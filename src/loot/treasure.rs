@@ -34,9 +34,38 @@ pub(crate) enum ChestTable {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ChestRoll {
-    pub table: ChestTable,
+pub(crate) struct ChestRoll<T = ChestTable> {
+    pub table: T,
     pub seed: i64,
+}
+
+impl ChestRoll<String> {
+    // Keep the registry key until the world has checked for a data pack override.
+    pub(crate) fn builtin(&self) -> Option<ChestRoll> {
+        ChestTable::all()
+            .find(|table| table.key() == self.table)
+            .map(|table| ChestRoll {
+                table,
+                seed: self.seed,
+            })
+    }
+}
+
+#[test]
+fn container_roll_keeps_the_seed_and_does_not_alias_custom_namespaces() {
+    let mut roll = ChestRoll {
+        table: ChestTable::Buried.key().to_owned(),
+        seed: -92,
+    };
+    assert_eq!(
+        roll.builtin(),
+        Some(ChestRoll {
+            table: ChestTable::Buried,
+            seed: -92
+        })
+    );
+    roll.table = "custom:chests/buried_treasure".into();
+    assert_eq!(roll.builtin(), None);
 }
 
 impl ChestTable {

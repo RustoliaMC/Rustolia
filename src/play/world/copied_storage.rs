@@ -9,6 +9,17 @@ impl StorageGrid {
         pos: [i32; 3],
         registry: &RegistrySnapshot,
     ) -> bool {
+        // Staged copies only admit the round-trippable inventory subset.
+        let Ok(Some((_, fields))) = snapshot.find_block_entity_id(pos, self.entity_id()) else {
+            return false;
+        };
+        if fields.get("Paper.LootableData").is_some()
+            || fields
+                .get("components")
+                .is_some_and(|tag| !matches!(tag, Tag::Compound(values) if values.is_empty()))
+        {
+            return false;
+        }
         if self.is_shulker() {
             return self.accepts_copied_shulker(snapshot, pos, registry);
         }
@@ -55,6 +66,11 @@ impl World {
             }
             let snapshot = loaded.chunk.read().unwrap().clone();
             let state = snapshot.block(x, y, z)?;
+            // In-place Java storage uses the same locked, loot-aware menu
+            // transaction as native terrain. Staged copies remain read-only for loot.
+            if !loaded.copied && StorageGrid::loot_grid(state).is_some() {
+                return Some(snapshot);
+            }
             let accepted = if let Some(grid) = StorageGrid::for_block(state, rows) {
                 grid.accepts_copy(&snapshot, pos, &registry)
             } else if *state.name() == crate::chunk::HOPPER {

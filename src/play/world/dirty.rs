@@ -2,6 +2,7 @@
 //! Never snapshot a scheduled tick between dequeue and its effects, or part
 //! of an owner's multi-chunk edit. Owners never wait for another owner or I/O.
 use super::*;
+use crate::storage::{PairJournal, RegionPos};
 use std::collections::{BTreeMap, HashSet};
 use std::thread::{self, ThreadId, current};
 
@@ -282,6 +283,56 @@ impl Dirty {
             .contains_key(&current().id())
     }
 
+    // Never subdivide an unsaved transfer. Plan independent snapshots by
+    // stripe, including any regions touched by neighboring light updates.
+    fn checkpoint_batches(&self, mut snapshots: Snapshots) -> Vec<Vec<Arc<ChunkData>>> {
+        let mut transfers = Vec::new();
+        {
+            let pending = self.pending.lock().unwrap();
+            for (&pos, group) in &pending.groups {
+                if let Some(snapshot) = snapshots.remove(&pos) {
+                    let mut batch = vec![snapshot];
+                    batch.extend(group.iter().filter_map(|pos| snapshots.remove(pos)));
+                    transfers.push(batch);
+                }
+            }
+        }
+        let mut transactions = Vec::new();
+        let mut stripes: [Vec<_>; 32] = std::array::from_fn(|_| Vec::new());
+        for snapshot in snapshots.into_values() {
+            stripes[stripe(snapshot.pos())].push(snapshot);
+        }
+        for mut stripe in stripes.into_iter().filter(|s| !s.is_empty()) {
+            // A 3x3 light neighborhood overlaps at most four Anvil regions.
+            if stripe.len() <= PairJournal::MAX_REGIONS / 4 {
+                transactions.push(stripe);
+                continue;
+            }
+            stripe.sort_unstable_by_key(|chunk| chunk.pos());
+            let mut regions = HashSet::new();
+            let mut batch = Vec::new();
+            for chunk in stripe {
+                let footprint = || {
+                    Save::write_footprint(&chunk).map(|pos| {
+                        let region = RegionPos::from(pos);
+                        (region.x, region.z)
+                    })
+                };
+                regions.extend(footprint());
+                if regions.len() > PairJournal::MAX_REGIONS {
+                    transactions.push(std::mem::take(&mut batch));
+                    regions.clear();
+                    regions.extend(footprint());
+                }
+                batch.push(chunk);
+            }
+            transactions.push(batch);
+        }
+        // A failure in an indivisible transfer must not strand unrelated writes.
+        transactions.extend(transfers);
+        transactions
+    }
+
     // Freeze the initial set, then finish only those turns already underway.
     // Late edits in those turns replace their early snapshots, including
     // newly dirty neighbors. Later turns remain dirty for the next save.
@@ -441,7 +492,14 @@ impl World {
             // Once reserved, discard anything a newer publication replaced.
             let selected = std::mem::take(batch).into_iter().collect();
             let snapshots = self.dirty.capture(Some(Arc::new(selected)))?;
-            self.write_current_chunk_batch(snapshots.into_values().collect(), written)?;
+            if snapshots.len() <= PairJournal::MAX_REGIONS / 4 {
+                self.write_current_chunk_batch(snapshots.into_values().collect(), written)?;
+            } else {
+                // Expanding the selection to unsaved transfers can exceed the budget.
+                for batch in self.dirty.checkpoint_batches(snapshots) {
+                    self.write_current_chunk_batch(batch, written)?;
+                }
+            }
             if remaining == 0 {
                 break;
             }
@@ -456,24 +514,9 @@ impl World {
         // Finish a single world-wide capture before issuing any writes.
         // Recheck each snapshot under its stripe so a player commit that
         // overtook the capture cannot be overwritten by it.
-        let mut snapshots = self.dirty.capture(None)?;
-        let mut batches: [Vec<_>; 32] = std::array::from_fn(|_| Vec::new());
-        let mut transactions = Vec::new();
-        {
-            let pending = self.dirty.pending.lock().unwrap();
-            for (&pos, group) in &pending.groups {
-                if let Some(snapshot) = snapshots.remove(&pos) {
-                    let mut batch = vec![snapshot];
-                    batch.extend(group.iter().filter_map(|pos| snapshots.remove(pos)));
-                    transactions.push(batch);
-                }
-            }
-        }
-        for snapshot in snapshots.into_values() {
-            batches[stripe(snapshot.pos())].push(snapshot);
-        }
+        let snapshots = self.dirty.capture(None)?;
         let mut complete = true;
-        for batch in transactions.into_iter().chain(batches) {
+        for batch in self.dirty.checkpoint_batches(snapshots) {
             complete &= self.write_current_chunk_batch(batch, written)?;
         }
         if !complete {
@@ -539,6 +582,18 @@ impl World {
         if batch.is_empty() {
             return Ok(complete);
         }
+        if batch.len() > PairJournal::MAX_REGIONS && !groups.is_empty() {
+            let regions: HashSet<_> = batch
+                .iter()
+                .map(|chunk| {
+                    let region = RegionPos::from(chunk.pos());
+                    (region.x, region.z)
+                })
+                .collect();
+            if regions.len() > PairJournal::MAX_REGIONS {
+                return Err(invalid("pending transfer exceeds region journal capacity"));
+            }
+        }
         let refs: Vec<_> = batch.iter().map(Arc::as_ref).collect();
         self.save.prepare(&refs)?;
         self.save.store.write_group(&refs)?;
@@ -596,8 +651,10 @@ impl World {
             if expanded {
                 continue;
             }
-            let mut batch = snapshots.into_values().collect();
-            let complete = self.write_checked_chunk_batch(&mut batch, written)?;
+            let mut complete = true;
+            for mut batch in self.dirty.checkpoint_batches(snapshots) {
+                complete &= self.write_checked_chunk_batch(&mut batch, written)?;
+            }
             drop(guards);
             if complete {
                 break;
@@ -617,6 +674,66 @@ mod tests {
             false,
         ));
         world.dirty.pending.lock().unwrap().mark(pos, &chunk);
+    }
+
+    #[test]
+    fn checkpoint_retries_only_the_unpublished_tail_of_a_dispersed_stripe() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let last = PairJournal::MAX_REGIONS as i32;
+        for i in 0..=last {
+            mark_flat(&world, ChunkPos::new(1024 * i, 0));
+        }
+        let tail = ChunkPos::new(1024 * last, 0);
+        let blocked = dir.path().join(RegionPos::from(tail).name());
+        std::fs::create_dir(&blocked)?;
+        assert!(world.save_chunks().is_err());
+        assert_eq!(world.dirty.pending_count(), 1);
+        assert!(world.dirty.pending(tail).is_some());
+        std::fs::remove_dir(blocked)?;
+        let mut written = 0;
+        world.write_reserved_chunk_checkpoint(&mut written)?;
+        assert_eq!(written, 1);
+        assert!(!world.dirty.has_pending());
+        for pos in [ChunkPos::new(0, 0), tail] {
+            assert_eq!(world.save.read_disk_chunk(pos)?.unwrap().pos(), pos);
+        }
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_counts_light_neighbors_and_keeps_transfer_members_together() {
+        let dirty = Dirty::default();
+        let group = Arc::new(HashSet::from([ChunkPos::new(-1, 0), ChunkPos::new(0, 0)]));
+        let mut snapshots = Snapshots::new();
+        for &pos in group.iter() {
+            dirty
+                .pending
+                .lock()
+                .unwrap()
+                .groups
+                .insert(pos, group.clone());
+            snapshots.insert(pos, Arc::new(crate::storage::flat_chunk(pos)));
+        }
+        for i in 1..=PairJournal::MAX_REGIONS as i32 / 4 + 1 {
+            let pos = ChunkPos::new(1024 * i, 0);
+            let mut data = crate::storage::flat_chunk(pos);
+            data.set_block(pos.x * 16, 70, 0, BlockState::new("minecraft:stone"))
+                .unwrap();
+            snapshots.insert(pos, Arc::new(data));
+        }
+        let batches = dirty.checkpoint_batches(snapshots);
+        assert_eq!(batches.len(), 3);
+        assert_eq!(
+            batches[2]
+                .iter()
+                .map(|data| data.pos())
+                .collect::<HashSet<_>>(),
+            *group
+        );
+        assert_eq!(batches[0].len(), PairJournal::MAX_REGIONS / 4);
+        assert_eq!(batches[1].len(), 1);
     }
 
     #[test]

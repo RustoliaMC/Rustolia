@@ -85,6 +85,7 @@ fn snapshot(streams: &Streams) -> States {
 }
 
 pub(super) struct Sequence {
+    pub(super) loot: OnceLock<Arc<crate::loot::LootTables>>,
     pub(super) barrel_rows: std::sync::OnceLock<u8>,
     local: Arc<Shared>,
     primary: OnceLock<Arc<Shared>>,
@@ -407,6 +408,7 @@ impl Sequence {
             anonymous: Mutex::new(super::super::reward_random()?),
             primary: OnceLock::new(),
             enchantments: std::sync::OnceLock::new(),
+            loot: OnceLock::new(),
             barrel_rows: std::sync::OnceLock::new(),
             template_enchantments: std::sync::OnceLock::new(),
             maps: std::sync::OnceLock::new(),
@@ -460,8 +462,18 @@ impl Sequence {
         pos: [i32; 3],
         registry: &RegistrySnapshot,
     ) -> io::Result<Vec<Item>> {
+        self.for_chest(table, |rng| self.items(table, pos, registry, rng))
+    }
+
+    pub(super) fn items(
+        &self,
+        table: ChestTable,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+        rng: &mut impl RandomSource,
+    ) -> io::Result<Vec<Item>> {
         use crate::loot::treasure::*;
-        self.for_chest(table, |rng| match table {
+        match table {
             ChestTable::Template(t) => self.with_maps(t, pos, |maps| {
                 t.items(
                     rng,
@@ -476,7 +488,7 @@ impl Sequence {
             ChestTable::Dungeon => dungeon_items(rng, registry),
             ChestTable::EndCity => city_items(rng, registry, self.enchantments.get()),
             _ => stronghold_items(table, rng, registry, self.enchantments.get()),
-        })
+        }
     }
 
     pub(super) fn roll_at(
@@ -494,7 +506,7 @@ impl Sequence {
         self.roll(table, registry)
     }
 
-    fn for_chest<T>(
+    pub(super) fn for_chest<T>(
         &self,
         table: ChestTable,
         roll: impl FnOnce(&mut XoroshiroRandomSource) -> io::Result<T>,
