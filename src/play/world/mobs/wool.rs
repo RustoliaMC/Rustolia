@@ -154,7 +154,7 @@ impl Simulation {
     ) -> io::Result<Vec<Mob>> {
         // WorldGenRegion.getRandom() is independent of the decoration
         // stream NaturalSpawner uses for group selection, walks and yaw.
-        let mut region = animals.iter().any(|a| a.0 != Kind::Strider).then(|| {
+        let mut region = (!animals.is_empty()).then(|| {
             let pos = chunk.pos();
             XoroshiroRandomSource::new(generator.seed())
                 .fork_positional()
@@ -168,6 +168,21 @@ impl Simulation {
             let mut mob = self.spawn_at(kind, pose, false)?;
             mob.spawn_origin = Some(crate::mobs::SpawnOrigin::ChunkGen);
             if let Some(random) = &mut region {
+                if kind == Kind::Strider {
+                    // Each adult starts a fresh AgeableMob group. Finalize the
+                    // passenger before the mount, using the same region stream.
+                    let mut rider = self.strider_jockey(&mut mob, random)?;
+                    if let Some(baby) = rider.as_mut().filter(|m| m.kind == Kind::Strider) {
+                        baby.spawn_traits(random);
+                    }
+                    mob.spawn_traits(random);
+                    mobs.push(mob);
+                    if let Some(mut rider) = rider {
+                        rider.spawn_origin = Some(crate::mobs::SpawnOrigin::Jockey);
+                        mobs.push(rider);
+                    }
+                    continue;
+                }
                 if kind.wild_group() {
                     let cell @ [x, y, z] = self
                         .biomes
@@ -377,4 +392,70 @@ fn java_farm_animal_nbt_round_trips_and_defaults_sound() -> io::Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn initial_nether_herds_generate_both_jockeys_on_adults() -> io::Result<()> {
+    use crate::mobs::SpawnOrigin;
+    with_farm_simulation(|sim| {
+        let generator = Generator::load(
+            sim.registry.clone(),
+            crate::climate::BiomePreset::Nether,
+            413,
+        )?;
+        let mut seen = [false; 3];
+        for x in 0..512 {
+            let chunk =
+                ChunkData::new_flat(ChunkPos::new(x, 0), 0, 8, &[], "minecraft:nether_wastes")
+                    .map_err(io::Error::other)?;
+            let pose = EntityPose {
+                pos: [f64::from(x * 16 + 8), 32., 8.],
+                ..Default::default()
+            };
+            let herd = sim.generated_animals(
+                &chunk,
+                &generator,
+                vec![(Kind::Strider, pose, true), (Kind::Strider, pose, false)],
+            )?;
+            let mut herd = herd.iter();
+            for _ in 0..2 {
+                let mount = herd.next().unwrap();
+                assert_eq!(mount.spawn_origin, Some(SpawnOrigin::ChunkGen));
+                assert!(!mount.baby());
+                let Some(id) = mount.mob_passenger() else {
+                    seen[0] = true;
+                    continue;
+                };
+                let rider = herd.next().unwrap();
+                assert_eq!(id, rider.id);
+                assert_eq!(rider.brain.mob_mount, Some(mount.id));
+                assert_eq!(
+                    Mob::load(7, &rider.save())?.spawn_origin,
+                    Some(SpawnOrigin::Jockey)
+                );
+                match rider.kind {
+                    Kind::Strider => {
+                        seen[1] = true;
+                        assert_eq!(rider.age, -24000);
+                        assert!(mount.saddle.is_none());
+                    }
+                    Kind::ZombifiedPiglin => {
+                        seen[2] = true;
+                        assert_eq!(
+                            rider.equipped_item(0).unwrap().id,
+                            "minecraft:warped_fungus_on_a_stick"
+                        );
+                        assert!(mount.saddle_drop && mount.saddle.is_some());
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            assert!(herd.next().is_none());
+            if seen == [true; 3] {
+                break;
+            }
+        }
+        assert_eq!(seen, [true; 3]);
+        Ok(())
+    })
 }

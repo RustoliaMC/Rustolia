@@ -232,3 +232,190 @@ impl Raid {
         Ok(())
     }
 }
+
+impl Mob {
+    pub(in crate::play::world::mobs) fn leads_wave(&self, member: RaidMember) -> bool {
+        self.health > 0.
+            && self
+                .brain
+                .raid
+                .is_some_and(|r| r.leader && r.id == member.id && r.wave == member.wave)
+    }
+}
+
+impl Simulation {
+    pub(in crate::play::world::mobs) fn banner_candidate(&self, mob: &Mob) -> bool {
+        matches!(
+            mob.kind,
+            Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner
+        ) && mob.health > 0.
+            && !mob.no_ai
+            && !mob.captain()
+            && mob.brain.cart.is_none()
+            && mob.brain.mob_mount.is_none()
+            && mob.brain.casting.ticks == 0
+            && self.clock.rules().mob_griefing
+            && mob
+                .brain
+                .raid
+                .and_then(|member| self.raid_destination(member))
+                .is_some_and(|(_, lost)| !lost)
+            && mob
+                .equipped_item(5)
+                .is_none_or(|i| i != crate::player_data::Item::ominous_banner())
+    }
+
+    pub(in crate::play::world::mobs) fn recover_banner(
+        &self,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        (id, uuid, drop): (i32, Uuid, crate::drops::GroundItem),
+    ) -> io::Result<()> {
+        let nearby = |mob: &Mob| {
+            mob.id == id
+                && mob.uuid == uuid
+                && (0..3)
+                    .map(|i| (mob.pose.pos[i] - drop.pos()[i]).powi(2))
+                    .sum::<f64>()
+                    < 1.414_f64.powi(2)
+        };
+        let mob = {
+            let state = self.state.lock().unwrap();
+            grid(drop.chunk())
+                .filter(|key| chunks.contains_key(key))
+                .filter_map(|key| state.by_chunk.get(&key))
+                .flat_map(|g| g.iter())
+                .find(|m| nearby(m))
+                .cloned()
+        };
+        let Some(mob) = mob else { return Ok(()) };
+        let Some(member) = mob.brain.raid else {
+            return Ok(());
+        };
+        if !self.banner_candidate(&mob)
+            || drop.pickup_delay() != 0
+            || drop.item() != Some(&crate::player_data::Item::ominous_banner())
+            || !ground.still_present(&drop)
+            || !self.carrier_event(chunks, &mob, &drop, false, 0)
+            || !self.banner_candidate(&mob)
+        {
+            return Ok(());
+        }
+        let mut rng = mob.brain.rng();
+        let old = mob.equipped_item(5);
+        let drops = if let Some(item) = &old
+            && mob.replacement_drop(5, rng.next_float())
+        {
+            ground.prepare(
+                chunks,
+                ground::Source::Mob(mob.pose.pos),
+                vec![item.clone()],
+            )?
+        } else {
+            Vec::new()
+        };
+        // Serialize competing claimants with the wave membership and ground take.
+        let _save = self.rewards.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if state
+            .by_chunk
+            .values()
+            .any(|group| group.iter().any(|m| m.leads_wave(member)))
+        {
+            return Ok(());
+        }
+        if let Some(group) = state.by_chunk.get_mut(&mob.pose.chunk())
+            && let Some(actual) = Arc::make_mut(group).iter_mut().find(|m| nearby(m))
+            && actual.health > 0.
+            && !actual.no_ai
+            && actual.equipped_item(5) == old
+            && actual.brain.random == mob.brain.random
+            && let Some(raid) = &mut actual.brain.raid
+            && raid.id == member.id
+            && raid.wave == member.wave
+            && ground.villager_take(&drop, id, None)?
+        {
+            raid.leader = true;
+            actual.brain.patrol_leader = true;
+            actual.brain.random = rng.state().seed;
+            actual.brain.path.clear();
+            actual.brain.target = None;
+            if let Some(slots) = actual.plugin_equipment.as_mut() {
+                slots[5] = None;
+            }
+            if let Some(pillager) = actual.pillager.as_mut() {
+                pillager.leader = true;
+            }
+            std::mem::drop(state);
+            if !drops.is_empty() {
+                ground.publish(drops);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn banner_recovery_requires_an_active_leaderless_wave_and_takes_once() -> io::Result<()> {
+    use crate::player_data::Item;
+    alerts::ground_test(false, |sim, live, chunks, key, ground| {
+        let pos = [40.5, 64., 40.5];
+        let mut raid = Raid::new([40, 64, 40], Difficulty::Normal);
+        raid.id = 7;
+        raid.started = true;
+        raid.groups = 2;
+        sim.raids.lock().unwrap().raids.insert(7, raid);
+        let mut mob = sim.spawn(Kind::Pillager, pos, false)?;
+        mob.brain.raid = Some(RaidMember {
+            id: 7,
+            wave: 2,
+            leader: false,
+        });
+        let mut leader = sim.spawn(Kind::Vindicator, pos, false)?;
+        leader.brain.raid = Some(RaidMember {
+            id: 7,
+            wave: 2,
+            leader: true,
+        });
+        let mut drops = ground.prepare(
+            chunks,
+            ground::Source::Mob(pos),
+            vec![Item::ominous_banner()],
+        )?;
+        drops[0].set_pickup_delay(0);
+        ground.publish(drops);
+        let items = ground.village_items(chunks);
+        let drop = items[&key][0].clone();
+        let mut takes = Vec::new();
+        let air = sim.registry.default_block_state("minecraft:air");
+        let stone = sim.registry.default_block_state("minecraft:stone");
+        let block = |_, y, _| if y < 64 { stone } else { air };
+        let groups = [(key, Arc::new(vec![leader.clone()]))];
+        let goals = illagers::Goals::new(sim, live, &groups, &[], &block);
+        assert!(goals.banner_step(&mut mob, &items, &mut takes).is_none());
+        leader.health = 0.;
+        let groups = [(key, Arc::new(vec![leader]))];
+        let goals = illagers::Goals::new(sim, live, &groups, &[], &block);
+        mob.pose.pos[0] += 6.;
+        mob.pose.grounded = true;
+        assert!(goals.banner_step(&mut mob, &items, &mut takes).is_some());
+        assert!(!mob.brain.path.is_empty() && takes.is_empty());
+        mob.pose.pos = pos;
+        assert!(goals.banner_step(&mut mob, &items, &mut takes).is_some());
+        assert_eq!(takes.len(), 1);
+        sim.state.lock().unwrap().insert(mob);
+        let take = takes.pop().unwrap();
+        sim.recover_banner(chunks, ground, take.clone())?;
+        sim.recover_banner(chunks, ground, take.clone())?;
+        assert!(!ground.still_present(&drop));
+        let state = sim.state.lock().unwrap();
+        let promoted = state.by_chunk[&key]
+            .iter()
+            .find(|m| m.id == take.0)
+            .unwrap();
+        assert!(promoted.captain() && promoted.pillager.as_ref().unwrap().leader);
+        assert_eq!(promoted.equipped_item(5), Some(Item::ominous_banner()));
+        assert!(Mob::load(5, &promoted.save())?.captain());
+        Ok(())
+    })
+}

@@ -16,10 +16,25 @@ pub(crate) struct BowGoal {
 
 impl Mob {
     pub(crate) fn armed_archer(&self) -> bool {
-        matches!(
-            self.kind,
-            Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Illusioner
-        ) && !self.brain.bow.unarmed
+        self.bow_hand().is_some()
+    }
+
+    pub(crate) fn bow_hand(&self) -> Option<usize> {
+        if !self.kind.skeleton_family() && self.kind != Kind::Illusioner {
+            return None;
+        }
+        let main = self.plugin_equipment_slot(0).map_or_else(
+            || self.kind != Kind::WitherSkeleton && !self.brain.bow.unarmed,
+            |hand| hand.as_ref().is_some_and(|item| item.id == "minecraft:bow"),
+        );
+        if main {
+            Some(0)
+        } else {
+            self.plugin_equipment_slot(1)?
+                .as_ref()
+                .filter(|item| item.id == "minecraft:bow")
+                .map(|_| 1)
+        }
     }
 
     pub(crate) fn bow_attack(

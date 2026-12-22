@@ -67,6 +67,10 @@ fn host(name: &str) -> bool {
 const HEAD_LIMIT: f32 = 75.;
 const HEAD_SPEED: f32 = 10.;
 impl Kind {
+    pub(crate) fn patrols_village(self) -> bool {
+        matches!(self, Self::Zombie | Self::ZombieVillager | Self::Husk)
+    }
+
     pub(crate) fn skeleton_family(self) -> bool {
         matches!(
             self,
@@ -1888,10 +1892,19 @@ impl Mob {
             self.brain.target = None;
             return None;
         }
-        let overridden = self.custom_melee();
+        let equipped = self.plugin_equipment_slot(0);
+        let armed = equipped.map_or_else(|| self.gear.damage_bonus().is_some(), Option::is_some);
+        let overridden = if equipped.is_some() {
+            let key = crate::attributes::Key::AttackDamage;
+            self.native_attribute(key)
+                .map(|native| self.attributes.value(key, &native) as f32)
+        } else {
+            self.custom_melee()
+        };
         let brain = &mut self.brain;
         let spider = self.kind.spider();
         let persistent = spider
+            || self.kind.zombie()
             || matches!(
                 self.kind,
                 Kind::Wolf
@@ -1976,13 +1989,13 @@ impl Mob {
             uuid: self.uuid,
             pose: self.pose,
             health: self.health,
-            armed: self.gear.damage_bonus().is_some(),
+            armed,
             trial_knockback: self.gear.trial_knockback(),
             baby_zombie: self.baby_zombie,
             burning: matches!(
                 self.kind,
                 Kind::Zombie | Kind::ZombieVillager | Kind::Drowned | Kind::Husk
-            ) && self.gear.damage_bonus().is_none()
+            ) && !armed
                 && self.fire_ticks > 0,
         };
         let in_reach = strike.in_reach(&player.body);
@@ -2002,6 +2015,7 @@ impl Mob {
         };
         let starting = !brain.pursuing;
         if starting {
+            brain.raise_arm_ticks = 0;
             let path = route();
             if path.is_empty() && !in_reach && !(spider && can_path) {
                 return None;
@@ -2044,6 +2058,9 @@ impl Mob {
                 brain.repath_delay += 15;
             }
             brain.target = Some(player.pos);
+        }
+        if self.kind.zombie() {
+            brain.raise_arm_ticks = brain.raise_arm_ticks.saturating_add(1);
         }
         brain.attack_delay = (brain.attack_delay - 1).max(0);
         if self.kind == Kind::PolarBear {
@@ -2148,6 +2165,103 @@ impl Mob {
             }
         }
         (input, jump, strike)
+    }
+
+    pub(crate) fn village_goal(
+        &mut self,
+        occupied: &[Cell],
+        registry: &RegistrySnapshot,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+    ) -> Option<(Point, Point)> {
+        let pos = self.pose.pos;
+        let center = |cell: Cell| cell.map(|v| f64::from(v) + 0.5);
+        let distance = |cell| distance_sq(pos, center(cell));
+        let stop = (4. + self.dimensions()[0]).powi(2);
+        let brain = &mut self.brain;
+        let busy = brain.pursuing
+            || brain.prey.is_some()
+            || brain.mob_mount.is_some()
+            || brain.cart.is_some()
+            || self.no_ai;
+        if let Some(patrol) = brain.village_patrol.as_mut()
+            && let Some(destination) = patrol.destination
+        {
+            let done = brain.path.is_empty() || distance(destination) < stop;
+            if !busy && !done && occupied.contains(&destination) {
+                let point = center(destination);
+                return Some((point, point));
+            }
+            if done && !busy {
+                if patrol.visited.len() == 15 {
+                    patrol.visited.remove(0);
+                }
+                patrol.visited.push(destination);
+            }
+            patrol.destination = None;
+            if brain.target == Some(center(destination)) {
+                brain.target = None;
+                brain.path.clear();
+            }
+        }
+        if busy
+            || occupied.is_empty()
+            || self.ticks > 1 && self.ticks.wrapping_add(self.id) & 1 != 0
+        {
+            return None;
+        }
+        let start = pos.map(|v| v.floor() as i32);
+        if !occupied
+            .iter()
+            .any(|p| (0..3).all(|i| (start[i] >> 4).abs_diff(p[i] >> 4) <= 6))
+        {
+            return None;
+        }
+        let terrain = Terrain::for_mob(self, registry, block);
+        let brain = &mut self.brain;
+        let mut random = brain.rng();
+        let patrol = brain.village_patrol.get_or_insert_with(Default::default);
+        // LandRandomPos scores ten land samples by distance from the
+        // zombie to an unvisited, occupied village POI near each sample.
+        let mut best = None;
+        for _ in 0..10 {
+            let mut sample = [
+                start[0] + random.next_int_inclusive(-15, 15),
+                start[1] + random.next_int_inclusive(-7, 7),
+                start[2] + random.next_int_inclusive(-15, 15),
+            ];
+            if !terrain
+                .cell([sample[0], sample[1] - 1, sample[2]])
+                .is_some_and(|(_, m)| m.solid_render)
+            {
+                continue;
+            }
+            while sample[1] < start[1] + 7
+                && terrain.cell(sample).is_some_and(|(_, m)| m.blocks_motion)
+            {
+                sample[1] += 1;
+            }
+            if !terrain.support(sample) || !terrain.clear(sample) || terrain.malus(sample) != 0. {
+                continue;
+            }
+            let sample = center(sample);
+            for &poi in occupied {
+                if distance_sq(sample, center(poi)) <= 100.
+                    && distance(poi) >= stop
+                    && !patrol.visited.contains(&poi)
+                    && best.is_none_or(|other| {
+                        distance(poi) < distance(other)
+                            || distance(poi) == distance(other) && poi < other
+                    })
+                {
+                    best = Some(poi);
+                }
+            }
+        }
+        brain.random = random.state().seed;
+        let next = best?;
+        patrol.destination = Some(next);
+        let point = center(next);
+        Some((point, point))
     }
 
     /// AcquirePoi must reserve only a reachable ticket. PathFinder checks
@@ -2258,7 +2372,12 @@ impl Mob {
             None
         } else if drowned && self.seek_water(&terrain, start, select, &mut random) {
             None
-        } else if drowned && self.gear.trident() {
+        } else if drowned
+            && self.plugin_equipment_slot(0).map_or_else(
+                || self.gear.trident(),
+                |item| item.as_ref().is_some_and(|i| i.id == "minecraft:trident"),
+            )
+        {
             self.trident_goal(&terrain, players, select, &mut random);
             None
         } else if matches!(
@@ -2380,6 +2499,7 @@ impl Mob {
         }
         if let Some((target, eyes)) = family_goal
             && brain.panic <= 0
+            && !(self.kind.zombie() && brain.pursuing)
             && !(brain.egg_goal.as_ref().is_some_and(|e| e.target.is_some()) && brain.pursuing)
         {
             brain.graze_ticks = 0;
@@ -2400,7 +2520,11 @@ impl Mob {
             } else if brain.target.map(|p| p.map(|x| x.floor() as i32)) != Some(goal)
                 || brain.path.is_empty()
             {
-                let stop_adjacent = self.kind == Kind::CopperGolem
+                let stop_adjacent = brain
+                    .village_patrol
+                    .as_ref()
+                    .is_some_and(|p| p.destination == Some(goal))
+                    || self.kind == Kind::CopperGolem
                     || self.kind == Kind::Villager && self.villager.ai.plan().plot != Some(goal);
                 brain.path = terrain.path_within(start, goal, u32::from(stop_adjacent));
                 brain.target = Some(target);
@@ -2731,4 +2855,37 @@ mod ground_tests {
         assert!(!progress.clone().stuck(101, moved, 0.1, next, waypoint));
         Ok(())
     }
+}
+
+#[test]
+fn village_patrol_rotates_occupied_sites_and_yields_to_combat_and_daylight() -> std::io::Result<()>
+{
+    let mut mob = Mob::new(1, Kind::Zombie, Default::default(), false)?;
+    let sites = [[8, 0, 0], [12, 0, 0]];
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    let stone = registry.default_block_state("minecraft:stone").unwrap();
+    let block = |_, y, _| Some(if y < 0 { stone } else { air });
+    mob.brain.random = 123;
+    let search = |mob: &mut Mob, sites: &[Cell]| {
+        (0..32).find_map(|_| mob.village_goal(sites, &registry, &block))
+    };
+    assert!(search(&mut mob, &[]).is_none());
+    let goal = search(&mut mob, &sites[..1]).unwrap();
+    assert_eq!(goal.0, [8.5, 0.5, 0.5]);
+    mob.steer(&registry, &block, &[], Some(goal));
+    assert!(!mob.brain.path.is_empty());
+    mob.pose.pos[0] = 6.;
+    assert_eq!(search(&mut mob, &sites).unwrap().0, [12.5, 0.5, 0.5]);
+    mob.brain.prey = Some(8);
+    assert!(search(&mut mob, &sites).is_none());
+    mob.brain.prey = None;
+    mob.pose.pos[0] = 0.;
+    let next = search(&mut mob, &sites).unwrap().0;
+    assert_eq!(next, [12.5, 0.5, 0.5]);
+    mob.brain.target = Some(next);
+    mob.brain.path.push(sites[1]);
+    assert!(search(&mut mob, &[]).is_none());
+    assert!(mob.brain.path.is_empty());
+    Ok(())
 }

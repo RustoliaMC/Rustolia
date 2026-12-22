@@ -203,10 +203,12 @@ fn equip_mob_projectile(shot: &mut Thrown, mob: &Mob) {
         shot.item = trident;
     } else if let Projectile::Arrow(arrow) = &mut shot.kind
         && !arrow.trident
-        && mob.trial_spawned
-        && let Some(bow) = mob.main_hand()
+        && let Some(bow) = mob.bow_hand().and_then(|slot| mob.equipped_item(slot))
     {
         arrow.fired_from_mob_bow(&bow);
+        if mob.kind == Kind::WitherSkeleton || bow.enchantment("flame") > 0 {
+            arrow.fire = 2000;
+        }
     }
 }
 
@@ -884,4 +886,63 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[test]
+fn wither_skeleton_reassesses_saved_bow_and_ignites_arrows() -> io::Result<()> {
+    let mut mob = Mob::new(1, Kind::WitherSkeleton, Default::default(), false)?;
+    assert!(!mob.armed_archer());
+    let mut tag = mob.save();
+    let Some(crate::nbt::Tag::Compound(slots)) = tag.get_mut("equipment") else {
+        unreachable!()
+    };
+    let mut bow = Item::new("bow", 1)?;
+    bow.set_levels(
+        "minecraft:enchantments",
+        [
+            ("minecraft:power", crate::nbt::Tag::Int(3)),
+            ("minecraft:punch", crate::nbt::Tag::Int(2)),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    slots.insert("mainhand", bow.compound(None));
+    mob = Mob::load(2, &tag)?;
+    assert!(mob.armed_archer());
+    let victim = Mob::new(
+        3,
+        Kind::Zombie,
+        EntityPose {
+            pos: [5., 0., 0.],
+            ..Default::default()
+        },
+        false,
+    )?;
+    let mut shot = Thrown::mob_projectile(
+        4,
+        mob.id,
+        mob.eyes(),
+        illagers::target(&victim),
+        mob.kind,
+        (3, 14),
+        &mut LegacyRandomSource::new(1),
+    )?;
+    equip_mob_projectile(&mut shot, &mob);
+    let Projectile::Arrow(arrow) = shot.kind else {
+        unreachable!()
+    };
+    assert_eq!(arrow.fire, 2000);
+    let (loaded, _) = Thrown::load(5, &shot.save([5; 16])?)?;
+    let Projectile::Arrow(restored) = loaded.kind else {
+        unreachable!()
+    };
+    assert_eq!(
+        (restored.mob_power(), restored.mob_punch(), restored.fire),
+        (3, 2, 2000)
+    );
+    mob.acquired_gear(0, Kind::wither_sword());
+    assert!(!mob.armed_archer());
+    mob.acquired_gear(1, bow);
+    assert_eq!(Mob::load(6, &mob.save())?.bow_hand(), Some(1));
+    Ok(())
 }

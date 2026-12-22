@@ -555,7 +555,13 @@ impl Mob {
             }
             Some(Tag::String(name))
                 if *name == "JOCKEY"
-                    && matches!(kind, Kind::SkeletonHorse | Kind::Skeleton)
+                    && matches!(
+                        kind,
+                        Kind::SkeletonHorse
+                            | Kind::Skeleton
+                            | Kind::Strider
+                            | Kind::ZombifiedPiglin
+                    )
                     && !from_spawner =>
             {
                 Some(SpawnOrigin::Jockey)
@@ -1055,6 +1061,7 @@ impl Mob {
         mob.gear.left = match tag.get("LeftHanded") {
             Some(Tag::Byte(v @ (0 | 1)))
                 if kind.finalize_equipment()
+                    || kind == Kind::Strider
                     || kind.nether()
                     || kind.wild_group()
                     || matches!(kind, Kind::Phantom(_) | Kind::Parrot) =>
@@ -1222,15 +1229,9 @@ impl Mob {
             {
                 mob.load_nether(tag)?;
             }
-        } else if kind.rolls_gear() {
+        } else if kind.rolls_gear() || kind == Kind::WitherSkeleton {
             mob.load_gear(tag)?;
-        } else if kind == Kind::WitherSkeleton {
-            if tag.get("equipment") != Some(&hand_equipment(&Kind::wither_sword()))
-                || tag.get("drop_chances").is_some()
-            {
-                return Err(invalid("unsupported wither skeleton equipment"));
-            }
-            if effects.get(crate::effects::Kind::Wither).is_some() {
+            if kind == Kind::WitherSkeleton && effects.get(crate::effects::Kind::Wither).is_some() {
                 return Err(invalid("wither skeletons are immune to wither"));
             }
         } else if kind == Kind::SulfurCube {
@@ -1656,18 +1657,7 @@ impl Mob {
                 tag.insert("RaidId", Tag::Int(member.id));
             }
         }
-        if matches!(self.kind, Kind::Piglin | Kind::ZombifiedPiglin) {
-            let mut chances = Compound::new();
-            for (slot, name) in SLOTS.into_iter().enumerate() {
-                if self.gear.preserved(slot) && self.equipped_item(slot).is_some() {
-                    chances.insert(name, Tag::Float(2f32.to_bits()));
-                }
-            }
-            if !chances.is_empty() {
-                tag.insert("drop_chances", Tag::Compound(chances));
-            }
-        }
-        if let Some(chances) = self.gear.shell_chances() {
+        if let Some(chances) = self.gear_chances() {
             tag.insert("drop_chances", chances);
         }
         if let Some(chances) = self.captain_chances() {
@@ -1678,9 +1668,6 @@ impl Mob {
         }
         if self.trial_spawned {
             tag.insert(SPAWN_REASON, Tag::String("TRIAL_SPAWNER".into()));
-            if let Some(chances) = self.gear.trial_chances() {
-                tag.insert("drop_chances", chances);
-            }
         }
         if self.from_spawner {
             tag.insert(PAPER_SPAWNER, Tag::Byte(1));

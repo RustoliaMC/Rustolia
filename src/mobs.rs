@@ -39,7 +39,7 @@ mod copper;
 mod environment;
 mod equipment;
 pub(crate) use copper::CopperGolem;
-pub(crate) use equipment::PluginEquipment;
+pub(crate) use equipment::{PluginEquipment, SpawnEnchanting};
 mod protection;
 pub(crate) use environment::{BeforeExtinguish, sky_darkening};
 pub(crate) use equipment::Gear;
@@ -891,6 +891,12 @@ pub(crate) struct RaidMember {
     pub leader: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct VillagePatrol {
+    pub destination: Option<[i32; 3]>,
+    pub visited: Vec<[i32; 3]>,
+}
+
 /// A running raid goal is transient. Only raid membership survives a reload.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RaidMovement {
@@ -1062,6 +1068,8 @@ pub(crate) struct Brain {
     pub pursuing: bool,
     pub unseen_ticks: i32,
     pub attack_delay: i32,
+    pub raise_arm_ticks: u8,
+    pub village_patrol: Option<Box<VillagePatrol>>,
     pub repath_delay: i32,
     pub in_powder_snow: bool,
     pub cold: bool,
@@ -1274,9 +1282,12 @@ impl Mob {
 
 impl Kind {
     pub fn supports_lead(self) -> bool {
-        (self.farm_animal() && self != Self::Turtle)
+        (self.farm_animal() && !matches!(self, Self::Panda | Self::Turtle))
             || self.ageable_water()
-            || matches!(self, Self::Allay | Self::SulfurCube)
+            || matches!(
+                self,
+                Self::Allay | Self::SulfurCube | Self::Zoglin | Self::Parrot
+            )
     }
 }
 
@@ -1486,7 +1497,7 @@ impl Mob {
         }
         match self.kind {
             Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Illusioner
-                if self.armed_archer() =>
+                if !self.brain.bow.unarmed =>
             {
                 Some(
                     crate::player_data::Item::new(Illusioner::DEFAULT_WEAPON, 1)

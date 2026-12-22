@@ -212,7 +212,11 @@ impl Mob {
             if n.weapon.as_ref().is_some_and(|it| {
                 it.count != 1
                     || !self.gear.preserved(0)
-                        && !(self.kind == Kind::ZombifiedPiglin && it.id == "minecraft:iron_spear")
+                        && !(self.kind == Kind::ZombifiedPiglin
+                            && matches!(
+                                it.id.as_str(),
+                                "minecraft:iron_spear" | "minecraft:warped_fungus_on_a_stick"
+                            ))
                         && !matches!(
                             it.id.as_str(),
                             "minecraft:golden_sword"

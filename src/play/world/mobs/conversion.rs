@@ -75,6 +75,10 @@ impl Simulation {
         converted.fall_distance = mob.fall_distance;
         if !matches!(kind, Kind::Villager | Kind::ZombieVillager) {
             converted.gear = mob.gear;
+            if matches!(kind, Kind::Stray | Kind::Drowned | Kind::Zombie) {
+                converted.plugin_equipment = mob.plugin_equipment.clone();
+                converted.can_pick_up = mob.can_pick_up;
+            }
             converted.baby_zombie = mob.baby_zombie;
         }
         converted.hurt_ticks = mob.hurt_ticks;

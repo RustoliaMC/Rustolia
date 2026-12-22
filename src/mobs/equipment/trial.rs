@@ -156,15 +156,21 @@ impl Gear {
             Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched => &Hand::RANGED,
             _ => return Err(invalid("unsupported trial equipment")),
         };
-        let hand = weapons
-            .iter()
-            .copied()
-            .find(|v| &v.item() == hand)
-            .ok_or_else(|| invalid("unsupported trial weapon"))?;
+        // A pickup supersedes the table's hand. Retain the trial armor
+        // without reapplying any displaced weapon enchantments.
+        let hand = if self.preserved(0) {
+            weapons[0]
+        } else {
+            weapons
+                .iter()
+                .copied()
+                .find(|v| &v.item() == hand)
+                .ok_or_else(|| invalid("unsupported trial weapon"))?
+        };
         let mut tier = None;
         let mut armor = 0;
         for slot in [2, 3] {
-            if chances.get(SLOTS[slot]).is_some() {
+            if chances.get(SLOTS[slot]) == Some(&Tag::Float(0)) {
                 armor |= 1 << slot;
                 match self.pieces[slot] {
                     // A worn-out helmet leaves a zero slot drop chance.

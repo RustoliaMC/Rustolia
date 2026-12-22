@@ -50,14 +50,10 @@ impl Endpoint {
         let can_tie = m.kind.supports_lead()
             && (m.sulfur_cube.is_none() || m.filled_sulfur_cube())
             && !(m.kind == Kind::Wolf && m.wolf.anger_end > 0)
-            && !(m.kind.nautilus()
-                && (m.nautilus.anger.is_some()
-                    || m.brain.prey.is_some()
-                    || m.kind == Kind::ZombieHorse
-                        && !m.horse.tamed
-                        && m.mob_passenger().is_some()
-                    || m.kind == Kind::CamelHusk && m.mob_passenger().is_some()
-                    || m.kind == Kind::ZombieNautilus && m.mob_passenger().is_some()));
+            && !(m.kind.nautilus() && (m.nautilus.anger.is_some() || m.brain.prey.is_some()))
+            && !(m.mob_passenger().is_some()
+                && (matches!(m.kind, Kind::CamelHusk | Kind::ZombieNautilus)
+                    || m.kind == Kind::ZombieHorse && !m.horse.tamed));
         Self {
             id: m.id,
             uuid: m.uuid,
@@ -381,4 +377,36 @@ impl Simulation {
         }
         true
     }
+}
+
+#[test]
+fn species_and_first_mob_rider_control_leash_eligibility() -> io::Result<()> {
+    for kind in [Kind::Panda, Kind::Zoglin, Kind::Parrot] {
+        let mut mob = Mob::new(1, kind, Default::default(), false)?;
+        let allowed = kind != Kind::Panda;
+        assert_eq!(Endpoint::animal(&mob).can_tie, allowed);
+        mob.leash = Some(Leash::new([2; 16], Some(2)));
+        let restored = Mob::load(3, &mob.save());
+        assert_eq!(restored.is_ok(), allowed, "{kind:?} {restored:?}");
+        if allowed {
+            assert_eq!(restored?.leash.unwrap().uuid, [2; 16]);
+        }
+    }
+    for kind in [
+        Kind::CamelHusk,
+        Kind::ZombieHorse,
+        Kind::ZombieNautilus,
+        Kind::Horse,
+    ] {
+        let mut mount = Mob::new(1, kind, Default::default(), false)?;
+        assert!(Endpoint::animal(&mount).can_tie);
+        mount.set_mob_passenger(Some(2));
+        assert_eq!(Endpoint::animal(&mount).can_tie, kind == Kind::Horse);
+        mount.horse.tamed = true;
+        assert_eq!(
+            Endpoint::animal(&mount).can_tie,
+            matches!(kind, Kind::Horse | Kind::ZombieHorse)
+        );
+    }
+    Ok(())
 }

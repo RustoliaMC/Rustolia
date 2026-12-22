@@ -64,8 +64,10 @@ fn skeleton_coating(bogged: bool, parched: bool) -> Tag {
 enum MobBow {
     #[default]
     Plain,
-    Power,
-    Punch,
+    Enchanted {
+        power: u8,
+        punch: u8,
+    },
     Crossbow(u16),
 }
 
@@ -73,18 +75,17 @@ impl MobBow {
     fn from_item(item: &Item) -> Self {
         if item.id == "minecraft:crossbow" && item.damage() < 465 {
             Self::Crossbow(item.damage() as u16)
-        } else if item.enchantment("power") == 1 {
-            Self::Power
-        } else if item.enchantment("punch") == 1 {
-            Self::Punch
         } else {
-            Self::Plain
+            match (item.enchantment("power"), item.enchantment("punch")) {
+                (0, 0) => Self::Plain,
+                (power, punch) => Self::Enchanted { power, punch },
+            }
         }
     }
 
     fn stack(self) -> io::Result<Item> {
         let mut bow = Item::new("minecraft:bow", 1)?;
-        let name = match self {
+        let (power, punch) = match self {
             Self::Plain => return Ok(bow),
             Self::Crossbow(wear) => {
                 let mut crossbow = Item::new("minecraft:crossbow", 1)?;
@@ -93,12 +94,15 @@ impl MobBow {
                 }
                 return Ok(crossbow);
             }
-            Self::Power => "minecraft:power",
-            Self::Punch => "minecraft:punch",
+            Self::Enchanted { power, punch } => (power, punch),
         };
         bow.set_exact_levels(
             "minecraft:enchantments",
-            [(name, Tag::Int(1))].into_iter().collect(),
+            [("minecraft:power", power), ("minecraft:punch", punch)]
+                .into_iter()
+                .filter(|(_, level)| *level > 0)
+                .map(|(name, level)| (name, Tag::Int(level.into())))
+                .collect(),
         );
         Ok(bow)
     }
@@ -127,11 +131,17 @@ impl Arrow {
     }
 
     pub(crate) fn mob_power(self) -> u8 {
-        u8::from(self.mob_bow == MobBow::Power)
+        match self.mob_bow {
+            MobBow::Enchanted { power, .. } => power,
+            _ => 0,
+        }
     }
 
     pub(crate) fn mob_punch(self) -> u8 {
-        u8::from(self.mob_bow == MobBow::Punch)
+        match self.mob_bow {
+            MobBow::Enchanted { punch, .. } => punch,
+            _ => 0,
+        }
     }
 
     pub(super) fn dispensed() -> Self {

@@ -395,6 +395,7 @@ pub(super) struct Simulation {
     parrots_are_unaffected_by_player_movement: bool,
     animal_foods: Option<Arc<crate::consumption::Consumables>>,
     piglin_interests: piglin::Interests,
+    spawn_enchanting: crate::mobs::SpawnEnchanting,
     axes: Vec<u32>,
     puffer_safe: Vec<u32>,
     pub(super) piglin_guarded: Vec<u32>,
@@ -959,14 +960,21 @@ impl Simulation {
         group: Option<bool>,
     ) {
         let difficulty = self.difficulty();
-        mob.roll_gear(
-            random,
-            self.clock.effective_difficulty(difficulty),
-            difficulty == Difficulty::Hard,
-            group,
-        );
+        let effective = self.clock.effective_difficulty(difficulty);
+        mob.roll_gear(random, effective, difficulty == Difficulty::Hard, group);
+        let special = ((effective - 2.) / 2.).clamp(0., 1.);
+        let halloween = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .is_ok_and(|d| {
+                matches!(
+                    crate::civil_time::civil_from_days((d.as_secs() / 86400) as i64),
+                    (_, 10, 31)
+                )
+            });
+        self.spawn_enchanting
+            .finish(&self.registry, mob, random, special, halloween);
         if mob.kind.zombie() {
-            mob.zombie_attributes(self.clock.effective_difficulty(difficulty));
+            mob.zombie_attributes(effective);
         }
     }
 
@@ -1477,6 +1485,24 @@ impl Simulation {
         climate.eye_light = std::mem::take(&mut chunks.eye_light);
         let block = terrain_ids::reader(&terrain, &self.registry);
         village.arbitrate(self, chunks, &groups, &block);
+        // Validate occupied tickets once for all nighttime zombie searches,
+        // including saved claims whose villagers are currently unloaded.
+        let patrol_sites: Vec<_> = if !climate.bright_outside()
+            && groups
+                .iter()
+                .any(|(_, g)| g.iter().any(|m| m.kind.patrols_village() && !m.no_ai))
+        {
+            village::reservations(chunks, &groups)
+                .into_iter()
+                .filter_map(|(p @ [x, y, z], count)| {
+                    let data = terrain.get(&ChunkPos::new(x >> 4, z >> 4))?;
+                    let poi = crate::auxiliary::PoiType::for_block(data.block(x, y, z)?)?;
+                    (count > 0 && poi.max_tickets > 0).then_some(p)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         crate::scheduler::trace::mark("terrain");
         let sun = sun_flee::Sun::new(self, &terrain);
         let (mut lid_boxes, lid_pushes) = chunks.moving_lids();
@@ -1494,7 +1520,7 @@ impl Simulation {
         let nearby_items = if groups.iter().any(|(_, members)| {
             members
                 .iter()
-                .any(|m| matches!(m.kind, Kind::Dolphin | Kind::Piglin))
+                .any(|m| m.brain.raid.is_some() || matches!(m.kind, Kind::Dolphin | Kind::Piglin))
         }) {
             ground.village_items(chunks)
         } else {
@@ -1502,6 +1528,7 @@ impl Simulation {
         };
         let mut fish = fish::Schools::new(self, live, &groups, &players, &block, &nearby_items);
         let mut illagers = illagers::Goals::new(self, live, &groups, &players, &block);
+        let mut banner_takes = Vec::new();
         let mut piglin_pickups = piglin::Pickups::default();
         // The piglin sensor handles currency alongside other wanted stacks.
         // Disable the older ingot-only search so it cannot queue a second take.
@@ -1661,24 +1688,7 @@ impl Simulation {
                         mob.brain.cart = None;
                         mob.brain.boarding_cooldown = 60;
                     }
-                    if mob.brain.cart.is_none()
-                        && mob.brain.mob_mount.is_none()
-                        && (mob.brain.piglin.portal
-                            || mob.chicken_jockey
-                            || mob.kind == Kind::Bat
-                            || mob.kind.aquatic() && !mob.persistent && !mob.fish.from_bucket
-                            || mob.spawn_origin.is_some()
-                                && (mob.kind.hostile()
-                                    || matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk)
-                                    || (mob.kind == Kind::Cat && mob.wolf.owner.is_none()
-                                        || mob.kind == Kind::Ocelot && !mob.cat.trusting)
-                                        && mob.ticks > 2400)
-                            || mob.kind == Kind::Vex && mob.brain.vex.life.is_some()
-                            || mob.kind == Kind::Enderman
-                                && self.dimension == crate::level::BuiltinDimension::End)
-                        && mob.kind != Kind::Wither
-                        && natural::despawn(&mut mob, &players, &terrain, self, &climate)?
-                    {
+                    if natural::despawn(&mut mob, &players, &terrain, self, &climate)? {
                         continue;
                     }
                     if mob.kind == Kind::SkeletonHorse
@@ -1995,6 +2005,16 @@ impl Simulation {
                         } else {
                             following.or(goal)
                         };
+                        let goal = if mob.kind.patrols_village() {
+                            let patrol = mob.village_goal(
+                                if goal.is_none() { &patrol_sites } else { &[] },
+                                &self.registry,
+                                &block,
+                            );
+                            goal.or(patrol)
+                        } else {
+                            goal
+                        };
                         let sleeping =
                             mob.kind == Kind::Villager && mob.villager.ai.sleeping.is_some();
                         let trading = matches!(mob.kind, Kind::Villager | Kind::WanderingTrader)
@@ -2069,6 +2089,11 @@ impl Simulation {
                                 &signals,
                                 &mut sonic_hits,
                             )?
+                        } else if mob.brain.raid.is_some()
+                            && let Some(step) =
+                                illagers.banner_step(&mut mob, &nearby_items, &mut banner_takes)
+                        {
+                            step
                         } else if mob.kind == Kind::Cat
                             && let Some(enemy) = opponent
                         {
@@ -2974,6 +2999,9 @@ impl Simulation {
             self.bee_action(chunks, key, id)?;
         }
         village.apply_meals(self, chunks, live, ground, flow)?;
+        for take in banner_takes {
+            self.recover_banner(chunks, ground, take)?;
+        }
         pickups.collect(self, chunks, ground)?;
         piglin_pickups.collect(self, chunks, ground)?;
         couriers.deliver(chunks)?;
@@ -3608,6 +3636,7 @@ impl World {
                 .parrots_are_unaffected_by_player_movement,
             animal_foods: settings.consumables.clone(),
             piglin_interests: piglin::Interests::load(&registry)?,
+            spawn_enchanting: crate::mobs::SpawnEnchanting::load(&registry)?,
             axes: registry
                 .tag_ids("minecraft:item", "minecraft:axes")?
                 .unwrap_or_default(),

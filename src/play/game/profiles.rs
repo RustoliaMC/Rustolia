@@ -154,6 +154,7 @@ impl Player {
                 exposure,
                 previous_death: data.last_death()?,
                 last_hurt_by_player: data.last_hurt_by_player()?,
+                last_hurt_by_mob: data.last_hurt_by_mob()?,
                 respawn: data.respawn_config()?,
                 // ServerPlayer clears the sleeping pose on login without
                 // moving the player or attempting to modify the saved bed.
@@ -233,6 +234,7 @@ impl Player {
             .min(attributes.max_health(20., &self.life.effects));
         data.set_vitals(vitals)?;
         data.set_last_hurt_by_player(self.life.last_hurt_by_player)?;
+        data.set_last_hurt_by_mob(self.life.last_hurt_by_mob);
         data.set_exposure(self.life.exposure)?;
         data.set_glowing_tag(self.life.glowing_tag);
         data.set_glide_motion((self.gliding() && !self.dead()).then(|| self.glide_motion()));

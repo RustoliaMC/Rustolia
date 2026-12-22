@@ -425,6 +425,26 @@ fn environmental_messages_resolve_live_mobs_and_tamed_wolf_owners() -> io::Resul
         player
             .life
             .remember_attacker(&session, Some(Source::Mob(mob.uuid)), false);
+        if name == "Zombie" {
+            let profile = Profile {
+                name: "Victim".into(),
+                id: [2; 16],
+                properties: vec![],
+            };
+            let load = || Player::load(&world, &profile, &settings, &registry);
+            let (_, mut data) = load()?;
+            player.confirmed = Some(player.pose);
+            player.life.advance_credit(73);
+            player.save(&world.players, &mut data, &registry)?;
+            let (mut restored, _) = load()?;
+            restored.life.advance_credit(27);
+            assert_eq!(
+                restored.life.kill_credit(&victim, &world).unwrap().kind(),
+                "minecraft:zombie"
+            );
+            restored.life.advance_credit(1);
+            assert!(restored.life.kill_credit(&victim, &world).is_none());
+        }
         let credit = player.life.kill_credit(&victim, &world).unwrap();
         let message = death::message(
             &session,
@@ -450,6 +470,44 @@ fn environmental_messages_resolve_live_mobs_and_tamed_wolf_owners() -> io::Resul
     }
     drop(session);
     drop((victim, owner));
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn environmental_mob_credit_survives_logout_until_the_original_expiry() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (world, executor) = World::open(root.path(), TickRate::default())?;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let profile = Profile {
+        name: "Victim".into(),
+        id: [2; 16],
+        properties: vec![],
+    };
+    let settings = PlaySettings::default();
+    let load = || Player::load(&world, &profile, &settings, &registry);
+    let (mut player, mut data) = load()?;
+    player.confirmed = Some(player.pose);
+    player.life.remember_credit([7; 16], None, false);
+    player.life.advance_credit(73);
+    player.save(&world.players, &mut data, &registry)?;
+    drop(player);
+    let (mut player, mut data) = load()?;
+    assert_eq!(
+        data.as_nbt().get("ticks_since_last_hurt_by_mob"),
+        Some(&crate::nbt::Tag::Int(73))
+    );
+    assert_eq!(player.life.last_hurt_by_mob, Some(([7; 16], 27)));
+    assert!(player.life.last_hurt_by_player.is_none());
+    player.life.advance_credit(27);
+    assert_eq!(player.life.last_hurt_by_mob, Some(([7; 16], 0)));
+    player.life.advance_credit(1);
+    player.confirmed = Some(player.pose);
+    player.save(&world.players, &mut data, &registry)?;
+    let (player, data) = load()?;
+    assert!(player.life.last_hurt_by_mob.is_none());
+    assert!(data.as_nbt().get("last_hurt_by_mob").is_none());
+    assert!(data.as_nbt().get("ticks_since_last_hurt_by_mob").is_none());
     executor.shutdown().unwrap();
     Ok(())
 }

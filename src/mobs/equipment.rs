@@ -2,10 +2,16 @@
 //! Slot order here follows EquipmentSlot.VALUES, not the population order.
 use super::{Kind, Mob};
 use crate::armor::ArmorStats;
+use crate::enchantment_system::{
+    Enchantable, EnchantmentRegistry,
+    providers::{EnchantmentProvider, VanillaEnchantmentProviders},
+};
+use crate::entity_combat_vehicles::monster::skeleton::{AbstractSkeleton, HalloweenHead};
 use crate::nbt::{Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::random::RandomSource;
+use crate::registry::RegistrySnapshot;
 use std::io;
 
 mod trial;
@@ -47,8 +53,9 @@ pub(crate) struct Gear {
     trial: Option<trial::TrialGear>,
     pub left: bool,
     pub shell: bool,
-    /// Mob.canPickUpLoot, rolled during zombie spawn finalization.
-    pub pick_up_loot: bool,
+    /// Slots with full component stacks in the equipment array.
+    exact: u8,
+    seasonal: bool,
     /// Zombie.canBreakDoors, rolled during zombie spawn finalization.
     pub break_doors: bool,
 }
@@ -66,7 +73,11 @@ impl Kind {
     }
 
     pub(crate) fn finalize_equipment(self) -> bool {
-        self.rolls_gear() || matches!(self, Kind::ZombifiedPiglin | Kind::Pillager)
+        self.rolls_gear()
+            || matches!(
+                self,
+                Kind::WitherSkeleton | Kind::ZombifiedPiglin | Kind::Pillager
+            )
     }
 
     pub(crate) fn rolls_gear(self) -> bool {
@@ -165,6 +176,22 @@ impl Mob {
         self.brain.jockey = None;
     }
 
+    pub(crate) fn spawn_traits(&mut self, random: &mut impl RandomSource) {
+        use crate::attributes::{Key, Modifier};
+        if let Some(native) = self.native_attribute(Key::Follow) {
+            self.attributes.add(
+                Key::Follow,
+                native.base,
+                Modifier {
+                    id: "minecraft:random_spawn_bonus".into(),
+                    amount: random.triangle(0., 0.11485000000000001),
+                    op: 1,
+                },
+            );
+        }
+        self.gear.left = random.next_float() < 0.05;
+    }
+
     pub(crate) fn roll_gear(
         &mut self,
         random: &mut impl RandomSource,
@@ -174,17 +201,18 @@ impl Mob {
     ) {
         if let Some(pillager) = &mut self.pillager {
             pillager.leader = random.next_float() < 0.06;
-            let _ = random.triangle(0., 0.11485000000000001);
-            self.gear.left = random.next_float() < 0.05;
+            self.spawn_traits(random);
             return;
         }
         let special = ((effective - 2.) / 2.).clamp(0., 1.);
-        let _ = random.triangle(0., 0.11485000000000001);
-        self.gear.left = random.next_float() < 0.05;
+        self.spawn_traits(random);
+        if self.kind == Kind::WitherSkeleton {
+            return;
+        }
         let zombie = self.kind.zombie();
         if zombie {
             // Zombie.finalizeSpawn shares a single baby roll across a group.
-            self.gear.pick_up_loot = random.next_float() < 0.55 * special;
+            self.can_pick_up = random.next_float() < 0.55 * special;
             self.baby_zombie = group.unwrap_or_else(|| random.next_float() < 0.05);
             self.brain.jockey = if !self.baby_zombie {
                 None
@@ -231,6 +259,165 @@ impl Mob {
     }
 }
 
+pub(crate) struct SpawnEnchanting {
+    definitions: EnchantmentRegistry,
+    provider: EnchantmentProvider,
+}
+
+impl SpawnEnchanting {
+    pub(crate) fn load(registry: &RegistrySnapshot) -> io::Result<Self> {
+        let provider = VanillaEnchantmentProviders::bootstrap(&crate::components::NbtValues)?
+            .into_iter()
+            .find(|(name, _)| name == VanillaEnchantmentProviders::MOB_SPAWN_EQUIPMENT)
+            .ok_or_else(|| invalid("missing mob equipment provider"))?
+            .1;
+        Ok(Self {
+            definitions: registry.enchantment_definitions()?,
+            provider,
+        })
+    }
+
+    pub(crate) fn finish(
+        &self,
+        registry: &RegistrySnapshot,
+        mob: &mut Mob,
+        random: &mut impl RandomSource,
+        special: f32,
+        halloween: bool,
+    ) {
+        if mob.kind.rolls_gear() && !mob.trial_spawned {
+            let tags = crate::components::predicates::RegistryContext {
+                registry,
+                brewing: None,
+                prototypes: &|_| None,
+            };
+            for slot in [0, 2, 3, 4, 5] {
+                let Some(mut item) = mob.equipped_item(slot) else {
+                    continue;
+                };
+                let chance = if slot == 0 { 0.25 } else { 0.5 };
+                if random.next_float() >= chance * special {
+                    continue;
+                }
+                let enchantable = crate::item_behaviors_inventory::Items::by_name(&item.id)
+                    .and_then(|i| i.component("enchantable"))
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .and_then(|v| Enchantable::from_json(&v).ok());
+                if self
+                    .provider
+                    .apply(
+                        &mut item,
+                        Some(Default::default()),
+                        enchantable,
+                        random,
+                        special,
+                        &self.definitions,
+                        &tags,
+                    )
+                    .is_ok_and(|levels| !levels.is_empty())
+                {
+                    mob.exact_gear(slot, item);
+                }
+            }
+        }
+        if mob.kind.skeleton_family() {
+            mob.can_pick_up =
+                AbstractSkeleton::can_pick_up_loot(false, special, || random.next_float());
+        }
+        if !mob.trial_spawned
+            && (mob.kind.rolls_gear() || mob.kind == Kind::WitherSkeleton)
+            && let Some(head) =
+                AbstractSkeleton::halloween_head(mob.equipped_item(5).is_none(), halloween, || {
+                    random.next_float()
+                })
+        {
+            let id = match head {
+                HalloweenHead::CarvedPumpkin => "minecraft:carved_pumpkin",
+                HalloweenHead::JackOLantern => "minecraft:jack_o_lantern",
+            };
+            mob.exact_gear(5, Item::new(id, 1).expect("valid Halloween head"));
+            mob.gear.seasonal = true;
+        }
+    }
+}
+
+impl Mob {
+    fn exact_gear(&mut self, slot: usize, item: Item) {
+        self.gear.exact |= 1 << slot;
+        self.plugin_equipment.get_or_insert_with(Default::default)[slot] = Some(Some(item));
+    }
+
+    pub(super) fn helmet_blocks_sun(&mut self, random: &mut impl RandomSource) -> bool {
+        let Some(slot) = self
+            .plugin_equipment
+            .as_mut()
+            .and_then(|slots| slots[5].as_mut())
+        else {
+            return self.gear.block_sun(random);
+        };
+        let Some(helmet) = slot else { return false };
+        if let Some(item) = crate::item_behaviors_inventory::Items::by_name(&helmet.id)
+            && item.max_damage != 0
+            && !helmet.unbreakable()
+        {
+            let wear = helmet.damage() + random.next_bounded(2) as u32;
+            if wear >= u32::from(item.max_damage) {
+                *slot = None;
+                self.gear.pieces[3] = None;
+                self.gear.helmet_wear = 0;
+            } else {
+                helmet.set_damage(wear).expect("bounded helmet damage");
+            }
+        }
+        true
+    }
+
+    pub(crate) fn acquired_gear(&mut self, slot: usize, item: Item) {
+        if slot == 5 {
+            self.gear.seasonal = false;
+        }
+        if slot == 0 && self.kind.skeleton_family() {
+            self.reset_bow();
+        }
+        self.gear.preserve(slot);
+        self.exact_gear(slot, item);
+        self.persistent = true;
+    }
+
+    pub(crate) fn replacement_drop(&self, slot: usize, roll: f32) -> bool {
+        if self.gear.preserved(slot) {
+            return true;
+        }
+        if slot == 5 && self.gear.seasonal
+            || self
+                .gear
+                .trial
+                .is_some_and(|t| slot == 0 || slot >= 2 && t.armor(slot - 2))
+        {
+            return false;
+        }
+        slot == 1 && self.gear.shell || (roll - 0.1).max(0.) < 0.085
+    }
+
+    pub(super) fn gear_chances(&self) -> Option<Tag> {
+        let mut chances = match self.gear.trial_chances() {
+            Some(Tag::Compound(slots)) => slots,
+            _ => Compound::new(),
+        };
+        for (slot, name) in super::saved::SLOTS.iter().enumerate() {
+            if (self.gear.preserved(slot) || slot == 1 && self.gear.shell)
+                && self.equipped_item(slot).is_some()
+            {
+                chances.insert(*name, Tag::Float(2f32.to_bits()));
+            }
+        }
+        if self.gear.seasonal {
+            chances.insert("head", Tag::Float(0));
+        }
+        (!chances.is_empty()).then_some(Tag::Compound(chances))
+    }
+}
+
 impl Gear {
     pub(crate) fn preserve(&mut self, slot: usize) {
         self.preserved |= 1 << slot;
@@ -252,14 +439,6 @@ impl Gear {
             .then(|| Item::new("minecraft:nautilus_shell", 1).expect("shell"))
     }
 
-    pub(super) fn shell_chances(self) -> Option<Tag> {
-        self.shell.then(|| {
-            let mut chances = Compound::new();
-            chances.insert("offhand", Tag::Float(2f32.to_bits()));
-            Tag::Compound(chances)
-        })
-    }
-
     pub(super) fn weapon(self) -> Option<Item> {
         let (id, _) = WEAPONS[self.weapon? as usize];
         Some(Item::new(id, 1).expect("valid mob weapon"))
@@ -278,9 +457,6 @@ impl Gear {
 
     pub(super) fn leather_boots(self) -> bool {
         self.pieces[0] == Some(0)
-    }
-    pub(super) fn insulated(self) -> bool {
-        self.pieces.contains(&Some(0))
     }
     pub(crate) fn helmet(self) -> bool {
         self.pieces[3].is_some()
@@ -342,7 +518,7 @@ impl Mob {
             values.insert("head", Item::ominous_banner().compound(None));
         }
         for (slot, name) in super::saved::SLOTS.iter().enumerate() {
-            if self.gear.preserved(slot) {
+            if self.gear.preserved(slot) || self.gear.exact & (1 << slot) != 0 {
                 if let Some(item) = self.equipped_item(slot) {
                     values.insert(*name, item.compound(None));
                 } else {
@@ -367,7 +543,48 @@ impl Mob {
             None => &empty,
             _ => return Err(invalid("invalid equipment")),
         };
-        self.gear.shell = self.kind == Kind::Drowned && slots.get("offhand").is_some();
+        self.gear.shell = self.kind == Kind::Drowned
+            && stack(slots.get("offhand"))?.is_some_and(|i| i.id == "minecraft:nautilus_shell");
+        {
+            let chances = match tag.get("drop_chances") {
+                Some(Tag::Compound(values)) => values,
+                None => &empty,
+                _ => return Err(invalid("invalid equipment drop chances")),
+            };
+            for (slot, name) in super::saved::SLOTS.iter().enumerate() {
+                let Some(item) = stack(slots.get(name))? else {
+                    continue;
+                };
+                if slot >= 2 && item.count != 1 {
+                    return Err(invalid("invalid armor count"));
+                }
+                if chances.get(name) == Some(&Tag::Float(2f32.to_bits()))
+                    && !(slot == 1 && self.gear.shell)
+                {
+                    self.gear.preserve(slot);
+                    self.exact_gear(slot, item);
+                } else if self.trial_spawned {
+                    // The trial table reconstructs its own components below.
+                    continue;
+                } else if slot == 5
+                    && matches!(
+                        item.id.as_str(),
+                        "minecraft:carved_pumpkin" | "minecraft:jack_o_lantern"
+                    )
+                    && chances.get(name) == Some(&Tag::Float(0))
+                {
+                    self.gear.seasonal = true;
+                    self.exact_gear(slot, item);
+                } else if (slot <= 1
+                    && self.kind.skeleton_family()
+                    && item.id == "minecraft:bow"
+                    && (slot == 1 || self.kind == Kind::WitherSkeleton || item.has_components()))
+                    || item.components().get("minecraft:enchantments").is_some()
+                {
+                    self.exact_gear(slot, item);
+                }
+            }
+        }
         let hand = stack(slots.get("mainhand"))?;
         if matches!(
             self.kind,
@@ -386,6 +603,9 @@ impl Mob {
                 .map(|i| i as u8);
         }
         for (index, slot) in SLOTS.into_iter().enumerate() {
+            if self.gear.preserved(index + 2) || index == 3 && self.gear.seasonal {
+                continue;
+            }
             if let Some(item) = stack(slots.get(slot))? {
                 let tier = (0..MATERIALS.len() as u8)
                     .find(|&tier| identifier(tier, index) == item.id)
@@ -402,18 +622,14 @@ impl Mob {
             }
         }
         if self.trial_spawned
-            && let Some(chances) = tag.get("drop_chances")
+            && let Some(chances @ Tag::Compound(values)) = tag.get("drop_chances")
+            && values.iter().any(|(_, v)| *v == Tag::Float(0))
             && let Some(weapon) = hand
         {
             self.gear.load_trial(self.kind, &weapon, chances)?;
         }
         // Reject noncanonical counts, components, unknown slots and item variants.
-        if tag.get("drop_chances")
-            != self
-                .gear
-                .trial_chances()
-                .or_else(|| self.gear.shell_chances())
-                .as_ref()
+        if tag.get("drop_chances") != self.gear_chances().as_ref()
             || tag.get("equipment") != self.equipment().as_ref()
         {
             return Err(invalid("unsupported mob equipment"));
@@ -430,6 +646,7 @@ impl Mob {
         if let Some(equipment) = self.plugin_equipment.as_deref() {
             for (slot, entry) in equipment.iter().enumerate() {
                 if let Some(Some(item)) = entry
+                    && !(slot == 5 && self.gear.seasonal)
                     && item.enchantment("minecraft:vanishing_curse") == 0
                     && (self.gear.preserved(slot)
                         || credit.player_kill && rng.next_float() < credit.equipment_chance())
@@ -512,4 +729,122 @@ impl Mob {
                 .map_or(0, |hands| hands.iter().flatten().count());
         (0..pieces).map(|_| 1 + rng.next_bounded(3)).sum()
     }
+}
+
+#[test]
+fn spawn_equipment_scales_with_difficulty_and_round_trips() -> io::Result<()> {
+    use crate::random::LegacyRandomSource;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let enchanting = SpawnEnchanting::load(&registry)?;
+    for kind in [Kind::Zombie, Kind::Skeleton] {
+        let mut found = [false; 3];
+        for seed in 0..2048 {
+            let mut random = LegacyRandomSource::new(seed);
+            let mut mob = Mob::new(1, kind, Default::default(), false)?;
+            mob.roll_gear(&mut random, 4., true, Some(false));
+            enchanting.finish(&registry, &mut mob, &mut random, 1., false);
+            let enchanted = |i| {
+                mob.equipped_item(i)
+                    .is_some_and(|item| item.components().get("minecraft:enchantments").is_some())
+            };
+            let flags = [mob.can_pick_up, enchanted(0), (2..6).any(enchanted)];
+            if (0..3).any(|i| flags[i] && !found[i]) {
+                let saved = Mob::load(2, &mob.save())?;
+                assert_eq!(saved.can_pick_up, mob.can_pick_up);
+                assert_ne!(mob.follow_range(), kind.follow_range());
+                assert_eq!(saved.follow_range(), mob.follow_range());
+                for slot in 0..6 {
+                    assert_eq!(saved.equipped_item(slot), mob.equipped_item(slot));
+                }
+                for i in 0..3 {
+                    found[i] |= flags[i];
+                }
+            }
+            if found == [true; 3] {
+                break;
+            }
+        }
+        assert_eq!(found, [true; 3], "{kind:?}");
+        let mut easy = Mob::new(1, kind, Default::default(), false)?;
+        let mut rng = LegacyRandomSource::new(11);
+        easy.roll_gear(&mut rng, 1., false, Some(false));
+        enchanting.finish(&registry, &mut easy, &mut rng, 0., false);
+        assert!(!easy.can_pick_up && easy.plugin_equipment.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn halloween_heads_have_zero_drop_chance_and_never_replace_armor() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let enchanting = SpawnEnchanting::load(&registry)?;
+    let mut rng = crate::random::LegacyRandomSource::new(51);
+    let mut seen = [false; 2];
+    for _ in 0..512 {
+        let mut mob = Mob::new(1, Kind::Zombie, Default::default(), false)?;
+        enchanting.finish(&registry, &mut mob, &mut rng, 0., true);
+        if let Some(head) = mob.equipped_item(5) {
+            seen[match head.id.as_str() {
+                "minecraft:carved_pumpkin" => 0,
+                "minecraft:jack_o_lantern" => 1,
+                _ => unreachable!(),
+            }] = true;
+            let loaded = Mob::load(2, &mob.save())?;
+            assert_eq!(loaded.equipped_item(5), Some(head));
+            assert!(!loaded.replacement_drop(5, 0.));
+            let mut drops = Vec::new();
+            loaded.drop_overrides(
+                &mut rng,
+                super::LootCredit {
+                    player_kill: true,
+                    looting: 255,
+                    lightning: false,
+                },
+                &mut drops,
+            );
+            assert!(drops.is_empty());
+        }
+        if seen == [true; 2] {
+            break;
+        }
+    }
+    assert_eq!(seen, [true; 2]);
+    let mut armored = Mob::new(1, Kind::Skeleton, Default::default(), false)?;
+    armored.arm_horseman();
+    let helmet = armored.equipped_item(5);
+    for _ in 0..64 {
+        enchanting.finish(&registry, &mut armored, &mut rng, 0., true);
+    }
+    assert_eq!(armored.equipped_item(5), helmet);
+    Ok(())
+}
+
+#[test]
+fn picked_up_hands_and_trial_armor_round_trip_without_duplicate_drops() -> io::Result<()> {
+    let mut zombie = Mob::new(1, Kind::Zombie, Default::default(), false)?;
+    let totem = Item::new("totem_of_undying", 1)?;
+    zombie.acquired_gear(0, totem.clone());
+    let mut restored = Mob::load(2, &zombie.save())?;
+    assert_eq!(restored.hand_item(0), Some(&totem));
+    restored.consume_protector(0);
+    assert!(Mob::load(3, &restored.save())?.equipped_item(0).is_none());
+
+    for seed in 0..16 {
+        let mut trial = Mob::new(4, Kind::Zombie, Default::default(), true)?;
+        trial.from_spawner = true;
+        trial.trial_spawned = true;
+        trial
+            .gear
+            .roll_trial(&mut crate::random::LegacyRandomSource::new(seed), false);
+        for (slot, name) in [(5, "netherite_helmet"), (0, "netherite_sword")] {
+            trial.acquired_gear(slot, Item::new(name, 1)?);
+            let restored = Mob::load(5, &trial.save())?;
+            assert_eq!(trial.gear_chances(), restored.gear_chances());
+            assert!(restored.replacement_drop(slot, 0.99));
+            for i in 0..6 {
+                assert_eq!(trial.equipped_item(i), restored.equipped_item(i));
+            }
+        }
+    }
+    Ok(())
 }

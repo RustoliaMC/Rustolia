@@ -309,7 +309,7 @@ impl Mob {
             if ignite && !self.brain.sun_protected && !in_rain && sky_light >= 15 {
                 if matches!(self.kind, Kind::ZombieNautilus | Kind::ZombieHorse)
                     && self.horse.armor.is_some()
-                    || self.gear.block_sun(&mut random)
+                    || self.helmet_blocks_sun(&mut random)
                 {
                     self.brain.random = random.state().seed;
                     return;
@@ -621,7 +621,7 @@ impl Mob {
             matches!(
                 self.kind,
                 Kind::Skeleton | Kind::Stray | Kind::PolarBear | Kind::SnowGolem | Kind::Wither
-            ) || self.gear.insulated()
+            ) || self.armor_tiers().contains(&Some(0))
                 || self.filled_sulfur_cube(),
             end.fire > 0 || end.lava || end.lava_cauldron,
             self.ticks.unsigned_abs(),

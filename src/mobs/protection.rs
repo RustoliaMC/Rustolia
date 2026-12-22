@@ -31,6 +31,12 @@ pub(super) fn separate(tag: &Compound) -> io::Result<Option<(Compound, Hands)>> 
         {
             continue;
         }
+        // Picked-up stacks are already restored by the equipment codec.
+        if matches!(tag.get("drop_chances"), Some(Tag::Compound(chances))
+            if chances.get(key) == Some(&Tag::Float(2f32.to_bits())))
+        {
+            continue;
+        }
         let Some(Tag::Compound(raw)) = gear.get(key) else {
             continue;
         };
@@ -92,6 +98,9 @@ impl Mob {
     }
 
     pub(crate) fn hand_item(&self, hand: usize) -> Option<&Item> {
+        if self.gear.preserved(hand) {
+            return self.plugin_equipment_slot(hand)?.as_ref();
+        }
         if let Some(stack) = self
             .protectors
             .as_ref()
@@ -118,7 +127,14 @@ impl Mob {
                 }
             }
         }
-        if let Some(hands) = &mut self.protectors
+        if self.gear.preserved(hand)
+            && let Some(slot) = self
+                .plugin_equipment
+                .as_mut()
+                .and_then(|slots| slots[hand].as_mut())
+        {
+            shrink(slot);
+        } else if let Some(hands) = &mut self.protectors
             && hands[hand].is_some()
         {
             shrink(&mut hands[hand]);

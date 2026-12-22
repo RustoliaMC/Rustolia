@@ -170,7 +170,7 @@ fn strider_passenger(monsters: bool, random: &mut impl RandomSource) -> Option<K
 }
 
 impl Simulation {
-    fn strider_jockey(
+    pub(in crate::play::world::mobs) fn strider_jockey(
         &self,
         mount: &mut Mob,
         random: &mut impl RandomSource,

@@ -8,6 +8,64 @@ fn center(p: [i32; 3]) -> Point {
 }
 
 impl Goals<'_> {
+    pub(in crate::play::world::mobs) fn banner_step(
+        &self,
+        mob: &mut Mob,
+        items: &HashMap<ChunkPos, Arc<Vec<crate::drops::GroundItem>>>,
+        takes: &mut Vec<(i32, [u8; 16], crate::drops::GroundItem)>,
+    ) -> Option<Steering> {
+        let member = mob.brain.raid?;
+        if items.is_empty()
+            || !self.sim.banner_candidate(mob)
+            || self
+                .groups
+                .iter()
+                .any(|(_, group)| group.iter().any(|other| other.leads_wave(member)))
+        {
+            return None;
+        }
+        let mut area = mob.body(mob.pose.pos);
+        let range = mob.follow_range();
+        for (axis, extend) in [range, 8., range].into_iter().enumerate() {
+            area.min[axis] -= extend;
+            area.max[axis] += extend;
+        }
+        let banner = crate::player_data::Item::ominous_banner();
+        let mut candidates: Vec<_> = items
+            .values()
+            .flat_map(|items| items.iter())
+            .filter(|drop| {
+                drop.pickup_delay() == 0
+                    && drop.item() == Some(&banner)
+                    && area.intersects_entity(&drop.bounds())
+            })
+            .collect();
+        candidates.sort_unstable_by_key(|drop| ground::pickup::order(drop));
+        for drop in candidates {
+            let point = drop.pos();
+            if distance(mob.pose.pos, point) < 1.414_f64.powi(2) {
+                takes.push((mob.id, mob.uuid, drop.clone()));
+                return Some(IDLE);
+            }
+            if !mob.reaches_poi(
+                &self.sim.registry,
+                self.block,
+                point.map(|v| v.floor() as i32),
+                1,
+            ) {
+                continue;
+            }
+            let march = mob.brain.march.get_or_insert_with(Default::default);
+            march.pace = f64::from(1.15f32);
+            march.home = None;
+            march.objective = None;
+            march.retry = 0;
+            mob.brain.pursuing = false;
+            return Some(mob.steer(&self.sim.registry, self.block, &[], Some((point, point))));
+        }
+        None
+    }
+
     pub(super) fn raid_step(
         &self,
         mob: &mut Mob,

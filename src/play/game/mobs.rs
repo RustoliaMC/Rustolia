@@ -67,6 +67,7 @@ struct Observed {
     command_attributes: Option<Vec<u8>>,
     worn: [Option<Box<crate::player_data::Item>>; 2],
     gear: crate::mobs::Gear,
+    captain: bool,
     crossbow: Option<(u16, bool)>,
     carried_item: Option<Box<crate::player_data::Item>>,
     offhand: Option<Box<crate::player_data::Item>>,
@@ -616,7 +617,7 @@ struct Metadata {
     sulfur_cube: Option<(u8, i32, bool)>,
     phantom_size: u8,
     charging: bool,
-    drawing_bow: bool,
+    hand_flags: u8,
     swell_dir: i32,
     powered: bool,
     ignited: bool,
@@ -703,7 +704,7 @@ impl Metadata {
         sulfur_cube: None,
         phantom_size: 0,
         charging: false,
-        drawing_bow: false,
+        hand_flags: 0,
         swell_dir: -1,
         powered: false,
         ignited: false,
@@ -919,6 +920,8 @@ impl Metadata {
             },
             chest: mob.horse.chested,
             aggressive: mob.brain.drowned.aiming && mob.health > 0.
+                || mob.kind.zombie() && mob.health > 0. && !mob.no_ai && mob.brain.pursuing
+                    && mob.brain.raise_arm_ticks >= 5 && mob.brain.attack_delay < 10
                 || mob.kind.nether() && mob.brain.prey.is_some()
                 // Illusioner uses the aggressive bit for BowAndArrow.
                 // The spell byte takes priority in its client arm pose.
@@ -973,10 +976,21 @@ impl Metadata {
                 0
             },
             charging: mob.charging_crossbow(),
-            drawing_bow: mob.using_spear()
-                || mob.charging_crossbow()
-                || mob.nether.as_ref().is_some_and(|n| n.charging)
-                || (mob.brain.drowned.aiming || mob.brain.bow.drawing != 0) && mob.health > 0.,
+            hand_flags: if mob.brain.bow.drawing != 0
+                && mob.health > 0.
+                && mob.bow_hand() == Some(1)
+            {
+                3
+            } else {
+                u8::from(
+                    mob.using_spear()
+                        || mob.charging_crossbow()
+                        || mob.nether.as_ref().is_some_and(|n| n.charging)
+                        || (mob.brain.drowned.aiming
+                            || mob.brain.bow.drawing != 0 && mob.armed_archer())
+                            && mob.health > 0.,
+                )
+            },
             swell_dir: mob.swell_dir,
             powered: mob.powered,
             ignited: mob.ignited,
@@ -1059,9 +1073,9 @@ impl Metadata {
         if self.charging != previous.charging {
             data.extend([17, 8, u8::from(self.charging)]);
         }
-        if self.drawing_bow != previous.drawing_bow {
-            // LivingEntity.DATA_LIVING_ENTITY_FLAGS, use main hand.
-            data.extend([8, 0, u8::from(self.drawing_bow)]);
+        if self.hand_flags != previous.hand_flags {
+            // LivingEntity.DATA_LIVING_ENTITY_FLAGS, use item and offhand bits.
+            data.extend([8, 0, self.hand_flags]);
         }
         if self.health != previous.health {
             data.extend([9, 3]); // LivingEntity.DATA_HEALTH_ID, FLOAT
@@ -1642,6 +1656,7 @@ impl Observed {
             command_attributes,
             worn,
             gear: mob.gear,
+            captain: mob.captain(),
             crossbow: mob.crossbow_state(),
             carried_item: mob.hand_item(0).cloned().map(Box::new),
             offhand: mob.hand_item(1).cloned().map(Box::new),
@@ -1877,6 +1892,15 @@ impl Observed {
             crate::menu::write_stack(&mut body, session.registry, mob.hand_item(0))?;
             session.conn.send(104, &body)?;
             self.carried_item = mob.hand_item(0).cloned().map(Box::new);
+        }
+        if self.captain != mob.captain() {
+            equipment(
+                session.conn,
+                session.registry,
+                mob.id,
+                [(5, mob.equipped_item(5))],
+            )?;
+            self.captain = mob.captain();
         }
         if self.plugin_equipment != mob.plugin_equipment {
             equipment(
@@ -2315,6 +2339,35 @@ mod tests {
         mob.brain.casting.spell = 4;
         let packet = metadata_packet(&mob, drawing, &registry)?;
         assert_eq!(packet.payload, [5, 8, 0, 0, 15, 0, 0, 17, 0, 4, 0xff]);
+        Ok(())
+    }
+
+    #[test]
+    fn zombie_raises_arms_after_five_ticks_during_second_half_of_cooldown() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let mut mob = Mob::new(5, Kind::Zombie, EntityPose::default(), false)?;
+        let metadata = |mob: &Mob| {
+            Metadata::of(
+                mob,
+                &crate::config::Visuals::default(),
+                Metadata::INITIAL,
+                &registry,
+            )
+        };
+        mob.brain.pursuing = true;
+        mob.brain.raise_arm_ticks = 4;
+        assert!(!metadata(&mob).aggressive);
+        mob.brain.raise_arm_ticks = 5;
+        mob.brain.attack_delay = 10;
+        let idle = metadata(&mob);
+        assert!(!idle.aggressive);
+        mob.brain.attack_delay = 9;
+        assert_eq!(
+            metadata_packet(&mob, idle, &registry)?.payload,
+            [5, 15, 0, 4, 0xff]
+        );
+        mob.brain.pursuing = false;
+        assert!(!metadata(&mob).aggressive);
         Ok(())
     }
 

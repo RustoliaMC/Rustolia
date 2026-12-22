@@ -334,20 +334,46 @@ impl PlayerData {
         )))
     }
 
-    pub(crate) fn last_hurt_by_player(&self) -> io::Result<Option<([u8; 16], i32)>> {
-        let Some(tag) = self.root.get("last_hurt_by_player") else {
+    fn attacker_uuid(&self, key: &str) -> io::Result<Option<[u8; 16]>> {
+        let Some(tag) = self.root.get(key) else {
             return Ok(None);
         };
         let Tag::IntArray(parts) = tag else {
-            return Err(invalid("invalid last hurt player reference"));
+            return Err(invalid("invalid last hurt entity reference"));
         };
         if parts.len() != 4 {
-            return Err(invalid("invalid last hurt player UUID"));
+            return Err(invalid("invalid last hurt entity UUID"));
         }
         let mut uuid = [0; 16];
         for (out, part) in uuid.as_chunks_mut::<4>().0.iter_mut().zip(parts) {
             *out = part.to_be_bytes();
         }
+        Ok(Some(uuid))
+    }
+
+    pub(crate) fn last_hurt_by_mob(&self) -> io::Result<Option<([u8; 16], i32)>> {
+        let Some(uuid) = self.attacker_uuid("last_hurt_by_mob")? else {
+            return Ok(None);
+        };
+        let elapsed = integer(&self.root, "ticks_since_last_hurt_by_mob", 0)?.max(0);
+        Ok((elapsed <= 100).then_some((uuid, 100 - elapsed)))
+    }
+
+    pub(crate) fn set_last_hurt_by_mob(&mut self, credit: Option<([u8; 16], i32)>) {
+        if let Some((uuid, remaining)) = credit {
+            self.root.insert("last_hurt_by_mob", uuid_tag(uuid));
+            self.root
+                .insert("ticks_since_last_hurt_by_mob", Tag::Int(100 - remaining));
+        } else {
+            self.root.remove("last_hurt_by_mob");
+            self.root.remove("ticks_since_last_hurt_by_mob");
+        }
+    }
+
+    pub(crate) fn last_hurt_by_player(&self) -> io::Result<Option<([u8; 16], i32)>> {
+        let Some(uuid) = self.attacker_uuid("last_hurt_by_player")? else {
+            return Ok(None);
+        };
         Ok(Some((
             uuid,
             integer(&self.root, "last_hurt_by_player_memory_time", 0)?,

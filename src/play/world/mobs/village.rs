@@ -91,7 +91,7 @@ pub(super) fn memory_tickets<'a>(mobs: impl Iterator<Item = &'a Mob>) -> HashMap
     used
 }
 
-fn reservations(chunks: &Chunks, groups: &[Group]) -> HashMap<Pos, i32> {
+pub(super) fn reservations(chunks: &Chunks, groups: &[Group]) -> HashMap<Pos, i32> {
     let mut used = memory_tickets(groups.iter().flat_map(|(_, group)| group.iter()));
     // A saved ticket may correspond to the memory just counted. Never
     // debit both the external record and its loaded villager twice.

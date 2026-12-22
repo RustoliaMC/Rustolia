@@ -20,6 +20,8 @@ fn raider(kind: Kind) -> bool {
 
 fn responds(source: Kind, other: Kind) -> bool {
     source == other
+        // HurtByTargetGoal queries the victim's runtime class and subclasses.
+        || source == Kind::Zombie && other.zombie() && other != Kind::ZombifiedPiglin
         || raider(source) && raider(other)
         || matches!(source, Kind::Piglin | Kind::PiglinBrute)
             && matches!(other, Kind::Piglin | Kind::PiglinBrute)
@@ -42,7 +44,8 @@ impl Batch {
         let attacker = match mob.kind {
             Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin if mob.hurt_ticks == 9 => mob.attacker,
             Kind::ZombifiedPiglin if mob.brain.piglin.alert => mob.brain.prey,
-            kind if (raider(kind)
+            kind if (kind.zombie() && kind != Kind::ZombifiedPiglin
+                || raider(kind)
                 || matches!(
                     kind,
                     Kind::Blaze | Kind::Silverfish | Kind::Endermite | Kind::Bee | Kind::Wolf
@@ -50,7 +53,7 @@ impl Batch {
                 && mob.brain.retaliating
                 && (!prior.brain.retaliating
                     || prior.brain.prey != mob.brain.prey
-                    || (kind == Kind::Blaze || raider(kind))
+                    || (kind == Kind::Blaze || kind.zombie() || raider(kind))
                         && mob.hurt_ticks == 9
                         && mob.attacker == mob.brain.prey) =>
             {
@@ -65,9 +68,7 @@ impl Batch {
                 pose: mob.pose,
                 attacker,
                 owner: mob.wolf.owner,
-                range: if raider(mob.kind)
-                    || matches!(mob.kind, Kind::Blaze | Kind::ZombifiedPiglin)
-                {
+                range: if mob.kind.zombie() || raider(mob.kind) || mob.kind == Kind::Blaze {
                     mob.follow_range()
                 } else {
                     16.
@@ -279,6 +280,18 @@ pub(super) fn owner_test(
     players: bool,
     test: impl FnOnce(&Simulation, &TickWorld, &Chunks, ChunkPos) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
+    ground_test(players, move |sim, live, chunks, key, _| {
+        test(sim, live, chunks, key)
+    })
+}
+
+#[cfg(test)]
+pub(super) fn ground_test(
+    players: bool,
+    test: impl FnOnce(&Simulation, &TickWorld, &Chunks, ChunkPos, &ground::Ground) -> io::Result<()>
+    + Send
+    + 'static,
+) -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
     let (mut world, executor) = World::open(root.path(), TickRate::default())?;
@@ -339,6 +352,7 @@ pub(super) fn owner_test(
     }
     let live = world.live.clone();
     let mobs = world.mobs.clone();
+    let ground = world.ground.clone();
     let result = world.call(key, move |chunks| {
         let _scope = live
             .tick_columns(
@@ -347,7 +361,13 @@ pub(super) fn owner_test(
                 |_, (), _, _| {},
             )
             .unwrap();
-        test(mobs.get().unwrap(), &live, chunks, key)
+        test(
+            mobs.get().unwrap(),
+            &live,
+            chunks,
+            key,
+            ground.get().unwrap(),
+        )
     })?;
     drop(slots);
     executor.shutdown().unwrap();
@@ -406,6 +426,50 @@ fn raiders_alert_other_classes_without_chaining_or_targeting_allies() -> io::Res
             victim.attacker = Some(friends[0].1[0].id);
             let goals = illagers::Goals::new(sim, live, &friends, &[], &block);
             assert!(goals.enemy(&mut victim, &local).is_none());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn zombie_revenge_alerts_idle_family_only_without_chaining() -> io::Result<()> {
+    with_owner(|sim, live, chunks, key| {
+        let attacker = sim.spawn(Kind::Skeleton, [40., 64., 40.], false)?;
+        let groups = [(key, Arc::new(vec![attacker.clone()]))];
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &[], &groups);
+        let mut zombie = sim.spawn(Kind::Zombie, [39., 64., 40.], false)?;
+        let prior = zombie.clone();
+        zombie.brain.retaliating = true;
+        zombie.brain.prey = Some(attacker.id);
+        let mut alerts = Batch::default();
+        alerts.observe(&prior, &zombie);
+        let mut allies = [
+            Kind::Zombie,
+            Kind::Husk,
+            Kind::ZombieVillager,
+            Kind::Drowned,
+            Kind::ZombifiedPiglin,
+            Kind::Zombie,
+            Kind::Zombie,
+        ]
+        .map(|k| sim.spawn(k, [42., 64., 40.], false).unwrap());
+        allies[5].brain.prey = Some(18);
+        allies[6].pose.pos[1] += 15.;
+        let mut next = HashMap::from([(key, allies.to_vec())]);
+        alerts.publish(sim, &mut next, &decisions, &|_, _, _| None);
+        for (i, ally) in next[&key].iter().enumerate() {
+            assert_eq!(
+                ally.brain.prey,
+                match i {
+                    0..=3 => Some(attacker.id),
+                    5 => Some(18),
+                    _ => None,
+                }
+            );
+            let mut relay = Batch::default();
+            relay.observe(&allies[i], ally);
+            assert!(relay.0.is_empty());
         }
         Ok(())
     })

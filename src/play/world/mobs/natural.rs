@@ -114,7 +114,20 @@ pub(super) fn despawn(
     sim: &Simulation,
     climate: &exposure::Climate<'_>,
 ) -> io::Result<bool> {
-    if mob.health <= 0. {
+    // Spawn provenance affects the cap, not Mob.checkDespawn.
+    if mob.health <= 0.
+        || mob.brain.cart.is_some()
+        || mob.brain.mob_mount.is_some()
+        || mob.kind == Kind::Wither
+        || !(mob.kind.hostile()
+            || mob.chicken_jockey
+            || mob.kind == Kind::Bat
+            || mob.kind.aquatic() && !mob.persistent && !mob.fish.from_bucket
+            || matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk)
+            || (mob.kind == Kind::Cat && mob.wolf.owner.is_none()
+                || mob.kind == Kind::Ocelot && !mob.cat.trusting)
+                && mob.ticks > 2400)
+    {
         return Ok(false);
     }
     if let Some(distance) = nearest(players, mob.pose.pos) {
@@ -123,6 +136,7 @@ pub(super) fn despawn(
         // named mobs rely on the separate PersistenceRequired flag, which
         // a PlayerNameEntityEvent listener may choose not to set.
         let may_remove = !persistent(mob)
+            && mob.leash.is_none()
             && !(mob.custom_name.is_some() && (mob.kind.fish() || mob.kind == Kind::Axolotl));
         if may_remove && distance > far * far {
             return Ok(true);
@@ -1090,4 +1104,54 @@ impl Pass<'_> {
         }
         Ok(true)
     }
+}
+
+#[test]
+fn command_and_spawner_hostiles_despawn_without_counting_toward_caps() -> io::Result<()> {
+    super::wool::with_farm_simulation(|sim| {
+        let mut mob = sim.spawn(Kind::Zombie, [8., 64., 8.], false)?;
+        let mut player = Target {
+            id: 1,
+            pos: [137., 64., 8.],
+            vulnerable: true,
+            lures: 0,
+            tempt_range: 0.,
+            eye: 65.,
+            body: mob.body([137., 64., 8.]),
+        };
+        let check = |m: &mut Mob, p| despawn(m, &[p], &Terrain::new(), sim, &sim.climate());
+        for kind in [Kind::Zombie, Kind::Skeleton] {
+            for spawner in [true, false] {
+                mob.kind = kind;
+                mob.from_spawner = spawner;
+                assert!(!counts_toward_cap(&mob));
+                assert!(check(&mut mob, player)?);
+                mob.persistent = true;
+                assert!(!check(&mut mob, player)?);
+                mob.persistent = false;
+                mob.brain.mob_mount = Some(2);
+                assert!(!check(&mut mob, player)?);
+                mob.brain.mob_mount = None;
+                mob.leash = Some(crate::mobs::Leash::new([1; 16], None));
+                assert!(!check(&mut mob, player)?);
+                mob.leash = None;
+            }
+        }
+        for kind in [Kind::Wither, Kind::Warden, Kind::Shulker, Kind::Cow] {
+            assert!(!check(&mut sim.spawn(kind, mob.pose.pos, false)?, player)?);
+        }
+        player.pos[0] = 136.;
+        mob.brain.no_action_time = 600;
+        assert!(!check(&mut mob, player)?);
+        mob.brain.no_action_time = 601;
+        mob.brain.random = (0..100000)
+            .find(|&seed| {
+                let mut probe = mob.clone();
+                probe.brain.random = seed;
+                probe.brain.rng().next_bounded(800) == 0
+            })
+            .unwrap();
+        assert!(check(&mut mob, player)?);
+        Ok(())
+    })
 }

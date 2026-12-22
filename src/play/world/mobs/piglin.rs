@@ -323,6 +323,9 @@ struct Gear {
 pub(super) struct Interests {
     loved: Vec<u32>,
     preferred: Vec<u32>,
+    skeleton_weapons: Vec<u32>,
+    drowned_weapons: Vec<u32>,
+    wither_disliked: Vec<u32>,
     food: Vec<u32>,
     gear: HashMap<u32, Gear>,
 }
@@ -345,6 +348,9 @@ impl Interests {
                     "minecraft:piglin_loved"
                         | "minecraft:piglin_preferred_weapons"
                         | "minecraft:piglin_food"
+                        | "minecraft:skeleton_preferred_weapons"
+                        | "minecraft:drowned_preferred_weapons"
+                        | "minecraft:wither_skeleton_disliked_weapons"
                 )
         })?;
         let mut gear = HashMap::new();
@@ -380,7 +386,10 @@ impl Interests {
                     .value[index] = modifier["amount"].as_f64().unwrap_or_default();
             }
         }
-        if let Some(id) = registry.id(items, "minecraft:crossbow") {
+        for name in ["minecraft:crossbow", "minecraft:bow"] {
+            let Some(id) = registry.id(items, name) else {
+                continue;
+            };
             gear.insert(
                 id,
                 Gear {
@@ -390,6 +399,15 @@ impl Interests {
             );
         }
         Ok(Self {
+            skeleton_weapons: tags
+                .remove(&(items, "minecraft:skeleton_preferred_weapons"))
+                .unwrap_or_default(),
+            drowned_weapons: tags
+                .remove(&(items, "minecraft:drowned_preferred_weapons"))
+                .unwrap_or_default(),
+            wither_disliked: tags
+                .remove(&(items, "minecraft:wither_skeleton_disliked_weapons"))
+                .unwrap_or_default(),
             loved: tags
                 .remove(&(items, "minecraft:piglin_loved"))
                 .unwrap_or_default(),
@@ -427,7 +445,14 @@ impl Interests {
         }
         let quality = |stack: &Item, key: u32| {
             let piglin = mob.kind == Kind::Piglin;
-            let preferred = piglin && !mob.baby() && self.preferred.contains(&key);
+            let preferred = match mob.kind {
+                Kind::Piglin => !mob.baby() && self.preferred.contains(&key),
+                Kind::Drowned => self.drowned_weapons.contains(&key),
+                kind if kind.skeleton_family() && kind != Kind::WitherSkeleton => {
+                    self.skeleton_weapons.contains(&key)
+                }
+                _ => false,
+            };
             (
                 piglin && (preferred || self.loved.contains(&key)),
                 preferred,
@@ -486,6 +511,20 @@ impl Simulation {
             return None;
         }
         let id = self.registry.id("minecraft:item", &stack.id)?;
+        if mob.kind.skeleton_family() && stack.id.ends_with("_spear")
+            || mob.kind == Kind::WitherSkeleton
+                && self.piglin_interests.wither_disliked.contains(&id)
+            || mob.kind.zombie()
+                && (stack.id == "minecraft:glow_ink_sac"
+                    || mob.baby()
+                        && (mob.brain.mob_mount.is_some() || mob.brain.cart.is_some())
+                        && matches!(
+                            stack.id.as_str(),
+                            "minecraft:egg" | "minecraft:brown_egg" | "minecraft:blue_egg"
+                        ))
+        {
+            return None;
+        }
         if let Some(slot) = self
             .piglin_interests
             .upgrade(&self.registry, mob, stack, id)
@@ -571,6 +610,10 @@ impl Simulation {
 }
 
 fn equip(mob: &mut Mob, stack: Item, slot: usize) {
+    if mob.kind.zombie() || mob.kind.skeleton_family() {
+        mob.acquired_gear(slot, stack);
+        return;
+    }
     if mob.kind == Kind::Piglin {
         mob.gear.preserve(slot);
     }
@@ -746,6 +789,16 @@ impl Pickups {
                 continue;
             }
             let max = crate::drops::stack_limit(&taken, &sim.registry)?;
+            let mut rng = mob.brain.rng();
+            let replacement = if let Pickup::Equip(slot) = action
+                && (mob.kind.zombie() || mob.kind.skeleton_family())
+                && let Some(old) = mob.equipped_item(slot)
+                && mob.replacement_drop(slot, rng.next_float())
+            {
+                ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), vec![old])?
+            } else {
+                Vec::new()
+            };
             let _save = sim.rewards.read().unwrap();
             let mut state = sim.state.lock().unwrap();
             if let Some(group) = state.by_chunk.get_mut(&mob.pose.chunk())
@@ -753,11 +806,19 @@ impl Pickups {
                     .iter_mut()
                     .find(|m| m.id == id && m.uuid == uuid)
                 && sim.clock.rules().mob_griefing
+                && actual.brain.random == mob.brain.random
+                && actual.plugin_equipment == mob.plugin_equipment
+                && actual.gear == mob.gear
                 && sim.pickup_action(actual, &taken) == Some(action)
                 && reach(actual, &item)
                 && ground.villager_take(&item, id, (left.count > 0).then_some(left))?
             {
+                actual.brain.random = rng.state().seed;
                 accept(actual, action, taken, max);
+                drop(state);
+                if !replacement.is_empty() {
+                    ground.publish(replacement);
+                }
             }
         }
         Ok(())
@@ -949,6 +1010,84 @@ fn converted_piglin_keeps_the_preserved_pickup_after_reload() -> io::Result<()> 
                 .death_drops(&mut rng, Default::default(), Some(vec![]))?
                 .0,
             [sword]
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn dropped_gear_upgrades_persist_and_return_displaced_items() -> io::Result<()> {
+    alerts::ground_test(false, |sim, _, chunks, key, ground| {
+        let pos = [40., 64., 40.];
+        let mut zombie = sim.spawn(Kind::Zombie, pos, false)?;
+        zombie.can_pick_up = true;
+        let id = zombie.id;
+        sim.state.lock().unwrap().insert(zombie);
+        let snapshot = || {
+            sim.state.lock().unwrap().by_chunk[&key]
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap()
+                .clone()
+        };
+        for (name, delay, expected) in [
+            ("iron_sword", 10, false),
+            ("iron_sword", 0, true),
+            ("diamond_sword", 0, true),
+            ("wooden_sword", 0, false),
+            ("diamond_helmet", 0, true),
+        ] {
+            let stack = Item::new(name, 1)?;
+            let mut drops =
+                ground.prepare(chunks, ground::Source::Mob(pos), vec![stack.clone()])?;
+            drops[0].set_pickup_delay(delay);
+            let drop_id = drops[0].id();
+            ground.publish(drops);
+            let drop = ground.village_items(chunks)[&key]
+                .iter()
+                .find(|d| d.id() == drop_id)
+                .unwrap()
+                .clone();
+            Pickups::default().collect(sim, chunks, ground)?;
+            assert_eq!(!ground.still_present(&drop), expected, "{name}");
+            if expected {
+                assert_eq!(
+                    snapshot().equipped_item(if name.ends_with("helmet") { 5 } else { 0 }),
+                    Some(stack)
+                );
+            }
+        }
+        let restored = Mob::load(3, &snapshot().save())?;
+        assert!(restored.persistent && restored.can_pick_up);
+        assert_eq!(restored.armor_stats().armor, 3);
+        assert_eq!(
+            ground.village_items(chunks)[&key]
+                .iter()
+                .filter(|d| d.item().unwrap().id == "minecraft:iron_sword")
+                .count(),
+            2
+        );
+        let (drops, _) = restored.death_drops(
+            &mut crate::random::XoroshiroRandomSource::new(1),
+            Default::default(),
+            Some(vec![]),
+        )?;
+        assert_eq!(
+            drops,
+            [
+                Item::new("diamond_sword", 1)?,
+                Item::new("diamond_helmet", 1)?
+            ]
+        );
+        let mut skeleton = sim.spawn(Kind::Skeleton, pos, false)?;
+        skeleton.can_pick_up = true;
+        assert_eq!(
+            sim.pickup_action(&skeleton, &Item::new("diamond_sword", 1)?),
+            None
+        );
+        assert_eq!(
+            sim.pickup_action(&skeleton, &Item::new("diamond_boots", 1)?),
+            Some(Pickup::Equip(2))
         );
         Ok(())
     })
