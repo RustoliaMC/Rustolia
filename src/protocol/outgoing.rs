@@ -78,6 +78,11 @@ fn append(
 
 impl<S: Read + Write> Connection<S> {
     pub fn send(&mut self, id: u32, payload: &[u8]) -> io::Result<()> {
+        // An admission denial is encoded as a configuration disconnect.
+        // Finish the login transition before writing that packet too.
+        if self.login.is_some() {
+            self.resume_login()?;
+        }
         append(&mut self.output, self.compression, id, payload)?;
         if !self.batching || self.output.len() >= BATCH {
             self.flush_packets()?;

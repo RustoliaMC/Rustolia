@@ -178,6 +178,7 @@ impl PreparedConfiguration {
         handler: Option<&'a mut ConfigurationHandler<'a>>,
         previous: Option<ClientState>,
     ) -> io::Result<ConfiguredClient<'a, S>> {
+        connection.resume_login()?;
         if self.compression != connection.compression {
             return Err(invalid("configuration compression mismatch"));
         }

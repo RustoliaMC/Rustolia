@@ -137,10 +137,10 @@ final class ViewerChanges {
         return null;
     }
 
-    void submit(int id, int mode, RegistryFriendlyByteBuf data) {
+    boolean submit(int id, int mode, RegistryFriendlyByteBuf data) {
         var request = ByteBuffer.allocate(data.writerIndex());
         data.getBytes(0, request);
-        writer.sendBytes(id, mode, request);
+        return writer.sendBytes(id, mode, request);
     }
 
     void bossEvent(Collection<Player> viewers, ClientboundBossEventPacket packet) {
@@ -155,8 +155,8 @@ final class ViewerChanges {
         }
     }
 
-    void scoreboard(int id, Packet<?> packet) {
-        switch (packet) {
+    boolean scoreboard(int id, Packet<?> packet) {
+        return switch (packet) {
             case ClientboundSetObjectivePacket objective ->
                 scoreboard(id, 24, ClientboundSetObjectivePacket.STREAM_CODEC, objective);
             case ClientboundSetDisplayObjectivePacket display ->
@@ -168,16 +168,58 @@ final class ViewerChanges {
             case ClientboundSetPlayerTeamPacket team ->
                 scoreboard(id, 28, ClientboundSetPlayerTeamPacket.STREAM_CODEC, team);
             default -> throw new IllegalArgumentException("Unexpected scoreboard packet " + packet.type());
+        };
+    }
+
+    // A team snapshot can exceed the bridge limit even though each member
+    // is legal. Create its definition once and replay bounded JOIN packets.
+    static void snapshotTeam(Collection<Packet<?>> snapshot, net.minecraft.world.scores.PlayerTeam team) {
+        var definition = ClientboundSetPlayerTeamPacket.createAddOrModifyPacket(team, false);
+        var out = new RegistryFriendlyByteBuf(Unpooled.buffer(128, LIMIT), CraftRegistry.getMinecraftRegistry());
+        try {
+            out.writeUtf(team.getName());
+            out.writeByte(0);
+            ClientboundSetPlayerTeamPacket.Parameters.STREAM_CODEC.encode(out, definition.getParameters().orElseThrow());
+            out.writeVarInt(0);
+            snapshot.add(ClientboundSetPlayerTeamPacket.STREAM_CODEC.decode(out));
+        } finally {
+            out.release();
+        }
+        var entries = new ArrayList<String>();
+        int bytes = 0;
+        for (var entry : team.getPlayers()) {
+            int size = 5 + 3 * entry.length();
+            if (bytes + size > LIMIT / 2) {
+                snapshot.add(ClientboundSetPlayerTeamPacket.createMultiplePlayerPacket(team, entries,
+                    ClientboundSetPlayerTeamPacket.Action.ADD));
+                entries.clear();
+                bytes = 0;
+            }
+            entries.add(entry);
+            bytes += size;
+        }
+        if (!entries.isEmpty()) snapshot.add(ClientboundSetPlayerTeamPacket.createMultiplePlayerPacket(team, entries,
+            ClientboundSetPlayerTeamPacket.Action.ADD));
+    }
+
+    boolean removeScoreboardEntry(int id, int mode, String name) {
+        var out = new RegistryFriendlyByteBuf(Unpooled.buffer(), CraftRegistry.getMinecraftRegistry());
+        try {
+            out.writeUtf(name);
+            out.writeByte(1);
+            return submit(id, mode, out);
+        } finally {
+            out.release();
         }
     }
 
-    private <T> void scoreboard(int id, int mode, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, T packet) {
+    private <T> boolean scoreboard(int id, int mode, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, T packet) {
         var out = new RegistryFriendlyByteBuf(Unpooled.buffer(128, LIMIT), CraftRegistry.getMinecraftRegistry());
         try {
             codec.encode(out, packet);
-            submit(id, mode, out);
+            return submit(id, mode, out);
         } catch (IndexOutOfBoundsException | io.netty.handler.codec.EncoderException invalid) {
-            // A packet exceeding the viewer bridge's limits cannot be submitted.
+            return false;
         } finally {
             out.release();
         }

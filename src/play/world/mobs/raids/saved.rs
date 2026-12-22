@@ -138,7 +138,8 @@ impl Raid {
         raid.waves = int(fields, "group_count")?;
         raid.status = status;
         raid.heroes = heroes(fields)?;
-        if !matches!(raid.waves, 0 | 3 | 5 | 7)
+        raid.persistent = fields.get("BukkitValues").cloned();
+        if !(0..=7).contains(&raid.waves)
             || !(0..=raid.waves + 1).contains(&raid.groups)
             || raid.omen < 0 // /raid start can exceed the ordinary cap.
             || !(0..=48_000).contains(&raid.ticks)
@@ -154,6 +155,9 @@ impl Raid {
     }
 
     fn encode(&self, mut fields: Compound) -> Tag {
+        if let Some(tag) = &self.persistent {
+            fields.insert("BukkitValues", tag.clone());
+        }
         fields.insert("id", Tag::Int(self.id));
         fields.insert("started", Tag::Byte(i8::from(self.started)));
         fields.insert("active", Tag::Byte(i8::from(self.active)));
@@ -373,4 +377,21 @@ fn raid_checkpoint_retries_changed_data_after_publication_sync_failure() -> io::
     assert!(write(6).is_err());
     assert_eq!(read(&world.save)?, Some(foreign));
     Ok(())
+}
+
+#[test]
+fn custom_waves_and_plugin_data_survive_raid_reload() {
+    let mut raid = Raid::new([32, 64, -10], Difficulty::Normal);
+    raid.edit(&[1, 0, 0, 0, 4]).unwrap();
+    let mut values = Compound::default();
+    values.insert("probe:value", Tag::Int(42));
+    let mut edit = vec![11];
+    edit.extend(nbt::write_network(&Tag::Compound(values)).unwrap());
+    raid.edit(&edit).unwrap();
+    let Tag::Compound(fields) = raid.encode(Compound::default()) else {
+        panic!()
+    };
+    let restored = Raid::decode(&fields, BuiltinDimension::Overworld).unwrap();
+    assert_eq!(restored.waves, 4);
+    assert_eq!(restored.persistent, raid.persistent);
 }

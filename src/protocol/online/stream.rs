@@ -186,8 +186,8 @@ impl Drop for Outbound {
 /// length prefix, compression marker and packet body after the key response.
 pub struct EncryptedStream {
     socket: TcpStream,
-    ciphers: Box<CipherState>,
-    outbound: Outbound,
+    ciphers: Arc<Mutex<CipherState>>,
+    outbound: Arc<Outbound>,
     failed: bool,
 }
 
@@ -208,13 +208,24 @@ impl EncryptedStream {
         let outbound = Outbound::new(&socket)?;
         Ok(Self {
             socket,
-            outbound,
-            ciphers: Box::new(CipherState {
+            outbound: Arc::new(outbound),
+            ciphers: Arc::new(Mutex::new(CipherState {
                 read: Decryptor::new_from_slices(secret, secret).map_err(invalid_length)?,
                 write: Encryptor::new_from_slices(secret, secret).map_err(invalid_length)?,
                 buffer: [0; 8192],
-            }),
+            })),
             failed: false,
+        })
+    }
+
+    // Admission may have a cookie reader and writer on separate threads.
+    // They must advance the very same cipher streams as the later play connection.
+    pub(in crate::protocol) fn login_view(&self) -> io::Result<Self> {
+        Ok(Self {
+            socket: self.socket.try_clone()?,
+            ciphers: self.ciphers.clone(),
+            outbound: self.outbound.clone(),
+            failed: self.failed,
         })
     }
 
@@ -238,9 +249,9 @@ impl Read for EncryptedStream {
         if output.is_empty() {
             return Ok(0);
         }
-        let size = output.len().min(self.ciphers.buffer.len());
+        let size = output.len().min(8192);
         let n = self.socket.read(&mut output[..size])?;
-        self.ciphers.read.decrypt(&mut output[..n]);
+        self.ciphers.lock().unwrap().read.decrypt(&mut output[..n]);
         Ok(n)
     }
 }
@@ -248,13 +259,16 @@ impl Read for EncryptedStream {
 impl Write for EncryptedStream {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
         self.ensure_open()?;
-        let n = input.len().min(self.ciphers.buffer.len());
-        let ciphertext = &mut self.ciphers.buffer[..n];
+        let mut state = self.ciphers.lock().unwrap();
+        let CipherState { buffer, write, .. } = &mut *state;
+        let n = input.len().min(buffer.len());
+        let ciphertext = &mut buffer[..n];
         ciphertext.copy_from_slice(&input[..n]);
-        self.ciphers.write.encrypt(ciphertext);
+        write.encrypt(ciphertext);
         // The cipher has advanced, so a rejected chunk cannot be retried. The
         // writer thread owns the socket write and reports its failures here.
         if let Err(error) = self.outbound.push(ciphertext) {
+            drop(state);
             return Err(self.abort(error));
         }
         Ok(n)

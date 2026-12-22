@@ -107,6 +107,7 @@ pub struct Packet {
 
 pub struct Connection<S> {
     stream: S,
+    login: Option<login::PendingLogin>,
     play_input: Option<PlayInput>,
     output: Vec<u8>,
     batching: bool,
@@ -141,6 +142,7 @@ impl<S: Read + Write> Connection<S> {
     pub fn new(stream: S) -> Self {
         Self {
             stream,
+            login: None,
             play_input: None,
             output: Vec::new(),
             batching: false,
@@ -154,6 +156,7 @@ impl<S: Read + Write> Connection<S> {
     pub(crate) fn map_stream<T>(self, map: impl FnOnce(S) -> T) -> Connection<T> {
         Connection {
             stream: map(self.stream),
+            login: self.login,
             play_input: self.play_input,
             output: self.output,
             batching: self.batching,

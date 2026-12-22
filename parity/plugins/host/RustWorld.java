@@ -240,6 +240,7 @@ final class RustWorld {
 
     private final RustApiBridge api;
     private final int dimension;
+    final RaidEvents raids;
     private final MethodHandle loadedChunks;
 
     private final SignalGetter blockReader = new SignalGetter() {
@@ -285,6 +286,7 @@ final class RustWorld {
         this.api = api;
         this.dimension = dimension;
         live = api != null;
+        raids = new RaidEvents(this, live ? symbols : null, dimension);
         loadedChunks = live ? linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_loaded_chunks"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS)) : null;
         var soundWriter = live ? new ComponentWriter(symbols, "rustolia_live_feedback", 1024 * 1024) : null;
@@ -376,8 +378,11 @@ final class RustWorld {
             case "setVoidDamageAmount" -> { voidDamageAmount = (float) args[0]; yield null; }
             case "getVoidDamageMinBuildHeightOffset" -> voidDamageOffset;
             case "setVoidDamageMinBuildHeightOffset" -> { voidDamageOffset = (double) args[0]; yield null; }
-            case "getGenerator", "getBiomeProvider", "getRaid", "getEnderDragonBattle" -> null;
-            case "getRaids", "getStructures" -> List.of();
+            case "getGenerator", "getBiomeProvider", "getEnderDragonBattle" -> null;
+            case "getRaid" -> raids.get((int) args[0]);
+            case "getRaids" -> raids.list();
+            case "locateNearestRaid" -> raids.nearest((Location) args[0], (int) args[1]);
+            case "getStructures" -> List.of();
             case "save" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 if (regionizer != null) {
@@ -391,6 +396,11 @@ final class RustWorld {
                 yield null;
             }
             case "sendGameEvent", "playEffect" -> null;
+            case "sendPluginMessage" -> {
+                PlayerChannels.broadcast((World) proxy, (Plugin) args[0], (String) args[1], (byte[]) args[2]);
+                yield null;
+            }
+            case "getListeningPluginChannels" -> PlayerChannels.listening((World) proxy);
             case "audiences" -> ((World) proxy).getPlayers();
             case "getChunkCount" -> ((World) proxy).getLoadedChunks().length;
             case "getEntityCount" -> ((World) proxy).getEntities().size();
@@ -526,7 +536,7 @@ final class RustWorld {
             }
             // There is no owner-scoped native feature-placement operation.
             case "generateTree" -> false;
-            case "locateNearestBiome", "locateNearestStructure", "locateNearestPoi", "locateNearestRaid" -> null;
+            case "locateNearestBiome", "locateNearestStructure", "locateNearestPoi" -> null;
             case "locateAllPoiInRange" -> List.of();
             case "spawnArrow" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
@@ -1699,7 +1709,7 @@ final class RustWorld {
         }
     }
 
-    private LiveHost host() {
+    LiveHost host() {
         return rules == null ? null : (LiveHost) RULE_HOST.get(rules);
     }
 

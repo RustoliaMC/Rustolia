@@ -5,6 +5,7 @@ mod authority;
 mod stream;
 #[cfg(test)]
 mod tests;
+pub use super::login::LoginCookies;
 pub use authority::MinecraftSessionVerifier;
 pub use stream::EncryptedStream;
 
@@ -145,7 +146,11 @@ fn read_hello(stream: &mut TcpStream) -> io::Result<String> {
     stream.set_nodelay(true)?;
     let hello = frame(stream, 80)?;
     let mut data = hello.as_slice();
-    if varint(&mut data, 5)? != 0 {
+    let kind = varint(&mut data, 5)?;
+    if kind == 4 {
+        return super::login::unexpected(&mut Connection::new(stream));
+    }
+    if kind != 0 {
         return Err(invalid("expected login hello"));
     }
     let name = read_string(&mut data, 16)?;
@@ -154,25 +159,6 @@ fn read_hello(stream: &mut TcpStream) -> io::Result<String> {
         return Err(invalid("invalid login hello"));
     }
     Ok(name.to_owned())
-}
-
-fn finish_login(
-    connection: &mut Connection<impl io::Read + io::Write>,
-    threshold: i32,
-    success: &[u8],
-) -> io::Result<()> {
-    if threshold >= 0 {
-        let mut compression = Vec::new();
-        put_varint(&mut compression, threshold as usize);
-        connection.send(3, &compression)?;
-        connection.set_compression(threshold);
-    }
-    connection.send(2, success)?;
-    let ack = connection.receive()?;
-    if ack.id != 3 || !ack.payload.is_empty() {
-        return Err(invalid("expected login acknowledgement"));
-    }
-    Ok(())
 }
 
 /// Apply only listener-supplied identity fields, never the client hello UUID.
@@ -204,7 +190,7 @@ pub(crate) fn accept_handled(
         .encode(&profile.name, session)
         .ok_or_else(|| invalid("invalid handshake profile"))?;
     let mut connection = Connection::new(stream);
-    finish_login(&mut connection, threshold, &success)?;
+    super::login::finish(&mut connection, threshold, &success)?;
     Ok((connection, profile))
 }
 
@@ -245,7 +231,7 @@ impl ForwardedSession {
             connection.send(0, &reason)?;
             return Err(invalid("invalid forwarded profile"));
         };
-        finish_login(&mut connection, self.threshold, &success)?;
+        super::login::finish(&mut connection, self.threshold, &success)?;
         Ok((connection, forwarded))
     }
 }
@@ -303,7 +289,7 @@ impl OnlineSession {
             let _ = connection.send(0, &reason);
             return Err(io::ErrorKind::PermissionDenied.into());
         };
-        finish_login(&mut connection, self.threshold, &success)?;
+        super::login::finish(&mut connection, self.threshold, &success)?;
         Ok((connection, profile))
     }
 
@@ -321,7 +307,11 @@ impl OnlineSession {
         let mut stream = plain.into_inner();
         let key_packet = frame(&mut stream, 300)?;
         let mut data = key_packet.as_slice();
-        if varint(&mut data, 5)? != 1 {
+        let kind = varint(&mut data, 5)?;
+        if kind == 4 {
+            return super::login::unexpected(&mut Connection::new(stream));
+        }
+        if kind != 1 {
             return Err(invalid("expected login key"));
         }
         let encrypted_secret = self.ciphertext(&mut data)?;
@@ -386,4 +376,32 @@ fn signed_hex(mut bytes: [u8; 20]) -> String {
         write!(result, "{byte:02x}").unwrap();
     }
     result
+}
+
+#[test]
+fn encrypted_cookies_continue_the_login_cipher_through_ack() -> io::Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let socket = TcpStream::connect(listener.local_addr()?)?;
+    let addr = socket.local_addr()?;
+    let secret = [42; 16];
+    let mut client = Connection::new(EncryptedStream::new(socket, &secret)?);
+    let mut server = Connection::new(EncryptedStream::new(listener.accept()?.0, &secret)?);
+    LoginCookies::begin_admission();
+    super::login::finish(&mut server, -1, &[7])?;
+    let cookies = LoginCookies::get(LoginCookies::for_peer(addr).unwrap()).unwrap();
+    cookies.request("probe:key")?;
+    let request = client.receive()?;
+    assert_eq!(request.id, 5);
+    let mut payload = request.payload;
+    payload.extend([1, 2, 0, 42]);
+    client.send(4, &payload)?;
+    assert_eq!(
+        cookies.next_response()?,
+        ("probe:key".into(), Some(vec![0, 42]))
+    );
+    assert!(cookies.callback_complete());
+    client.send(3, &[])?;
+    server.resume_login()?;
+    assert_eq!(client.receive()?.payload, [7]);
+    Ok(())
 }

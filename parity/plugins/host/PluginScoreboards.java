@@ -1,10 +1,12 @@
 import com.google.common.base.Preconditions;
 import io.papermc.paper.configuration.GlobalConfiguration;
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
 import net.minecraft.network.protocol.game.ClientboundSetObjectivePacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerTeamPacket;
@@ -36,7 +38,100 @@ final class PluginScoreboards {
     private final CraftScoreboardManager manager;
     private final CraftScoreboard main;
 
-    private record Viewer(ServerPlayer handle, CraftScoreboard board) {}
+    private final class Viewer {
+        final ServerPlayer handle;
+        CraftScoreboard board;
+        final LinkedHashSet<String> objectives = new LinkedHashSet<>(), teams = new LinkedHashSet<>();
+        ArrayDeque<Packet<?>> replay;
+        boolean scheduled;
+
+        Viewer(ServerPlayer handle, CraftScoreboard board) {
+            this.handle = handle;
+            this.board = board;
+        }
+
+        ServerPlayer handle() { return handle; }
+        CraftScoreboard board() { return board; }
+
+        boolean deliver(int id, Packet<?> packet) {
+            try {
+                if (!changes.scoreboard(id, packet)) return false;
+            } catch (IllegalStateException unavailable) {
+                return false;
+            }
+            if (packet instanceof ClientboundSetObjectivePacket objective) {
+                if (objective.getMethod() == 1) objectives.remove(objective.getObjectiveName());
+                else objectives.add(objective.getObjectiveName());
+            } else if (packet instanceof ClientboundSetPlayerTeamPacket team) {
+                if (team.getTeamAction() == ClientboundSetPlayerTeamPacket.Action.REMOVE) teams.remove(team.getName());
+                else teams.add(team.getName());
+            }
+            return true;
+        }
+
+        void send(Player player, Packet<?> packet) {
+            if (scheduled) {
+                // A newer mutation invalidates the unsubmitted snapshot.
+                replay = null;
+            } else if (!deliver(player.getEntityId(), packet)) {
+                retry(player, 50);
+            }
+        }
+
+        void retry(Player player, int delay) {
+            scheduled = true;
+            java.util.concurrent.CompletableFuture.delayedExecutor(delay, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .execute(() -> {
+                    synchronized (PluginScoreboards.this) {
+                        if (viewers.get(player) != this) return;
+                        try {
+                            if (resync(player.getEntityId()) && submitCombatTeam(player, (Board) board.getHandle())) {
+                                scheduled = false;
+                                return;
+                            }
+                        } catch (RuntimeException failure) {
+                            replay = null;
+                            if (delay == 50) org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.WARNING,
+                                "Scoreboard resynchronization failed", failure);
+                        }
+                        retry(player, Math.min(1000, delay * 2));
+                    }
+                });
+        }
+
+        boolean clear(int id, int mode, LinkedHashSet<String> names) {
+            while (!names.isEmpty()) {
+                if (!changes.removeScoreboardEntry(id, mode, names.getFirst())) return false;
+                names.removeFirst();
+            }
+            return true;
+        }
+
+        boolean resync(int id) {
+            // Remove exactly what was accepted, including entries deleted or
+            // switched away from while a previous snapshot was in flight.
+            if (replay == null) {
+                if (!clear(id, 24, objectives) || !clear(id, 28, teams)) return false;
+                var snapshot = new ArrayDeque<Packet<?>>();
+                var current = (Board) board.getHandle();
+                for (var team : current.getPlayerTeams()) {
+                    ViewerChanges.snapshotTeam(snapshot, team);
+                }
+                var displayed = new LinkedHashSet<Objective>();
+                for (var slot : DisplaySlot.values()) {
+                    var objective = current.getDisplayObjective(slot);
+                    if (objective != null && displayed.add(objective)) snapshot.addAll(current.getStartTrackingPackets(objective));
+                }
+                replay = snapshot;
+            }
+            while (!replay.isEmpty()) {
+                if (!deliver(id, replay.getFirst())) return false;
+                replay.removeFirst();
+            }
+            replay = null;
+            return true;
+        }
+    }
 
     PluginScoreboards(LiveHost host, ViewerChanges changes) throws ReflectiveOperationException {
         this.host = host;
@@ -102,7 +197,10 @@ final class PluginScoreboards {
         connection.connection = mock(ServerGamePacketListenerImpl.class, withSettings().stubOnly());
         doReturn(player).when(connection).getBukkitEntity();
         doAnswer(call -> {
-            changes.scoreboard(player.getEntityId(), call.getArgument(0));
+            synchronized (PluginScoreboards.this) {
+                var viewer = viewers.get(player);
+                if (viewer != null) viewer.send(player, call.getArgument(0));
+            }
             return null;
         }).when(connection.connection).send(any());
         doAnswer(call -> boardOf(player)).when(player).getScoreboard();
@@ -151,12 +249,17 @@ final class PluginScoreboards {
         for (var team : previous.getPlayerTeams()) {
             connection.send(ClientboundSetPlayerTeamPacket.createRemovePacket(team));
         }
-        viewers.put(player, new Viewer(viewer.handle(), craft));
+        viewer.board = craft;
         playerList.updateEntireScoreboard(next, viewer.handle());
         updateCombatTeam(player, next);
     }
 
     private void updateCombatTeam(Player player, Board board) {
+        var viewer = viewers.get(player);
+        if (viewer != null && !viewer.scheduled && !submitCombatTeam(player, board)) viewer.retry(player, 50);
+    }
+
+    private boolean submitCombatTeam(Player player, Board board) {
         var team = board.getPlayersTeam(player.getName());
         var out = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(),
             org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
@@ -170,7 +273,7 @@ final class PluginScoreboards {
                     if (team == board.getPlayersTeam(member.getName())) out.writeUtf(member.getName());
                 }
             }
-            changes.submit(player.getEntityId(), 28, out);
+            return changes.submit(player.getEntityId(), 28, out);
         } finally {
             out.release();
         }

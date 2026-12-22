@@ -2,6 +2,7 @@
 //! The foreign caller never borrows packet storage or holds a roster lock.
 use super::{ffi, live_access, write_mob};
 use crate::components::Transfer;
+use rustolia::protocol::online::LoginCookies;
 use std::cell::RefCell;
 use std::net::IpAddr;
 
@@ -12,9 +13,41 @@ thread_local! {
 }
 
 fn snapshot(id: i32, mode: i32) -> Option<Vec<u8>> {
-    let live = live_access()?;
     let mut data = Vec::new();
+    if mode == 3 {
+        let (key, value) = LoginCookies::get(id)?.next_response().ok()?;
+        data.extend(u16::try_from(key.len()).ok()?.to_be_bytes());
+        data.extend(key.as_bytes());
+        data.push(u8::from(value.is_some()));
+        data.extend(value.unwrap_or_default());
+        return Some(data);
+    }
+    let live = live_access()?;
     match mode {
+        10..=12 => {
+            let world = live.dimension(mode - 10)?;
+            if id == 0 {
+                for (id, center, active) in world.raid_registry() {
+                    data.extend(id.to_be_bytes());
+                    for axis in center {
+                        data.extend(axis.to_be_bytes());
+                    }
+                    data.push(u8::from(active));
+                }
+            } else {
+                let (header, members) = world.raid_snapshot(id)?;
+                data = header;
+                data.extend(u16::try_from(members.len()).ok()?.to_be_bytes());
+                for (actor, mob, wave, leader) in members {
+                    data.extend(wave.to_be_bytes());
+                    data.push(u8::from(leader));
+                    data.extend(actor.to_be_bytes());
+                    super::animals::write_mob(
+                        &live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health,
+                    )?;
+                }
+            }
+        }
         0 => {
             let info = live.players.connection_info(id)?;
             match info.remote.ip() {
@@ -66,6 +99,9 @@ fn snapshot(id: i32, mode: i32) -> Option<Vec<u8>> {
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_live_client_info(id: i32, mode: i32, offset: i32) -> i64 {
     std::panic::catch_unwind(|| {
+        if mode == 4 {
+            return crate::login::cookie_session().map(i64::from);
+        }
         if offset < 0 {
             let data = snapshot(id, mode)?;
             let length = i64::try_from(data.len()).ok()?;
@@ -137,9 +173,9 @@ pub extern "C" fn rustolia_live_custom_payload(
                 0 => 1024 * 1024,
                 1 => 0,
                 2 => 5120,
-                3 | 4 | 6 => 1024 * 1024,
+                3 | 4 | 6 | 10..=12 => 1024 * 1024,
                 5 => 2,
-                7 => 0,
+                7..=9 => 0,
                 _ => return None,
             };
         let bytes = PAYLOAD.with(|input| input.accept(id, mode, offset, word, count, limit))?;
@@ -147,8 +183,17 @@ pub extern "C" fn rustolia_live_custom_payload(
         let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
         let name = std::str::from_utf8(bytes.get(4..4 + size)?).ok()?;
         let body = bytes.get(4 + size..)?;
+        if mode == 8 && body.is_empty() {
+            return Some(i32::from(LoginCookies::get(id)?.request(name).is_ok()));
+        }
+        if mode == 9 && name.is_empty() && body.is_empty() {
+            return Some(i32::from(LoginCookies::get(id)?.callback_complete()));
+        }
         let live = live_access()?;
         let success = match mode {
+            10..=12 if name.is_empty() && body.len() <= 1024 * 1024 => {
+                live.dimension(mode - 10)?.edit_raid(id, body).is_some()
+            }
             0 if body.len() <= 1024 * 1024 => live.players.send_payload(id, name, body),
             1 if body.is_empty() => live.players.request_cookie(id, name),
             2 if body.len() <= 5120 => live.players.store_cookie(id, name, body),

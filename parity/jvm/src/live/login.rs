@@ -3,7 +3,7 @@ use crate::components::Transfer;
 use rustolia::play::{
     AdmissionAccess, LoginDenial, LoginDenialKind, LoginEvent, LoginEvents, LoginMessage,
 };
-use rustolia::protocol::online::{AuthenticatedProfile, HandshakeDecision};
+use rustolia::protocol::online::{AuthenticatedProfile, HandshakeDecision, LoginCookies};
 use std::cell::RefCell;
 use std::io;
 use std::net::IpAddr;
@@ -29,7 +29,12 @@ struct Exchange {
 }
 
 thread_local! {
+    static COOKIES: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     static EXCHANGE: RefCell<Vec<Exchange>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn cookie_session() -> Option<i32> {
+    COOKIES.get()
 }
 
 struct Scope;
@@ -101,7 +106,10 @@ fn dispatch(callback: Dispatch, event: LoginEvent) -> io::Result<Option<LoginDen
         }
         None => text(&mut request, "")?,
     }
-    let (returned, bytes) = exchange(callback, id, x, z, initial, request)?;
+    let previous = COOKIES.replace(LoginCookies::for_peer(event.raw_remote));
+    let response = exchange(callback, id, x, z, initial, request);
+    COOKIES.set(previous);
+    let (returned, bytes) = response?;
     if returned == 0 {
         return Ok(None);
     }
@@ -232,7 +240,13 @@ pub(crate) fn events(callback: Dispatch) -> LoginEvents {
     let live = crate::plugins::live_access().expect("login events require a live server");
     assert!(AdmissionAccess::install_extra_events(
         &live.world.scheduler(),
-        Arc::new(move |host, remote, cancelled| handshake(callback, host, remote, cancelled)),
+        Arc::new(move |host, remote, cancelled| {
+            let decision = handshake(callback, host, remote, cancelled)?;
+            if !matches!(decision, HandshakeDecision::Reject(_)) {
+                LoginCookies::begin_admission();
+            }
+            Ok(decision)
+        }),
         Arc::new(move |profile, enabled, allowed, op, message| verify(
             callback, profile, enabled, allowed, op, message
         )),

@@ -5,7 +5,9 @@ use super::*;
 use crate::commands::RaidResult;
 use crate::level::BuiltinDimension;
 use crate::mobs::RaidMember;
+use crate::nbt::Tag;
 use crate::play::{HitMob, RaidAction, RaidBar, RaidEvent, RaidStatus};
+use crate::protocol::boss::{Color, Overlay};
 use crate::random::RandomSource;
 use std::collections::BTreeMap;
 
@@ -18,8 +20,21 @@ type Pos = [i32; 3];
 type Uuid = [u8; 16];
 type Members = Vec<(i32, HitMob, i32, bool)>;
 
+#[derive(Clone, Default)]
+struct Appearance {
+    title: Option<(String, Tag)>,
+    color: Option<Color>,
+    overlay: Option<Overlay>,
+    flags: u8,
+    hidden: bool,
+    manual: bool,
+    viewers: BTreeMap<i32, bool>,
+}
+
 #[derive(Clone)]
 struct Raid {
+    bar: Appearance,
+    persistent: Option<Tag>,
     id: i32,
     center: Pos,
     started: bool,
@@ -47,6 +62,8 @@ pub(super) struct Raids {
     saved: saved::Disk,
     last_id: i32,
     raids: BTreeMap<i32, Raid>,
+    // Event edits target the owner snapshot, never a stale copy from the last tick.
+    callbacks: BTreeMap<i32, Raid>,
 }
 
 impl Default for Raids {
@@ -55,6 +72,7 @@ impl Default for Raids {
             saved: saved::Disk::default(),
             last_id: 1,
             raids: BTreeMap::new(),
+            callbacks: BTreeMap::new(),
         }
     }
 }
@@ -85,6 +103,8 @@ impl Raids {
 impl Raid {
     fn new(center: Pos, difficulty: Difficulty) -> Self {
         Self {
+            bar: Appearance::default(),
+            persistent: None,
             id: -1,
             center,
             started: false,
@@ -171,7 +191,7 @@ impl Raid {
     }
 
     fn dispatch(
-        &self,
+        &mut self,
         sim: &Simulation,
         chunks: &Chunks,
         raiders: Members,
@@ -187,7 +207,12 @@ impl Raid {
             return false;
         };
         let chunk = loaded.chunk.read().unwrap().clone();
-        handle(RaidEvent {
+        sim.raids
+            .lock()
+            .unwrap()
+            .callbacks
+            .insert(self.id, self.clone());
+        let allowed = handle(RaidEvent {
             id: self.id,
             center: self.center,
             started: self.started,
@@ -206,20 +231,35 @@ impl Raid {
             action,
             chunk,
             owner,
-        })
+        });
+        *self = sim
+            .raids
+            .lock()
+            .unwrap()
+            .callbacks
+            .remove(&self.id)
+            .unwrap();
+        allowed
     }
 }
 
 impl World {
-    pub(in crate::play) fn raid_boss(&self, pos: [f64; 3]) -> Option<RaidBar> {
-        let guard = self.mobs.get()?.raids.lock().ok()?;
-        let raid = guard.nearest(pos.map(|x| x.floor() as i32), None)?;
-        Some(RaidBar {
-            id: raid.id,
-            progress: raid.progress,
-            remaining: raid.remaining,
-            status: raid.status,
-        })
+    pub(in crate::play) fn raid_bars(&self, pos: [f64; 3], player: i32) -> Vec<RaidBar> {
+        let Some(sim) = self.mobs.get() else {
+            return Vec::new();
+        };
+        let guard = sim.raids.lock().unwrap();
+        let nearest = guard
+            .nearest(pos.map(|x| x.floor() as i32), None)
+            .map(|r| r.id);
+        let mut bars = Vec::new();
+        for raid in guard.raids.values() {
+            if raid.visible_to(player, nearest == Some(raid.id)) {
+                bars.push(raid.appearance());
+            }
+        }
+        bars.sort_by_key(|bar| Some(bar.id) != nearest);
+        bars
     }
 
     pub(in crate::play) fn village_omen(
@@ -350,6 +390,18 @@ impl World {
             if !absorb && command.is_none() {
                 return claim.respond(RaidResult::Failed);
             }
+            // Reserve the final identity before the first plugin callback.
+            // A veto leaves a gap, never a handle pointing at a different raid.
+            if raid.id < 0 {
+                let mut all = sim.raids.lock().unwrap();
+                all.last_id = all
+                    .last_id
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("raid id space exhausted"))?;
+                raid.id = all.last_id;
+            }
+            let first = absorb && level > 0 && raid.groups == 0;
+            raid.omen = command.unwrap_or_else(|| raid.omen.saturating_add(level).clamp(0, 5));
             if absorb
                 && !raid.dispatch(
                     sim,
@@ -360,17 +412,8 @@ impl World {
             {
                 return claim.respond(RaidResult::Vetoed);
             }
-            let first = absorb && level > 0 && raid.groups == 0;
-            raid.omen = command.unwrap_or_else(|| raid.omen.saturating_add(level).clamp(0, 5));
             claim.commit(|| {
                 let mut all = sim.raids.lock().unwrap();
-                if raid.id < 0 {
-                    all.last_id = all
-                        .last_id
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("raid id space exhausted"))?;
-                    raid.id = all.last_id;
-                }
                 all.raids.insert(raid.id, raid);
                 Ok(RaidResult::Started)
             })?;
@@ -414,5 +457,209 @@ impl Simulation {
         {
             raid.heroes.push(uuid);
         }
+    }
+}
+
+impl Raid {
+    fn appearance(&self) -> RaidBar {
+        RaidBar {
+            id: self.id,
+            progress: self.progress,
+            remaining: self.remaining,
+            status: self.status,
+            name: self.bar.title.as_ref().map(|(_, tag)| tag.clone()),
+            color: self.bar.color.unwrap_or(Color::Red),
+            overlay: self.bar.overlay.unwrap_or(Overlay::Notched10),
+            flags: self.bar.flags,
+        }
+    }
+
+    fn visible_to(&self, player: i32, nearest: bool) -> bool {
+        self.active
+            && self.status != RaidStatus::Stopped
+            && !self.bar.hidden
+            && self
+                .bar
+                .viewers
+                .get(&player)
+                .copied()
+                .unwrap_or(nearest && !self.bar.manual)
+    }
+
+    fn edit(&mut self, data: &[u8]) -> Option<()> {
+        let (&op, data) = data.split_first()?;
+        let int = || Some(i32::from_be_bytes(data.try_into().ok()?));
+        match op {
+            0 => self.omen = int().filter(|level| (0..=5).contains(level))?,
+            1 => self.waves = int().filter(|n| (1..=7).contains(n) && *n >= self.groups)?,
+            2 => {
+                let (length, body) = data.split_at_checked(4)?;
+                let (title, tag) =
+                    body.split_at_checked(u32::from_be_bytes(length.try_into().ok()?) as usize)?;
+                let tag = crate::nbt::read_network(tag, Default::default()).ok()?;
+                if !matches!(tag, Tag::String(_) | Tag::Compound(_) | Tag::List(_)) {
+                    return None;
+                }
+                self.bar.title = Some((std::str::from_utf8(title).ok()?.to_owned(), tag));
+            }
+            3 => {
+                self.progress =
+                    Some(f32::from_bits(int()? as u32)).filter(|v| (0.0..=1.0).contains(v))?
+            }
+            4 => self.bar.color = Some(*Color::ALL.get(int()? as usize)?),
+            5 => self.bar.overlay = Some(*Overlay::ALL.get(int()? as usize)?),
+            6 => self.bar.flags = u8::try_from(int()?).ok().filter(|v| *v < 8)?,
+            7 => self.bar.hidden = int().filter(|n| matches!(n, 0 | 1))? == 0,
+            8 | 9 => {
+                self.bar
+                    .viewers
+                    .insert(int().filter(|id| *id > 0)?, op == 8);
+            }
+            10 if data.is_empty() => {
+                self.bar.viewers.clear();
+                self.bar.manual = true;
+            }
+            11 => {
+                let tag = crate::nbt::read_network(data, Default::default()).ok()?;
+                if !matches!(tag, Tag::Compound(_)) {
+                    return None;
+                }
+                self.persistent = Some(tag);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+impl WorldAccess {
+    /// World-local registry, including a not-yet-committed trigger on its owner.
+    pub fn raid_registry(&self) -> Vec<(i32, Pos, bool)> {
+        let Some(mobs) = self.mobs.upgrade() else {
+            return Vec::new();
+        };
+        let Some(sim) = mobs.get() else {
+            return Vec::new();
+        };
+        let all = sim.raids.lock().unwrap();
+        let mut index = BTreeMap::new();
+        for raid in all.raids.values().chain(
+            all.callbacks
+                .values()
+                .filter(|r| self.live.owns(cell(r.center))),
+        ) {
+            if raid.status != RaidStatus::Stopped {
+                index.insert(raid.id, (raid.id, raid.center, raid.active));
+            }
+        }
+        index.into_values().collect()
+    }
+
+    pub fn edit_raid(&self, id: i32, data: &[u8]) -> Option<()> {
+        let mobs = self.mobs.upgrade()?;
+        let mut all = mobs.get()?.raids.lock().ok()?;
+        let Raids {
+            raids, callbacks, ..
+        } = &mut *all;
+        let raid = callbacks.get_mut(&id).or_else(|| raids.get_mut(&id))?;
+        if !self.live.owns(cell(raid.center)) || raid.status == RaidStatus::Stopped {
+            return None;
+        }
+        raid.edit(data)
+    }
+
+    pub fn raid_snapshot(&self, id: i32) -> Option<(Vec<u8>, Members)> {
+        let mobs = self.mobs.upgrade()?;
+        let sim = mobs.get()?;
+        let raid = {
+            let all = sim.raids.lock().ok()?;
+            all.callbacks
+                .get(&id)
+                .or_else(|| all.raids.get(&id))?
+                .clone()
+        };
+        if !self.live.owns(cell(raid.center)) || raid.status == RaidStatus::Stopped {
+            return None;
+        }
+        let members = raid.members(sim, &self.live);
+        let health: f32 = members.iter().map(|(_, m, ..)| m.health).sum();
+        let mut viewers = sim.players.raid_viewers(&self.live, raid.id);
+        viewers.retain(|player| !raid.bar.manual && !raid.bar.viewers.contains_key(player));
+        viewers.extend(
+            raid.bar
+                .viewers
+                .iter()
+                .filter_map(|(&id, &show)| show.then_some(id)),
+        );
+        let mut data = Vec::new();
+        data.push(u8::from(raid.started));
+        data.extend(raid.ticks.to_be_bytes());
+        for value in [raid.omen, raid.groups, raid.waves] {
+            data.extend(value.to_be_bytes());
+        }
+        data.extend(health.to_be_bytes());
+        data.push(raid.status as u8);
+        data.push(u8::from(raid.active && !raid.bar.hidden));
+        data.extend(raid.progress.to_be_bytes());
+        data.extend(raid.remaining.to_be_bytes());
+        data.extend([
+            raid.bar.color.unwrap_or(Color::Red) as u8,
+            raid.bar.overlay.unwrap_or(Overlay::Notched10) as u8,
+            raid.bar.flags,
+        ]);
+        if let Some((title, _)) = raid.bar.title {
+            data.extend(i32::try_from(title.len()).ok()?.to_be_bytes());
+            data.extend(title.as_bytes());
+        } else {
+            data.extend((-1i32).to_be_bytes());
+        }
+        data.extend(u16::try_from(viewers.len()).ok()?.to_be_bytes());
+        for viewer in viewers {
+            data.extend(viewer.to_be_bytes());
+        }
+        data.extend(u16::try_from(raid.heroes.len()).ok()?.to_be_bytes());
+        for uuid in raid.heroes {
+            data.extend(uuid);
+        }
+        let pdc = match raid.persistent {
+            Some(tag) => crate::nbt::write_network(&tag).ok()?,
+            None => vec![10, 0],
+        };
+        data.extend(u32::try_from(pdc.len()).ok()?.to_be_bytes());
+        data.extend(pdc);
+        Some((data, members))
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::*;
+
+    #[test]
+    fn raid_edits_validate_against_spawned_groups_and_drive_native_bar() {
+        let mut raid = Raid::new([1, 64, 1], Difficulty::Normal);
+        raid.groups = 2;
+        let mut edit = |op, value: i32| {
+            let mut data = vec![op];
+            data.extend(value.to_be_bytes());
+            raid.edit(&data).is_some()
+        };
+        assert!(!edit(0, 6) && !edit(1, 1) && !edit(1, 8));
+        assert!(edit(0, 3) && edit(1, 4));
+        assert!(edit(3, 0.25f32.to_bits() as i32) && !edit(3, -1));
+        assert!(edit(4, 1) && edit(5, 4) && edit(6, 5) && edit(8, 42));
+        assert_eq!((raid.omen, raid.waves), (3, 4));
+        let bar = raid.appearance();
+        assert_eq!(
+            (bar.color, bar.overlay, bar.progress, bar.flags),
+            (Color::Blue, Overlay::Notched20, 0.25, 5)
+        );
+        assert!(raid.visible_to(42, false));
+        raid.edit(&[10]).unwrap();
+        assert!(!raid.visible_to(42, true));
+        raid.groups = 4;
+        assert!(raid.more_waves());
+        raid.groups = 5;
+        assert!(!raid.more_waves());
     }
 }

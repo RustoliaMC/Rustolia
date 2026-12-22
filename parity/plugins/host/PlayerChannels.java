@@ -39,7 +39,9 @@ final class PlayerChannels {
     private final org.bukkit.craftbukkit.CraftServerLinks serverLinks =
         new org.bukkit.craftbukkit.CraftServerLinks(net.minecraft.server.ServerLinks.EMPTY);
     private boolean defaultsLoaded;
-    private final MethodHandle send;
+    private final MethodHandle send, read;
+    private static volatile java.lang.ref.WeakReference<PlayerChannels> active;
+    private final Map<Integer, LoginCookies> logins = new com.google.common.collect.MapMaker().weakValues().makeMap();
     private final ConcurrentHashMap<Integer, Session> sessions = new ConcurrentHashMap<>();
 
     PlayerChannels(LiveHost host, SymbolLookup symbols) {
@@ -47,6 +49,107 @@ final class PlayerChannels {
         connections = new PlayerConnections(host, symbols);
         send = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_custom_payload"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT));
+        read = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_client_info"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT));
+        active = new java.lang.ref.WeakReference<>(this);
+    }
+
+    static LoginCookies loginCookies() {
+        var owner = active.get();
+        try {
+            int token = Math.toIntExact((long) owner.read.invokeExact(0, 4, -1));
+            return owner.logins.computeIfAbsent(token, owner::newLogin);
+        } catch (Throwable failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    private LoginCookies newLogin(int token) { return new LoginCookies(token); }
+
+    final class LoginCookies {
+        private final int token;
+        private final Map<String, ArrayDeque<CompletableFuture<byte[]>>> waiting = new HashMap<>();
+        private boolean reading;
+
+        LoginCookies(int token) { this.token = token; }
+
+        synchronized CompletableFuture<byte[]> request(NamespacedKey key) {
+            if (key == null) throw new IllegalArgumentException("Cookie key cannot be null");
+            String name = key.toString();
+            if (token < 1 || !send(token, 8, name, EMPTY)) throw new IllegalStateException("Login cookie unavailable");
+            var future = new CompletableFuture<byte[]>();
+            waiting.computeIfAbsent(name, ignored -> new ArrayDeque<>()).addLast(future);
+            if (!reading) {
+                reading = true;
+                // Keep the word reads on one native thread. A pre-login listener
+                // can wait on its future without blocking the packet reader.
+                Thread.ofPlatform().daemon().name("login-cookie").start(this::receive);
+            }
+            return future;
+        }
+
+        private void receive() {
+            try {
+                while (true) {
+                    synchronized (this) {
+                        if (waiting.isEmpty()) { reading = false; return; }
+                    }
+                    int length = Math.toIntExact((long) read.invokeExact(token, 3, -1));
+                    if (length < 3) throw new IllegalStateException("Login cookie exchange failed");
+                    var input = ByteBuffer.allocate(Math.ceilDiv(length, 8) * 8);
+                    for (int i = 0; i < length; i += 8) input.putLong((long) read.invokeExact(token, 3, i));
+                    input.flip().limit(length);
+                    byte[] key = new byte[Short.toUnsignedInt(input.getShort())];
+                    input.get(key);
+                    String name = new String(key, StandardCharsets.UTF_8);
+                    byte[] data = input.get() == 0 ? null : new byte[input.remaining()];
+                    if (data != null) input.get(data);
+                    CompletableFuture<byte[]> next;
+                    synchronized (this) {
+                        var queue = waiting.get(name);
+                        next = queue.removeFirst();
+                        if (queue.isEmpty()) waiting.remove(name);
+                    }
+                    next.complete(data);
+                    if (!send(token, 9, "", EMPTY)) throw new IllegalStateException("Login ended");
+                }
+            } catch (Throwable failure) {
+                var cancelled = new ArrayDeque<CompletableFuture<byte[]>>();
+                synchronized (this) {
+                    waiting.values().forEach(cancelled::addAll);
+                    waiting.clear();
+                    reading = false;
+                }
+                cancelled.forEach(future -> future.completeExceptionally(failure));
+            }
+        }
+    }
+
+    static void broadcast(org.bukkit.World world, Plugin plugin, String channel, byte[] data) {
+        StandardMessenger.validatePluginMessage(org.bukkit.Bukkit.getMessenger(), plugin, channel, data);
+        broadcast(world.getPlayers(), plugin, channel, data);
+    }
+
+    private static void broadcast(Iterable<? extends Player> players, Plugin plugin, String channel, byte[] data) {
+        IllegalStateException failed = null;
+        for (var player : players) {
+            if (!player.isConnected()) continue;
+            try {
+                player.sendPluginMessage(plugin, channel, data);
+            } catch (IllegalStateException failure) {
+                if (failed == null) failed = failure;
+                else failed.addSuppressed(failure);
+            }
+        }
+        if (failed != null) throw failed;
+    }
+
+    static Set<String> listening(org.bukkit.World world) {
+        var result = new HashSet<String>();
+        for (var player : world.getPlayers()) {
+            if (player.isConnected()) result.addAll(player.getListeningPluginChannels());
+        }
+        return result;
     }
 
     void bind(org.bukkit.Server server) {
@@ -57,7 +160,7 @@ final class PlayerChannels {
             String channel = c.getArgument(1);
             byte[] data = c.getArgument(2);
             StandardMessenger.validatePluginMessage(messenger, plugin, channel, data);
-            for (var player : host.onlinePlayers()) player.sendPluginMessage(plugin, channel, data);
+            broadcast(host.onlinePlayers(), plugin, channel, data);
             return null;
         }).when(server).sendPluginMessage(nullable(Plugin.class), nullable(String.class), nullable(byte[].class));
         doAnswer(c -> {
@@ -68,6 +171,14 @@ final class PlayerChannels {
     }
 
     boolean send(int id, int mode, String key, byte[] value) {
+        boolean accepted = submit(id, mode, key, value);
+        if (!accepted && mode == MESSAGE) {
+            throw new IllegalStateException("Cannot deliver plugin message on " + key + " to player " + id);
+        }
+        return accepted;
+    }
+
+    private boolean submit(int id, int mode, String key, byte[] value) {
         var name = key.getBytes(StandardCharsets.UTF_8);
         if (name.length > 32767 * 3) return false;
         var bytes = ByteBuffer.allocate(4 + name.length + value.length + 7);
@@ -217,7 +328,7 @@ final class PlayerChannels {
             String name = c.getArgument(1);
             byte[] value = c.getArgument(2);
             StandardMessenger.validatePluginMessage(messenger, source, name, value);
-            if (session.channels.contains(name)) {
+            if (sessions.get(id) == session && player.isConnected() && session.channels.contains(name)) {
                 var channel = Identifier.parse(StandardMessenger.validateAndCorrectChannel(name));
                 send(id, MESSAGE, channel.toString(), value);
             }

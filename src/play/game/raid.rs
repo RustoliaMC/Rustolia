@@ -4,16 +4,20 @@ use super::{Player, Session, command::team::translation};
 use crate::level::BuiltinDimension;
 use crate::nbt::Tag;
 use crate::play::RaidStatus;
-use crate::protocol::boss::{BOSS_EVENT, Bar, Color, Overlay, remove_packet};
+use crate::protocol::boss::{self, Bar, Color, Overlay};
 use std::io;
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RaidBar {
     pub id: i32,
     pub progress: f32,
     pub remaining: i32,
     pub status: RaidStatus,
+    pub name: Option<Tag>,
+    pub color: Color,
+    pub overlay: Overlay,
+    pub flags: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,7 +51,7 @@ impl Title {
 }
 
 impl RaidBar {
-    fn title(self) -> Title {
+    fn title(&self) -> Title {
         match self.status {
             RaidStatus::Victory => Title::Victory,
             RaidStatus::Loss => Title::Defeat,
@@ -58,7 +62,7 @@ impl RaidBar {
         }
     }
 
-    fn progress(self) -> f32 {
+    fn progress(&self) -> f32 {
         if self.status == RaidStatus::Victory || !self.progress.is_finite() {
             0.
         } else {
@@ -69,7 +73,7 @@ impl RaidBar {
     // Raid saves its numeric id but not the boss UUID. Use a per-process
     // random namespace so every viewer observes the same event even on
     // a rejoin. Numeric ids are local to the dimension.
-    fn uuid(self, world: BuiltinDimension) -> io::Result<[u8; 16]> {
+    fn uuid(&self, world: BuiltinDimension) -> io::Result<[u8; 16]> {
         static NONCE: OnceLock<[u8; 16]> = OnceLock::new();
         if NONCE.get().is_none() {
             let mut random = [0; 16];
@@ -87,32 +91,20 @@ impl RaidBar {
     }
 }
 
-struct Visible {
-    raid: i32,
-    title: Title,
-    bar: Bar,
-}
-
 #[derive(Default)]
 pub(super) struct Tracker {
     polled: Option<i64>,
-    visible: Option<Visible>,
+    visible: Vec<Bar>,
+    packets: boss::Tracker,
 }
 
 impl Tracker {
     pub(super) fn reset(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         self.polled = None;
-        self.hide(session)
-    }
-
-    fn hide(&mut self, session: &mut Session<'_>) -> io::Result<()> {
-        if let Some(visible) = self.visible.take() {
-            session.slot.effects.show_raid(None);
-            session
-                .conn
-                .send(BOSS_EVENT, &remove_packet(visible.bar.id))?;
-        }
-        Ok(())
+        session.slot.effects.show_raid(None);
+        self.visible.clear();
+        self.packets
+            .sync(&[], |id, data| session.conn.send(id, data))
     }
 
     pub(super) fn sync(&mut self, session: &mut Session<'_>, player: &Player) -> io::Result<()> {
@@ -127,52 +119,34 @@ impl Tracker {
         // Existing viewers also receive changes on individual damage ticks.
         let tick = session.slot.tick();
         if self.polled.is_some_and(|last| {
-            tick == last || (self.visible.is_none() && tick.wrapping_sub(last) < 20)
+            tick == last || (self.visible.is_empty() && tick.wrapping_sub(last) < 20)
         }) {
             return Ok(());
         }
         self.polled = Some(tick);
-        let Some(snapshot) = session
-            .world
-            .raid_boss(player.pose.pos)
-            .filter(|r| r.status != RaidStatus::Stopped)
-        else {
-            return self.hide(session);
-        };
-        if self
-            .visible
-            .as_ref()
-            .is_some_and(|visible| visible.raid != snapshot.id)
-        {
-            self.hide(session)?;
+        let snapshots = session.world.raid_bars(player.pose.pos, session.slot.id);
+        session
+            .slot
+            .effects
+            .show_raid(snapshots.first().map(|bar| bar.id));
+        self.visible.clear();
+        for snapshot in snapshots {
+            let mut bar = Bar::new(
+                snapshot.uuid(session.world.dimension())?,
+                snapshot
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| snapshot.title().name()),
+            );
+            bar.progress = snapshot.progress();
+            bar.color = snapshot.color;
+            bar.overlay = snapshot.overlay;
+            bar.darken = snapshot.flags & 1 != 0;
+            bar.music = snapshot.flags & 2 != 0;
+            bar.fog = snapshot.flags & 4 != 0;
+            self.visible.push(bar);
         }
-        let title = snapshot.title();
-        let progress = snapshot.progress();
-        if let Some(current) = &mut self.visible {
-            if current.bar.progress != progress {
-                current.bar.progress = progress;
-                session
-                    .conn
-                    .send(BOSS_EVENT, &current.bar.progress_packet())?;
-            }
-            if current.title != title {
-                current.title = title;
-                current.bar.name = title.name();
-                session.conn.send(BOSS_EVENT, &current.bar.name_packet()?)?;
-            }
-        } else {
-            let mut bar = Bar::new(snapshot.uuid(session.world.dimension())?, title.name());
-            bar.progress = progress;
-            bar.color = Color::Red;
-            bar.overlay = Overlay::Notched10;
-            session.conn.send(BOSS_EVENT, &bar.add_packet()?)?;
-            session.slot.effects.show_raid(Some(snapshot.id));
-            self.visible = Some(Visible {
-                raid: snapshot.id,
-                title,
-                bar,
-            });
-        }
-        Ok(())
+        self.packets
+            .sync(&self.visible, |id, data| session.conn.send(id, data))
     }
 }

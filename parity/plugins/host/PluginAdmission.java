@@ -384,8 +384,9 @@ final class PluginAdmission {
         doReturn(virtualHost).when(connection).getVirtualHost();
         doReturn(true).when(connection).isConnected();
         doReturn(transferred).when(connection).isTransferred();
-        doReturn(java.util.concurrent.CompletableFuture.completedFuture(null))
-            .when(connection).retrieveCookie(any(org.bukkit.NamespacedKey.class));
+        var cookies = PlayerChannels.loginCookies();
+        doAnswer(call -> cookies.request(call.getArgument(0)))
+            .when(connection).retrieveCookie(nullable(NamespacedKey.class));
         return connection;
     }
 

@@ -317,6 +317,10 @@ final class MobSnapshot {
         return read(host, input.readInt(), input, 0, null, null, LiveHost.captured(host).world, null, details);
     }
 
+    static Mob raider(LiveHost host, FriendlyByteBuf input, org.bukkit.World world, java.util.function.Function<String, Object> details) {
+        return read(host, input.readInt(), input, 0, null, null, world, null, details);
+    }
+
     private record Shell(org.bukkit.block.BlockFace face, float peek) {}
 
     static org.bukkit.entity.Shulker shulker(LiveHost host, FriendlyByteBuf input, SpawnReason spawning) {

@@ -513,6 +513,11 @@ impl PlayerEntities {
         registry: &RegistrySnapshot,
         change: ViewerChange,
     ) -> bool {
+        if let ViewerChange::Scoreboard(ScoreboardPayload(packet)) = change {
+            return self
+                .channels(id)
+                .is_some_and(|channels| channels.lock().unwrap().reliable(packet));
+        }
         if let ViewerChange::CombatTeam(team) = change {
             let Some(channels) = self.channels(id) else {
                 return false;

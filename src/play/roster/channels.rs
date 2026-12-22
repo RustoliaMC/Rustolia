@@ -1,6 +1,6 @@
 use super::*;
 use crate::protocol::{Packet, custom};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 impl PlayerEntities {
     pub fn set_packet_interceptor(
         &self,
@@ -22,6 +22,7 @@ enum Delivery {
     Packet(Packet),
     Virtual(Packet),
     Blocks(BuiltinDimension, Vec<Packet>),
+    Bundle(Vec<Packet>),
 }
 
 #[derive(Default)]
@@ -34,7 +35,7 @@ pub(in crate::play) struct Channels {
     cookies: HashMap<String, usize>,
     queries: Vec<TagQuery>,
     pending: usize,
-    outbox: Vec<Delivery>,
+    outbox: VecDeque<(Delivery, usize)>,
     bytes: usize,
 }
 
@@ -53,12 +54,38 @@ impl Channels {
         self.push(Delivery::Blocks(dimension, packets), bytes)
     }
 
+    // A plugin callback can run on the draining thread. Never block it waiting
+    // for itself. Keep overflow in the same FIFO and retry on later passes.
+    pub(super) fn reliable(&mut self, packet: Packet) -> bool {
+        let bytes = packet.payload.len();
+        if self.outbox.len() >= 65536 || self.bytes + bytes > 32 * 1024 * 1024 {
+            return false;
+        }
+        self.bytes += bytes;
+        self.outbox.push_back((Delivery::Packet(packet), bytes));
+        true
+    }
+
+    fn drain_window(&mut self) -> Vec<Delivery> {
+        let mut ready = Vec::new();
+        let mut budget = 1024 * 1024usize;
+        while let Some(&(_, size)) = self.outbox.front() {
+            if ready.len() == 256 || (!ready.is_empty() && size > budget) {
+                break;
+            }
+            budget = budget.saturating_sub(size);
+            self.bytes -= size;
+            ready.push(self.outbox.pop_front().unwrap().0);
+        }
+        ready
+    }
+
     fn push(&mut self, delivery: Delivery, bytes: usize) -> bool {
         if self.outbox.len() >= 256 || self.bytes + bytes > 4 * 1024 * 1024 {
             return false;
         }
         self.bytes += bytes;
-        self.outbox.push(delivery);
+        self.outbox.push_back((delivery, bytes));
         true
     }
 }
@@ -80,7 +107,7 @@ impl PlayerEntities {
         let Some(packet) = custom::payload(channel, data) else {
             return false;
         };
-        channels.lock().unwrap().enqueue(packet)
+        channels.lock().unwrap().reliable(packet)
     }
     /// Queue an encoded Protocol 777 play packet for this login's existing TCP writer.
     pub fn send_virtual_packet(&self, id: i32, mut bytes: &[u8]) -> bool {
@@ -160,15 +187,15 @@ impl Slot {
         let dimension = self.dimension();
         let outbox = {
             let mut channels = self.channels.lock().unwrap();
-            channels.bytes = 0;
             channels.compass_pending = false;
-            std::mem::take(&mut channels.outbox)
+            channels.drain_window()
         };
         let mut packets = Vec::new();
         for delivery in outbox {
             match delivery {
                 Delivery::Packet(packet) if packet.id != u32::MAX => packets.push((packet, false)),
                 Delivery::Virtual(packet) => packets.push((packet, true)),
+                Delivery::Bundle(batch) => packets.extend(batch.into_iter().map(|p| (p, false))),
                 Delivery::Blocks(world, batch) if world == dimension => {
                     packets.extend(batch.into_iter().map(|packet| (packet, false)))
                 }
@@ -238,15 +265,10 @@ impl PlayerEntities {
             payload: Vec::new(),
         });
         let bytes = packets.iter().map(|p| p.payload.len()).sum::<usize>();
-        let mut channels = channels.lock().unwrap();
-        if channels.outbox.len() >= 256 || channels.bytes + bytes > 4 * 1024 * 1024 {
-            return false;
-        }
-        channels.bytes += bytes;
         channels
-            .outbox
-            .extend(packets.into_iter().map(Delivery::Packet));
-        true
+            .lock()
+            .unwrap()
+            .push(Delivery::Bundle(packets), bytes)
     }
 
     pub fn resource_pack_status(&self, id: i32) -> Option<u8> {
@@ -343,9 +365,18 @@ impl Slot {
         // messages remain queued until this login enters the game.
         let mut channels = self.channels.lock().unwrap();
         let mut ready = Vec::new();
-        for delivery in std::mem::take(&mut channels.outbox) {
+        for (delivery, bytes) in std::mem::take(&mut channels.outbox) {
+            if let Delivery::Bundle(packets) = delivery {
+                // Configuration has no bundle delimiters.
+                channels.bytes -= bytes;
+                for mut packet in packets.into_iter().filter(|p| p.id != 0) {
+                    packet.id = if packet.id == 81 { 8 } else { 9 };
+                    ready.push(packet);
+                }
+                continue;
+            }
             let Delivery::Packet(mut packet) = delivery else {
-                channels.outbox.push(delivery);
+                channels.outbox.push_back((delivery, bytes));
                 continue;
             };
             packet.id = match packet.id {
@@ -360,7 +391,7 @@ impl Slot {
                 139 => 16,
                 140 => 17,
                 _ => {
-                    channels.outbox.push(Delivery::Packet(packet));
+                    channels.outbox.push_back((Delivery::Packet(packet), bytes));
                     continue;
                 }
             };
@@ -368,5 +399,46 @@ impl Slot {
             ready.push(packet);
         }
         ready
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_and_scoreboard_bursts_retry_in_order_across_both_limits() {
+        let mut queue = Channels::default();
+        for n in 0..600u32 {
+            let packet = if n % 2 == 0 {
+                custom::payload("probe:burst", &vec![n as u8; 20000]).unwrap()
+            } else {
+                Packet {
+                    id: 100,
+                    payload: n.to_be_bytes().to_vec(),
+                }
+            };
+            assert!(queue.reliable(packet));
+        }
+        let mut received = 0u32;
+        while !queue.outbox.is_empty() {
+            let batch = queue.drain_window();
+            assert!(!batch.is_empty() && batch.len() <= 256);
+            for item in batch {
+                let Delivery::Packet(packet) = item else {
+                    panic!()
+                };
+                if received % 2 == 0 {
+                    assert_eq!(
+                        packet,
+                        custom::payload("probe:burst", &vec![received as u8; 20000]).unwrap()
+                    );
+                } else {
+                    assert_eq!(packet.payload, received.to_be_bytes());
+                }
+                received += 1;
+            }
+        }
+        assert_eq!((received, queue.bytes), (600, 0));
     }
 }
