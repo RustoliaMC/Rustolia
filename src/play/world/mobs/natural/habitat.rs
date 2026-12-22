@@ -14,12 +14,15 @@ pub(in crate::play::world::mobs) fn wild_floor(
     point @ [x, y, z]: [i32; 3],
     random: &mut impl RandomSource,
 ) -> bool {
-    let Some(floor) = terrain
-        .get(&ChunkPos::new(x >> 4, z >> 4))
-        .and_then(|c| c.block(x, y - 1, z))
-    else {
+    let Some(chunk) = terrain.get(&ChunkPos::new(x >> 4, z >> 4)) else {
         return false;
     };
+    let Some(floor) = chunk.block(x, y - 1, z) else {
+        return false;
+    };
+    if matches!(kind, Kind::Camel | Kind::Mooshroom) {
+        return population::surface(kind.id(), &floor.name().to_string_lossy(), chunk, point);
+    }
     if kind == Kind::Ocelot {
         return random.next_bounded(3) != 0
             && y >= sim.sea_level
@@ -505,6 +508,8 @@ impl Pass<'_> {
             | Kind::Llama
             | Kind::Mule
             | Kind::Cow
+            | Kind::Camel
+            | Kind::Mooshroom
             | Kind::Pig
             | Kind::Sheep
             | Kind::Chicken
@@ -532,7 +537,7 @@ impl Pass<'_> {
                 }
                 // Animal.isBrightEnoughToSpawn ignores daylight darkening.
                 let (sky, block) = self.light.sample(&self.terrain, registry, point)?;
-                return Ok(sky.max(block) > 8);
+                return Ok(population::animal_brightness(sky.max(block)));
             }
             // PatrollingMonster checks block light alone, including at noon.
             Kind::Pillager => return Ok(self.light.sample(&self.terrain, registry, point)?.1 <= 8),
@@ -797,4 +802,51 @@ fn strider_finalize_rolls_thirty_first_and_ten_only_without_a_piglin() {
             assert_eq!(actual.state().seed, reference.state().seed);
         }
     }
+}
+
+#[test]
+fn camels_and_mooshrooms_need_their_tagged_floor_and_animal_brightness() -> io::Result<()> {
+    use crate::random::LegacyRandomSource;
+
+    super::super::wool::with_farm_simulation(|sim| {
+        let key = ChunkPos::new(0, 0);
+        let point = [8, 64, 8];
+        let mut rng = LegacyRandomSource::new(0);
+        let mut pass = Pass {
+            sim,
+            players: vec![],
+            terrain: HashMap::new(),
+            light: sim.owner_light(),
+            habitat: Habitat::new(sim),
+            bodies: vec![],
+            charges: vec![],
+        };
+        // Raw sky light still allows animals when the world clock makes it night.
+        pass.habitat.darkness = 11;
+        for (floor, camel, mooshroom) in [
+            ("minecraft:sand", true, false),
+            ("minecraft:red_sand", true, false),
+            ("minecraft:suspicious_sand", true, false),
+            ("minecraft:mycelium", false, true),
+            ("minecraft:grass_block", false, false),
+        ] {
+            let mut chunk = crate::storage::flat_chunk(key);
+            chunk
+                .set_block(8, 63, 8, BlockState::new(floor))
+                .map_err(io::Error::other)?;
+            pass.terrain.insert(key, Arc::new(chunk));
+            pass.light = sim.owner_light();
+            assert_eq!(pass.allows(Kind::Camel, point, &mut rng)?, camel, "{floor}");
+            assert_eq!(
+                pass.allows(Kind::Mooshroom, point, &mut rng)?,
+                mooshroom,
+                "{floor}"
+            );
+
+            pass.light = point_light::Light::for_level(None, false);
+            assert!(!pass.allows(Kind::Camel, point, &mut rng)?);
+            assert!(!pass.allows(Kind::Mooshroom, point, &mut rng)?);
+        }
+        Ok(())
+    })
 }

@@ -2,7 +2,7 @@ use super::{Digest, EntityChunk, PoiChunk, invalid};
 use crate::crypto::sha256;
 use crate::generation::dimension::{directory, read_profile};
 use crate::level::{
-    BuiltinDimension, COPY_MARKER, Dimension, LevelMetadata, MarkerLock, SessionLock,
+    BuiltinDimension, COPY_MARKER, Dimension, LevelMetadata, MarkerLock, MountedJava, SessionLock,
     check_directory, dimension_path, open_regular,
 };
 use crate::nbt::{self, Limits};
@@ -23,9 +23,11 @@ static WRITER: Mutex<()> = Mutex::new(());
 enum Guard<'a> {
     Owned(SessionLock),
     Borrowed(&'a SessionLock),
+    MountedPoi(&'a MountedJava),
     TerrainPoi {
         lock: &'a MarkerLock,
         profile: String,
+        dimension: BuiltinDimension,
     },
     Generated {
         lock: MarkerLock,
@@ -57,14 +59,24 @@ fn checked_dimension(root: &Path, id: &str, guard: &Guard<'_>) -> io::Result<Pat
     let lock = match guard {
         Guard::Owned(lock) => lock,
         Guard::Borrowed(lock) => *lock,
-        Guard::TerrainPoi { lock, profile } => {
+        Guard::MountedPoi(mount) => {
+            if id != mount.id.id() {
+                return Err(invalid("mounted POI dimension mismatch"));
+            }
+            return Ok(mount.layout(mount.id)?.path);
+        }
+        Guard::TerrainPoi {
+            lock,
+            profile,
+            dimension,
+        } => {
             check_directory(root)?;
             lock.check(&root.join("rustolia.terrain"), crate::generation::MARKER)?;
             let mut current = Vec::new();
             open_regular(&root.join("terrain.seed"), false)?
                 .take(profile.len() as u64 + 1)
                 .read_to_end(&mut current)?;
-            if id != BuiltinDimension::Overworld.id() || current != profile.as_bytes() {
+            if id != dimension.id() || current != profile.as_bytes() {
                 return Err(invalid("terrain profile changed before POI write"));
             }
             return Ok(root.to_owned());
@@ -215,14 +227,19 @@ impl Auxiliary<'static> {
 }
 
 impl<'a> Auxiliary<'a> {
-    /// Share the native Overworld's live marker only for POI checkpoints.
+    /// Share a native terrain marker for POI checkpoints.
     pub(crate) fn terrain_poi(
         root: &Path,
         lock: &'a MarkerLock,
         profile: String,
+        dimension: BuiltinDimension,
     ) -> io::Result<Self> {
-        let id = BuiltinDimension::Overworld.id();
-        let guard = Guard::TerrainPoi { lock, profile };
+        let id = dimension.id();
+        let guard = Guard::TerrainPoi {
+            lock,
+            profile,
+            dimension,
+        };
         let path = checked_dimension(root, id, &guard)?;
         Ok(Self {
             dimension: Dimension {
@@ -230,6 +247,14 @@ impl<'a> Auxiliary<'a> {
                 path,
             },
             target: Some((root.to_owned(), guard)),
+        })
+    }
+
+    pub(crate) fn mounted_poi(mount: &'a MountedJava) -> io::Result<Self> {
+        let dimension = mount.layout(mount.id)?;
+        Ok(Self {
+            dimension,
+            target: Some((mount.path.clone(), Guard::MountedPoi(mount))),
         })
     }
 
@@ -246,9 +271,12 @@ impl<'a> Auxiliary<'a> {
         if self.dimension.id != dimension {
             return Err(invalid("entity destination dimension mismatch"));
         }
-        if matches!(guard, Guard::Generated { .. } | Guard::TerrainPoi { .. }) {
+        if matches!(
+            guard,
+            Guard::Generated { .. } | Guard::TerrainPoi { .. } | Guard::MountedPoi(_)
+        ) {
             return Err(invalid(
-                "generated dimensions have no copied Paper world UUID",
+                "auxiliary guard does not authorize copied Paper world UUIDs",
             ));
         }
         let path = checked_dimension(root, dimension, guard)?.join("data");
@@ -342,7 +370,10 @@ impl<'a> Auxiliary<'a> {
     /// Editing a saved record requires a matching source revision. A newly
     /// constructed chunk is only eligible for an unallocated slot.
     pub fn save_entities(&mut self, chunk: &mut EntityChunk) -> io::Result<()> {
-        if matches!(self.target, Some((_, Guard::TerrainPoi { .. }))) {
+        if matches!(
+            self.target,
+            Some((_, Guard::TerrainPoi { .. } | Guard::MountedPoi(_)))
+        ) {
             return Err(io::Error::new(
                 ErrorKind::PermissionDenied,
                 "POI checkpoint cannot write entities",
@@ -388,7 +419,9 @@ impl<'a> Auxiliary<'a> {
         let _writer = WRITER
             .lock()
             .map_err(|_| io::Error::other("auxiliary writer poisoned"))?;
-        checked_dimension(lab, &self.dimension.id, guard)?;
+        if checked_dimension(lab, &self.dimension.id, guard)? != self.dimension.path {
+            return Err(invalid("auxiliary dimension changed before save"));
+        }
         let previous = read(directory, pos)?;
         if previous.as_ref().map(|(bytes, _)| sha256(bytes)) != source {
             return Err(io::Error::new(

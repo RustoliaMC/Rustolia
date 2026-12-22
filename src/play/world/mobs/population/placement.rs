@@ -84,7 +84,7 @@ impl<'a> Terrain<'a> {
         let lit = |chunk: &ChunkData| {
             let sky = chunk.sky_light(x, y, z);
             let block = chunk.block_light(x, y, z);
-            if sky.max(block).is_some_and(|level| level > 8) {
+            if sky.max(block).is_some_and(animal_brightness) {
                 Some(true)
             } else {
                 sky.zip(block).map(|_| false)
@@ -279,16 +279,24 @@ pub(in crate::play::world::mobs) fn valid_ground(
     Ok(true)
 }
 
-// Vanilla *_spawnable_on tags and Turtle.checkTurtleSpawnRules. All four
-// supported animals share the single-entry animals_spawnable_on tag.
-fn surface(species: &str, floor: &str, chunk: &ChunkData, [x, y, z]: [i32; 3]) -> bool {
+pub(in crate::play::world::mobs) fn animal_brightness(raw: u8) -> bool {
+    raw > 8
+}
+
+// Vanilla *_spawnable_on tags and Turtle.checkTurtleSpawnRules.
+pub(in crate::play::world::mobs) fn surface(
+    species: &str,
+    floor: &str,
+    chunk: &ChunkData,
+    [x, y, z]: [i32; 3],
+) -> bool {
     let grass = floor == "minecraft:grass_block";
     let sand = matches!(
         floor,
         "minecraft:sand" | "minecraft:red_sand" | "minecraft:suspicious_sand"
     );
     let snowy = matches!(floor, "minecraft:snow" | "minecraft:snow_block");
-    match species {
+    match species.strip_prefix("minecraft:").unwrap_or(species) {
         "armadillo" => {
             grass
                 || matches!(

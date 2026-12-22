@@ -581,6 +581,7 @@ pub(super) struct Simulation {
     pub(super) visuals: crate::config::Visuals,
     sea_level: i32,
     populate: bool,
+    natural_spawning: bool,
     pub(super) clock: super::super::time::Time,
     sound_seed: Mutex<crate::random::LegacyRandomSource>,
     // Item and XP drops publish concurrently across regions. Only a paired
@@ -3842,6 +3843,7 @@ impl World {
                 dimension.sea_level()
             },
             populate: dedicated && !self.staged_copy() && !self.flat(),
+            natural_spawning: dedicated && !self.staged_copy(),
             clock: self
                 .time
                 .clone()

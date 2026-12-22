@@ -88,13 +88,22 @@ pub(super) fn charge_candidate(mob: &Mob) -> bool {
     matches!(mob.spawn_origin, Some(Natural | ChunkGen)) && Charge::applies(mob.kind)
 }
 
-fn counts_toward_cap(mob: &Mob) -> bool {
+fn population_category(mob: &Mob) -> Option<Category> {
     use crate::mobs::SpawnOrigin::{ChunkGen, Natural};
-    mob.health > 0. && matches!(mob.spawn_origin, Some(Natural | ChunkGen)) && !persistent(mob)
+    if mob.health > 0. && matches!(mob.spawn_origin, Some(Natural | ChunkGen)) && !persistent(mob) {
+        cap_category(mob.kind)
+    } else {
+        None
+    }
+}
+
+fn passenger(mob: &Mob) -> bool {
+    mob.brain.cart.is_some() || mob.brain.mob_mount.is_some()
 }
 
 fn persistent(mob: &Mob) -> bool {
     mob.persistent
+        || passenger(mob)
         || mob.kind.nautilus() && mob.horse.tamed
         || mob.fish.from_bucket
         || mob.brain.raid.is_some()
@@ -116,8 +125,7 @@ pub(super) fn despawn(
 ) -> io::Result<bool> {
     // Spawn provenance affects the cap, not Mob.checkDespawn.
     if mob.health <= 0.
-        || mob.brain.cart.is_some()
-        || mob.brain.mob_mount.is_some()
+        || passenger(mob)
         || mob.kind == Kind::Wither
         || !(mob.kind.hostile()
             || mob.chicken_jockey
@@ -193,27 +201,97 @@ enum Category {
     Ambient,
 }
 
-fn cap_category(kind: Kind) -> Category {
-    if kind.hostile()
-        || matches!(
-            kind,
-            Kind::ZombieHorse | Kind::CamelHusk | Kind::ZombieNautilus | Kind::SulfurCube
-        )
-    {
-        Category::Monster
-    } else if kind == Kind::Bat {
-        Category::Ambient
-    } else if kind.fish() {
-        Category::WaterAmbient
-    } else if kind == Kind::Axolotl {
-        Category::Axolotls
-    } else if kind == Kind::GlowSquid {
-        Category::UndergroundWaterCreature
-    } else if matches!(kind, Kind::Squid | Kind::Dolphin | Kind::Nautilus) {
-        Category::WaterCreature
-    } else {
-        Category::Creature
-    }
+// EntityTypes categories are independent of the AI's hostile predicate.
+fn cap_category(kind: Kind) -> Option<Category> {
+    Some(match kind {
+        Kind::Villager
+        | Kind::IronGolem
+        | Kind::SnowGolem
+        | Kind::CopperGolem
+        | Kind::Mannequin => {
+            return None;
+        }
+        Kind::Bat => Category::Ambient,
+        Kind::Cod | Kind::Salmon | Kind::Pufferfish | Kind::TropicalFish => Category::WaterAmbient,
+        Kind::Axolotl => Category::Axolotls,
+        Kind::GlowSquid => Category::UndergroundWaterCreature,
+        Kind::Squid | Kind::Dolphin | Kind::Nautilus => Category::WaterCreature,
+        Kind::Allay
+        | Kind::Armadillo
+        | Kind::Bee
+        | Kind::Camel
+        | Kind::Cat
+        | Kind::Chicken
+        | Kind::Cow
+        | Kind::Donkey
+        | Kind::Fox
+        | Kind::Frog
+        | Kind::Goat
+        | Kind::HappyGhast
+        | Kind::Horse
+        | Kind::Llama
+        | Kind::Mooshroom
+        | Kind::Mule
+        | Kind::Ocelot
+        | Kind::Panda
+        | Kind::Parrot
+        | Kind::Pig
+        | Kind::PolarBear
+        | Kind::Rabbit
+        | Kind::Sheep
+        | Kind::SkeletonHorse
+        | Kind::Sniffer
+        | Kind::Strider
+        | Kind::Tadpole
+        | Kind::TraderLlama
+        | Kind::Turtle
+        | Kind::WanderingTrader
+        | Kind::Wolf => Category::Creature,
+        Kind::Blaze
+        | Kind::Bogged
+        | Kind::Breeze
+        | Kind::CamelHusk
+        | Kind::CaveSpider
+        | Kind::Creaking
+        | Kind::Creeper
+        | Kind::Drowned
+        | Kind::ElderGuardian
+        | Kind::Enderman
+        | Kind::Endermite
+        | Kind::Evoker
+        | Kind::Ghast
+        | Kind::Giant
+        | Kind::Guardian
+        | Kind::Hoglin
+        | Kind::Husk
+        | Kind::Illusioner
+        | Kind::MagmaCube(_)
+        | Kind::Parched
+        | Kind::Phantom(_)
+        | Kind::Piglin
+        | Kind::PiglinBrute
+        | Kind::Pillager
+        | Kind::Ravager
+        | Kind::Shulker
+        | Kind::Silverfish
+        | Kind::Skeleton
+        | Kind::Slime(_)
+        | Kind::Spider
+        | Kind::Stray
+        | Kind::SulfurCube
+        | Kind::Vex
+        | Kind::Vindicator
+        | Kind::Warden
+        | Kind::Witch
+        | Kind::Wither
+        | Kind::WitherSkeleton
+        | Kind::Zoglin
+        | Kind::Zombie
+        | Kind::ZombieHorse
+        | Kind::ZombieNautilus
+        | Kind::ZombieVillager
+        | Kind::ZombifiedPiglin => Category::Monster,
+    })
 }
 
 #[test]
@@ -240,15 +318,16 @@ fn natural_and_generated_residents_debit_their_own_categories() -> io::Result<()
     ] {
         let mut mob = Mob::new(1, kind, EntityPose::default(), false)?;
         mob.spawn_origin = Some(SpawnerEgg);
-        assert!(!counts_toward_cap(&mob));
+        assert!(population_category(&mob).is_none());
         for origin in [Natural, ChunkGen] {
             mob.spawn_origin = Some(origin);
-            assert!(counts_toward_cap(&mob));
-            cap.debit(cap_category(kind), cell, 1);
+            let category = population_category(&mob).unwrap();
+            assert!(category == expected);
+            cap.debit(category, cell, 1);
         }
         assert_eq!(cap.remaining[expected as usize], 0);
         mob.persistent = true;
-        assert!(!counts_toward_cap(&mob));
+        assert!(population_category(&mob).is_none());
     }
     assert_eq!(cap.remaining, [0; CATEGORIES.len()]);
     Ok(())
@@ -401,6 +480,32 @@ impl Simulation {
         point_light::Light::for_level(holders, self.dimension.skylight())
     }
 
+    fn natural_spawn_limits(
+        &self,
+        rules: &crate::gamerules::GameRules,
+        redstone_time: i64,
+    ) -> [usize; CATEGORIES.len()] {
+        if !self.natural_spawning || !rules.spawn_mobs {
+            return [0; CATEGORIES.len()];
+        }
+        let mut limits = [0; CATEGORIES.len()];
+        // ServerChunkCache uses the owner redstone clock independently of daylight.
+        for category in CATEGORIES {
+            let active = match category {
+                Category::Monster => {
+                    rules.spawn_monsters && self.difficulty() != Difficulty::Peaceful
+                }
+                Category::Creature => self.dimension != BuiltinDimension::End,
+                _ => self.dimension == BuiltinDimension::Overworld,
+            };
+            if active {
+                let i = category as usize;
+                limits[i] = self.spawn_limits.due(i, redstone_time);
+            }
+        }
+        limits
+    }
+
     pub(in crate::play::world) fn tick_natural_spawns(
         &self,
         chunks: &mut Chunks,
@@ -409,35 +514,8 @@ impl Simulation {
         random: &mut Option<farming::FastRandom>,
     ) -> io::Result<()> {
         let rules = self.clock.rules();
-        if !rules.spawn_mobs {
-            return Ok(());
-        }
-        let monsters =
-            self.populate && rules.spawn_monsters && self.difficulty() != Difficulty::Peaceful;
-        // ServerChunkCache uses the owner redstone clock independently of daylight.
-        let creatures = self.populate
-            && self.dimension != BuiltinDimension::End
-            && self
-                .spawn_limits
-                .due(Category::Creature as usize, redstone_time)
-                > 0;
-        let fish = self.populate && self.dimension == BuiltinDimension::Overworld;
-        let thunder = self.thundering();
-        if !monsters && !creatures && !fish && !thunder {
-            return Ok(());
-        }
-        let mut limits = [0; CATEGORIES.len()];
-        for category in CATEGORIES {
-            let active = match category {
-                Category::Monster => monsters,
-                Category::Creature => creatures,
-                _ => fish,
-            };
-            if active {
-                let i = category as usize;
-                limits[i] = self.spawn_limits.due(i, redstone_time);
-            }
-        }
+        let limits = self.natural_spawn_limits(&rules, redstone_time);
+        let thunder = rules.spawn_mobs && self.thundering();
         let spawning = limits.iter().any(|&n| n != 0);
         if !spawning && !thunder {
             return Ok(());
@@ -566,8 +644,7 @@ impl Simulation {
             .iter()
             .flat_map(|(count, _, g)| g.iter().map(|mob| (*count, mob)))
         {
-            if count && counts_toward_cap(mob) {
-                let category = cap_category(mob.kind);
+            if count && let Some(category) = population_category(mob) {
                 for cap in &mut caps {
                     cap.debit(category, mob.pose.chunk(), 1);
                 }
@@ -600,7 +677,7 @@ impl Simulation {
                 .iter()
                 .filter(|(_, key, _)| nether && chunks.contains_key(key))
                 .flat_map(|(_, _, group)| group.iter())
-                .filter(|mob| Charge::applies(mob.kind) && counts_toward_cap(mob))
+                .filter(|mob| Charge::applies(mob.kind) && population_category(mob).is_some())
         };
         let charge_columns = charged().flat_map(|mob| {
             let [x, _, z] = self
@@ -1124,7 +1201,7 @@ fn command_and_spawner_hostiles_despawn_without_counting_toward_caps() -> io::Re
             for spawner in [true, false] {
                 mob.kind = kind;
                 mob.from_spawner = spawner;
-                assert!(!counts_toward_cap(&mob));
+                assert!(population_category(&mob).is_none());
                 assert!(check(&mut mob, player)?);
                 mob.persistent = true;
                 assert!(!check(&mut mob, player)?);
@@ -1154,4 +1231,83 @@ fn command_and_spawner_hostiles_despawn_without_counting_toward_caps() -> io::Re
         assert!(check(&mut mob, player)?);
         Ok(())
     })
+}
+
+#[test]
+fn dedicated_superflat_runs_natural_spawning_without_original_population() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let generator = crate::generation::Generator::load(
+        registry.clone(),
+        crate::climate::BiomePreset::Overworld,
+        0,
+    )?
+    .request_superflat(&Default::default());
+    let (mut world, executor) =
+        World::dedicated_terrain(root.path(), &settings, generator, &registry, false)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(
+        root.path(),
+        registry,
+        Roster::default().entities(),
+        &settings,
+        true,
+    )?;
+    let sim = world.mobs.get().unwrap();
+    assert!(world.flat());
+    assert!(!sim.populate);
+    let mut rules = sim.clock.rules();
+    let limits = sim.natural_spawn_limits(&rules, 0);
+    for category in [
+        Category::Monster,
+        Category::Creature,
+        Category::WaterAmbient,
+    ] {
+        assert!(limits[category as usize] > 0);
+    }
+    rules.spawn_monsters = false;
+    let limits = sim.natural_spawn_limits(&rules, 0);
+    assert_eq!(limits[Category::Monster as usize], 0);
+    assert!(limits[Category::Creature as usize] > 0);
+    rules.spawn_mobs = false;
+    assert_eq!(sim.natural_spawn_limits(&rules, 0), [0; CATEGORIES.len()]);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn miscellaneous_residents_and_natural_jockey_passengers_leave_caps_available() -> io::Result<()> {
+    use crate::mobs::SpawnOrigin::{ChunkGen, Natural};
+
+    let mut villager = Mob::new(1, Kind::Villager, EntityPose::default(), false)?;
+    villager.spawn_origin = Some(ChunkGen);
+    assert!(!villager.persistent);
+    assert!(population_category(&villager).is_none());
+
+    let mut camel = Mob::new(2, Kind::CamelHusk, EntityPose::default(), false)?;
+    let mut husk = Mob::new(3, Kind::Husk, EntityPose::default(), false)?;
+    let mut parched = Mob::new(4, Kind::Parched, EntityPose::default(), false)?;
+    for mob in [&mut camel, &mut husk, &mut parched] {
+        mob.spawn_origin = Some(Natural);
+        assert!(population_category(mob) == Some(Category::Monster));
+    }
+    assert!(camel.mount_jockey(&mut husk));
+    assert!(camel.mount_jockey(&mut parched));
+    assert!(population_category(&camel) == Some(Category::Monster));
+    assert!(population_category(&husk).is_none());
+    assert!(population_category(&parched).is_none());
+
+    husk.brain.mob_mount = None;
+    assert!(population_category(&husk) == Some(Category::Monster));
+    husk.brain.cart = Some(5);
+    assert!(population_category(&husk).is_none());
+    Ok(())
 }

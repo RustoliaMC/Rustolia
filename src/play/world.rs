@@ -3816,6 +3816,7 @@ impl World {
             Some(sim) => sim.plan(&prepared, &self.save)?,
             None => Vec::new(),
         };
+        self.save.track_loaded_poi(&prepared)?;
         // A village can acquire tickets without a single block changing.
         // Save each fresh POI column once, when it actually becomes live.
         let first_poi: std::collections::HashSet<_> = prepared

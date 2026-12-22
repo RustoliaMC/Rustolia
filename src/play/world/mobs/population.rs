@@ -6,7 +6,8 @@ use crate::protocol::invalid;
 use crate::random::{LegacyRandomSource, RandomSource, WorldgenRandom};
 use placement::Attempt;
 pub(super) use placement::{
-    empty, patrol_ground, portal_floor, surface_with_leaves, surface_without_leaves, valid_ground,
+    animal_brightness, empty, patrol_ground, portal_floor, surface, surface_with_leaves,
+    surface_without_leaves, valid_ground,
 };
 use std::io;
 

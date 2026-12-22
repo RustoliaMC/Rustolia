@@ -310,6 +310,44 @@ impl PoiChunk {
         Ok(changed)
     }
 
+    /// Reconcile vanilla registrations against durable mounted terrain.
+    /// A matching record keeps its occupancy and complete NBT payload.
+    pub(crate) fn refresh_mounted(
+        &mut self,
+        mut sites: BTreeMap<[i32; 3], PoiType>,
+        sections: std::ops::Range<i32>,
+    ) -> io::Result<bool> {
+        let mut removed = Vec::new();
+        let mut invalid = Vec::new();
+        for (&y, section) in self.sections.range(sections) {
+            if !section.valid {
+                invalid.push(y);
+            }
+            for record in &section.records {
+                match record.kind() {
+                    None => {
+                        sites.remove(&record.pos);
+                    }
+                    Some(kind) if sites.get(&record.pos) == Some(&kind) => {
+                        sites.remove(&record.pos);
+                    }
+                    Some(_) => removed.push(record.pos),
+                }
+            }
+        }
+        let changed = !removed.is_empty() || !invalid.is_empty() || !sites.is_empty();
+        for pos in removed {
+            self.remove(pos);
+        }
+        for (pos, kind) in sites {
+            self.insert(pos, kind.id)?;
+        }
+        for y in invalid {
+            self.set_valid(y, true)?;
+        }
+        Ok(changed)
+    }
+
     pub fn acquire_ticket(&mut self, pos: [i32; 3]) -> io::Result<bool> {
         self.change(pos, true)
     }
