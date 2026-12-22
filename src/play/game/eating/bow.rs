@@ -2,6 +2,7 @@
 //! an inventory change during the draw can change the projectile.
 use super::*;
 use crate::auxiliary::EntityPose;
+use crate::crafting::fireworks::ROCKET;
 use crate::physics::sin_cos_degrees;
 use crate::protocol::sound;
 use crate::random::RandomSource;
@@ -12,30 +13,76 @@ fn strength(ticks: u32) -> f32 {
     ((t * t + t * 2.) / 3.).min(1.)
 }
 
+pub(super) struct Ammunition {
+    pub(super) source: Option<usize>,
+    pub(super) projectile: Item,
+}
+
 impl Player {
-    fn bow_ammo(&self) -> Option<usize> {
-        // ProjectileWeaponItem.getHeldProjectile prioritizes offhand, then main.
-        [40, self.selected].into_iter().chain(0..36).find(|&slot| {
-            self.inventory[slot]
-                .as_ref()
-                .and_then(coating::item_id)
-                .is_some()
-        })
+    pub(super) fn select_ammo(
+        &self,
+        weapon: &Item,
+        mut ready: impl FnMut(&Item) -> io::Result<bool>,
+    ) -> io::Result<Option<Ammunition>> {
+        // A vetoed main-hand stack must not get a second chance in storage.
+        let storage = (0..36).filter(|&slot| slot != self.selected);
+        for slot in [40, self.selected].into_iter().chain(storage) {
+            let Some(item) = &self.inventory[slot] else {
+                continue;
+            };
+            let held = slot == 40 || slot == self.selected;
+            let rocket = held && weapon.id == "minecraft:crossbow" && item.id == ROCKET;
+            if (rocket || coating::item_id(item).is_some()) && ready(item)? {
+                let mut projectile = item.clone();
+                projectile.count = 1;
+                return Ok(Some(Ammunition {
+                    source: Some(slot),
+                    projectile,
+                }));
+            }
+        }
+        if self.abilities.mode == GameMode::Creative {
+            return Ok(Some(Ammunition {
+                source: None,
+                projectile: Item::new("minecraft:arrow", 1)?,
+            }));
+        }
+        Ok(None)
     }
 
-    pub(super) fn can_draw_bow(&self, session: &Session<'_>) -> bool {
+    pub(super) fn ready_projectile(
+        &mut self,
+        session: &mut Session<'_>,
+        slot: usize,
+    ) -> io::Result<Option<Ammunition>> {
         if session.world.copied() && !session.world.in_place_java() {
-            return false;
+            return Ok(None);
         }
-        let Some(index) = self.bow_ammo() else {
-            return self.abilities.mode == GameMode::Creative;
+        let Some(weapon) = &self.inventory[slot] else {
+            return Ok(None);
         };
-        // Avoid consuming an arrow whose effects or custom components the
-        // active projectile codec could not restore after a checkpoint.
-        self.inventory[index].as_ref().is_some_and(|arrow| {
-            coating::valid(arrow, session.world.brewing().map(Arc::as_ref))
-                && crate::menu::metadata(session.registry, arrow).is_ok()
-        })
+        let mut vetoed = false;
+        let ammo = self.select_ammo(weapon, |item| {
+            if !super::crossbow::ammo_valid(session, item) {
+                return Ok(false);
+            }
+            if session.controls.is_none() {
+                return Ok(true);
+            }
+            let reply = self.life_event(
+                session,
+                PlayerControl::ReadyArrow {
+                    bow: weapon.clone(),
+                    projectile: item.clone(),
+                },
+            )?;
+            vetoed |= reply.cancelled;
+            Ok(!reply.cancelled)
+        })?;
+        if vetoed && ammo.is_none() {
+            self.force_held_slot(session, slot)?;
+        }
+        Ok(ammo)
     }
 
     pub(super) fn projectile_pose(&mut self, speed: f32) -> EntityPose {
@@ -72,7 +119,6 @@ impl Player {
             || self.dead()
             || self.has_transient_items()
             || self.abilities.mode == GameMode::Spectator
-            || !self.can_draw_bow(session)
         {
             return Ok(());
         }
@@ -84,6 +130,9 @@ impl Player {
             return Ok(());
         };
         let meta = crate::menu::metadata(session.registry, &bow)?;
+        let Some(Ammunition { source, projectile }) = self.ready_projectile(session, slot)? else {
+            return Ok(());
+        };
         let Some(id) = session.world.allocate_shot()? else {
             return Ok(());
         };
@@ -91,17 +140,7 @@ impl Player {
             .registry
             .id("minecraft:sound_event", "minecraft:entity.arrow.shoot")
             .ok_or_else(|| invalid("missing bow release sound"))?;
-        let ammo = self.bow_ammo();
         let creative = self.abilities.mode == GameMode::Creative;
-        let projectile = match ammo.and_then(|index| self.inventory[index].as_ref()) {
-            Some(stack) => {
-                let mut item = stack.clone();
-                item.count = 1;
-                item
-            }
-            None if creative => Item::new("minecraft:arrow", 1)?,
-            None => return Ok(()),
-        };
         // Enchantments.INFINITY's AMMO_USE predicate matches Items.ARROW
         // only. Creative and Infinity copies aren't collectible in survival.
         let consume =
@@ -124,7 +163,7 @@ impl Player {
         // ProjectileWeaponItem.draw splits the ammo before shooting. Both
         // launch callbacks see that inventory. Cancelling either callback
         // skips the projectile and bow wear, but the draw still happened.
-        let spent = ammo.filter(|_| consume).map(|index| {
+        let spent = source.filter(|_| consume).map(|index| {
             let original = self.inventory[index].as_ref().unwrap().clone();
             if original.count == 1 {
                 self.inventory[index] = None;

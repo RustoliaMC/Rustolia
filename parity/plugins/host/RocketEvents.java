@@ -145,6 +145,8 @@ final class RocketEvents {
             int contact = action == 175 ? input.readUnsignedByte() : 0;
             if (action == 175 && contact != 63 && contact != 69) return "cancel";
             int hand = impact ? 0 : input.readUnsignedByte();
+            var crossbow = action == 272 ? ItemStack.STREAM_CODEC.decode(input) : null;
+            if (action == 272 && !crossbow.is(Items.CROSSBOW)) return "cancel";
             var shooter = freeImpact ? input.readUUID() : player.getUniqueId();
             int mode = freeImpact ? input.readUnsignedByte() : 0;
             if (mode != 0 && (mode != 2 || player != null) || action == 176 && mode != 2) return "cancel";
@@ -168,6 +170,17 @@ final class RocketEvents {
                 var event = new FireworkExplodeEvent(rocket);
                 host.manager.callEvent(event);
                 return event.isCancelled() ? "cancel" : "allow";
+            }
+            if (action == 272) {
+                var event = new org.bukkit.event.entity.EntityShootBowEvent(player,
+                    CraftItemStack.asBukkitCopy(crossbow), CraftItemStack.asBukkitCopy(shot.stack), rocket,
+                    hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND, 1.0F, true);
+                host.manager.callEvent(event);
+                if (event.isCancelled() || event.getProjectile() != rocket || rocket.isDead()) return "cancel";
+                var launch = new ProjectileLaunchEvent(rocket);
+                host.manager.callEvent(launch);
+                if (launch.isCancelled() || rocket.isDead()) return "cancel";
+                return new LaunchEvents.Edits(rocket.getVelocity()).reply("keep");
             }
             if (action == 106) {
                 var use = new com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent(

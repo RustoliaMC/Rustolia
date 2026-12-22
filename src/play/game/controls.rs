@@ -235,6 +235,8 @@ pub enum LifeChange {
     RecipeNotification(bool),
     /// PlayerItemCooldownEvent replaces the duration in ticks.
     ItemCooldown(i32),
+    /// A free crossbow load still charges the weapon with intangible copies.
+    LoadCrossbow { consume: bool },
     /// Motion, projectile properties and consumption after both launch events.
     Launch {
         edit: crate::play::LaunchEdit,
@@ -447,6 +449,14 @@ pub enum PlayerControl {
     Riptide {
         item: Item,
         velocity: [f64; 3],
+    },
+    ReadyArrow {
+        bow: Item,
+        projectile: Item,
+    },
+    LoadCrossbow {
+        crossbow: Item,
+        off_hand: bool,
     },
     Bow {
         id: i32,

@@ -306,6 +306,7 @@ final class ArrowEvents {
             case 135 -> length == 9;
             case 138 -> length > 115 && length <= 256 * 1024;
             case 136 -> length > 82 && length <= 256 * 1024;
+            case 270, 271 -> length > 1 && length <= 256 * 1024;
             default -> false;
         };
     }
@@ -325,6 +326,25 @@ final class ArrowEvents {
         if (action == 135) return count(host, player, data);
         var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length), CraftRegistry.getMinecraftRegistry());
         try {
+            if (action == 270) {
+                var bow = ItemStack.STREAM_CODEC.decode(input);
+                var ammo = ItemStack.STREAM_CODEC.decode(input);
+                if (input.isReadable() || !(bow.is(Items.BOW) || bow.is(Items.CROSSBOW))
+                    || !(ammo.is(Items.ARROW) || ammo.is(Items.TIPPED_ARROW) || ammo.is(Items.SPECTRAL_ARROW)
+                        || bow.is(Items.CROSSBOW) && ammo.is(Items.FIREWORK_ROCKET))) return "cancel";
+                var event = PaperExtraEvents.playerReadyArrow(host.manager, player,
+                    CraftItemStack.asBukkitCopy(bow), CraftItemStack.asBukkitCopy(ammo));
+                return event != null && event.isCancelled() ? "cancel" : "allow";
+            }
+            if (action == 271) {
+                int hand = input.readUnsignedByte();
+                var crossbow = ItemStack.STREAM_CODEC.decode(input);
+                if (hand > 1 || !crossbow.is(Items.CROSSBOW) || input.isReadable()) return "cancel";
+                var event = PaperExtraEvents.entityLoadCrossbow(host.manager, player,
+                    CraftItemStack.asBukkitCopy(crossbow), hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND);
+                if (event != null && event.isCancelled()) return "cancel";
+                return event == null || event.shouldConsumeItem() ? "consume" : "keep";
+            }
             var world = player == null ? LiveHost.captured(host).world : player.getWorld();
             if (action == 181) {
                 int id = input.readInt();

@@ -923,16 +923,11 @@ pub(crate) mod charged {
         }
     }
 
-    pub(crate) fn wear(ammo: &[(Item, bool)]) -> u32 {
-        ammo.iter()
-            .map(|(item, _)| {
-                if item.id == "minecraft:firework_rocket" {
-                    3
-                } else {
-                    1
-                }
-            })
-            .sum::<u32>()
-            .max(1)
+    pub(crate) fn wear(projectile: &Item) -> u32 {
+        if projectile.id == "minecraft:firework_rocket" {
+            3
+        } else {
+            1
+        }
     }
 }

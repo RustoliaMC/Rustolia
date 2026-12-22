@@ -1473,7 +1473,7 @@ final class CommandBridge {
                 return 1;
             }
             if (action == 133 || action == 135 || action == 136 || action == 138
-                || action == 177 || action == 178 || action == 181) {
+                || action == 177 || action == 178 || action == 181 || action == 270 || action == 271) {
                 // Arrow count resets run on the detached pre-respawn owner.
                 if (!ArrowEvents.validLength(action, length) || (action != 135 && !host.ownsEntity(player))) return 0;
                 line(ArrowEvents.dispatch(host, player, action, rawInput(length), length));
@@ -1676,7 +1676,7 @@ final class CommandBridge {
                 line(FireballEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
-            if (action == 102 || action == 103 || action == 106 || action == 107) {
+            if (action == 102 || action == 103 || action == 106 || action == 107 || action == 272) {
                 if (!host.ownsEntity(player) || length <= 84 || length > 256 * 1024) return 0;
                 line(RocketEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;

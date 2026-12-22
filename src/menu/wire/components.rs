@@ -25,6 +25,7 @@ use crate::crafting::fireworks::{EXPLOSION, Explosion, FIREWORKS, Fireworks, ROC
 use crate::crafting::stew::{self, StewEffect};
 use crate::crafting::{dye, pot};
 use crate::enchantments::{ACTIVE, REGISTRY, STORED, valid_levels};
+use crate::item_behaviors_inventory::charged;
 use crate::item_components_crafting::Identifier;
 use crate::nbt::{self, Compound, Tag};
 use crate::player_data::StandAppearance;
@@ -242,9 +243,15 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
                     || item.patrol_component(&name).as_ref() == Some(tag)
                     || (item.id == "minecraft:abandoned_camp_map" && Item::camp_name(tag).is_some())
             }
-            (key @ Item::CHARGED_ARROW, Tag::List(_)) => {
-                item.patrol_component(key).as_ref() == Some(value)
-            }
+            (Item::CHARGED_ARROW, Tag::List(_)) => charged::read(item).is_ok_and(|ammo| {
+                // Only count-one arrows and rockets can be nested here.
+                ammo.iter().all(|(projectile, _)| {
+                    valid_patch(projectile, registry)
+                        && registry.is_none_or(|r| {
+                            projectile.metadata(r).is_some_and(|meta| meta.enabled)
+                        })
+                })
+            }),
             (BANNER_PATTERNS, Tag::List(_)) => banner::valid(item, registry),
             (Item::BUNDLE_CONTENTS, Tag::List(_)) => item.is_bundle(),
             (Item::CONTAINER, Tag::List(_)) => item.container_capacity().is_some(),
@@ -816,6 +823,50 @@ pub(crate) fn write_patch(
     write_patch_view(bytes, registry, item, StackView::Normal)
 }
 
+fn write_charged_projectile(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    id: u32,
+    mut projectile: Item,
+    intangible: bool,
+) -> io::Result<()> {
+    put_varint(bytes, id as usize);
+    bytes.push(1); // ItemStackTemplate count
+    if intangible {
+        // This flag uses the network NBT codec for Unit.
+        let flag = nbt::write_network(&Tag::Compound(Compound::new()))
+            .map_err(|_| invalid("invalid intangible projectile"))?;
+        projectile.insert_patch_component(charged::INTANGIBLE, Tag::ByteArray(flag));
+    }
+    write_patch(bytes, registry, &projectile)
+}
+
+#[test]
+fn charged_rocket_template_preserves_flight_and_intangible_flag() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let mut rocket = Item::new(ROCKET, 1)?;
+    rocket.set_fireworks(&Fireworks {
+        flight_duration: 3,
+        ..Default::default()
+    })?;
+    let mut bytes = Vec::new();
+    write_charged_projectile(&mut bytes, &registry, 321, rocket, true)?;
+    let mut input = bytes.as_slice();
+    assert_eq!(varint(&mut input, 5)?, 321);
+    assert_eq!(super::take::<3>(&mut input)?, [1, 2, 0]); // count, added, removed
+    assert_eq!(
+        registry.name(COMPONENTS, varint(&mut input, 5)?),
+        Some(FIREWORKS)
+    );
+    assert_eq!(super::take::<2>(&mut input)?, [3, 0]); // flight, explosions
+    assert_eq!(
+        registry.name(COMPONENTS, varint(&mut input, 5)?),
+        Some(charged::INTANGIBLE)
+    );
+    assert_eq!(input, [10, 0]); // unnamed empty compound
+    Ok(())
+}
+
 pub(super) fn write_patch_view(
     bytes: &mut Vec<u8>,
     registry: &RegistrySnapshot,
@@ -855,7 +906,14 @@ pub(super) fn write_patch_view(
             .ok_or_else(|| invalid("unknown item component"))?;
         put_varint(bytes, id as usize);
         if key == Item::CHARGED_ARROW && matches!(tag, Tag::List(_)) {
-            patrol::write(bytes, registry, &key, tag)?;
+            let ammo = charged::read(item)?;
+            put_varint(bytes, ammo.len());
+            for (projectile, intangible) in ammo {
+                let id = registry
+                    .id("minecraft:item", &projectile.id)
+                    .ok_or_else(|| invalid("unknown charged projectile"))?;
+                write_charged_projectile(bytes, registry, id, projectile, intangible)?;
+            }
         } else if key == Item::RARITY
             && let Tag::String(rarity) = tag
         {

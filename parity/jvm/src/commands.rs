@@ -282,6 +282,8 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             event @ (PlayerControl::Launch { .. }
             | PlayerControl::RocketBoost { .. }
             | PlayerControl::RocketLaunch { .. }
+            | PlayerControl::ReadyArrow { .. }
+            | PlayerControl::LoadCrossbow { .. }
             | PlayerControl::Bow { .. }
             | PlayerControl::TridentLaunch { .. }
             | PlayerControl::RightClickAir { .. }
@@ -635,7 +637,8 @@ pub(super) fn exchange_bytes(
         | 223
         | 227
         | 255
-        | 258..=265 => 256 * 1024, // Whole inventories, including component-bearing stacks.
+        | 258..=265
+        | 270..=272 => 256 * 1024, // Whole inventories, including component-bearing stacks.
         204 | 231 => crate::live::explosion::MAX_ENTITY_INPUT,
         34 => crate::live::growth::MAX_INPUT,
         78 => crate::live::portal_creation::MAX_INPUT,

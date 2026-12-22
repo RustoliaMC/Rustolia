@@ -532,6 +532,18 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             }
             58
         }
+        PlayerControl::ReadyArrow { bow, projectile } => {
+            let live = crate::plugins::live_access()?;
+            rustolia::menu::write_stack(&mut payload, &live.registry, Some(&bow)).ok()?;
+            rustolia::menu::write_stack(&mut payload, &live.registry, Some(&projectile)).ok()?;
+            270
+        }
+        PlayerControl::LoadCrossbow { crossbow, off_hand } => {
+            let live = crate::plugins::live_access()?;
+            payload.push(u8::from(off_hand));
+            rustolia::menu::write_stack(&mut payload, &live.registry, Some(&crossbow)).ok()?;
+            271
+        }
         PlayerControl::Bow {
             id,
             uuid,
@@ -707,14 +719,25 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             off_hand,
             lifetime,
         } => {
-            let player = crate::plugins::live_access()?.players.details(id)?;
+            let live = crate::plugins::live_access()?;
+            let player = live.players.details(id)?;
             let slot = if off_hand { 40 } else { player.selected };
-            if player.inventory.get(slot)?.as_ref()? != &item {
-                return None;
-            }
+            let held = player.inventory.get(slot)?.as_ref()?;
             payload.push(u8::from(off_hand));
+            // A crossbow fires an already drawn rocket. The hand now holds
+            // the cleared weapon, including wear from any earlier shots.
+            let action = if free_flight && held.id == "minecraft:crossbow" {
+                rustolia::menu::write_stack(&mut payload, &live.registry, Some(held)).ok()?;
+                272
+            } else if held != &item {
+                return None;
+            } else if free_flight {
+                106
+            } else {
+                102
+            };
             rocket(&mut payload, entity, uuid, pose, &item, lifetime, 0)?;
-            if free_flight { 106 } else { 102 }
+            action
         }
         PlayerControl::RocketExplode {
             id,
@@ -1069,11 +1092,15 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             if !matches!(
                 kind,
                 55 | 58 | 65 | 76 | 102 | 106 | 116 | 129 | 133 | 135 | 136 | 167 | 177 | 268
+                    | 271 | 272
             ) =>
         {
             None
         }
         "keep" | "consume" if kind == 102 => Some(LifeChange::RocketBoost(decision == "consume")),
+        "keep" | "consume" if kind == 271 => Some(LifeChange::LoadCrossbow {
+            consume: decision == "consume",
+        }),
         text => Some(match kind {
             76 if discovery => {
                 LifeChange::RecipeNotification(text.strip_prefix("notify ")?.parse().ok()?)
@@ -1114,7 +1141,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
                 }
                 LifeChange::FireballCombust(seconds)
             }
-            55 | 102 | 106 | 136 | 177 => {
+            55 | 102 | 106 | 136 | 177 | 272 => {
                 let (decision, values) = text.split_once(' ')?;
                 let consume = match decision {
                     "consume" => true,
