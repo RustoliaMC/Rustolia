@@ -440,6 +440,37 @@ impl LootTables {
         Ok(Some(Condition::reference(id, &mut evaluation)))
     }
 
+    pub(crate) fn with_criterion_runtime<T>(
+        &self,
+        world: &dyn LootWorld,
+        player: &dyn crate::predicates::entity::EntityView,
+        random: &mut impl RandomSource,
+        run: impl FnOnce(&dyn crate::triggers::loot::LootRuntime) -> T,
+    ) -> io::Result<T> {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active.with_criterion_runtime(world, player, random, run);
+        }
+        static VANILLA: std::sync::LazyLock<LootRegistry> = std::sync::LazyLock::new(|| {
+            LootRegistry::vanilla().expect("valid bundled loot predicates")
+        });
+        let data = self
+            .datapacks
+            .as_ref()
+            .map_or(&*VANILLA, |tables| &tables.data);
+        let params = LootParams::builder(world, data)
+            .with(LootParam::Origin(player.position()))
+            .with(LootParam::Entity(
+                crate::triggers::loot::EntityTarget::This,
+                player,
+            ))
+            .build(Sets::COMMAND)?;
+        let mut evaluation =
+            crate::loot_providers::Evaluation::new(random, &params, &data.providers);
+        Ok(run(&crate::loot_tables::predicates::Runtime::new(
+            &mut evaluation,
+        )))
+    }
+
     pub(crate) fn with_merchant_params<T>(
         &self,
         registry: &RegistrySnapshot,

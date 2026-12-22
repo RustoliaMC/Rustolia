@@ -1,8 +1,7 @@
-use super::{Advancements, Event, Target, Transition, TypedCriterion};
+use super::{Advancements, Event, Target, TypedCriterion};
 use crate::{
     components::{ComponentValueCodec, NbtValues, predicates::HolderSet},
     datapack::DataPackOverlay,
-    predicates::Ints,
     registry::RegistrySnapshot,
 };
 use serde_json::{Value, json};
@@ -74,15 +73,9 @@ impl Advancements {
             )
         })?;
 
-        // These existing producers already check the pinned vanilla predicates
-        // or supply the key needed to check them. Keep the full typed criterion
-        // available for gameplay producers that supply a TriggerEvent.
+        // These older event producers already check the pinned vanilla
+        // predicates or supply the key needed to check them.
         let event = match (id, name, &decoded) {
-            (
-                "minecraft:adventure/totem_of_undying",
-                "used_totem",
-                TypedCriterion::UsedTotem(_),
-            ) => Some((Event::Totem, "minecraft:totem_of_undying")),
             (
                 "minecraft:adventure/summon_iron_golem",
                 "summoned_golem",
@@ -180,15 +173,6 @@ impl Advancements {
                 .unwrap_or_default(),
         };
         match criterion {
-            Tick(test) if test.player().is_none() => self.tick.push(target),
-            SleptInBed(test) if test.player().is_none() => {
-                self.index_event(target, Event::Sleep, String::new());
-            }
-            RecipeUnlocked(test) if test.player().is_none() => {
-                for id in names("minecraft:recipe", &test.recipes) {
-                    self.recipes.entry(id).or_default().push(target);
-                }
-            }
             RecipeCrafted(test) | CrafterRecipeCrafted(test)
                 if test.player().is_none() && test.ingredients.is_empty() =>
             {
@@ -201,74 +185,8 @@ impl Advancements {
                     self.index_event(target, event, id);
                 }
             }
-            PlayerGeneratesContainerLoot(test) if test.player().is_none() => {
-                for id in names("minecraft:loot_table", &test.loot_tables) {
-                    self.index_event(target, Event::Loot, id);
-                }
-            }
-            ChangedDimension(test) if test.player().is_none() => {
-                self.dimensions.push((
-                    target,
-                    Transition {
-                        from: test.from.clone(),
-                        to: test.to.clone(),
-                    },
-                ));
-            }
-            InventoryChanged(test)
-                if test.player().is_none()
-                    && test.slots.full == Ints::default()
-                    && test.slots.empty == Ints::default()
-                    && test.slots.occupied.max.is_none() =>
-            {
-                let items = test
-                    .items
-                    .iter()
-                    .map(|item| Some(names("minecraft:item", item_ids(item)?)))
-                    .collect::<Option<Vec<_>>>();
-                if let Some(items) = items {
-                    let occupied = test.slots.occupied.min.unwrap_or_default().max(0) as usize;
-                    if let [ids] = items.as_slice() {
-                        for id in ids {
-                            self.items
-                                .entry(id.clone())
-                                .or_default()
-                                .push((target, occupied));
-                        }
-                    } else {
-                        self.inventory.push((target, occupied, items));
-                    }
-                }
-            }
-            UsedTotem(test) if test.player().is_none() => {
-                self.index_item_event(target, Event::Totem, test.item.as_ref(), &names);
-            }
-            ConsumeItem(test) if test.player().is_none() => {
-                self.index_item_event(target, Event::Consume, test.item.as_ref(), &names);
-            }
-            FilledBucket(test) if test.player().is_none() => {
-                self.index_item_event(target, Event::FilledBucket, test.item.as_ref(), &names);
-            }
             // The criterion is still registered for its full typed payload.
             _ => {}
-        }
-    }
-
-    fn index_item_event(
-        &mut self,
-        target: Target,
-        event: Event,
-        item: Option<&crate::predicates::ItemPredicate>,
-        names: &impl Fn(&str, &HolderSet) -> Vec<String>,
-    ) {
-        if let Some(item) = item {
-            if let Some(ids) = item_ids(item) {
-                for id in names("minecraft:item", ids) {
-                    self.index_event(target, event, id);
-                }
-            }
-        } else {
-            self.index_event(target, event, String::new());
         }
     }
 
@@ -308,16 +226,6 @@ fn normalize_pack_criterion(raw: &Value) -> Cow<'_, Value> {
         return Cow::Owned(raw);
     }
     Cow::Borrowed(raw)
-}
-
-fn item_ids(item: &crate::predicates::ItemPredicate) -> Option<&HolderSet> {
-    if item.count == Ints::default()
-        && item.components.exact.is_empty()
-        && item.components.partial.is_empty()
-    {
-        return item.items.as_ref();
-    }
-    None
 }
 
 #[cfg(test)]

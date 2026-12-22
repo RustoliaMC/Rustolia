@@ -60,6 +60,7 @@ pub(in crate::play) struct Boat {
     pub uuid: [u8; 16],
     pub kind: &'static str,
     pub name: Option<Arc<str>>,
+    pub(super) name_component: Option<(String, crate::nbt::Tag)>,
     pub name_visible: bool,
     pub fire_ticks: i16,
     pub chest: Option<Arc<Vec<Option<Item>>>>,
@@ -101,6 +102,17 @@ pub(in crate::play) struct Boat {
 }
 
 impl Boat {
+    pub(in crate::play) fn name_tag(&self) -> Option<crate::nbt::Tag> {
+        super::plugin_entities::name_tag(self.name.as_deref(), &self.name_component)
+    }
+
+    pub(super) fn set_name_tag(&mut self, tag: &crate::nbt::Tag) -> io::Result<()> {
+        let (plain, tag) = super::plugin_entities::decode_custom_name(tag)?;
+        self.name = Some(Arc::from(plain.as_str()));
+        self.name_component = Some((plain, tag));
+        Ok(())
+    }
+
     pub(in crate::play) fn default_offset(kind: &str) -> i32 {
         match kind {
             Self::CHEST_CART => 8,
@@ -141,6 +153,7 @@ impl Boat {
             uuid,
             kind,
             name: None,
+            name_component: None,
             name_visible: false,
             fire_ticks: 0,
             chest: Self::container_size(kind).map(|n| Arc::new(vec![None; n])),
@@ -188,6 +201,7 @@ impl Boat {
         let mut boat = Self::new(id, self.uuid, self.kind, pose);
         boat.java_nbt = self.java_nbt.clone();
         boat.name = self.name.clone();
+        boat.name_component = self.name_component.clone();
         boat.name_visible = self.name_visible;
         boat.fire_ticks = self.fire_ticks;
         boat.scoreboard_tags = self.scoreboard_tags.clone();

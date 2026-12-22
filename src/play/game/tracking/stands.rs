@@ -1,7 +1,7 @@
 //! LivingEntity metadata followed by ArmorStand's flags and six Rotations.
 use super::*;
 use crate::drops::wire;
-use crate::nbt::{Tag, write_network};
+use crate::nbt::write_network;
 use crate::play::world::ArmorStand;
 
 #[derive(Default)]
@@ -85,7 +85,8 @@ impl Tracker {
             };
             let flags_changed = old.map_or(0, shared) != shared(stand);
             let health_changed = old.is_none_or(|s| s.health != stand.health);
-            let rename = old.and_then(|s| s.name.as_deref()) != stand.name.as_deref();
+            let name = stand.name_tag();
+            let rename = old.and_then(ArmorStand::name_tag) != name;
             let silence = old.is_some_and(|s| s.silent) != stand.silent;
             if flags_changed || health_changed || previous != *appearance || rename || silence {
                 let mut data = wire::header(id);
@@ -93,11 +94,10 @@ impl Tracker {
                     data.extend([0, 0, shared(stand)]);
                 }
                 if rename {
-                    data.extend([2, 6, u8::from(stand.name.is_some())]);
-                    if let Some(name) = stand.name.as_deref() {
+                    data.extend([2, 6, u8::from(name.is_some())]);
+                    if let Some(name) = &name {
                         data.extend(
-                            write_network(&Tag::String(name.into()))
-                                .map_err(|_| invalid("invalid armor stand name"))?,
+                            write_network(name).map_err(|_| invalid("invalid armor stand name"))?,
                         );
                     }
                 }

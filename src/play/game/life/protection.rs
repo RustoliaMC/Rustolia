@@ -46,7 +46,7 @@ impl Player {
             changed = Some(slot);
             self.stats
                 .increment(session, statistics::USED, &original.id, 1);
-            self.advance_event(session, crate::advancements::Event::Totem, &original.id)?;
+            self.advance_item_event(session, crate::advancements::Event::Totem, &original)?;
             if custom::use_vibrations(&original) {
                 session.world.player_game_event(
                     session.slot.id,

@@ -658,7 +658,7 @@ impl Player {
                     self.use_sound(session, used.animation, &used.sound, used.has_particles, 16);
                     self.stats
                         .increment(session, statistics::USED, &stack.id, 1);
-                    self.advance_event(session, crate::advancements::Event::Consume, &stack.id)?;
+                    self.advance_item_event(session, crate::advancements::Event::Consume, stack)?;
                 }
                 // Consumable selects the cause for on_consume_effects from
                 // the actual substitute, independently of component listeners.

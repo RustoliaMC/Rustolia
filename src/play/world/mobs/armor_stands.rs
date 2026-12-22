@@ -22,6 +22,7 @@ pub(in crate::play) struct ArmorStand {
     pub uuid: [u8; 16],
     pub pose: EntityPose,
     pub name: Option<String>,
+    pub(super) name_component: Option<(String, crate::nbt::Tag)>,
     pub appearance: StandAppearance,
     pub equipment: Arc<[Option<Item>; 6]>,
     pub wobble: u32,
@@ -41,6 +42,10 @@ pub(in crate::play) struct ArmorStand {
 }
 
 impl ArmorStand {
+    pub(in crate::play) fn name_tag(&self) -> Option<crate::nbt::Tag> {
+        super::plugin_entities::name_tag(self.name.as_deref(), &self.name_component)
+    }
+
     pub(super) fn contact_actor(&self) -> crate::play::PlateEntity {
         crate::play::PlateEntity::Stand(Box::new(crate::play::PickTarget::Stand {
             id: self.id,
@@ -64,6 +69,7 @@ impl ArmorStand {
             uuid,
             pose,
             name: None,
+            name_component: None,
             ticks: 0,
             portal_cooldown: 0,
             last_hit: 0,
@@ -117,7 +123,9 @@ impl ArmorStand {
 
     fn stack(&self) -> io::Result<Item> {
         let mut item = Item::new(ID, 1)?;
-        item.set_custom_name(self.name.as_deref())?;
+        if let Some(name) = self.name_tag() {
+            item.insert_patch_component(crate::anvil::CUSTOM_NAME, name);
+        }
         Ok(item)
     }
 

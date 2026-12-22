@@ -267,6 +267,7 @@ impl Simulation {
 
     fn load_stand(&self, stand: &mut ArmorStand, mut fields: Compound) -> io::Result<()> {
         stand.name = None;
+        stand.name_component = None;
         stand.scoreboard_tags = crate::auxiliary::EntityTags::read(&fields);
         stand.waypoint = crate::protocol::waypoint::Icon::load(&fields)?;
         fields.remove("locator_bar_icon");
@@ -287,13 +288,9 @@ impl Simulation {
             stand.fire_ticks = (number(&value)? as i16).max(0);
         }
         if let Some(name) = fields.remove("CustomName") {
-            let Tag::String(name) = name else {
-                return Err(invalid("invalid armor stand name"));
-            };
-            if !crate::anvil::valid_name(&name) {
-                return Err(invalid("invalid armor stand name"));
-            }
-            stand.name = Some(name.to_string_lossy());
+            let (plain, name) = super::plugin_entities::decode_custom_name(&name)?;
+            stand.name = Some(plain.clone());
+            stand.name_component = Some((plain, name));
         }
         if let Some(Tag::Compound(mut equipment)) = fields.remove("equipment") {
             for (slot, key) in Arc::make_mut(&mut stand.equipment)
@@ -1121,11 +1118,8 @@ impl PluginActor {
                     boat.pose.rotation = rotation;
                     boat.pose.validate()?;
                 }
-                if let Some(Tag::String(name)) = edits.remove("CustomName") {
-                    if !crate::anvil::valid_name(&name) {
-                        return Err(invalid("invalid spawn name"));
-                    }
-                    boat.name = Some(name.to_string_lossy().into());
+                if let Some(name) = edits.remove("CustomName") {
+                    boat.set_name_tag(&name)?;
                 }
                 if edits.get("CustomNameVisible").is_some() {
                     boat.name_visible = flag(&mut edits, "CustomNameVisible")?;
@@ -1407,11 +1401,8 @@ impl Mob {
             self.pose.validate()?;
             [self.brain.head_yaw, self.brain.body_yaw] = [self.pose.rotation[0]; 2];
         }
-        if let Some(Tag::String(name)) = edits.remove("CustomName") {
-            if !crate::anvil::valid_name(&name) {
-                return Err(invalid("invalid spawn name"));
-            }
-            self.apply_custom_name(Some(name.to_string_lossy()));
+        if let Some(name) = edits.remove("CustomName") {
+            self.apply_name_component(Some(super::plugin_entities::decode_custom_name(&name)?));
         }
         for (key, value) in [
             ("CustomNameVisible", &mut self.name_visible),

@@ -144,6 +144,34 @@ impl SignText {
         self.rich = None;
     }
 
+    pub(crate) fn set_component_lines(&mut self, raw: [String; 4], edited: [Option<Tag>; 4]) {
+        self.set_lines(raw.clone(), raw);
+        let mut edited = edited.map(|tag| {
+            let tag = tag?;
+            let component = ComponentSerialization::from_nbt(&tag).ok()?;
+            let rich = (!matches!(tag, Tag::String(_))).then_some(tag);
+            Some((component.get_string(), rich))
+        });
+        for (index, edit) in edited.iter_mut().enumerate() {
+            if let Some((text, _)) = edit {
+                self.lines[index].clone_from(text);
+                if let Some(filtered) = &mut self.filtered {
+                    filtered[index].clone_from(text);
+                }
+            }
+        }
+        if self.filtered.as_ref() == Some(&self.lines) {
+            self.filtered = None;
+        }
+        let raw = edited.map(|edit| edit.and_then(|(_, tag)| tag));
+        if raw.iter().any(Option::is_some) {
+            self.rich = Some(Box::new(RichLines {
+                filtered: raw.clone(),
+                raw,
+            }));
+        }
+    }
+
     fn read(tag: Option<&Tag>) -> io::Result<Self> {
         let Some(tag) = tag else {
             return Ok(Self::default());
@@ -674,4 +702,31 @@ fn rich_sign_faces_round_trip_and_plain_edit_only_replaces_its_side() -> io::Res
         assert_eq!(client.get("back_text"), Some(&back));
     }
     Ok(())
+}
+
+#[test]
+fn component_sign_edit_preserves_filtered_text_and_both_versions_of_the_replacement() {
+    let mut text = SignText::default();
+    let component = ComponentSerialization::from_json(&serde_json::json!({
+        "translate": "block.minecraft.oak_sign",
+        "color": "dark_green",
+        "extra": [{"text":"!", "bold":true}]
+    }))
+    .unwrap();
+    let tag = ComponentSerialization::to_nbt(&component).unwrap();
+    text.set_component_lines(
+        ["original".into(), "a§b".into(), "".into(), "".into()],
+        [Some(tag.clone()), None, None, None],
+    );
+    let encoded = text.encode().unwrap();
+    let Tag::Compound(encoded) = encoded else {
+        panic!("expected a sign side")
+    };
+    for (key, unchanged) in [("messages", "a§b"), ("filtered_messages", "ab")] {
+        let Tag::List(lines) = encoded.get(key).unwrap() else {
+            panic!("expected messages")
+        };
+        assert_eq!(lines[0], tag);
+        assert_eq!(lines[1], Tag::String(unchanged.into()));
+    }
 }

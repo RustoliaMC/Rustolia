@@ -67,6 +67,16 @@ fn wolf_prey(other: &Mob, animals: bool, turtles: bool, skeletons: bool) -> Opti
     }
 }
 
+fn protected_target(mob: &Mob, other: &Mob) -> bool {
+    let wolf = mob.kind == Kind::Wolf && mob.wolf.owner.is_some();
+    other.kind == Kind::Creeper
+        || wolf && other.kind == Kind::Ghast
+        || other.horse.tamed && (other.kind.equine() || wolf && other.kind.horse_family())
+        || wolf && other.kind.nautilus() && (other.horse.tamed || other.horse.owner.is_some())
+        || other.wolf.owner.is_some()
+            && (other.kind != Kind::Wolf || other.wolf.owner == mob.wolf.owner)
+}
+
 impl Pack<'_> {
     pub(in crate::play::world::mobs) fn opponent(
         &self,
@@ -199,10 +209,7 @@ impl Pack<'_> {
                 if other.id == mob.id
                     || other.health <= 0.
                     || other.invulnerable
-                    || other.kind == Kind::Creeper
-                    || other.kind.equine() && other.horse.tamed
-                    || other.wolf.owner.is_some()
-                        && (other.kind != Kind::Wolf || other.wolf.owner == mob.wolf.owner)
+                    || protected_target(mob, other)
                 {
                     continue;
                 }
@@ -626,6 +633,34 @@ impl Simulation {
             self.play_sound("minecraft:entity.wolf.shake", 6, mob.pose.pos, 0.4, pitch);
         }
     }
+}
+
+#[test]
+fn wolf_protects_ghasts_tamed_mounts_and_same_owner_wolves() -> io::Result<()> {
+    let mut wolf = Mob::new(1, Kind::Wolf, Default::default(), false)?;
+    wolf.wolf.owner = Some([1; 16]);
+    for kind in [Kind::Ghast, Kind::Creeper] {
+        let target = Mob::new(2, kind, Default::default(), false)?;
+        assert!(protected_target(&wolf, &target));
+    }
+    for kind in [Kind::Horse, Kind::Llama, Kind::TraderLlama] {
+        let mut target = Mob::new(2, kind, Default::default(), false)?;
+        assert!(!protected_target(&wolf, &target));
+        target.horse.tamed = true;
+        assert!(protected_target(&wolf, &target));
+    }
+    for kind in [Kind::Nautilus, Kind::ZombieNautilus] {
+        let mut target = Mob::new(2, kind, Default::default(), false)?;
+        assert!(!protected_target(&wolf, &target));
+        target.horse.owner = Some([2; 16]);
+        assert!(protected_target(&wolf, &target));
+    }
+    let mut target = Mob::new(2, Kind::Wolf, Default::default(), false)?;
+    target.wolf.owner = wolf.wolf.owner;
+    assert!(protected_target(&wolf, &target));
+    target.wolf.owner = Some([2; 16]);
+    assert!(!protected_target(&wolf, &target));
+    Ok(())
 }
 
 #[test]

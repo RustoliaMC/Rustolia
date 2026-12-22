@@ -3,6 +3,7 @@
 mod predicate;
 
 pub(super) use predicate::command_loot;
+pub(in crate::play::game) use predicate::with_criterion_context;
 
 use super::{Player, PlayerLocation, Roster, Session, World, allowed, mailbox, targets, team};
 use crate::commands::execute::{

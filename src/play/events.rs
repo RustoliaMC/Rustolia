@@ -1830,7 +1830,8 @@ pub struct SlimeSplitEvent {
 
 /// SignChangeEvent runs after the editor and wax checks. None preserves
 /// the previous side. The chunk still contains the original sign text.
-pub type SignChangeEvents = Arc<dyn Fn(SignChangeEvent) -> Option<[String; 4]> + Send + Sync>;
+pub type SignChangeEvents =
+    Arc<dyn Fn(SignChangeEvent) -> Option<[Option<crate::nbt::Tag>; 4]> + Send + Sync>;
 
 pub struct SignChangeEvent {
     pub uuid: [u8; 16],

@@ -2,7 +2,11 @@
 //! survive the one-response command bridge without a delimiter convention.
 use super::{Frame, live_access};
 use crate::commands::Dispatch;
-use rustolia::play::{ControlReply, SignChangeEvent, SignChangeEvents};
+use rustolia::{
+    chat::ComponentSerialization,
+    nbt::Tag,
+    play::{ControlReply, SignChangeEvent, SignChangeEvents},
+};
 use std::sync::Arc;
 
 const MAX_LINE: usize = 384;
@@ -30,7 +34,7 @@ pub(crate) fn unchecked(
     }
 }
 
-fn dispatch(event: SignChangeEvent, callback: Dispatch) -> Option<[String; 4]> {
+fn dispatch(event: SignChangeEvent, callback: Dispatch) -> Option<[Option<Tag>; 4]> {
     let live = live_access()?;
     let (sender, frame) = Frame::player(&live, event.uuid, &event.owner, event.chunk.clone())?;
     if !frame.captures(event.pos) {
@@ -39,7 +43,7 @@ fn dispatch(event: SignChangeEvent, callback: Dispatch) -> Option<[String; 4]> {
     let input = encode(event.pos, event.front, &event.lines)?;
     let reply = frame.event_reply(&live.players, callback, sender, 44, input)?;
     if reply == "allow" {
-        return Some(event.lines);
+        return Some(Default::default());
     }
     edited(&reply)
 }
@@ -60,38 +64,45 @@ fn encode(pos: [i32; 3], front: bool, lines: &[String; 4]) -> Option<Vec<u8>> {
     Some(input)
 }
 
-fn edited(reply: &str) -> Option<[String; 4]> {
-    let mut input = reply.strip_prefix("edit ")?;
-    let mut lines = [const { String::new() }; 4];
+fn edited(reply: &str) -> Option<[Option<Tag>; 4]> {
+    let mut fields = reply.strip_prefix("edit ")?.split(' ');
+    let mut lines = [const { None }; 4];
     for line in &mut lines {
-        let (length, data) = input.split_once(':')?;
-        if length.len() > 4 || !length.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+        let field = fields.next()?;
+        if field != "-" {
+            let bytes = crate::commands::decode_hex(field)?;
+            let tag = rustolia::nbt::read_network(&bytes, Default::default()).ok()?;
+            ComponentSerialization::from_nbt(&tag).ok()?;
+            *line = Some(tag);
         }
-        let (text, rest) = data.split_at_checked(length.parse().ok()?)?;
-        if text.encode_utf16().count() > MAX_LINE {
-            return None;
-        }
-        *line = text.to_owned();
-        input = rest;
     }
-    input.is_empty().then_some(lines)
+    fields.next().is_none().then_some(lines)
 }
 
 #[test]
-fn sign_edits_require_four_complete_literal_lines() {
+fn sign_edits_carry_components_and_leave_other_lines_untouched() {
+    let expected = ComponentSerialization::from_json(&serde_json::json!({
+        "translate": "block.minecraft.oak_sign",
+        "color": "gold",
+        "extra": [{"text": "!", "bold": true}]
+    }))
+    .unwrap();
+    let tag = ComponentSerialization::to_nbt(&expected).unwrap();
+    let hex: String = rustolia::nbt::write_network(&tag)
+        .unwrap()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     assert_eq!(
-        edited("edit 4:🍏0:3:a:b1: ").unwrap(),
-        ["🍏", "", "a:b", " "]
+        edited(&format!("edit - {hex} - -")).unwrap(),
+        [None, Some(tag), None, None]
     );
     for bad in [
         "cancel",
-        "edit 1:🍏0:0:0:",
-        "edit 0:0:0:",
-        "edit 0:0:0:0:x",
-        "edit +0:0:0:0:",
+        "edit - - -",
+        "edit - - - - -",
+        "edit 0300000000 - - -",
     ] {
-        assert!(edited(bad).is_none());
+        assert!(edited(bad).is_none(), "{bad}");
     }
-    assert!(edited(&format!("edit 0:0:0:385:{}", "x".repeat(385))).is_none());
 }

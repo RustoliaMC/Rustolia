@@ -3,6 +3,10 @@
 use super::{Dispatch, decode_hex, exchange_bytes};
 use rustolia::play::{ControlReply, PlayerDeath};
 use rustolia::player_data::Item;
+use rustolia::{
+    chat::ComponentSerialization,
+    nbt::{self, Tag},
+};
 use std::str::{FromStr, SplitWhitespace};
 
 pub(super) fn send(dispatch: Dispatch, id: i32, death: Box<PlayerDeath>) -> ControlReply {
@@ -177,8 +181,12 @@ fn invoke(dispatch: Dispatch, id: i32, mut death: Box<PlayerDeath>) -> Option<Co
         u8::from(death.keep_level),
         u8::from(death.show_death_messages),
     ]);
-    payload.extend(u16::try_from(death.message.len()).ok()?.to_be_bytes());
-    payload.extend(death.message.as_bytes());
+    let component = death
+        .message_component
+        .clone()
+        .unwrap_or_else(|| Tag::String(death.message.as_str().into()));
+    payload.extend(u16::MAX.to_be_bytes());
+    payload.extend(nbt::write_network(&component).ok()?);
     payload.extend(u16::try_from(death.drops.len()).ok()?.to_be_bytes());
     for stack in &death.drops {
         rustolia::menu::write_stack(&mut payload, &live.registry, Some(stack)).ok()?;
@@ -201,6 +209,8 @@ fn decision(
     decode: impl Fn(&[u8], usize) -> Option<Vec<Item>>,
 ) -> Option<ControlReply> {
     let decision = messages.pop()?;
+    let mut death_component = None;
+    let mut death_screen_component = None;
     let mut fields = decision.split_whitespace();
     let cancelled = match fields.next()? {
         "cancel" => {
@@ -226,8 +236,15 @@ fn decision(
             let keep = field(&mut fields)?;
             let drop = field(&mut fields)?;
             let mut lines = messages.drain(..);
-            death.message = lines.next()?;
-            death.screen_override = Some(lines.next()?);
+            death_component = response_component(&lines.next()?)?;
+            death_screen_component = response_component(&lines.next()?)?;
+            if let Some(tag) = &death_component {
+                death.message = ComponentSerialization::from_nbt(tag).ok()?.get_string();
+            }
+            if let Some(tag) = &death_screen_component {
+                death.screen_override =
+                    Some(ComponentSerialization::from_nbt(tag).ok()?.get_string());
+            }
             let lines = lines.collect::<Vec<_>>();
             if let Some(kept) = items(&lines, "keep ", keep, &decode) {
                 death.items_to_keep = kept;
@@ -241,10 +258,25 @@ fn decision(
     };
     fields.next().is_none().then_some(ControlReply {
         cancelled,
+        death_component: death_component.filter(|_| death.show_death_messages),
+        death_screen_component,
         death: Some(death),
         messages,
         ..Default::default()
     })
+}
+
+fn response_component(line: &str) -> Option<Option<Tag>> {
+    if line == "default" {
+        return Some(None);
+    }
+    let tag = nbt::read_network(
+        &decode_hex(line.strip_prefix("component ")?)?,
+        Default::default(),
+    )
+    .ok()?;
+    ComponentSerialization::from_nbt(&tag).ok()?;
+    Some(Some(tag))
 }
 
 #[cfg(test)]
@@ -282,12 +314,26 @@ mod tests {
             new_exp: 0,
             show_death_messages: true,
             message: "original".into(),
+            message_component: None,
             screen_override: None,
         })
     }
 
     fn reply(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| (*line).into()).collect()
+    }
+
+    fn component_reply(json: serde_json::Value) -> String {
+        let component = ComponentSerialization::from_json(&json).unwrap();
+        let bytes =
+            nbt::write_network(&ComponentSerialization::to_nbt(&component).unwrap()).unwrap();
+        format!(
+            "component {}",
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        )
     }
 
     #[test]
@@ -297,8 +343,8 @@ mod tests {
         let result = decision(
             proposal(),
             reply(&[
-                "broadcast",
-                "screen",
+                &component_reply(serde_json::json!({"text":"broadcast", "bold":true})),
+                &component_reply(serde_json::json!({"text":"screen", "color":"gold"})),
                 "drop 0401",
                 "drop 020000",
                 "death false false true true 8 0 0 0 0 1",
@@ -311,6 +357,8 @@ mod tests {
         )
         .unwrap();
         assert!(!result.cancelled);
+        assert!(result.death_component.is_some());
+        assert!(result.death_screen_component.is_some());
         let death = result.death.unwrap();
         assert_eq!(death.drops, [reward]);
         assert_eq!(death.dropped_exp, 8);
@@ -326,7 +374,7 @@ mod tests {
             let gift = Item::new("diamond", 1).unwrap();
             let result = decision(
                 original.clone(),
-                reply(&["broadcast", "screen", "keep 0401020000", line, &header]),
+                reply(&["default", "default", "keep 0401020000", line, &header]),
                 |bytes, count| (bytes == [4, 1, 2, 0, 0] && count == 1).then(|| vec![gift.clone()]),
             )
             .unwrap();
@@ -355,7 +403,12 @@ mod tests {
         let line = format!("drop {}", "0401020000".repeat(129));
         let result = decision(
             proposal(),
-            reply(&["", "", &line, "death false false true true 3 0 0 0 0 129"]),
+            reply(&[
+                "default",
+                "default",
+                &line,
+                "death false false true true 3 0 0 0 0 129",
+            ]),
             |bytes, count| {
                 (bytes.len() == count * 5).then(|| vec![Item::new("stick", 1).unwrap(); count])
             },

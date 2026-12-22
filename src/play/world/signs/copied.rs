@@ -76,12 +76,10 @@ fn copied_sign_edits_preserve_other_text_and_recheck_disk() -> io::Result<()> {
     world.sign_change_events = Some(Arc::new(move |event| {
         assert!(event.owner.owns(WEST));
         assert_eq!(event.pos, pos);
-        let mut lines = event.lines;
-        if lines[0] == "veto" {
+        if event.lines[0] == "veto" {
             return None;
         }
-        lines[0] = "Approved".into();
-        Some(lines)
+        Some([Some(Tag::String("Approved".into())), None, None, None])
     }));
     let (view, _) = world.watch(WEST)?;
     let (peer, _) = world.watch(WEST)?;

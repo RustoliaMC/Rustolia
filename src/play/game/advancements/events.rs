@@ -1,8 +1,8 @@
 use super::*;
-use crate::advancements::Event;
+use crate::{advancements::Event, player_data::Item};
 
 impl Session<'_> {
-    pub(super) fn triggers_disabled(&self) -> bool {
+    pub(in crate::play::game) fn triggers_disabled(&self) -> bool {
         self.world.reload.get(
             self.worlds
                 .and_then(|worlds| worlds.get(self.world.dimension()))
@@ -69,6 +69,17 @@ impl Player {
             return Ok(());
         }
         let tree = progress.tree.clone();
+        let typed = match event {
+            Event::Sleep => Some(TriggerEvent::SleptInBed),
+            Event::Loot => Some(TriggerEvent::PlayerGeneratesContainerLoot { table: key }),
+            Event::RaidWon => Some(TriggerEvent::HeroOfTheVillage),
+            Event::RaidCaptain => Some(TriggerEvent::VoluntaryExile),
+            Event::AvoidVibration => Some(TriggerEvent::AvoidVibration),
+            _ => None,
+        };
+        if let Some(event) = typed {
+            self.advance_trigger(session, event)?;
+        }
         let Some(entries) = tree.events.get(&event) else {
             return Ok(());
         };
@@ -83,16 +94,51 @@ impl Player {
         Ok(())
     }
 
+    pub(in crate::play::game) fn advance_item_event(
+        &mut self,
+        session: &mut Session<'_>,
+        event: Event,
+        stack: &Item,
+    ) -> io::Result<()> {
+        self.advance_with_item(session, stack, |item| match event {
+            Event::Consume => TriggerEvent::ConsumeItem { item },
+            Event::Totem => TriggerEvent::UsedTotem { item },
+            Event::FilledBucket => TriggerEvent::FilledBucket { item },
+            _ => unreachable!("invalid item criterion event"),
+        })?;
+        self.advance_event(session, event, &stack.id)
+    }
+
+    pub(in crate::play::game) fn advance_with_item(
+        &mut self,
+        session: &mut Session<'_>,
+        stack: &Item,
+        event: impl for<'a> FnOnce(crate::predicates::item::ItemView<'a>) -> TriggerEvent<'a>,
+    ) -> io::Result<()> {
+        if self.advancements.is_none() {
+            return Ok(());
+        }
+        let prototype = crate::loot::LootTables::item_components(session.registry, &stack.id);
+        let components = crate::components::SavedComponents::new(stack.components(), &prototype);
+        self.advance_trigger(
+            session,
+            event(crate::predicates::item::ItemView {
+                id: &stack.id,
+                count: i32::from(stack.count),
+                components: &components,
+            }),
+        )
+    }
+
     pub(in crate::play::game) fn advance_effects(
         &mut self,
         session: &mut Session<'_>,
     ) -> io::Result<()> {
-        let Some(progress) = &self.advancements else {
-            return Ok(());
-        };
-        if session.triggers_disabled() {
+        if self.advancements.is_none() || session.triggers_disabled() {
             return Ok(());
         }
+        self.advance_trigger(session, TriggerEvent::EffectsChanged { source: None })?;
+        let progress = self.advancements.as_ref().unwrap();
         let tree = progress.tree.clone();
         for (target, required) in &tree.effects {
             if required
@@ -126,6 +172,7 @@ impl Player {
         if self.advancements.is_none() || session.triggers_disabled() {
             return Ok(());
         }
+        self.advance_trigger(session, TriggerEvent::Location)?;
         // Level.getBiome samples the zoomed quart, which may be in the
         // adjacent chunk. Do not load terrain for this passive check.
         let cell = self.pose.pos.map(|axis| axis.floor() as i32);
@@ -166,6 +213,13 @@ impl Player {
             return Ok(());
         }
         let tree = progress.tree.clone();
+        self.advance_trigger(
+            session,
+            TriggerEvent::ChangedDimension {
+                from: from.id(),
+                to: to.id(),
+            },
+        )?;
         self.trigger_advancements(
             session,
             tree.dimensions.iter().filter_map(|(target, change)| {
@@ -179,6 +233,7 @@ impl Player {
             && to == Overworld
             && let Some(entry) = start
         {
+            self.advance_trigger(session, TriggerEvent::NetherTravel { start: entry })?;
             // DistancePredicate.matches narrows the deltas before squaring.
             let dx = (entry[0] - self.pose.pos[0]) as f32;
             let dz = (entry[2] - self.pose.pos[2]) as f32;

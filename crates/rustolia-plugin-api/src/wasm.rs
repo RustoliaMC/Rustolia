@@ -78,7 +78,7 @@ fn container(target: &pdc::PdcTarget) -> Result<u64> {
             abi::entity::inspect(*id).map(|e| e.pdc).map_err(error)
         }
         pdc::PdcTarget::Container(id) => Ok(*id),
-        pdc::PdcTarget::Chunk(..) => unavailable("chunk persistent data"),
+        pdc::PdcTarget::Chunk(world, x, z) => abi::pdc::chunk(*world, *x, *z).map_err(error),
     }
 }
 struct Bridge;

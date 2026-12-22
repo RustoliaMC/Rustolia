@@ -257,10 +257,21 @@ fn visit_entity_views(
         }
         bytes.extend((view.kind.len() as i32).to_be_bytes());
         bytes.extend(view.kind.as_bytes());
-        match view.name.as_deref().and_then(custom_name) {
+        let literal;
+        let name = if let Some(name) = &view.name_component {
+            Some(name)
+        } else {
+            literal = view
+                .name
+                .as_deref()
+                .map(|name| rustolia::nbt::Tag::String(name.into()));
+            literal.as_ref()
+        };
+        let name = name.and_then(|name| rustolia::nbt::write_network(name).ok());
+        match name {
             Some(name) => {
                 bytes.extend((name.len() as i32).to_be_bytes());
-                bytes.extend(name.as_bytes());
+                bytes.extend(name);
             }
             None => bytes.extend((-1_i32).to_be_bytes()),
         }
@@ -518,6 +529,22 @@ pub(crate) fn edit_entity(
     if dimension == PLAYER || (11..=18).contains(&field) {
         return living_edit(dimension, id, field, value, read);
     }
+    if field == 19 {
+        let name = match (value, read) {
+            (-1, None) => None,
+            (0..=32767, Some(read)) => {
+                let encoded = crate::plugins::bridge_text(value, 32767, |offset| read(offset))?;
+                Some(decode_entity_component(&encoded)?)
+            }
+            _ => return None,
+        };
+        let live = crate::plugins::live_access()?;
+        let world = live.dimension(dimension)?;
+        if crate::live::in_event_frame() {
+            return None;
+        }
+        return entity_status(world.plugin_set_entity_name_component(id, name));
+    }
     let name = match (field, value, read) {
         (0, -1, None) | (1..=10, 0..=1, None) => None,
         (0, 0..=32767, Some(read)) => {
@@ -542,6 +569,20 @@ pub(crate) fn edit_entity(
         Err(PluginBlockError::WrongOwner) => Some(-2),
         Err(PluginBlockError::Unavailable) => None,
     }
+}
+
+fn decode_entity_component(encoded: &str) -> Option<rustolia::nbt::Tag> {
+    let (pairs, remaining) = encoded.as_bytes().as_chunks::<2>();
+    if !remaining.is_empty() || pairs.len() > 16383 {
+        return None;
+    }
+    let bytes = pairs
+        .iter()
+        .map(|&[hi, lo]| Some(((hi as char).to_digit(16)? * 16 + (lo as char).to_digit(16)?) as u8))
+        .collect::<Option<Vec<_>>>()?;
+    let tag = rustolia::nbt::read_network(&bytes, Default::default()).ok()?;
+    rustolia::chat::ComponentSerialization::from_nbt(&tag).ok()?;
+    Some(tag)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1308,6 +1349,24 @@ mod handle_tests {
         assert_eq!(custom_name(&"a".repeat(32768)), None);
         assert_eq!(entity_status(Ok(false)), Some(0));
         assert_eq!(entity_status(Err(PluginBlockError::WrongOwner)), Some(-2));
+    }
+
+    #[test]
+    fn entity_name_bridge_decodes_nested_translation_and_style() {
+        use rustolia::{chat::ComponentSerialization, nbt};
+
+        let name = ComponentSerialization::from_json(&serde_json::json!({
+            "translate": "entity.minecraft.cow",
+            "color": "blue",
+            "extra": [{"text": "!", "bold": true}]
+        }))
+        .unwrap();
+        let tag = ComponentSerialization::to_nbt(&name).unwrap();
+        let bytes = nbt::write_network(&tag).unwrap();
+        let wire: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(decode_entity_component(&wire), Some(tag));
+        assert!(decode_entity_component(&format!("{wire}00")).is_none());
+        assert!(decode_entity_component("0z").is_none());
     }
 
     #[test]

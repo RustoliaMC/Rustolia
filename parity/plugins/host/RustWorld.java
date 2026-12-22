@@ -42,7 +42,8 @@ import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import io.papermc.paper.adventure.PaperAdventure;
+import org.bukkit.craftbukkit.util.CraftChatMessage;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -1378,7 +1379,7 @@ final class RustWorld {
         volatile InvocationHandler liveHandler;
         boolean removed;
         ItemStack stack;
-        String name;
+        Component name;
         final boolean[] flags = new boolean[5];
         final boolean[] editedFlags = new boolean[5];
         boolean rotated, nameEdited, healthEdited;
@@ -1501,10 +1502,10 @@ final class RustWorld {
                     visible = (boolean) args[0];
                     yield null;
                 }
-                case "getCustomName" -> name;
+                case "getCustomName" -> legacyName(name);
                 case "customName", "setCustomName" -> {
-                    if (args == null) yield name == null ? null : Component.text(name);
-                    name = plainName(args[0]);
+                    if (args == null) yield name;
+                    name = componentName(args[0]);
                     nameEdited = true;
                     yield null;
                 }
@@ -1593,7 +1594,7 @@ final class RustWorld {
                 return LivePersistentData.encode(edits);
             }
             if (healthEdited) edits.putFloat("Health", health.floatValue());
-            if (nameEdited && name != null) edits.putString("CustomName", name);
+            if (nameEdited && name != null) edits.put("CustomName", AdventureComponents.tag(name));
             var keys = List.of("", "CustomNameVisible", "Glowing", "Silent", "Invulnerable");
             for (int field = 1; field < keys.size(); field++) {
                 if (editedFlags[field]) edits.putBoolean(keys.get(field), flags[field]);
@@ -1660,12 +1661,15 @@ final class RustWorld {
         }
     }
 
-    private static String plainName(Object input) {
-        if (input instanceof Component component) return PlainTextComponentSerializer.plainText().serialize(component);
+    private static Component componentName(Object input) {
+        if (input == null || input instanceof Component) return (Component) input;
         var legacy = (String) input;
-        var converted = legacy == null ? null : org.bukkit.craftbukkit.util.CraftChatMessage.fromStringOrNull(
-            legacy.substring(0, Math.min(256, legacy.length())));
-        return converted == null ? null : converted.getString();
+        var converted = CraftChatMessage.fromStringOrNull(legacy.substring(0, Math.min(256, legacy.length())));
+        return converted == null ? null : PaperAdventure.asAdventure(converted);
+    }
+
+    private static String legacyName(Component name) {
+        return name == null ? null : CraftChatMessage.fromComponent(PaperAdventure.asVanilla(name));
     }
 
     private static int flagField(String name) {
@@ -1888,10 +1892,11 @@ final class RustWorld {
                 case "customName", "getCustomName", "setCustomName" -> {
                     if (args == null) {
                         var name = level.currentOrInitial(view).customName();
-                        yield method.getName().equals("customName") && name != null ? Component.text(name) : name;
+                        yield method.getName().equals("customName") ? name : legacyName(name);
                     }
-                    String name = plainName(args[0]);
-                    checkEntityWrite(api.editEntity(dimension, view.id(), 0, -1, name));
+                    var name = componentName(args[0]);
+                    checkEntityWrite(api.editEntity(dimension, view.id(), RustApiBridge.COMPONENT_NAME, -1,
+                        name == null ? null : AdventureComponents.hex(name, 16383)));
                     yield null;
                 }
                 case "isCustomNameVisible" -> level.currentOrInitial(view).flag(0);

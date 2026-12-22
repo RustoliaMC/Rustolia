@@ -1012,7 +1012,7 @@ final class RustApiBridge {
     record EntityView(int id, UUID uuid, String type, int flags, float health, float maxHealth, double baseHealth,
                       double x, double y, double z, float yaw, float pitch,
                       double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
-                      double vx, double vy, double vz, String customName, byte[] item) {
+                      double vx, double vy, double vz, net.kyori.adventure.text.Component customName, byte[] item) {
         boolean flag(int bit) { return (flags & (1 << bit)) != 0; }
     }
 
@@ -1039,7 +1039,9 @@ final class RustApiBridge {
                 boolean motion = (flags & 0x80) != 0;
                 flags &= 0x7f;
                 double vx = motion ? buf.getDouble() : 0, vy = motion ? buf.getDouble() : 0, vz = motion ? buf.getDouble() : 0;
-                String type = text(buf), name = text(buf);
+                String type = text(buf);
+                var nameData = field(buf);
+                var name = nameData == null ? null : AdventureComponents.read(nameData);
                 var item = new byte[buf.remaining()];
                 buf.get(item);
                 views.add(new EntityView(id, uuid, type, flags, health, maxHealth, baseHealth, x, y, z, yaw, pitch,
@@ -1050,12 +1052,17 @@ final class RustApiBridge {
         }
 
         private static String text(ByteBuffer buf) {
+            var bytes = field(buf);
+            return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+        }
+
+        private static byte[] field(ByteBuffer buf) {
             int length = buf.getInt();
             if (length == -1) return null;
             if (length < 0 || length > buf.remaining()) throw new IllegalStateException("Invalid entity text");
             var bytes = new byte[length];
             buf.get(bytes);
-            return new String(bytes, StandardCharsets.UTF_8);
+            return bytes;
         }
     }
 
@@ -1184,6 +1191,8 @@ final class RustApiBridge {
             throw new IllegalArgumentException("Invalid combat amount");
         return editLiving(target, id, field, Float.floatToRawIntBits((float) value), null);
     }
+
+    static final int COMPONENT_NAME = 19;
 
     int editEntity(int dimension, int id, int field, int value, String name) {
         try (var arena = Arena.ofConfined()) {

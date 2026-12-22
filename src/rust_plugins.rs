@@ -1522,6 +1522,24 @@ fn write_pdc_value(value: abi::pdc::Value) -> Result<Tag, Error> {
 }
 
 impl abi::pdc::Host for Backend {
+    fn chunk(&mut self, world: Uuid, x: i32, z: i32) -> Result<u64, Error> {
+        let pos = ChunkPos::new(x, z);
+        let access = &self.live.world(world)?.access;
+        if !access.scheduler().owns(pos) {
+            return Err(Error::WrongRegion);
+        }
+        access
+            .plugin_chunk_persistent_data(pos, None)
+            .map_err(block_error)?;
+        let index = self
+            .live
+            .worlds
+            .iter()
+            .position(|candidate| std::ptr::eq(&candidate.access, access))
+            .ok_or(Error::Retired)?;
+        live_imports::chunk_pdc_handle(index, pos)
+    }
+
     fn get(&mut self, id: u64, key: NamespacedKey) -> Result<Option<abi::pdc::Value>, Error> {
         let key = key_string(key)?;
         self.pdc(id)?.1.get(&key).map(read_pdc_value).transpose()

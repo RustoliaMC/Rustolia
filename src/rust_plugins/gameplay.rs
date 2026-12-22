@@ -2037,6 +2037,7 @@ mod tests {
             new_exp: 0,
             show_death_messages: true,
             message: "Fell from a high place".into(),
+            message_component: None,
             screen_override: None,
         });
         let original = death_data(player, None, &death);

@@ -2,6 +2,38 @@ use super::*;
 use crate::mobs::Leash;
 use crate::player_data::Item;
 
+pub(super) fn decode_custom_name(tag: &crate::nbt::Tag) -> io::Result<(String, crate::nbt::Tag)> {
+    use crate::{chat::ComponentSerialization, nbt::Tag};
+
+    let component = ComponentSerialization::from_nbt(tag).map_err(io::Error::other)?;
+    let encoded = ComponentSerialization::to_nbt(&component).map_err(io::Error::other)?;
+    let encoded = match encoded {
+        Tag::String(ref name) if !crate::anvil::valid_name(name) => {
+            Tag::Compound([("text", encoded)].into_iter().collect())
+        }
+        tag => tag,
+    };
+    if crate::nbt::write_network(&encoded)
+        .map_err(io::Error::other)?
+        .len()
+        > 16383
+    {
+        return Err(invalid("entity name exceeds bridge limit"));
+    }
+    Ok((component.get_string(), encoded))
+}
+
+pub(super) fn name_tag(
+    plain: Option<&str>,
+    rich: &Option<(String, crate::nbt::Tag)>,
+) -> Option<crate::nbt::Tag> {
+    let plain = plain?;
+    Some(match rich {
+        Some((original, tag)) if original == plain => tag.clone(),
+        _ => crate::nbt::Tag::String(plain.into()),
+    })
+}
+
 pub(in crate::play::world) enum Group {
     Mob,
     Stand,
@@ -305,6 +337,7 @@ impl Simulation {
                 return;
             }
             view.name.clone_from(&mob.custom_name);
+            view.name_component = mob.name_tag();
             view.flags = metadata_flags(
                 mob.name_visible,
                 mob.glowing_tag || mob.effects.get(crate::effects::Kind::Glowing).is_some(),
@@ -359,6 +392,7 @@ impl Simulation {
                 );
                 view.bounds = stand.body();
                 view.name.clone_from(&stand.name);
+                view.name_component = stand.name_tag();
                 view.flags = metadata_flags(
                     stand.appearance.name_visible,
                     stand.glowing,
@@ -391,6 +425,7 @@ impl Simulation {
                     PluginEntityView::new(boat.id, boat.uuid, boat.kind, boat.pose, [0.; 2]);
                 view.bounds = boat.body();
                 view.name = boat.name.as_deref().map(str::to_owned);
+                view.name_component = boat.name_tag();
                 view.flags = u8::from(boat.name_visible);
                 query.push(views, view);
             }
@@ -1209,11 +1244,39 @@ impl WorldAccess {
         name: Option<String>,
         value: bool,
     ) -> Result<bool, PluginBlockError> {
+        self.edit_entity_component(
+            id,
+            field,
+            name.map(|name| crate::nbt::Tag::String(name.into())),
+            value,
+        )
+    }
+
+    pub fn plugin_set_entity_name_component(
+        &self,
+        id: i32,
+        name: Option<crate::nbt::Tag>,
+    ) -> Result<bool, PluginBlockError> {
+        self.edit_entity_component(id, 0, name, false)
+    }
+
+    fn edit_entity_component(
+        &self,
+        id: i32,
+        field: u8,
+        name: Option<crate::nbt::Tag>,
+        value: bool,
+    ) -> Result<bool, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
 
         if !TickWorld::is_worker() {
             return Err(WrongOwner);
         }
+        let name = name
+            .as_ref()
+            .map(decode_custom_name)
+            .transpose()
+            .map_err(|_| Unavailable)?;
         let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
         let sim = mobs.get().ok_or(Unavailable)?;
         let Some((key, group)) = sim.plugin_entity(id) else {
@@ -1231,7 +1294,7 @@ impl WorldAccess {
                     return Ok(false);
                 };
                 match field {
-                    0 => mob.apply_custom_name(name),
+                    0 => mob.apply_name_component(name),
                     1 => mob.name_visible = value,
                     2 => mob.glowing_tag = value,
                     3 => mob.silent = value,
@@ -1260,7 +1323,10 @@ impl WorldAccess {
                     return Ok(false);
                 };
                 match field {
-                    0 => stand.name = name,
+                    0 => {
+                        stand.name = name.as_ref().map(|(plain, _)| plain.clone());
+                        stand.name_component = name;
+                    }
                     1 => stand.appearance.name_visible = value,
                     2 => stand.glowing = value,
                     3 => stand.silent = value,
@@ -1277,7 +1343,10 @@ impl WorldAccess {
                     return Ok(false);
                 };
                 match field {
-                    0 => boat.name = name.map(Arc::from),
+                    0 => {
+                        boat.name = name.as_ref().map(|(plain, _)| Arc::from(plain.as_str()));
+                        boat.name_component = name;
+                    }
                     1 => boat.name_visible = value,
                     _ => return Err(Unavailable),
                 }

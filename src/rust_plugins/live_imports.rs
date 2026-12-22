@@ -577,13 +577,15 @@ pub(super) fn slot_item_update(
 pub(super) enum PdcTarget<'a> {
     Player(&'a PlayerEntities, i32),
     Entity(&'a WorldAccess, i32),
+    Chunk(&'a WorldAccess, ChunkPos),
 }
 
 impl PdcTarget<'_> {
-    fn access(&self, update: Option<Compound>) -> Result<Compound, Error> {
+    pub(super) fn access(&self, update: Option<Compound>) -> Result<Compound, Error> {
         match *self {
             Self::Player(players, id) => players.plugin_persistent_data(id, update),
             Self::Entity(world, id) => world.plugin_entity_persistent_data(id, update),
+            Self::Chunk(world, pos) => world.plugin_chunk_persistent_data(pos, update),
         }
         .map_err(block_error)
     }
@@ -593,8 +595,45 @@ impl PdcTarget<'_> {
     }
 }
 
+// Loaded Minecraft chunks fit in signed 22-bit coordinates on each axis.
+const CHUNK_PDC: u64 = 1 << 63;
+const CHUNK_BITS: u32 = 22;
+
+pub(super) fn chunk_pdc_handle(index: usize, pos: ChunkPos) -> Result<u64, Error> {
+    const HALF: i32 = 1 << (CHUNK_BITS - 1);
+    let index = u64::try_from(index).map_err(|_| Error::Retired)?;
+    if index >= CHUNK_PDC >> (2 * CHUNK_BITS)
+        || !(-HALF..HALF).contains(&pos.x)
+        || !(-HALF..HALF).contains(&pos.z)
+    {
+        return Err(invalid("chunk outside persistent data handle range"));
+    }
+    let x = (pos.x + HALF) as u64;
+    let z = (pos.z + HALF) as u64;
+    Ok(CHUNK_PDC | (index << (2 * CHUNK_BITS)) | (x << CHUNK_BITS) | z)
+}
+
 impl Backend {
     pub(super) fn pdc(&self, handle: u64) -> Result<(PdcTarget<'_>, Compound), Error> {
+        if handle & CHUNK_PDC != 0 {
+            let index = ((handle & !CHUNK_PDC) >> (2 * CHUNK_BITS)) as usize;
+            let world = self
+                .live
+                .worlds
+                .get(index)
+                .map(|world| &world.access)
+                .filter(|world| world.is_mounted())
+                .ok_or(Error::Retired)?;
+            let axis =
+                |bits: u64| (bits & ((1 << CHUNK_BITS) - 1)) as i32 - (1 << (CHUNK_BITS - 1));
+            let pos = ChunkPos::new(axis(handle >> CHUNK_BITS), axis(handle));
+            if !world.scheduler().owns(pos) {
+                return Err(Error::WrongRegion);
+            }
+            let target = PdcTarget::Chunk(world, pos);
+            let data = target.access(None)?;
+            return Ok((target, data));
+        }
         let id = i32::try_from(handle as u32)
             .ok()
             .filter(|id| *id > 0)

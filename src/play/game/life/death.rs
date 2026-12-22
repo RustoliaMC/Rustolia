@@ -611,8 +611,10 @@ impl Player {
             new_exp: 0,
             show_death_messages: rules.show_death_messages,
             message: default_text.clone(),
+            message_component: crate::chat::ComponentSerialization::to_nbt(&message).ok(),
             screen_override: None,
         };
+        let mut screen_component = None;
         if session.controls.is_some() {
             let reply = self.life_event(session, PlayerControl::Death(Box::new(death.clone())))?;
             if reply.cancelled {
@@ -628,6 +630,10 @@ impl Player {
             if let Some(edited) = reply.death {
                 death = *edited;
             }
+            screen_component = reply
+                .death_screen_component
+                .as_ref()
+                .and_then(|tag| crate::chat::ComponentSerialization::from_nbt(tag).ok());
         }
 
         // ServerPlayer.die emits this only after Paper's cancellation check
@@ -722,9 +728,11 @@ impl Player {
                 Component::literal(death.message)
             };
             DeathMessages {
-                screen: death
-                    .screen_override
-                    .map_or_else(|| broadcast.clone(), Component::literal),
+                screen: screen_component.unwrap_or_else(|| {
+                    death
+                        .screen_override
+                        .map_or_else(|| broadcast.clone(), Component::literal)
+                }),
                 broadcast: (!broadcast.get_string().is_empty()).then_some(broadcast),
             }
         } else {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 interface pdc {
-    use types.{namespaced-key, error};
+    use types.{namespaced-key, error, uuid};
     /// Opaque, plugin-scoped container handle.
     type container = u64;
     variant value {
@@ -8,6 +8,7 @@ interface pdc {
         %string(string), byte-array(list<u8>), int-array(list<s32>),
         long-array(list<s64>), compound-nbt(list<u8>),
     }
+    chunk: func(%world: uuid, x: s32, z: s32) -> result<container, error>;
     get: func(id: container, key: namespaced-key) -> result<option<value>, error>;
     set: func(id: container, key: namespaced-key, data: value) -> result<_, error>;
     has: func(id: container, key: namespaced-key) -> result<bool, error>;

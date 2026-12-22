@@ -209,6 +209,7 @@ pub struct PlayerDeath {
     pub new_exp: i32,
     pub show_death_messages: bool,
     pub message: String,
+    pub message_component: Option<crate::nbt::Tag>,
     pub screen_override: Option<String>,
 }
 
@@ -740,6 +741,7 @@ pub struct ControlReply {
     pub food_saturation: Option<f32>,
     /// Styled replacement for the player death broadcast and default screen.
     pub death_component: Option<crate::nbt::Tag>,
+    pub death_screen_component: Option<crate::nbt::Tag>,
     /// A cancelled death uses only the revive health from this proposal.
     pub death: Option<Box<PlayerDeath>>,
     /// Pickup cooldown, repair amount for Mend, or credited points.

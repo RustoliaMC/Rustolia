@@ -675,10 +675,14 @@ impl Player {
                 self.sync_contents(session)?;
                 return mobs::resend_mob(session, entity);
             };
-            let criterion = result.as_ref().map(|bucket| bucket.id.clone());
+            let criterion = result.clone();
             self.fill_unlimited(session, index, result)?;
-            if let Some(key) = criterion {
-                self.advance_event(session, crate::advancements::Event::FilledBucket, &key)?;
+            if let Some(bucket) = criterion {
+                self.advance_item_event(
+                    session,
+                    crate::advancements::Event::FilledBucket,
+                    &bucket,
+                )?;
             }
             return self.swing_interaction(session, offhand, true);
         }

@@ -36,8 +36,8 @@ impl ArmorStand {
                 fields.insert(key, Tag::Byte(1));
             }
         }
-        if let Some(name) = self.name.as_deref() {
-            fields.insert("CustomName", Tag::String(name.into()));
+        if let Some(name) = self.name_tag() {
+            fields.insert("CustomName", name);
         }
         self.appearance.save(&mut fields)?;
         let mut equipment = Compound::new();
@@ -117,14 +117,11 @@ impl ArmorStand {
         if record.id != ID {
             return Err(invalid("invalid armor stand type"));
         }
-        let name = match fields.get("CustomName") {
-            Some(Tag::String(name)) => Some(
-                String::from_utf16(name.as_utf16())
-                    .map_err(|_| invalid("invalid armor stand name"))?,
-            ),
-            None => None,
-            _ => return Err(invalid("unsupported armor stand name")),
-        };
+        let name_component = fields
+            .get("CustomName")
+            .map(super::super::plugin_entities::decode_custom_name)
+            .transpose()?;
+        let name = name_component.as_ref().map(|(name, _)| name.clone());
         let mut equipment: [Option<Item>; 6] = Default::default();
         if let Some(Tag::Compound(gear)) = fields.get("equipment") {
             for (key, slot) in SLOTS.into_iter().zip(&mut equipment) {
@@ -153,6 +150,7 @@ impl ArmorStand {
             silent: matches!(fields.get("Silent"), Some(Tag::Byte(1))),
             invulnerable: matches!(fields.get("Invulnerable"), Some(Tag::Byte(1))),
             name,
+            name_component,
             appearance: StandAppearance::parse(fields, false)?,
             equipment: Arc::new(equipment),
             wobble: 0,

@@ -948,6 +948,9 @@ impl Player {
             } else {
                 &name
             };
+            self.advance_with_item(session, &original, |tool| {
+                crate::triggers::TriggerEvent::PlacedBlock { pos, tool }
+            })?;
             self.advance_event(session, crate::advancements::Event::Place, key)?;
         }
         if self.abilities.mode == GameMode::Survival {

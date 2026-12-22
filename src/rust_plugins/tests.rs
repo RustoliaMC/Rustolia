@@ -2064,3 +2064,127 @@ fn component_region_requests_use_live_chunk_ownership_and_state() -> io::Result<
         .map_err(io::Error::other)?;
     server.shutdown()
 }
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn native_and_component_pdc_share_the_live_entity_and_chunk_stores() -> io::Result<()> {
+    use rustolia_plugin_api::{
+        PluginContext, RustoliaPlugin,
+        pdc::{NamespacedKey as NativeKey, PdcTarget, Value},
+        world::Vector3,
+    };
+
+    struct Probe(mpsc::Sender<PluginContext>);
+    impl RustoliaPlugin for Probe {
+        fn metadata(&self) -> rustolia_plugin_api::PluginMeta {
+            rustolia_plugin_api::PluginMeta {
+                name: "Persistent data probe".into(),
+                folia_supported: true,
+                ..Default::default()
+            }
+        }
+
+        fn on_enable(&mut self, context: &PluginContext) -> rustolia_plugin_api::Result {
+            self.0
+                .send(context.clone())
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    let root = tempfile::tempdir()?;
+    let (context, receive) = mpsc::channel();
+    let (local, finalize) = LocalServer::with_native_rust_plugins(
+        root.path(),
+        0,
+        Arc::new(registry()?),
+        PlaySettings::default(),
+        vec![Box::new(Probe(context))],
+    )?;
+    let ctx = receive.try_recv().map_err(io::Error::other)?;
+    let mut backend = backend(&local)?;
+    let access = local.world_access();
+    let world = LiveServer::world_id(&access);
+    let pos = ChunkPos::new(-1, 1);
+    let chunk = PdcTarget::Chunk(world, pos.x, pos.z);
+    let key = NativeKey::new("test", "value").map_err(io::Error::other)?;
+    assert!(ctx.pdc_set(&chunk, &key, Value::Int(1)).is_err());
+    assert!(matches!(
+        abi::pdc::Host::chunk(&mut backend, world, pos.x, pos.z),
+        Err(Error::WrongRegion)
+    ));
+
+    let (send, receive) = mpsc::channel();
+    access.load_chunk_async(pos, true, true, move |loaded| {
+        let mut run = || -> rustolia_plugin_api::Result {
+            assert!(loaded);
+            let at = Vector3::new(-1.5, 72., 17.5);
+            let mob = ctx
+                .world(world)
+                .spawn_entity(at, &NativeKey::new("minecraft", "pig")?)?;
+            let entity = PdcTarget::Entity(mob);
+            let snapshot = PdcTarget::Container(ctx.inspect_entity(mob)?.pdc);
+            let missing = PdcTarget::Entity((0, 0));
+            assert!(ctx.pdc_keys(&missing).is_err());
+            assert!(!ctx.pdc_has(&entity, &key)?);
+            ctx.pdc_set(&entity, &key, Value::Long(23))?;
+            assert_eq!(ctx.pdc_get(&snapshot, &key)?, Some(Value::Long(23)));
+            assert_eq!(ctx.pdc_keys(&entity)?, [key.clone()]);
+            ctx.pdc_remove(&snapshot, &key)?;
+            assert!(!ctx.pdc_has(&entity, &key)?);
+
+            let handle = abi::pdc::Host::chunk(&mut backend, world, pos.x, pos.z)
+                .map_err(|e| format!("{e:?}"))?;
+            let abi_key = NamespacedKey {
+                namespace: key.namespace.clone(),
+                key: key.key.clone(),
+            };
+            ctx.pdc_set(&chunk, &key, Value::Int(42))?;
+            assert!(matches!(
+                abi::pdc::Host::get(&mut backend, handle, abi_key.clone()),
+                Ok(Some(abi::pdc::Value::Int(42)))
+            ));
+            assert_eq!(ctx.pdc_keys(&chunk)?, [key.clone()]);
+            assert!(abi::pdc::Host::remove(&mut backend, handle, abi_key).is_ok());
+            assert_eq!(ctx.pdc_get(&chunk, &key)?, None);
+            assert!(ctx.pdc_keys(&chunk)?.is_empty());
+
+            ctx.pdc_set(&snapshot, &key, Value::Long(23))?;
+            ctx.pdc_set(&chunk, &key, Value::Int(42))?;
+            Ok(())
+        };
+        send.send(run()).unwrap();
+    })?;
+    receive
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+    local.shutdown_with(finalize)?;
+
+    use crate::{
+        nbt::{self, Tag},
+        storage::{Compression, RegionFile},
+    };
+    let chunk = RegionFile::open(root.path(), pos.into())?
+        .read_chunk(pos)?
+        .expect("saved chunk")
+        .into_nbt();
+    assert!(matches!(
+        chunk.get("ChunkBukkitValues"),
+        Some(Tag::Compound(data)) if data.get("test:value") == Some(&Tag::Int(42))
+    ));
+    let bytes = Compression::Gzip.decode(
+        &fs::read(root.path().join("rustolia.mobs.dat"))?,
+        2 * 1024 * 1024,
+    )?;
+    let mobs = nbt::read_file(&bytes, Default::default()).map_err(io::Error::other)?;
+    let Some(Tag::List(entities)) = mobs.get("Entities") else {
+        panic!("missing saved entities");
+    };
+    assert!(entities.iter().any(|entity| {
+        matches!(entity, Tag::Compound(fields) if matches!(
+            fields.get("BukkitValues"),
+            Some(Tag::Compound(data)) if data.get("test:value") == Some(&Tag::Long(23))
+        ))
+    }));
+    Ok(())
+}

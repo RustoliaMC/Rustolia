@@ -1,10 +1,10 @@
-use super::{Reply, Session, Source, World, loaded_chunk, targets, team};
+use super::{Player, Reply, Session, Source, World, loaded_chunk, targets, team};
 use crate::{
     chunk::ChunkData,
     chunk_wire::ChunkIds,
     components::{
         DataComponentGetter, DataComponentMap,
-        predicates::{HolderSet, RegistryContext},
+        predicates::{HolderSet, PredicateContext, RegistryContext},
     },
     loot::LootTables,
     loot_tables::LootWorld,
@@ -150,6 +150,115 @@ pub(super) fn legacy(
     runtime.test(id, origin, actor.as_ref())
 }
 
+pub(in crate::play::game) fn with_criterion_context<T>(
+    player: &Player,
+    session: &Session<'_>,
+    run: impl FnOnce(&crate::triggers::TriggerContext<'_>) -> T,
+) -> std::io::Result<T> {
+    let active = session.world.datapack_configuration().ok();
+    let registry = active
+        .as_ref()
+        .map_or(session.registry, |pack| pack.registry.as_ref());
+    let mut world = CommandWorld::new(session.world, registry, session.time);
+    let name = session.slot.name.clone();
+    let flags = player.metadata(&session.world.visual_settings()).flags;
+    let details = player.details();
+    let actor = Actor {
+        kind: "minecraft:player",
+        position: player.pose.pos,
+        movement: player.velocity,
+        fall_flying: player.gliding(),
+        name: name.clone(),
+        player: true,
+        inventory: Some(crate::play::roster::PlayerDetails {
+            inventory: Arc::new(details.inventory.clone()),
+            selected: details.selected,
+            vitals: details.vitals,
+            max_health: details.max_health,
+            experience: details.experience,
+            xp_delay: details.xp_delay,
+            sleep_ticks: details.sleep_ticks,
+        }),
+        effects: player.life.effects.clone(),
+        game_tick: world.time.game_time().unwrap_or_default(),
+        flags: EntityFlags {
+            on_ground: player.pose.grounded,
+            on_fire: flags & 1 != 0,
+            crouching: flags & 2 != 0,
+            sprinting: flags & 8 != 0,
+            swimming: flags & 16 != 0,
+            in_water: matches!(
+                player.motion.liquid,
+                Some(super::super::super::motion::Liquid::Water)
+            ),
+        },
+        team: session
+            .time
+            .teams()
+            .by_member(&name)
+            .map(|team| team.name.clone()),
+        tags: session
+            .slot
+            .roster
+            .entities_for(session.world.dimension())
+            .scoreboard_tags(session.slot.id)
+            .unwrap_or_default(),
+        components: DataComponentMap::default(),
+    };
+    world.actor_name = Some(name);
+    let mut seed = [0; 8];
+    getrandom::fill(&mut seed).map_err(std::io::Error::other)?;
+    let mut random = XoroshiroRandomSource::new(i64::from_ne_bytes(seed));
+    let fallback = LootTables::default();
+    let tables = session.world.loot.as_deref().unwrap_or(&fallback);
+    let overlay = session.world.access().datapacks();
+    let components = CriterionTags {
+        registry: &world.tags,
+        overlay: &overlay,
+    };
+    tables.with_criterion_runtime(&world, &actor, &mut random, |loot| {
+        run(&crate::triggers::TriggerContext {
+            player: &actor,
+            world: &world,
+            components: &components,
+            loot,
+            disabled: session.triggers_disabled(),
+        })
+    })
+}
+
+struct CriterionTags<'a> {
+    registry: &'a RegistryContext<'a>,
+    overlay: &'a crate::datapack::DataPackOverlay,
+}
+
+impl PredicateContext for CriterionTags<'_> {
+    fn in_tag(&self, registry: &str, tag: &str, value: &str) -> bool {
+        if let Ok(Some(members)) = self.registry.registry.tag_ids(registry, tag) {
+            return self
+                .registry
+                .registry
+                .id(registry, value)
+                .is_some_and(|id| members.contains(&id));
+        }
+        self.overlay
+            .resolve_tag(registry, tag)
+            .ok()
+            .flatten()
+            .is_some_and(|members| {
+                crate::data_core::Identifier::parse(value).is_ok_and(|id| members.contains(&id))
+            })
+    }
+
+    fn item_prototype(&self, item: &str) -> Option<&dyn DataComponentGetter> {
+        self.registry.item_prototype(item)
+    }
+
+    fn potion_effects(&self, potion: &str) -> Option<&[crate::brewing::Effect]> {
+        self.registry.potion_effects(potion)
+    }
+}
+
 struct CommandWorld<'a> {
     world: &'a World,
     registry: &'a RegistrySnapshot,
@@ -188,7 +297,7 @@ impl<'a> CommandWorld<'a> {
         }
     }
 
-    fn test(&self, id: &str, origin: Position, actor: Option<&Actor<'_>>) -> Result<bool, Reply> {
+    fn test(&self, id: &str, origin: Position, actor: Option<&Actor>) -> Result<bool, Reply> {
         let mut seed = [0; 8];
         getrandom::fill(&mut seed).map_err(|error| team::failure(error.to_string()))?;
         let mut random = XoroshiroRandomSource::new(i64::from_ne_bytes(seed));
@@ -473,8 +582,12 @@ impl WorldView for CommandWorld<'_> {
     }
 }
 
-struct Actor<'a> {
-    target: &'a targets::Target,
+struct Actor {
+    kind: &'static str,
+    position: Position,
+    movement: Position,
+    fall_flying: bool,
+    name: String,
     player: bool,
     inventory: Option<crate::play::roster::PlayerDetails>,
     effects: crate::effects::ActiveEffects,
@@ -485,12 +598,8 @@ struct Actor<'a> {
     components: DataComponentMap,
 }
 
-impl<'a> Actor<'a> {
-    fn new(
-        target: &'a targets::Target,
-        roster: &super::Roster,
-        runtime: &CommandWorld<'_>,
-    ) -> Self {
+impl Actor {
+    fn new(target: &targets::Target, roster: &super::Roster, runtime: &CommandWorld<'_>) -> Self {
         let entities = roster.entities_for(target.dimension);
         let id = target.actor.id;
         let player = target.player.as_ref().and_then(|_| entities.state(id));
@@ -501,7 +610,14 @@ impl<'a> Actor<'a> {
             .and_then(|name| teams.by_member(name))
             .map(|team| team.name.clone());
         Self {
-            target,
+            kind: target.actor.kind,
+            position: target.actor.pos,
+            movement: [0.; 3],
+            fall_flying: false,
+            name: target
+                .player
+                .clone()
+                .unwrap_or_else(|| crate::play::operators::format_uuid(target.actor.uuid)),
             player: player.is_some(),
             inventory: entities.details(id),
             effects: entities.plugin_effects(id).unwrap_or_default(),
@@ -521,10 +637,7 @@ impl<'a> Actor<'a> {
     }
 
     fn score_name(&self) -> String {
-        self.target
-            .player
-            .clone()
-            .unwrap_or_else(|| crate::play::operators::format_uuid(self.target.actor.uuid))
+        self.name.clone()
     }
 
     fn item(&self, slot: usize) -> Option<&crate::player_data::Item> {
@@ -532,12 +645,12 @@ impl<'a> Actor<'a> {
     }
 }
 
-impl EntityView for Actor<'_> {
+impl EntityView for Actor {
     fn entity_type(&self) -> &str {
-        self.target.actor.kind
+        self.kind
     }
     fn position(&self) -> Position {
-        self.target.actor.pos
+        self.position
     }
     fn components(&self) -> &dyn DataComponentGetter {
         &self.components
@@ -546,7 +659,7 @@ impl EntityView for Actor<'_> {
         self.flags
     }
     fn known_movement(&self) -> Position {
-        [0.; 3]
+        self.movement
     }
     fn fall_distance(&self) -> f64 {
         self.inventory
@@ -581,7 +694,7 @@ impl EntityView for Actor<'_> {
     }
 }
 
-impl LivingEntityView for Actor<'_> {
+impl LivingEntityView for Actor {
     fn effect(&self, id: &str) -> Option<MobEffectInstance> {
         let effect = self
             .effects
@@ -619,7 +732,7 @@ impl LivingEntityView for Actor<'_> {
     }
 
     fn is_fall_flying(&self) -> bool {
-        false
+        self.fall_flying
     }
     fn is_baby(&self) -> bool {
         false

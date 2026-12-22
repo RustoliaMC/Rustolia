@@ -52,7 +52,9 @@ impl Boat {
         // Recreate transient paddle, bubble and damage state at defaults.
         let mut boat = Boat::new(id, record.uuid, kind, record.pose);
         if kind != Boat::COMMAND_CART {
-            boat.name = Boat::read_name(fields.get("CustomName"))?;
+            if let Some(name) = fields.get("CustomName") {
+                boat.set_name_tag(name)?;
+            }
         }
         if matches!(kind, Boat::COMMAND_CART | Boat::SPAWNER_CART) {
             let mut special = fields.clone();
@@ -150,8 +152,8 @@ fn save(boat: &Boat) -> io::Result<Compound> {
     let mut fields = EntityRecord::create(boat.kind, boat.uuid, boat.pose)?;
     boat.scoreboard_tags.write(&mut fields);
     boat.persistent_data.write(&mut fields, "BukkitValues");
-    if let Some(name) = boat.name.as_deref() {
-        fields.insert("CustomName", Tag::String(name.into()));
+    if let Some(name) = boat.name_tag() {
+        fields.insert("CustomName", name);
     }
     if boat.name_visible {
         fields.insert("CustomNameVisible", Tag::Byte(1));

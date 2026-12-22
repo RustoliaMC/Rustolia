@@ -588,6 +588,14 @@ impl Advancements {
         tree
     }
 
+    pub(crate) fn listeners(&self, id: TriggerId) -> impl Iterator<Item = Target> + '_ {
+        self.typed
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&(target, _)| self.nodes[target.0].enabled.then_some(target))
+    }
+
     /// Returns advancement and criterion indices for an event on the owning player tick.
     pub fn matching_criteria<'a>(
         &'a self,

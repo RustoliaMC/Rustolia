@@ -26,6 +26,7 @@ pub type LootItemEntityPropertyCondition =
 pub struct Condition {
     kind: Kind,
     definition: Value,
+    trigger: std::sync::OnceLock<Option<LootItemCondition>>,
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +166,7 @@ impl Condition {
         Ok(Self {
             kind,
             definition: value.clone(),
+            trigger: Default::default(),
         })
     }
 
@@ -175,6 +177,7 @@ impl Condition {
                 all: true,
                 terms: RegistrySet::Direct(vec![first, second]),
             }),
+            trigger: Default::default(),
         }
     }
 
@@ -276,7 +279,7 @@ impl Condition {
                         block_entity: params.block_entity(),
                         tool: params.tool(),
                     };
-                    condition.matches(&context, &Runtime(RefCell::new(evaluation)))
+                    condition.matches(&context, &Runtime::new(evaluation))
                 }
             },
         }
@@ -375,14 +378,28 @@ fn int_range<R: RandomSource>(
     }
 }
 
-struct Runtime<'a, 'b, 'p, R>(RefCell<&'a mut Evaluation<'b, R, LootParams<'p>>>);
+pub(crate) struct Runtime<'a, 'b, 'p, R>(
+    RefCell<&'a mut Evaluation<'b, R, LootParams<'p>>>,
+    &'p super::LootRegistry,
+);
+
+impl<'a, 'b, 'p, R> Runtime<'a, 'b, 'p, R> {
+    pub(crate) fn new(evaluation: &'a mut Evaluation<'b, R, LootParams<'p>>) -> Self {
+        let registry = evaluation.context.registry;
+        Self(RefCell::new(evaluation), registry)
+    }
+}
 
 impl<R: RandomSource> LootRuntime for Runtime<'_, '_, '_, R> {
-    fn condition(&self, _: &str) -> Option<&LootItemCondition> {
-        None
+    fn condition(&self, id: &str) -> Option<&LootItemCondition> {
+        let condition = self.1.predicates.get(id)?;
+        condition
+            .trigger
+            .get_or_init(|| LootItemCondition::from_json(condition.to_json(), &NbtValues).ok())
+            .as_ref()
     }
-    fn condition_tag(&self, _: &str) -> Option<&[String]> {
-        None
+    fn condition_tag(&self, id: &str) -> Option<&[String]> {
+        self.1.tag("minecraft:predicate", id)
     }
     fn next_float(&self) -> f32 {
         self.0.borrow_mut().random.next_float()

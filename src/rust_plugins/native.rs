@@ -14,7 +14,7 @@ use rustolia_plugin_api::{
     commands::CommandBuilder,
     entity::{EntitySnapshot, EntityState, LivingEntityState},
     events::{self, Event, EventRegistry},
-    pdc::{NamespacedKey, Value},
+    pdc::{NamespacedKey, PdcTarget, Value},
     region::{
         ChunkRegion, ChunkRegionState, RegionTickSnapshot, RegionizerConfig, TickFrame,
         WorldUnloadCallback, WorldUnloadResult,
@@ -770,6 +770,48 @@ impl NativeBridge {
         self.runtime
             .handle_player(id)
             .ok_or_else(|| "player retired".into())
+    }
+
+    fn pdc_target(&self, target: &PdcTarget) -> Result<live_imports::PdcTarget<'_>> {
+        use live_imports::PdcTarget as LiveTarget;
+        match *target {
+            PdcTarget::Player(uuid) => Ok(LiveTarget::Player(
+                &self.runtime.players,
+                self.player(uuid)?,
+            )),
+            PdcTarget::Entity(uuid) => {
+                if let Some(id) = self.runtime.handle_player(uuid) {
+                    return Ok(LiveTarget::Player(&self.runtime.players, id));
+                }
+                let (_, world, entity) = self.runtime.mob(uuid).ok_or("entity unavailable")?;
+                Ok(LiveTarget::Entity(world, entity.id))
+            }
+            PdcTarget::Chunk(world, x, z) => Ok(LiveTarget::Chunk(
+                &self.world(world)?.access,
+                ChunkPos::new(x, z),
+            )),
+            PdcTarget::Container(handle) => {
+                let id = i32::try_from(handle as u32)
+                    .ok()
+                    .filter(|id| *id > 0)
+                    .ok_or("container unavailable")?;
+                let index = handle >> 32;
+                if index == 0 {
+                    return Ok(LiveTarget::Player(&self.runtime.players, id));
+                }
+                if super::gameplay::in_native_terrain_event() {
+                    return Err("entity simulation is inside a terrain callback".into());
+                }
+                let world = self
+                    .runtime
+                    .worlds
+                    .values()
+                    .nth((index - 1) as usize)
+                    .filter(|world| world.access.is_mounted())
+                    .ok_or("container unavailable")?;
+                Ok(LiveTarget::Entity(&world.access, id))
+            }
+        }
     }
 
     fn global_control(&self) -> Result<TickSender> {
@@ -1752,12 +1794,16 @@ impl HostBridge for NativeBridge {
     }
 
     fn player_data(&self, player: Uuid, key: &NamespacedKey) -> Result<Option<Value>> {
+        self.pdc_get(&PdcTarget::Player(player), key)
+    }
+
+    fn set_player_data(&self, player: Uuid, key: &NamespacedKey, value: Value) -> Result<()> {
+        self.pdc_set(&PdcTarget::Player(player), key, value)
+    }
+
+    fn pdc_get(&self, target: &PdcTarget, key: &NamespacedKey) -> Result<Option<Value>> {
         let name = pdc_key(key)?;
-        let data = self
-            .runtime
-            .players
-            .plugin_persistent_data(self.player(player)?, None)
-            .map_err(debug_error)?;
+        let data = self.pdc_target(target)?.access(None).map_err(debug_error)?;
         data.get(&name)
             .map(|tag| {
                 super::read_pdc_value(tag)
@@ -1767,21 +1813,39 @@ impl HostBridge for NativeBridge {
             .transpose()
     }
 
-    fn set_player_data(&self, player: Uuid, key: &NamespacedKey, value: Value) -> Result<()> {
-        let player = self.player(player)?;
+    fn pdc_set(&self, target: &PdcTarget, key: &NamespacedKey, value: Value) -> Result<()> {
         let name = pdc_key(key)?;
         let tag = super::write_pdc_value(pdc_to_abi(value)).map_err(debug_error)?;
-        let mut data = self
-            .runtime
-            .players
-            .plugin_persistent_data(player, None)
-            .map_err(debug_error)?;
+        let target = self.pdc_target(target)?;
+        let mut data = target.access(None).map_err(debug_error)?;
         data.insert(name, tag);
-        self.runtime
-            .players
-            .plugin_persistent_data(player, Some(data))
-            .map(|_| ())
-            .map_err(debug_error)
+        target.write(data).map_err(debug_error)
+    }
+
+    fn pdc_has(&self, target: &PdcTarget, key: &NamespacedKey) -> Result<bool> {
+        let name = pdc_key(key)?;
+        let data = self.pdc_target(target)?.access(None).map_err(debug_error)?;
+        Ok(data.get(&name).is_some())
+    }
+
+    fn pdc_remove(&self, target: &PdcTarget, key: &NamespacedKey) -> Result<()> {
+        let name = pdc_key(key)?;
+        let target = self.pdc_target(target)?;
+        let mut data = target.access(None).map_err(debug_error)?;
+        data.remove(&name);
+        target.write(data).map_err(debug_error)
+    }
+
+    fn pdc_keys(&self, target: &PdcTarget) -> Result<Vec<NamespacedKey>> {
+        let data = self.pdc_target(target)?.access(None).map_err(debug_error)?;
+        Ok(data
+            .iter()
+            .filter_map(|(name, _)| {
+                let name = name.to_string_lossy();
+                let (namespace, key) = name.split_once(':')?;
+                NamespacedKey::new(namespace, key).ok()
+            })
+            .collect())
     }
 
     fn server_name(&self) -> Result<String> {
@@ -2296,6 +2360,12 @@ impl HostBridge for NativeBridge {
             .runtime
             .mob(entity)
             .ok_or_else(|| "entity unavailable".to_owned())?;
+        let index = self
+            .runtime
+            .worlds
+            .keys()
+            .position(|&id| id == world)
+            .ok_or("world unavailable")?;
         let [x, y, z] = view.pose.motion;
         Ok(EntitySnapshot {
             id: view.id,
@@ -2310,7 +2380,7 @@ impl HostBridge for NativeBridge {
             ),
             velocity: Vector3::new(x, y, z),
             custom_name: view.name.map(Component::text),
-            pdc: view.id as u64,
+            pdc: ((index as u64 + 1) << 32) | u64::from(view.id as u32),
         })
     }
 

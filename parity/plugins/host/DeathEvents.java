@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.craftbukkit.CraftRegistry;
@@ -22,10 +21,6 @@ final class DeathEvents {
     static Player killer(Player victim) {
         var attribution = current.get();
         return attribution != null && attribution.victim() == victim ? attribution.killer() : null;
-    }
-
-    private static String plain(Component message) {
-        return message == null ? "" : PlainTextComponentSerializer.plainText().serialize(message);
     }
 
     // The command exchange permits 8 KiB per line and 64 KiB overall.
@@ -95,7 +90,9 @@ final class DeathEvents {
             boolean keepInventory = input.readBoolean();
             boolean keepLevel = input.readBoolean();
             boolean display = input.readBoolean();
-            var message = Component.text(input.readCharSequence(input.readUnsignedShort(), StandardCharsets.UTF_8).toString());
+            int messageLength = input.readUnsignedShort();
+            var message = messageLength == 0xffff ? AdventureComponents.read(input)
+                : Component.text(input.readCharSequence(messageLength, StandardCharsets.UTF_8).toString());
             int count = input.readUnsignedShort();
             var drops = new ArrayList<org.bukkit.inventory.ItemStack>(count);
             for (int i = 0; i < count; ++i) {
@@ -167,11 +164,11 @@ final class DeathEvents {
                 if (arrow != null) ArrowEvents.current.remove();
             }
             if (event.isCancelled()) return List.of("cancel " + event.getReviveHealth());
-            String broadcast = plain(event.deathMessage());
-            String screen = event.deathScreenMessageOverride() == null ? broadcast : plain(event.deathScreenMessageOverride());
             var reply = new ArrayList<String>();
-            reply.add(broadcast);
-            reply.add(screen);
+            var broadcast = event.deathMessage();
+            var screen = event.deathScreenMessageOverride();
+            reply.add(message.equals(broadcast) ? "default" : AdventureComponents.reply(broadcast));
+            reply.add(screen == null ? "default" : AdventureComponents.reply(screen));
             int retained = stacks(reply, "keep ", event.getItemsToKeep());
             int emitted = stacks(reply, "drop ", event.getDrops());
             reply.add("death " + event.getKeepInventory() + " " + event.getKeepLevel()

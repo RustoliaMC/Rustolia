@@ -2,6 +2,7 @@
 use super::*;
 use crate::advancements::{Advancements, Definition, Target};
 use crate::nbt::Tag;
+use crate::triggers::{TriggerContext, TriggerEvent, TriggerId};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
@@ -242,6 +243,40 @@ impl Drop for GrantReservation<'_> {
 }
 
 impl Player {
+    fn advance_typed(
+        &mut self,
+        session: &mut Session<'_>,
+        id: TriggerId,
+        matches: impl FnOnce(&Self, &Advancements, &TriggerContext<'_>) -> Vec<Target>,
+    ) -> io::Result<()> {
+        self.refresh_datapack_advancements(session);
+        let Some(progress) = &self.advancements else {
+            return Ok(());
+        };
+        if session.triggers_disabled()
+            || !progress
+                .tree
+                .listeners(id)
+                .any(|target| !progress.completed(target.0) && !progress.granted(target))
+        {
+            return Ok(());
+        }
+        let targets = command::execute::with_criterion_context(self, session, |context| {
+            matches(self, &progress.tree, context)
+        })?;
+        self.trigger_advancements(session, targets)
+    }
+
+    pub(in crate::play::game) fn advance_trigger(
+        &mut self,
+        session: &mut Session<'_>,
+        event: TriggerEvent<'_>,
+    ) -> io::Result<()> {
+        self.advance_typed(session, event.id(), |_, tree, context| {
+            tree.matching_criteria(context, &event).collect()
+        })
+    }
+
     pub(super) fn change_advancement(
         &mut self,
         session: &mut Session<'_>,
@@ -403,12 +438,11 @@ impl Player {
         key: &str,
     ) -> io::Result<()> {
         self.refresh_datapack_advancements(session);
-        let Some(progress) = &self.advancements else {
-            return Ok(());
-        };
-        if session.triggers_disabled() {
+        if self.advancements.is_none() || session.triggers_disabled() {
             return Ok(());
         }
+        self.advance_trigger(session, TriggerEvent::RecipeUnlocked { recipe: key })?;
+        let progress = self.advancements.as_ref().unwrap();
         let tree = progress.tree.clone();
         if let Some(targets) = tree.recipes.get(key) {
             self.trigger_advancements(session, targets.iter().copied())?;
@@ -427,6 +461,43 @@ impl Player {
             return Ok(());
         };
         let tree = progress.tree.clone();
+        let registry = session.registry;
+        self.advance_typed(
+            session,
+            TriggerId::InventoryChanged,
+            |player, tree, context| {
+                let inventory = &player.inventory;
+                let prototypes = inventory.each_ref().map(|item| {
+                    item.as_ref()
+                        .map(|item| crate::loot::LootTables::item_components(registry, &item.id))
+                });
+                let components = std::array::from_fn::<_, 41, _>(|slot| {
+                    let (item, prototype) = (&inventory[slot], &prototypes[slot]);
+                    item.as_ref()
+                        .zip(prototype.as_ref())
+                        .map(|(item, prototype)| {
+                            crate::components::SavedComponents::new(item.components(), prototype)
+                        })
+                });
+                let views: [_; 41] = std::array::from_fn(|slot| {
+                    inventory[slot]
+                        .as_ref()
+                        .zip(components[slot].as_ref())
+                        .map_or_else(
+                            || crate::predicates::item::ItemView::empty(),
+                            |(item, components)| crate::predicates::item::ItemView {
+                                id: &item.id,
+                                count: i32::from(item.count),
+                                components,
+                            },
+                        )
+                });
+                let event = TriggerEvent::InventoryChanged {
+                    change: crate::triggers::items::InventoryChange::new(&views, views[index]),
+                };
+                tree.matching_criteria(context, &event).collect()
+            },
+        )?;
         if let Some(item) = &self.inventory[index]
             && let Some(targets) = tree.items.get(&item.id)
         {
@@ -464,6 +535,7 @@ impl Player {
         };
         let tree = progress.tree.clone();
         if tick {
+            self.advance_trigger(session, TriggerEvent::Tick)?;
             self.trigger_advancements(session, tree.tick.iter().copied())?;
         }
         if water {
@@ -536,4 +608,72 @@ fn datapack_advancements_progress_survives_a_reindexed_reload() {
     assert!(state.rewards.is_empty());
     assert!(state.first);
     assert!(state.layout_changed);
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn live_inventory_trigger_checks_player_location_and_stack() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let pack = root.path().join("datapacks/criteria");
+    let definitions = pack.join("data/test/advancement");
+    std::fs::create_dir_all(&definitions)?;
+    std::fs::write(
+        pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"Criterion fixtures","min_format":[121,0],"max_format":[121,1]}}"#,
+    )?;
+    for (name, dimension, entity_type) in [
+        ("matches", "minecraft:overworld", "minecraft:player"),
+        (
+            "other_dimension",
+            "minecraft:the_nether",
+            "minecraft:player",
+        ),
+        ("other_type", "minecraft:overworld", "minecraft:cow"),
+    ] {
+        let definition = serde_json::json!({
+            "criteria": {"gain": {"trigger": "minecraft:inventory_changed", "conditions": {
+                "items": [{"items": "minecraft:stick", "count": {"min": 2}}],
+                "player": {"type": "minecraft:all_of", "terms": [
+                    {"type": "minecraft:entity_properties", "entity": "this",
+                        "predicate": {"minecraft:entity_type": entity_type}},
+                    {"type": "minecraft:location_check", "predicate": {"dimension": dimension}}
+                ]}
+            }}}
+        });
+        std::fs::write(
+            definitions.join(format!("{name}.json")),
+            serde_json::to_vec(&definition)?,
+        )?;
+    }
+    let packs = crate::datapack::DataPackOverlay::discover(root.path(), &[], &[])?;
+    assert!(packs.diagnostics.is_empty(), "{:?}", packs.diagnostics);
+    super::containers::with_menu_session(&PlaySettings::default(), |player, session| {
+        let tree =
+            Arc::new(Advancements::default().with_datapacks(&packs.overlay, session.registry));
+        assert_eq!(tree.definitions().count(), 3);
+        let live = Arc::new(LiveProgress {
+            tree: tree.clone(),
+            state: Default::default(),
+            events: None,
+        });
+        player.advancements = Some(Progress {
+            tree,
+            live: live.clone(),
+            selected: None,
+            entered_nether: None,
+            structure: None,
+        });
+        player.inventory[0] = Some(Item::new("stick", 1)?);
+        player.advance_inventory(session, 0, 1)?;
+        assert_eq!(live.snapshot("test:matches"), Some((false, vec![None])));
+        player.inventory[0] = Some(Item::new("stick", 2)?);
+        player.advance_inventory(session, 0, 1)?;
+        assert!(live.snapshot("test:matches").unwrap().0);
+        assert_eq!(
+            live.snapshot("test:other_dimension"),
+            Some((false, vec![None]))
+        );
+        assert_eq!(live.snapshot("test:other_type"), Some((false, vec![None])));
+        Ok(())
+    })
 }

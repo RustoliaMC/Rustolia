@@ -270,11 +270,11 @@ impl Player {
         if let FarmResult::Plant(pos) = result
             && let Some(state) = session.view.block(pos)
         {
-            self.advance_event(
-                session,
-                crate::advancements::Event::Place,
-                &state.name().to_string_lossy(),
-            )?;
+            let placed = state.name().to_string_lossy();
+            self.advance_with_item(session, &original, |tool| {
+                crate::triggers::TriggerEvent::PlacedBlock { pos, tool }
+            })?;
+            self.advance_event(session, crate::advancements::Event::Place, &placed)?;
         }
         // ItemStack.useOn takes the sound from the placed state, even though
         // the sound plays at the clicked block and excludes the actor.

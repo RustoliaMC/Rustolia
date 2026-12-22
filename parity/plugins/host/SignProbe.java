@@ -2,6 +2,7 @@ import io.papermc.paper.event.packet.UncheckedSignChangeEvent;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -28,6 +29,8 @@ final class SignProbe {
         when(block.getY()).thenReturn(64);
         when(block.getZ()).thenReturn(2);
         var calls = new AtomicInteger();
+        var styled = Component.translatable("block.minecraft.oak_sign", NamedTextColor.GREEN)
+            .append(Component.text("!").decorate(net.kyori.adventure.text.format.TextDecoration.BOLD));
         host.manager.registerEvent(SignChangeEvent.class, new Listener() {}, EventPriority.NORMAL,
             (listener, raw) -> {
                 var event = (SignChangeEvent) raw;
@@ -40,7 +43,7 @@ final class SignProbe {
                         event.line(1, null);
                         event.lines().set(2, Component.text("a:b"));
                     }
-                    case 3 -> event.line(0, Component.text("styled", NamedTextColor.GREEN));
+                    case 3 -> event.line(0, styled);
                 }
             }, host.manager.getPlugin("Foundation"));
 
@@ -50,13 +53,19 @@ final class SignProbe {
             data.putShort((short) utf.length).put(utf);
         }
         var signs = List.of(Blocks.OAK_SIGN, Blocks.OAK_WALL_SIGN, Blocks.OAK_HANGING_SIGN, Blocks.OAK_WALL_HANGING_SIGN);
-        var expectedReplies = List.of("cancel", "edit 4:🍏0:3:a:b1: ", "cancel", "allow");
+        var expectedReplies = List.of("cancel", "edit", "edit", "allow");
         for (var sign : signs) {
             when(block.getBlockData()).thenReturn(sign.defaultBlockState().asBlockData());
             for (int i = 0; i < expectedReplies.size(); i++) {
                 data.put(12, (byte) (1 - i % 2));
                 var actual = SignEvents.dispatch(host, player, data.array(), data.position());
-                if (!expectedReplies.get(i).equals(actual)) throw new AssertionError(sign + " decision " + actual);
+                var fields = actual.split(" ");
+                if (!expectedReplies.get(i).equals(fields[0])) throw new AssertionError(sign + " decision " + actual);
+                if (i == 1) {
+                    checkLines(fields, null, Component.empty(), Component.text("a:b"), null);
+                } else if (i == 2) {
+                    checkLines(fields, styled, null, null, null);
+                }
             }
         }
         when(block.getBlockData()).thenReturn(Blocks.STONE.defaultBlockState().asBlockData());
@@ -90,6 +99,17 @@ final class SignProbe {
             || calls.get() != signs.size() * expectedReplies.size()) {
             throw new AssertionError("Wrong sign actor or side");
         }
-        Bootstrap.realStdoutPrintln("SIGN PROBE both sides, owner, veto and literal edits");
+        Bootstrap.realStdoutPrintln("SIGN PROBE both sides, owner, veto and component edits");
+    }
+
+    private static void checkLines(String[] fields, Component... expected) {
+        if (fields.length != 5) throw new AssertionError("Expected four edit decisions");
+        for (int i = 0; i < expected.length; i++) {
+            var actual = fields[i + 1].equals("-") ? null
+                : AdventureComponents.read(HexFormat.of().parseHex(fields[i + 1]));
+            if (!java.util.Objects.equals(actual, expected[i])) {
+                throw new AssertionError("Sign line " + i + ": " + actual);
+            }
+        }
     }
 }

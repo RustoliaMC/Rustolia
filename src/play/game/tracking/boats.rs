@@ -28,7 +28,7 @@ struct Seen {
 
 #[derive(PartialEq)]
 struct Vehicle {
-    name: Option<Arc<str>>,
+    name: Option<Tag>,
     name_visible: bool,
     burning: bool,
     hurt: i32,
@@ -64,7 +64,7 @@ impl Vehicle {
 
     fn of(boat: &Boat, registry: &crate::registry::RegistrySnapshot) -> Self {
         Self {
-            name: boat.name.clone(),
+            name: boat.name_tag(),
             name_visible: boat.name_visible,
             burning: boat.fire_ticks > 0,
             hurt: boat.hurt_time,
@@ -102,11 +102,8 @@ impl Vehicle {
             }
         } else if self.name != last.name {
             data.extend([2, 6, u8::from(self.name.is_some())]);
-            if let Some(name) = self.name.as_deref() {
-                data.extend(
-                    write_network(&Tag::String(name.into()))
-                        .map_err(|_| invalid("invalid vehicle name"))?,
-                );
+            if let Some(name) = self.name.as_ref() {
+                data.extend(write_network(name).map_err(|_| invalid("invalid vehicle name"))?);
             }
         }
         if self.name_visible != last.name_visible {

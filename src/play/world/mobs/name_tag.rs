@@ -33,6 +33,17 @@ impl Mob {
         if self.custom_name != name {
             self.name_revision = self.name_revision.wrapping_add(1);
             self.custom_name = name;
+            self.custom_name_component = None;
+        }
+    }
+
+    pub(super) fn apply_name_component(&mut self, name: Option<(String, crate::nbt::Tag)>) {
+        let before = self.name_tag();
+        let revision = self.name_revision;
+        self.apply_custom_name(name.as_ref().map(|(plain, _)| plain.clone()));
+        self.custom_name_component = name;
+        if self.name_revision == revision && self.name_tag() != before {
+            self.name_revision = revision.wrapping_add(1);
         }
     }
 }
@@ -198,4 +209,25 @@ impl World {
             Ok(())
         })
     }
+}
+
+#[test]
+fn plugin_name_component_survives_save_and_changes_revision_without_changing_text() -> io::Result<()>
+{
+    let mut mob = Mob::new(1, Kind::Cow, Default::default(), false)?;
+    mob.apply_custom_name(Some("Blue".into()));
+    let revision = mob.name_revision;
+    let component = crate::chat::ComponentSerialization::from_json(&serde_json::json!({
+        "text": "Blue", "color": "blue", "extra": [{"text":"", "bold":true}]
+    }))
+    .map_err(io::Error::other)?;
+    let tag = crate::chat::ComponentSerialization::to_nbt(&component).map_err(io::Error::other)?;
+    mob.apply_name_component(Some(super::plugin_entities::decode_custom_name(&tag)?));
+    assert_eq!(mob.custom_name.as_deref(), Some("Blue"));
+    assert_ne!(mob.name_revision, revision);
+    assert_eq!(mob.name_tag(), Some(tag.clone()));
+    assert_eq!(Mob::load(2, &mob.save())?.name_tag(), Some(tag));
+    mob.apply_name_component(None);
+    assert!(mob.name_tag().is_none());
+    Ok(())
 }

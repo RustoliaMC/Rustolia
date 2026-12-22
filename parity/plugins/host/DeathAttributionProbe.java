@@ -2,9 +2,12 @@ import com.mojang.authlib.GameProfile;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.level.ServerLevel;
@@ -82,6 +85,34 @@ final class DeathAttributionProbe {
             throw new AssertionError("Native credit for an environmental death");
         }
         if (victim.getKiller() != null) throw new AssertionError("Clearing damage memory");
+        componentMessages(host, manager, victim, cause);
         Bootstrap.realStdoutPrintln("DEATH_ATTRIBUTION_PROBE_OK");
+    }
+
+    private static void componentMessages(LiveHost host, PaperPluginManagerImpl manager, CraftPlayer victim, byte[] cause) {
+        var original = Component.translatable("death.attack.fall", Component.text("Victim", NamedTextColor.AQUA));
+        var broadcast = Component.translatable("death.attack.generic", NamedTextColor.GOLD)
+            .append(Component.text("\nBroadcast", NamedTextColor.GREEN));
+        var screen = Component.text("Screen", NamedTextColor.BLUE);
+        doAnswer(call -> {
+            var event = call.<PlayerDeathEvent>getArgument(0);
+            if (!original.equals(event.deathMessage())) throw new AssertionError("Original death component");
+            event.deathMessage(broadcast);
+            event.deathScreenMessageOverride(screen);
+            return null;
+        }).when(manager).callEvent(any(PlayerDeathEvent.class));
+        var bytes = HexFormat.of().parseHex(AdventureComponents.hex(original, 4000));
+        var payload = ByteBuffer.allocate(32 + bytes.length).put((byte) cause.length).put(cause).putInt(-1)
+            .putInt(0).put((byte) 0).put((byte) 0).put((byte) 1).putShort((short) 0xffff)
+            .put(bytes).putShort((short) 0);
+        var reply = DeathEvents.dispatch(host, victim, payload.array(), payload.position());
+        if (!broadcast.equals(message(reply.get(0))) || !screen.equals(message(reply.get(1)))) {
+            throw new AssertionError("Death component replies");
+        }
+    }
+
+    private static Component message(String reply) {
+        if (!reply.startsWith("component ")) throw new AssertionError("Missing death component");
+        return AdventureComponents.read(HexFormat.of().parseHex(reply.substring("component ".length())));
     }
 }

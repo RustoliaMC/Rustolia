@@ -5,7 +5,6 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.TextComponent;
 import org.bukkit.block.data.type.HangingSign;
 import org.bukkit.block.data.type.Sign;
 import org.bukkit.block.data.type.WallHangingSign;
@@ -83,18 +82,13 @@ final class SignEvents {
         if (event.isCancelled() || event.lines().size() != 4) return "cancel";
         if (lines.equals(event.lines())) return "allow";
 
-        var reply = new StringBuilder("edit ");
-        var encoder = StandardCharsets.UTF_8.newEncoder();
-        for (var line : event.lines()) {
-            // CraftSign.sanitizeLines maps null to an empty literal. Reject
-            // unsupported components to preserve the original formatting.
-            if (line == null) line = Component.empty();
-            if (!(line instanceof TextComponent literal) || !line.style().isEmpty()
-                || !line.children().isEmpty()) return "cancel";
-            var text = literal.content();
-            if (text.length() > MAX_LINE || !encoder.canEncode(text)) return "cancel";
-            reply.append(text.getBytes(StandardCharsets.UTF_8).length).append(':').append(text);
+        var reply = new StringBuilder("edit");
+        for (int i = 0; i < lines.size(); i++) {
+            var line = event.line(i);
+            reply.append(' ');
+            if (lines.get(i).equals(line)) reply.append('-');
+            else reply.append(AdventureComponents.hex(line, 4090));
         }
-        return reply.toString();
+        return reply.length() <= 8192 ? reply.toString() : "cancel";
     }
 }

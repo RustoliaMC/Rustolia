@@ -308,10 +308,10 @@ impl World {
                         chunk: snapshot.clone(),
                         owner,
                     }),
-                    None => Some(lines.clone()),
+                    None => Some(Default::default()),
                 };
                 let replacement = approved.map(|edited| {
-                    sign.side_mut(front).set_lines(lines, edited);
+                    sign.side_mut(front).set_component_lines(lines, edited);
                     sign
                 });
                 if donor && let Some(sign) = replacement.as_ref() {
