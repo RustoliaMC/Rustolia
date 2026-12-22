@@ -1815,25 +1815,3 @@ pub(crate) struct DamageActor {
     pub kind: &'static str,
     pub pos: [f64; 3],
 }
-
-impl crate::effects::ActiveEffects {
-    pub(crate) fn plugin_absorption(&mut self, amount: f32) -> io::Result<()> {
-        use crate::effects::{Details, Kind};
-        if !(0.0..=1024.).contains(&amount) {
-            return Err(crate::protocol::invalid("invalid absorption"));
-        }
-        if amount > 4.0 * self.level(Kind::Absorption) as f32 {
-            self.give(
-                Kind::Absorption,
-                Details {
-                    duration: -1,
-                    amplifier: ((amount / 4.).ceil() - 1.) as u8,
-                    ambient: false,
-                    visible: false,
-                    icon: false,
-                },
-            )?;
-        }
-        self.restore_absorption(amount)
-    }
-}

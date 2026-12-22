@@ -51,16 +51,33 @@ impl Player {
         session: &mut Session<'_>,
         damage: Damage,
     ) -> io::Result<()> {
-        let alive = !self.dead();
-        if alive {
-            self.life.state.health = damage.health_after(self.life.state.health);
+        // This legacy mailbox path is nonlethal, but still shares the
+        // native immunity window and spends absorption before health.
+        let tags = crate::armor::tags::DamageTags::new(session.registry, damage.kind);
+        let accepted = if self.dead()
+            || (self.life.invulnerable && !tags.has("minecraft:bypasses_invulnerability"))
+        {
+            None
+        } else {
+            self.life
+                .cooldown
+                .apply_for(damage.amount(), tags.has("minecraft:bypasses_cooldown"))
+        };
+        if let Some((cost, _)) = accepted {
+            let health = self.life.state.health;
+            let loss = cost - self.life.effects.absorb(cost);
+            self.life.state.health = (health - loss).max(health.min(f32::MIN_POSITIVE));
             self.life.sent = None;
+            self.publish_cooldown(session);
         }
         session.slot.complete_plugin_damage(damage, self.details());
-        if !alive {
+        let Some((_, fresh)) = accepted else {
             return Ok(());
-        }
+        };
         session.publish(self);
+        if !fresh {
+            return self.sync_health(session);
+        }
         let mut packet = wire::header(session.slot.id);
         let kind = session
             .registry
@@ -91,12 +108,16 @@ impl Player {
         let visuals = session.world.visual_settings();
         let before = self.metadata(&visuals);
         let event = edit.apply(&mut self.life.effects)?;
+        self.attributes.cap_absorption(&mut self.life.effects);
         let flags = self.metadata(&visuals).flags;
         session
             .slot
             .complete_plugin_state(Pending::Effect(edit), self.plugin_snapshot(flags));
         if let Some(event) = event {
             self.effect_events(session, vec![event])?;
+        }
+        // Reapplying an unchanged potion can still replenish absorption.
+        if event.is_some() || before.absorption_bits != self.life.effects.absorption().to_bits() {
             let next = self.metadata(&visuals);
             session.publish(self);
             if before.flags != next.flags || before.particles != next.particles {

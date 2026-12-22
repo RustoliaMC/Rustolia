@@ -397,6 +397,7 @@ impl Mob {
             "Paper.FromNetherPortal",
             "PortalCooldown",
             "Bukkit.Aware",
+            "Bukkit.persist",
             "RaidId",
             "Wave",
             "PatrolLeader",
@@ -406,6 +407,7 @@ impl Mob {
             "BukkitValues",
             effects::ACTIVE,
             effects::ABSORPTION,
+            crate::effects::ActiveEffects::INDEPENDENT_ABSORPTION,
             PAPER_SPAWNER,
             SPAWN_REASON,
             CANVAS_SPAWNER,
@@ -462,6 +464,7 @@ impl Mob {
         };
         let health = f32::from_bits(bits);
         let mut effects = effects::read(tag)?;
+        effects.load_absorption(tag, true)?;
         if matches!(kind, Kind::Slime(_)) && effects.get(crate::effects::Kind::Oozing).is_some() {
             return Err(invalid("slimes are immune to oozing"));
         }
@@ -667,6 +670,9 @@ impl Mob {
         let mut pose = record.pose;
         pose.motion = pose.loaded_motion();
         let mut mob = Self::with_uuid(id, uuid, kind, pose, persistent);
+        // Cross-dimension transfers use this codec even for entities that
+        // never enter a world checkpoint. PersistenceRequired controls despawn.
+        mob.save_entity = record.persist;
         mob.persistent_data = crate::auxiliary::PersistentData::read(tag, "BukkitValues");
         if let Some(wither) = &mut mob.wither {
             wither.invulnerable = match tag.get("Invul") {
@@ -1499,6 +1505,7 @@ impl Mob {
         self.waypoint.save(&mut tag);
         tag.insert("Health", Tag::Float(self.health.to_bits()));
         effects::write(&self.effects, &mut tag);
+        self.effects.save_absorption(&mut tag, true);
         if !self.kind.horse_family() && !(self.kind == Kind::Shulker && self.brain.covered) {
             self.attributes.save(&mut tag);
         }
@@ -1582,6 +1589,9 @@ impl Mob {
             );
         }
         tag.insert("Spigot.ticksLived", Tag::Int(self.ticks));
+        if !self.save_entity {
+            tag.insert("Bukkit.persist", Tag::Byte(0));
+        }
         tag.insert("PersistenceRequired", Tag::Byte(self.persistent.into()));
         if self.dolphin.is_none() && self.can_pick_up {
             tag.insert("CanPickUpLoot", Tag::Byte(1));

@@ -27,6 +27,34 @@ pub fn player_path(root: impl AsRef<Path>, uuid: [u8; 16]) -> PathBuf {
 }
 
 impl PlayerData {
+    pub(crate) fn profile_effects(&self) -> io::Result<crate::effects::ActiveEffects> {
+        let mut effects = self.active_effects()?;
+        effects.load_absorption(&self.root, false)?;
+        Ok(effects)
+    }
+
+    pub(crate) fn set_profile_effects(
+        &mut self,
+        effects: &crate::effects::ActiveEffects,
+    ) -> io::Result<()> {
+        self.set_active_effects(effects)?;
+        effects.save_absorption(&mut self.root, false);
+        Ok(())
+    }
+
+    // A mounted animal is also mirrored in its rider's profile. Use the
+    // native ownership check in set_native_mount to preserve foreign records.
+    pub(crate) fn filter_native_mount(&mut self) -> io::Result<()> {
+        use nbt::Tag;
+        if let Some(Tag::Compound(vehicle)) = self.root.get("RootVehicle")
+            && let Some(Tag::Compound(entity)) = vehicle.get("Entity")
+            && entity.get("Bukkit.persist") == Some(&Tag::Byte(0))
+        {
+            self.set_native_mount(None)?;
+        }
+        Ok(())
+    }
+
     pub fn read(path: impl AsRef<Path>, uuid: [u8; 16]) -> io::Result<Self> {
         let root = crate::level::upgrade::upgrade_nbt_in_memory(
             read_gzip(path.as_ref())?,

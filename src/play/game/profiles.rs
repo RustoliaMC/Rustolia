@@ -105,7 +105,7 @@ impl Player {
         // Retain the death location and health through the next login.
         let mut state = data.vitals()?;
         let exposure = data.exposure()?;
-        let mut effects = data.active_effects()?;
+        let mut effects = data.profile_effects()?;
         let attributes = data.attributes()?;
         attributes.cap_absorption(&mut effects);
         state.health = state.health.min(attributes.max_health(20., &effects));
@@ -195,7 +195,9 @@ impl Player {
         let head = self.sleeping_pos();
         let pose = if head.is_some() { self.pose } else { confirmed };
         let profile = (|| {
-            self.write_profile(data, pose, self.confirmed_dimension)?;
+            let permanent = self.life.transient_modifiers.permanent(&self.attributes);
+            self.write_profile(data, pose, self.confirmed_dimension, &permanent)?;
+            data.filter_native_mount()?;
             for (i, slot) in self.settled_inventory(registry)?.into_iter().enumerate() {
                 data.set_stack(i, slot)?;
             }
@@ -213,6 +215,7 @@ impl Player {
         data: &mut PlayerData,
         pose: Pose,
         dimension: crate::level::BuiltinDimension,
+        attributes: &crate::attributes::Attributes,
     ) -> io::Result<()> {
         data.set_pose(pose.into())?;
         data.set_dimension(dimension);
@@ -221,9 +224,14 @@ impl Player {
         }
         data.set_abilities(self.abilities)?;
         // Health must be validated against the current effects.
-        data.set_active_effects(&self.life.effects)?;
-        data.set_attributes(&self.attributes);
-        data.set_vitals(self.life.state)?;
+        data.set_profile_effects(&self.life.effects)?;
+        data.set_attributes(attributes);
+        // A transient health boost can leave live health above the saved cap.
+        let mut vitals = self.life.state;
+        vitals.health = vitals
+            .health
+            .min(attributes.max_health(20., &self.life.effects));
+        data.set_vitals(vitals)?;
         data.set_last_hurt_by_player(self.life.last_hurt_by_player)?;
         data.set_exposure(self.life.exposure)?;
         data.set_glowing_tag(self.life.glowing_tag);
@@ -265,7 +273,12 @@ impl Player {
             session.slot.profile_id,
             self.pose.into(),
         )?;
-        self.write_profile(&mut data, self.pose, session.world.dimension())?;
+        self.write_profile(
+            &mut data,
+            self.pose,
+            session.world.dimension(),
+            &self.attributes,
+        )?;
         for (i, slot) in self.inventory.iter().cloned().enumerate() {
             data.set_stack(i, slot)?;
         }
@@ -616,5 +629,51 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     assert!(error.to_string().contains("DataVersion"));
     assert!(!SessionLock::is_locked(&world_path)?);
+    Ok(())
+}
+
+#[test]
+fn autosave_excludes_transient_modifiers_without_changing_live_health() -> io::Result<()> {
+    use crate::attributes::{Key, Native};
+    let registry = crate::registry::terrain_registry(&[]);
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let profile = Profile {
+        name: "Jamie".into(),
+        id: [7; 16],
+        properties: Vec::new(),
+    };
+    let mut player = Player::default();
+    player.confirmed = Some(player.pose);
+    let mut data = PlayerData::new_creative(&profile.name, profile.id, player.pose.into())?;
+    let mut mount = crate::mobs::Mob::new(1, crate::mobs::Kind::Pig, Default::default(), true)?;
+    mount.save_entity = false;
+    data.set_native_mount(Some((mount.uuid, mount.save())))?;
+    let key = Key::MaxHealth;
+    let native = Native::new(20.);
+    for edit in ["add probe:permanent 3 0", "transient probe:bonus 5 0"] {
+        assert!(player.attributes.plugin_edit(key, &native, edit));
+        player.life.transient_modifiers.record(key, edit);
+    }
+    player.life.state.health = 27.;
+    for _ in 0..2 {
+        player.save(&world.players, &mut data, &registry)?;
+        assert_eq!(player.max_health(), 28.);
+        assert_eq!(player.life.state.health, 27.);
+        assert_eq!(
+            player.attributes.amount(key, &native, "probe:bonus"),
+            Some(5.)
+        );
+    }
+    let (restored, saved) = Player::load(&world, &profile, &PlaySettings::default(), &registry)?;
+    assert!(saved.as_nbt().get("RootVehicle").is_none());
+    assert_eq!(saved.attributes()?.names(key, &native), ["probe:permanent"]);
+    assert_eq!(restored.max_health(), 23.);
+    assert_eq!(restored.life.state.health, 23.);
+    assert_eq!(
+        restored.attributes.amount(key, &native, "probe:bonus"),
+        None
+    );
+    executor.shutdown().unwrap();
     Ok(())
 }

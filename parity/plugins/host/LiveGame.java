@@ -768,8 +768,12 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> api.editAmount(playerTarget, login, RustApiBridge.LAST_DAMAGE, call.getArgument(0)))
             .when(player).setLastDamage(anyDouble());
         doAnswer(call -> api.livingState(playerTarget, login).absorption()).when(player).getAbsorptionAmount();
-        doAnswer(call -> api.editAmount(playerTarget, login, RustApiBridge.ABSORPTION, call.getArgument(0)))
-            .when(player).setAbsorptionAmount(anyDouble());
+        doAnswer(call -> {
+            double amount = call.getArgument(0);
+            if (!Double.isFinite(amount) || amount < 0) throw new IllegalArgumentException("Invalid absorption");
+            // Clamp before narrowing to float. The native attribute can impose a lower limit.
+            return api.editAmount(playerTarget, login, RustApiBridge.ABSORPTION, Math.min(amount, 2048.0));
+        }).when(player).setAbsorptionAmount(anyDouble());
         var nativeSwimming = previousAnswer(player, "isSwimming", false);
         var swimming = new AtomicReference<Boolean>();
         doAnswer(call -> { swimming.set(call.getArgument(0)); return null; }).when(player).setSwimming(anyBoolean());

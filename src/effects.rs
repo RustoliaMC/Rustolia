@@ -372,7 +372,10 @@ impl Event {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ActiveEffects {
     instances: Vec<Instance>,
+    // Potion grants and explicit amounts overlap. Damage spends the visible
+    // total once, and only the potion grant expires with the effect.
     absorption: f32,
+    independent_absorption: f32,
 }
 
 impl ActiveEffects {
@@ -381,15 +384,20 @@ impl ActiveEffects {
     }
 
     pub fn absorption(&self) -> f32 {
-        self.absorption
+        self.absorption.max(self.independent_absorption)
     }
 
     pub(crate) fn limit_absorption(&mut self, maximum: f32) {
         self.absorption = self.absorption.min(maximum);
+        self.independent_absorption = self.independent_absorption.min(maximum);
     }
 
     pub(crate) fn restore_absorption(&mut self, amount: f32) -> io::Result<()> {
-        if !(0.0..=4.0 * self.level(Kind::Absorption) as f32).contains(&amount) {
+        let level = self.level(Kind::Absorption);
+        if level == 0 {
+            return self.plugin_absorption(amount);
+        }
+        if !(0.0..=4.0 * level as f32).contains(&amount) {
             return Err(invalid("absorption exceeds active effect"));
         }
         self.absorption = amount;
@@ -402,8 +410,9 @@ impl ActiveEffects {
         if !incoming.is_finite() || incoming <= 0. {
             return 0.;
         }
-        let stopped = incoming.min(self.absorption);
-        self.absorption -= stopped;
+        let total = self.absorption();
+        let stopped = incoming.min(total);
+        self.limit_absorption(total - stopped);
         stopped
     }
 
@@ -623,7 +632,9 @@ impl ActiveEffects {
             };
             if apply {
                 // A false applyEffectTick result bypasses decrement and downgrade.
-                if (effect.kind == Kind::Absorption && self.absorption == 0.)
+                if (effect.kind == Kind::Absorption
+                    && self.absorption == 0.
+                    && self.independent_absorption == 0.)
                     || (effect.kind == Kind::RaidOmen && raid_consumed)
                 {
                     events.push(Event::Removed(effect.kind));

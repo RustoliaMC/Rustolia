@@ -329,6 +329,7 @@ impl Player {
                             continue;
                         }
                         self.life.state.health = self.life.state.health.min(self.max_health());
+                        self.attributes.cap_absorption(&mut self.life.effects);
                     }
                     session.conn.send(
                         REMOVE_MOB_EFFECT,

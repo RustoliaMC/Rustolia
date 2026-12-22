@@ -1,10 +1,59 @@
-//! MobEffects.HEALTH_BOOST uses ADD_VALUE on Attributes.MAX_HEALTH.
+//! Health boost and absorption grants on living entities.
 use super::{ActiveEffects, Kind};
 use crate::protocol::{invalid, put_string, put_varint};
 use crate::registry::RegistrySnapshot;
 use std::io;
 
 impl ActiveEffects {
+    pub(crate) const INDEPENDENT_ABSORPTION: &'static str = "rustolia:independent_absorption";
+
+    pub(crate) fn plugin_absorption(&mut self, amount: f32) -> io::Result<()> {
+        if !(0.0..=2048.).contains(&amount) {
+            return Err(invalid("invalid absorption"));
+        }
+        self.independent_absorption = amount;
+        self.absorption = 0.;
+        Ok(())
+    }
+
+    // AbsorptionAmount alone cannot distinguish a partially spent potion
+    // from a plugin grant of the same size while the potion is active.
+    pub(crate) fn save_absorption(&self, tag: &mut crate::nbt::Compound, mob: bool) {
+        use crate::nbt::Tag;
+        tag.remove(Self::INDEPENDENT_ABSORPTION);
+        if self.independent_absorption > 0. && (mob || self.level(Kind::Absorption) > 0) {
+            tag.insert(
+                Self::INDEPENDENT_ABSORPTION,
+                Tag::Float(self.independent_absorption.to_bits()),
+            );
+            let granted = 4. * self.level(Kind::Absorption) as f32;
+            // The vanilla effect codec bounds its portion by the active
+            // amplifier. Store excess independent hearts in the extra tag.
+            let amount = if granted > 0. {
+                self.absorption().min(granted)
+            } else {
+                self.absorption()
+            };
+            tag.insert("AbsorptionAmount", Tag::Float(amount.to_bits()));
+        }
+    }
+
+    pub(crate) fn load_absorption(
+        &mut self,
+        tag: &crate::nbt::Compound,
+        mob: bool,
+    ) -> io::Result<()> {
+        use crate::nbt::Tag;
+        match tag.get(Self::INDEPENDENT_ABSORPTION) {
+            Some(Tag::Float(bits)) if (0.0..=2048.).contains(&f32::from_bits(*bits)) => {
+                self.independent_absorption = f32::from_bits(*bits);
+            }
+            None if !mob || self.independent_absorption == 0. => {}
+            _ => return Err(invalid("invalid independent absorption")),
+        }
+        Ok(())
+    }
+
     pub fn max_health(&self, base: f32) -> f32 {
         // SpigotConfig.maxHealth defaults to 1024. The cap applies to the
         // result, leaving the actual modifier intact on the wire.
@@ -46,6 +95,27 @@ mod tests {
             visible: true,
             icon: true,
         }
+    }
+
+    #[test]
+    fn independent_absorption_outlives_potion_removal_and_spent_hearts_stay_spent() -> io::Result<()>
+    {
+        let mut active = ActiveEffects::default();
+        active.give(Kind::Absorption, boost(2, 0))?;
+        active.plugin_absorption(9.)?;
+        assert_eq!(active.level(Kind::Absorption), 1);
+        assert_eq!(active.absorb(2.), 2.);
+        let mut data = PlayerData::new_creative("Alex", [1; 16], Default::default())?;
+        data.set_profile_effects(&active)?;
+        let mut restored = PlayerData::from_nbt(data.into_nbt(), [1; 16])?.profile_effects()?;
+        assert_eq!(restored.absorption(), 7.);
+        restored.tick(1);
+        assert_eq!(restored.absorption(), 7.);
+        restored.clear();
+        assert!(restored.is_empty());
+        assert_eq!(restored.absorb(8.), 7.);
+        assert_eq!(restored.absorption(), 0.);
+        Ok(())
     }
 
     #[test]

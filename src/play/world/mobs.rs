@@ -1254,6 +1254,21 @@ impl Simulation {
             })
             .collect();
         groups.push(Arc::new(parked));
+        drop(state);
+        drop(_rewards);
+        // Keep the common all-persistent snapshot shared. Never remove an
+        // entity from a live chunk, pending portal transfer or parked mount.
+        for group in &mut groups {
+            if group.iter().any(|mob| !mob.save_entity) {
+                *group = Arc::new(
+                    group
+                        .iter()
+                        .filter(|mob| mob.save_entity)
+                        .cloned()
+                        .collect(),
+                );
+            }
+        }
         (ground, groups)
     }
 
@@ -1273,7 +1288,7 @@ impl Simulation {
             snapshot,
             raids,
             groups,
-            parked,
+            mut parked,
             processed,
             populated,
             flights,
@@ -1354,9 +1369,18 @@ impl Simulation {
         let mut mobs: Vec<_> = groups
             .iter()
             .flat_map(|group| group.iter())
-            .filter(|mob| mob.health > 0.)
+            .filter(|mob| mob.save_entity && mob.health > 0.)
             .cloned()
             .collect();
+        // Filter before building the rider index so no orphan mount UUIDs
+        // survive. A parked boat can still be saved without its passenger.
+        parked.retain(|_, mount| match mount {
+            Parked::Animal(mob) => mob.save_entity,
+            Parked::Boat(_, passenger) => {
+                passenger.take_if(|mob| !mob.save_entity);
+                true
+            }
+        });
         let tickets = village::memory_tickets(mobs.iter());
         residents.riders = mounts::capture(&mut mobs, &mut residents.boats, parked);
         mobs.sort_unstable_by_key(|mob| mob.uuid);
@@ -4290,6 +4314,72 @@ fn health_region_entities_include_simulated_mobs_and_ground() -> io::Result<()> 
         assert_eq!(count(), before + 3);
         Ok(())
     })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn nonpersistent_mobs_stay_live_but_skip_both_world_saves() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(
+        dir.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let sim = world.mobs.get().unwrap();
+    let pos = [4., 70., 4.];
+    let mut temporary = sim.spawn(Kind::Cow, pos, true)?;
+    temporary.save_entity = false;
+    let moved = Mob::load(sim.allocate()?, &temporary.save())?;
+    assert!(!moved.save_entity && moved.persistent);
+    let saved = sim.spawn(Kind::Cow, pos, false)?;
+    let expected = saved.uuid;
+    let chunk = moved.pose.chunk();
+    {
+        let mut state = sim.state.lock().unwrap();
+        state.insert(moved);
+        state.insert(saved);
+        let mut mount = sim.spawn(Kind::Pig, pos, true)?;
+        mount.save_entity = false;
+        state
+            .parked
+            .insert([7; 16], Parked::Animal(Arc::new(mount)));
+    }
+    let (_, groups) = sim.capture_java_mobs(|| ());
+    assert_eq!(
+        groups
+            .iter()
+            .flat_map(|g| g.iter().map(|m| m.uuid))
+            .collect::<Vec<_>>(),
+        [expected]
+    );
+    sim.checkpoint(&world.save, PearlSave::All, || ())?;
+    let (restored, ..) = store::Store::open(dir.path())?.load(|| sim.allocate())?;
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].uuid, expected);
+    assert!(restored[0].save_entity && !restored[0].persistent);
+    let state = sim.state.lock().unwrap();
+    assert!(
+        state.by_chunk[&chunk]
+            .iter()
+            .any(|m| !m.save_entity && m.health > 0.)
+    );
+    assert_eq!(state.parked.len(), 1);
+    drop(state);
     executor.shutdown().unwrap();
     Ok(())
 }

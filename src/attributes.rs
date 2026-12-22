@@ -332,13 +332,19 @@ impl Attributes {
         self.value(Key::MaxHealth, &native) as f32
     }
 
-    pub(crate) fn cap_absorption(&self, effects: &mut ActiveEffects) {
-        if !self.has(Key::MaxAbsorption) || effects.absorption() == 0. {
-            return;
+    pub(crate) fn absorption_limit(&self, effects: &ActiveEffects) -> f32 {
+        if !self.has(Key::MaxAbsorption) {
+            return 2048.;
         }
         let mut native = Native::new(0.);
         native.effect(Key::MaxAbsorption, effects);
-        effects.limit_absorption(self.value(Key::MaxAbsorption, &native) as f32);
+        self.value(Key::MaxAbsorption, &native) as f32
+    }
+
+    pub(crate) fn cap_absorption(&self, effects: &mut ActiveEffects) {
+        if effects.absorption() > 0. {
+            effects.limit_absorption(self.absorption_limit(effects));
+        }
     }
 
     pub fn apply_armor(&self, stats: &mut crate::armor::ArmorStats, base: f64) {

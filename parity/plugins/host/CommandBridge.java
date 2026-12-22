@@ -922,14 +922,8 @@ final class CommandBridge {
             player.setLastDamageCause(previous);
             return "cancel";
         }
-        // A previously blocked hit can leave a zero base inside a live
-        // immunity window. A stronger hit still keeps that window.
-        float base = Float.parseFloat(reply.split(" ", 3)[1]);
-        boolean fresh = ByteBuffer.wrap(payload).getFloat(Float.BYTES) == 0
-            && (state.ticks() <= state.maximum() / 2.0F
-                || event != null && bypassesCooldown(event.getDamageSource()));
-        host.api.editAmount(RustApiBridge.PLAYER, id,
-            fresh ? RustApiBridge.FRESH_HIT : RustApiBridge.STRONGER_HIT, base);
+        // Rust commits the event-adjusted last damage and original window
+        // together, after validating the reply and accepting the hit.
         return reply;
     }
 

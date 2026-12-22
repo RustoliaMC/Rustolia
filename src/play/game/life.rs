@@ -97,6 +97,66 @@ enum DamageResult {
     Hurt { fresh: bool },
 }
 
+/// ServerPlayer.damageCooldownTime and invulnerableDuration are signed
+/// integers. A stronger hit replaces lastHurt without restarting the timer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PlayerCooldown {
+    pub(super) remaining: i32,
+    maximum: i32,
+    last: f32,
+}
+
+impl Default for PlayerCooldown {
+    fn default() -> Self {
+        Self {
+            remaining: 0,
+            maximum: 20,
+            last: 0.,
+        }
+    }
+}
+
+impl PlayerCooldown {
+    pub(super) fn tick(&mut self) {
+        if self.remaining > 0 {
+            self.remaining -= 1;
+        }
+    }
+
+    fn protected(&self) -> bool {
+        self.remaining as f32 > self.maximum as f32 / 2.
+    }
+
+    pub(super) fn blocked(&self, amount: f32) -> bool {
+        self.protected() && amount <= self.last
+    }
+
+    pub(super) fn apply_for(&mut self, amount: f32, bypass: bool) -> Option<(f32, bool)> {
+        if !bypass && self.blocked(amount) {
+            return None;
+        }
+        let fresh = bypass || !self.protected();
+        let cost = if fresh {
+            self.remaining = self.maximum;
+            amount
+        } else {
+            amount - self.last
+        };
+        self.last = amount;
+        Some((cost, fresh))
+    }
+
+    #[cfg(test)]
+    pub(super) fn apply(&mut self, amount: f32) -> Option<(f32, bool)> {
+        self.apply_for(amount, false)
+    }
+
+    fn reset(&mut self) {
+        self.remaining = 0;
+        self.last = 0.;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Life {
     pub state: Vitals,
@@ -107,6 +167,7 @@ pub(super) struct Life {
     pub sleep_ticks: i32,
     pub respawn_experience: crate::player_data::RespawnExperience,
     pub effects: ActiveEffects,
+    pub transient_modifiers: crate::mobs::TransientModifiers,
     pub glowing_tag: bool,
     pub effect_invisible: Option<bool>,
     pub(super) rockets: Vec<super::boost::Rocket>,
@@ -128,7 +189,8 @@ pub(super) struct Life {
     pub(super) stinger_decay: i32,
     pub exposure: Exposure,
     pub(super) air_before_hazards: Option<i32>,
-    pub cooldown: hazards::Cooldown,
+    pub cooldown: PlayerCooldown,
+    pub invulnerable: bool,
     pub last_hurt_by_player: Option<([u8; 16], i32)>,
     pub combat: combat_tracker::Tracker,
     pub age: u32,
@@ -387,6 +449,7 @@ impl Player {
         session: &mut Session<'_>,
         settings: &PlaySettings,
     ) -> io::Result<()> {
+        self.apply_plugin_living(session)?;
         self.tick_plugin_combat(session)?;
         self.block_lifts(session)?;
         let tick = session.slot.tick();
@@ -462,6 +525,7 @@ impl Player {
                 }
                 let was_swimming = self.motion.swimming;
                 self.tick_hazards(session, settings.optimize_suffocation)?;
+                self.publish_cooldown(session);
                 self.review_air(session)?;
                 self.review_swimming(session, was_swimming)?;
                 if self.life.age.is_multiple_of(20) {
@@ -1042,7 +1106,9 @@ impl Player {
         let tags = crate::armor::tags::DamageTags::new(session.registry, cause);
         if !self.client_load.ready()
             || self.dead()
-            || (!kill && !self.vulnerable() && !tags.has("minecraft:bypasses_invulnerability"))
+            || (!kill
+                && (self.life.invulnerable || !self.vulnerable())
+                && !tags.has("minecraft:bypasses_invulnerability"))
         {
             return Ok(DamageResult::Ignored);
         }
@@ -1224,6 +1290,8 @@ impl Player {
             .filter(|m| m.kind == "minecraft:warden");
         let ravager =
             matches!(strike, Some(Impact::Mob(hit, _)) if hit.kind == crate::mobs::Kind::Ravager);
+        // Hazards can hit during the timer tick, before the next player hit.
+        self.publish_cooldown(session);
         let mut cooldown = self.life.cooldown;
         let bypass = kill || tags.has("minecraft:bypasses_cooldown");
         let Some((cost, animate)) = cooldown.apply_for(amount, bypass) else {
@@ -1324,8 +1392,10 @@ impl Player {
             // zero result must not start immunity or apply knockback.
             return Ok(DamageResult::Ignored);
         }
-        cooldown.set_last(last);
+        cooldown.last = last;
         self.life.cooldown = cooldown;
+        self.publish_cooldown(session);
+        let absorption = self.life.effects.absorption();
         let incoming = amount;
         let amount = adjusted;
         let amount = if kill {
@@ -1383,6 +1453,12 @@ impl Player {
             }
             damage
         };
+        if session.player_details && self.life.effects.absorption() != absorption {
+            let flags = self.metadata(&session.world.visual_settings()).flags;
+            session
+                .slot
+                .refresh_plugin_state(self.plugin_snapshot(flags));
+        }
         // If the shield broke, the captured ItemStack no longer supplies
         // BLOCKS_ATTACKS. The server broadcasts damage instead of its sound.
         let intact = if let Some(block) = block {
@@ -2013,6 +2089,7 @@ impl Player {
             self.life.respawn_experience = pending;
             self.experience = experience;
             let removed_effects = self.life.effects.clear();
+            self.life.effects.limit_absorption(0.);
             self.refresh_effect_invisibility();
             self.xp_delay = 0;
             self.life.exposure.respawn();
@@ -2020,7 +2097,8 @@ impl Player {
             self.life.metadata = Default::default();
             self.life.armor = Default::default();
             self.life.passives = Default::default();
-            self.life.cooldown = Default::default();
+            self.life.cooldown.reset();
+            self.publish_cooldown(session);
             self.life.last_hurt_by_player = None;
             self.life.combat = Default::default();
             self.life.item_cooldowns.clear();
