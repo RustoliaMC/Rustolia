@@ -3,6 +3,10 @@
 use super::{Packet, invalid, put_string, put_varint, read_string, varint};
 use std::io;
 
+mod click;
+pub(crate) use click::ClickHandler;
+pub use click::{ClickCallbacks, ClickKind};
+
 pub(crate) const BRAND: &str = "minecraft:brand";
 pub(crate) const MAX_COOKIE: usize = 5120;
 

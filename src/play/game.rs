@@ -556,6 +556,7 @@ struct Session<'a> {
     sent_level: Option<u8>,
     sent_commands: crate::commands::CommandSet,
     chat: chat::Chat<'a>,
+    clicks: crate::protocol::custom::ClickHandler,
     payloads: Vec<crate::protocol::custom::Payload>,
     channels_ready: bool,
     pending_packs: std::collections::VecDeque<([u8; 16], u8)>,
@@ -667,6 +668,9 @@ impl<'a> Session<'a> {
             sent_level: None,
             sent_commands: crate::commands::CommandSet::only(&[]),
             chat: chat::Chat::new(settings),
+            clicks: crate::protocol::custom::ClickHandler::new(
+                &settings.configuration_tasks.clicks,
+            ),
             payloads: Vec::new(),
             channels_ready: false,
             pending_packs: Default::default(),
@@ -1085,7 +1089,7 @@ impl Player {
         let mut data = packet.payload.as_slice();
         match packet.id {
             21 | 22 | 50 => return session.handle_channel(packet),
-            16 | 23 | 27 | 45 | 55 | 56 | 59 | 60 | 61 | 65 => {
+            16 | 23 | 27 | 45 | 55 | 56 | 59 | 60 | 61 | 65 | 68 => {
                 self.operator_packet(session, packet.id, data)?;
             }
             id if self.life.sleeping.is_some() && !matches!(id, 0 | 5..=15 | 30..=33 | 42 | 44) => {
@@ -1357,10 +1361,9 @@ impl Player {
                 self.spectator_action(session, packet.id, data)?;
             }
             67 if !self.waiting => self.use_item(session, data)?,
-            68 if !self.waiting => command::canvas::help::click(session, data)?,
             // Guarded actions above are ignored when the player's state disallows them.
             1 | 3 | 5 | 7 | 8 | 9 | 17 | 18 | 20 | 24 | 26 | 36 | 37 | 39 | 42 | 43 | 49 | 52
-            | 53 | 57 | 58 | 62 | 63 | 64 | 67 | 68 => (),
+            | 53 | 57 | 58 | 62 | 63 | 64 | 67 => (),
             _ => session.packet_diagnostics.rejected(
                 PacketOutcome::Ignored,
                 format_args!("unknown game packet {}", packet.id),
@@ -1607,6 +1610,7 @@ fn run_session(
     session.worlds = Some(worlds);
     session.vanilla = Some(vanilla);
     vanilla.remember(profile);
+    session.clicks = client.clicks;
     session.payloads = client.payloads;
     session.pending_packs = client.pending_packs;
     slot.set_pack_status(client.pack_status);

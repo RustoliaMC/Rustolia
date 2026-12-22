@@ -1,6 +1,7 @@
 use super::{
     BuiltinDimension, Dimension, LevelMetadata, SessionLock, check_directory, dimension_path,
 };
+use crate::nbt::{Compound, Tag};
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -115,40 +116,31 @@ impl MountedJava {
         Ok(super::LevelSave::inspect(&self.primary_path)?.metadata)
     }
 
-    pub fn terrain_preset(&self) -> crate::climate::BiomePreset {
-        use crate::climate::BiomePreset;
-        match self.id {
-            BuiltinDimension::Overworld => BiomePreset::Overworld,
-            BuiltinDimension::Nether => BiomePreset::Nether,
-            BuiltinDimension::End => BiomePreset::End,
-        }
-    }
-
     pub fn generation_options(
         &self,
         dimension: &Dimension,
         metadata: &LevelMetadata,
-    ) -> io::Result<Option<(i64, bool)>> {
+    ) -> io::Result<Option<GenerationOptions>> {
         if let Some(settings) = dimension.world_gen_settings()? {
-            return Ok(Some((settings.seed, settings.generate_structures)));
+            return GenerationOptions::saved(self.id, settings).map(Some);
         }
         let has_local_metadata = match &self.local {
             Some((root, _)) => super::has_level_data(root)?,
             None => false,
         };
-        if has_local_metadata && let Some(options) = level_generation_options(metadata)? {
+        if has_local_metadata && let Some(options) = level_generation_options(self.id, metadata)? {
             return Ok(Some(options));
         }
         if self.id != BuiltinDimension::Overworld
             && let Some(settings) = overworld_layout(&self.primary_path)?.world_gen_settings()?
         {
-            return Ok(Some((settings.seed, settings.generate_structures)));
+            return GenerationOptions::saved(self.id, settings).map(Some);
         }
         if has_local_metadata {
             let primary = super::LevelSave::inspect(&self.primary_path)?;
-            level_generation_options(&primary.metadata)
+            level_generation_options(self.id, &primary.metadata)
         } else {
-            level_generation_options(metadata)
+            level_generation_options(self.id, metadata)
         }
     }
 
@@ -198,8 +190,31 @@ fn overworld_layout(root: &Path) -> io::Result<Dimension> {
     })
 }
 
-fn level_generation_options(metadata: &LevelMetadata) -> io::Result<Option<(i64, bool)>> {
-    use crate::nbt::Tag;
+#[derive(Debug)]
+pub(crate) struct GenerationOptions {
+    pub seed: i64,
+    pub structures: bool,
+    // Only old saves without a dimensions table can use the legacy preset.
+    pub stem: Option<Compound>,
+}
+
+impl GenerationOptions {
+    fn saved(id: BuiltinDimension, settings: super::WorldGenSettings) -> io::Result<Self> {
+        let stem = settings.stem(id.id()).ok_or_else(|| {
+            super::invalid(format!("missing saved dimension stem for {}", id.id()))
+        })?;
+        Ok(Self {
+            seed: settings.seed,
+            structures: settings.generate_structures,
+            stem: Some(stem.clone()),
+        })
+    }
+}
+
+fn level_generation_options(
+    id: BuiltinDimension,
+    metadata: &LevelMetadata,
+) -> io::Result<Option<GenerationOptions>> {
     let Some(seed) = metadata.world_seed()? else {
         return Ok(None);
     };
@@ -226,7 +241,26 @@ fn level_generation_options(metadata: &LevelMetadata) -> io::Result<Option<(i64,
         None => true,
         _ => return Err(super::invalid("invalid Java generate-structures setting")),
     };
-    Ok(Some((seed, structures)))
+    if let Some(settings) = settings.filter(|fields| fields.get("dimensions").is_some()) {
+        let mut fields = settings.clone();
+        fields.insert("generate_structures", Tag::Byte(i8::from(structures)));
+        let saved = super::WorldGenSettings::from_nbt(
+            [("data", Tag::Compound(fields))].into_iter().collect(),
+        )?;
+        return GenerationOptions::saved(id, saved).map(Some);
+    }
+    if data.get("generatorOptions").is_some()
+        || data
+            .get("generatorName")
+            .is_some_and(|v| !matches!(v, Tag::String(name) if *name == "default"))
+    {
+        return Err(super::invalid("unsupported legacy Java generator"));
+    }
+    Ok(Some(GenerationOptions {
+        seed,
+        structures,
+        stem: None,
+    }))
 }
 
 fn present(path: &Path) -> io::Result<bool> {
@@ -254,6 +288,33 @@ mod tests {
     use crate::nbt::{Compound, Tag};
 
     #[test]
+    fn generation_options_select_inline_stem_by_dimension() -> io::Result<()> {
+        let root = crate::nbt::snbt::compound(
+            r#"{Data:{version:19133,WorldGenSettings:{
+            seed:456L,generate_features:0b,dimensions:{
+                "minecraft:overworld":{type:overworld,generator:{type:flat,settings:{layers:[]}}},
+                the_nether:{type:the_nether,generator:{type:noise,settings:nether}}
+            }
+        }}}"#,
+        )?;
+        let metadata = LevelMetadata::from_nbt(root)?;
+        let options = level_generation_options(BuiltinDimension::Nether, &metadata)?.unwrap();
+        assert_eq!(options.seed, 456);
+        assert!(!options.structures);
+        assert_eq!(
+            options.stem.unwrap().get("type"),
+            Some(&Tag::String("the_nether".into()))
+        );
+        let primary = level_generation_options(BuiltinDimension::Overworld, &metadata)?.unwrap();
+        assert_eq!(
+            primary.stem.unwrap().get("type"),
+            Some(&Tag::String("overworld".into()))
+        );
+        assert!(level_generation_options(BuiltinDimension::End, &metadata).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn generation_options_read_modern_and_legacy_level_data() -> io::Result<()> {
         let modern: Compound = [
             ("seed", Tag::Long(-99)),
@@ -272,7 +333,8 @@ mod tests {
             .collect();
             let metadata =
                 LevelMetadata::from_nbt([("Data", Tag::Compound(data))].into_iter().collect())?;
-            level_generation_options(&metadata)
+            level_generation_options(BuiltinDimension::Overworld, &metadata)
+                .map(|value| value.map(|options| (options.seed, options.structures)))
         };
         assert_eq!(options(None)?, Some((17, true)));
         assert_eq!(

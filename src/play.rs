@@ -1718,11 +1718,15 @@ impl LocalServer {
                 }
             }
             None => match java {
-                Some(mount) => World::open_java(mount, &settings)?,
+                Some(mount) => World::start_java(mount, &settings, Some(&registry))?,
                 None => World::configured(directory.as_ref(), &settings)?,
             },
         };
         let registry = world.configure_datapacks(registry, &mut settings)?;
+        if world.in_place_java() {
+            // A child may have a supported stem even if the primary is read-only.
+            world.registry = Some(registry.clone());
+        }
         if dedicated && let Some(operators) = settings.operators.clone() {
             world.protect_spawn(properties.spawn_protection, operators);
         }

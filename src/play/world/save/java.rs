@@ -2,7 +2,10 @@ use super::*;
 use crate::level::{BuiltinDimension, MountedJava};
 use crate::registry::VANILLA_SNAPSHOT;
 
+mod generator;
+
 impl World {
+    #[cfg(test)]
     pub(in crate::play) fn open_java(
         mount: Arc<MountedJava>,
         settings: &PlaySettings,
@@ -10,7 +13,7 @@ impl World {
         Self::start_java(mount, settings, None)
     }
 
-    fn start_java(
+    pub(in crate::play) fn start_java(
         mount: Arc<MountedJava>,
         settings: &PlaySettings,
         registry: Option<&Arc<RegistrySnapshot>>,
@@ -86,10 +89,23 @@ impl Save {
         let overrides = dimension.level_overrides()?;
         let options = mount.generation_options(&dimension, &metadata)?;
         let mut terrain = None;
-        if let Some((seed, structures)) = options {
-            match java_generator(&mount, registry, seed, structures) {
+        if let Some(options) = &options {
+            match generator::build(
+                &mount,
+                registry,
+                options.seed,
+                options.structures,
+                options.stem.as_ref(),
+            ) {
                 Ok(pair) => terrain = Some(pair),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::Unsupported
+                    ) =>
+                {
+                    eprintln!("Missing Java chunks in {} are read-only: {error}", id.id());
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -160,34 +176,11 @@ impl Save {
             pristine: Default::default(),
             foreground: Default::default(),
             background: Default::default(),
-            seed: options.map(|(seed, _)| seed),
+            seed: options.map(|options| options.seed),
             spawn,
         };
         Ok((save, registry))
     }
-}
-
-fn java_generator(
-    mount: &MountedJava,
-    registry: Option<&Arc<RegistrySnapshot>>,
-    seed: i64,
-    structures: bool,
-) -> io::Result<(Arc<Generator>, Arc<RegistrySnapshot>)> {
-    let registry = match registry {
-        Some(registry) => registry.clone(),
-        None => Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
-            VANILLA_SNAPSHOT,
-        ))?),
-    };
-    if registry.data_version() != DATA_VERSION as u32 {
-        return Err(invalid("registry version does not match the Java world"));
-    }
-    let generator = Generator::load(registry.clone(), mount.terrain_preset(), seed)?;
-    let generator = match mount.id {
-        BuiltinDimension::Overworld => generator.fresh_preview(structures),
-        BuiltinDimension::Nether | BuiltinDimension::End => generator.dimension_profile(structures),
-    }?;
-    Ok((Arc::new(generator), registry))
 }
 
 #[cfg(all(test, target_os = "linux"))]

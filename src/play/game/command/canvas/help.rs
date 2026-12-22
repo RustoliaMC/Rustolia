@@ -3,7 +3,7 @@
 use super::*;
 use crate::nbt::{Compound, Tag};
 
-const BACK: &str = "canvas:help";
+pub(in crate::play::game) const BACK: &str = "canvas:help";
 const SHOW_DIALOG: u32 = 143;
 
 fn text(s: &str) -> Tag {
@@ -291,10 +291,7 @@ fn diagnostics_regiondata_matches_the_unregistered_canvas_stub() {
     assert!(!labels.contains(&&text(name)));
 }
 
-pub(in crate::play::game) fn click(session: &mut Session<'_>, mut data: &[u8]) -> io::Result<()> {
-    if crate::protocol::read_string(&mut data, 32767)? == BACK && data == [0] {
-        let commands = session.input_commands(true)?;
-        show(session, commands)?;
-    }
-    Ok(())
+pub(in crate::play::game) fn click(session: &mut Session<'_>) -> io::Result<()> {
+    let commands = session.input_commands(true)?;
+    show(session, commands)
 }

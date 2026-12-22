@@ -1,7 +1,10 @@
 //! Live dispatch for the operator editor and common play packets.
+use super::command::canvas::help;
 use super::{GameMode, Player, Session, invalid, world::OperatorUpdate};
 use crate::chunk::operator::Edit;
 use crate::nbt::Tag;
+use crate::paper_server_runtime::connection::Phase;
+use crate::protocol::custom::ClickHandler;
 use crate::protocol_game::{
     ClientboundGamePacket, ServerboundConfigurationAcknowledgedPacket,
     ServerboundDebugSubscriptionRequestPacket, ServerboundJigsawGeneratePacket,
@@ -61,6 +64,16 @@ fn can_edit(mode: GameMode, operator_level: Option<u8>) -> bool {
     mode == GameMode::Creative && operator_level.is_some_and(|level| level >= 2)
 }
 
+type PlayCallback = fn(&mut Session<'_>) -> io::Result<()>;
+const PLAY_CLICKS: &[(&str, PlayCallback)] = &[(help::BACK, help::click)];
+
+fn play_click(handler: &ClickHandler, body: &[u8]) -> io::Result<Option<PlayCallback>> {
+    let click = handler.dispatch(Phase::Play, body)?;
+    Ok(PLAY_CLICKS.iter().find_map(|&(name, callback)| {
+        (click.key.as_str() == name && click.payload.is_none()).then_some(callback)
+    }))
+}
+
 impl Player {
     pub(super) fn operator_packet(
         &mut self,
@@ -68,6 +81,12 @@ impl Player {
         id: u32,
         body: &[u8],
     ) -> io::Result<()> {
+        if id == 68 {
+            if let Some(callback) = play_click(&session.clicks, body)? {
+                callback(session)?;
+            }
+            return Ok(());
+        }
         let Some(action) = Action::decode(id, body)? else {
             return Ok(());
         };

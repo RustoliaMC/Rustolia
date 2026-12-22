@@ -1,6 +1,12 @@
 use super::{Key, profile::PaperPlayerProfile};
+pub use crate::protocol::custom::{ClickCallbacks, ClickKind};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+// The wire Identifier codec also permits empty paths, unlike Key::parse.
+pub(crate) fn click_key(raw: &str) -> Option<Key> {
+    crate::commands::stopwatch_id(raw).map(Key)
+}
 
 pub const MAX_COOKIE_BYTES: usize = 5120;
 pub const CONFIGURATION_TASK: &str = "paper_event_handling";

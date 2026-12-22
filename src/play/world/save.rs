@@ -863,7 +863,8 @@ impl Save {
     }
 
     pub(super) fn is_flat(&self) -> bool {
-        !self.is_copy() && self.generator().is_none_or(|g| g.flat_height().is_some())
+        self.generator()
+            .map_or_else(|| !self.is_copy(), |g| g.flat_height().is_some())
     }
 
     /// Entity files use the same copied Java session as terrain. Re-check

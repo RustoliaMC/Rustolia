@@ -906,3 +906,106 @@ fn command_minecart_packet_requires_a_creative_operator() -> io::Result<()> {
     assert!(super::can_edit(GameMode::Creative, Some(2)));
     Ok(())
 }
+
+#[test]
+fn play_custom_click_dispatches_payloads_and_keeps_help_callback() -> io::Result<()> {
+    use crate::paper_server_runtime::connection::{ClickCallbacks, ClickKind, Phase};
+    use crate::paper_server_runtime::persistence::Tag as Payload;
+    use crate::protocol::custom::ClickHandler;
+    use std::sync::Mutex;
+
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let events = received.clone();
+    let mut callbacks = ClickCallbacks::default();
+    callbacks.listen(move |phase, click| {
+        assert_eq!(phase, Phase::Play);
+        events.lock().unwrap().push(click.clone());
+    });
+    let (tx, rx) = mpsc::channel();
+    callbacks.register(
+        ClickKind::Adventure,
+        [1, 2, 3, 4],
+        Some(1),
+        Duration::from_secs(30),
+        move |phase, click| {
+            tx.send((phase, click.connection)).unwrap();
+        },
+    );
+    let handler = ClickHandler::new(&Arc::new(callbacks));
+    let click = |name: &str, tag: &[u8]| {
+        let mut body = Vec::new();
+        put_string(&mut body, name);
+        crate::protocol::put_varint(&mut body, tag.len());
+        body.extend_from_slice(tag);
+        super::play_click(&handler, &body)
+    };
+    assert!(click("canvas:help", &[0])?.is_some());
+    assert!(click("canvas:help", &[1, 42])?.is_none());
+    assert!(click("foo:action", &[8, 0, 2, b'o', b'k'])?.is_none());
+    let tag = crate::nbt::write_network(&Tag::Compound(
+        [("id", Tag::IntArray(vec![1, 2, 3, 4]))]
+            .into_iter()
+            .collect(),
+    ))
+    .unwrap();
+    for _ in 0..2 {
+        assert!(click("paper:click_callback", &tag)?.is_none());
+    }
+    assert!(click("foo:action", &[3, 0]).is_err());
+    let received = received.lock().unwrap();
+    assert_eq!(received.len(), 5);
+    assert!(received[0].payload.is_none());
+    assert_eq!(received[1].payload, Some(Payload::Byte(42)));
+    assert_eq!(received[2].key.as_str(), "foo:action");
+    assert_eq!(received[2].payload, Some(Payload::String("ok".into())));
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        [(Phase::Play, received[0].connection)]
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn play_custom_click_packet_before_teleport_confirmation() -> io::Result<()> {
+    use crate::paper_server_runtime::connection::Phase;
+    let dir = tempfile::tempdir()?;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut settings = PlaySettings::default();
+    let (tx, rx) = mpsc::channel();
+    Arc::get_mut(&mut settings.configuration_tasks.clicks)
+        .unwrap()
+        .listen(move |phase, click| {
+            tx.send((phase, click.key.clone())).unwrap();
+        });
+    let (world, executor) = World::configured(dir.path(), &settings)?;
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let profile = Profile {
+        id: crate::protocol::Profile::offline("Viewer")?.id,
+        name: "Viewer".into(),
+        properties: vec![],
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let (view, _) = world.watch(world.spawn().chunk())?;
+    let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    let mut player = Player {
+        waiting: true,
+        ..Default::default()
+    };
+    player.handle(
+        Packet {
+            id: 68,
+            payload: b"\x06demo:x\x01\x00".to_vec(),
+        },
+        &mut session,
+    )?;
+    let (phase, key) = rx.try_recv().unwrap();
+    assert_eq!(phase, Phase::Play);
+    assert_eq!(key.as_str(), "demo:x");
+    drop(session);
+    drop(slot);
+    executor.shutdown().unwrap();
+    Ok(())
+}

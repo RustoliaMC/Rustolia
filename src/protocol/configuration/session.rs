@@ -4,6 +4,8 @@ use super::{
     tasks::{self, PackReply},
 };
 use crate::nbt::{Tag, write_network};
+use crate::paper_server_runtime::connection::Phase;
+use crate::protocol::custom::ClickHandler;
 use crate::protocol::keepalive::KeepAlive;
 use crate::protocol::{Connection, FRAME_LIMIT, Packet, frame, invalid, put_string};
 use crate::protocol_game::{ServerboundPongPacket, WireCodec};
@@ -23,6 +25,7 @@ pub(super) enum Barrier {
 pub(super) struct Session<'a, S> {
     pub connection: &'a mut Connection<S>,
     pub info: Option<ClientInformation>,
+    clicks: ClickHandler,
     pub payloads: Vec<crate::protocol::custom::Payload>,
     pack_status: Option<u8>,
     pending_packs: VecDeque<([u8; 16], u8)>,
@@ -44,6 +47,7 @@ impl<'a, S: Read + Write> Session<'a, S> {
             connection,
             tasks,
             info: None,
+            clicks: ClickHandler::new(&tasks.clicks),
             payloads: Vec::new(),
             pack_status: None,
             pending_packs: VecDeque::new(),
@@ -59,6 +63,7 @@ impl<'a, S: Read + Write> Session<'a, S> {
         ConfiguredClient {
             connection: self.connection,
             info: self.info,
+            clicks: self.clicks,
             payloads: self.payloads,
             pack_status: self.pack_status,
             pending_packs: self.pending_packs,
@@ -242,6 +247,9 @@ impl<'a, S: Read + Write> Session<'a, S> {
                 }
                 // The vanilla snapshot always offers zero known packs.
                 7 if expected == Barrier::KnownPacks && body == [0] => return Ok(()),
+                8 => {
+                    self.clicks.dispatch(Phase::Configuration, body)?;
+                }
                 9 if expected == Barrier::Conduct && body.is_empty() => return Ok(()),
                 3 if expected == Barrier::Finish && body.is_empty() => return Ok(()),
                 _ => return Err(invalid("invalid configuration response")),
@@ -310,6 +318,72 @@ mod tests {
             .unwrap();
         let (server, _) = listener.accept().unwrap();
         (Connection::new(client), Connection::new(server))
+    }
+
+    #[test]
+    fn configuration_custom_click_runs_before_barriers_and_hands_off_to_play() -> io::Result<()> {
+        use crate::paper_server_runtime::connection::ClickKind;
+        use crate::protocol::put_varint;
+        use std::sync::{Arc, mpsc};
+        let mut tasks = ConfigurationTasks::default();
+        let (tx, rx) = mpsc::channel();
+        let events = tx.clone();
+        let callbacks = Arc::get_mut(&mut tasks.clicks).unwrap();
+        callbacks.listen(move |phase, click| {
+            events
+                .send((phase, click.connection, click.key.as_str().to_owned()))
+                .unwrap();
+        });
+        callbacks.register(
+            ClickKind::Dialog,
+            [-1, 2, 3, 4],
+            Some(1),
+            Duration::from_secs(30),
+            move |phase, click| {
+                let response = click.dialog_response().unwrap();
+                tx.send((
+                    phase,
+                    click.connection,
+                    response.text("value").unwrap().to_owned(),
+                ))
+                .unwrap();
+            },
+        );
+        let mut action = Vec::new();
+        put_string(&mut action, "paper:dialog_click_callback");
+        let tag = write_network(&Tag::Compound(
+            [
+                ("id", Tag::IntArray(vec![-1, 2, 3, 4])),
+                ("value", Tag::String("reply".into())),
+            ]
+            .into_iter()
+            .collect(),
+        ))
+        .unwrap();
+        put_varint(&mut action, tag.len());
+        action.extend(tag);
+        let (mut peer, mut server) = pair();
+        peer.send(8, &action)?;
+        peer.send(7, &[0])?;
+        peer.send(8, b"\x04test\x01\x00")?;
+        peer.send(3, &[])?;
+        let mut session = Session::new(&mut server, &tasks, None, false);
+        session.wait_for(Barrier::KnownPacks)?;
+        session.wait_for(Barrier::Finish)?;
+        let client = session.into_client();
+        let click = client.clicks.dispatch(Phase::Play, &action)?;
+        let id = click.connection;
+        let key = "paper:dialog_click_callback";
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                (Phase::Configuration, id, key.to_owned()),
+                (Phase::Configuration, id, "reply".to_owned()),
+                (Phase::Configuration, id, "minecraft:test".to_owned()),
+                (Phase::Play, id, key.to_owned()),
+            ]
+        );
+        Ok(())
     }
 
     #[test]

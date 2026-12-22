@@ -6,6 +6,7 @@ use std::{collections::VecDeque, fs, io, path::Path};
 
 #[derive(Clone, Default)]
 pub struct ConfigurationTasks {
+    pub clicks: std::sync::Arc<custom::ClickCallbacks>,
     // Keep directory enumeration order for the last-resort language fallback.
     codes: Vec<(String, String)>,
     pub(super) pack: Option<ResourcePack>,
@@ -15,6 +16,7 @@ pub struct ConfigurationTasks {
 impl ConfigurationTasks {
     pub fn load(properties: &ServerProperties, root: &Path) -> io::Result<Self> {
         Ok(Self {
+            clicks: Default::default(),
             codes: if properties.enable_code_of_conduct {
                 read_codes(&root.join("codeofconduct"))?
             } else {

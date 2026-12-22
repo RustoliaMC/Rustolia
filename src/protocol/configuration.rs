@@ -97,6 +97,7 @@ pub(crate) struct PreparedConfiguration {
 pub(crate) struct ConfiguredClient<'a, S> {
     pub connection: &'a mut Connection<S>,
     pub info: Option<ClientInformation>,
+    pub clicks: custom::ClickHandler,
     pub payloads: Vec<crate::protocol::custom::Payload>,
     pub pack_status: Option<u8>,
     pub pending_packs: std::collections::VecDeque<([u8; 16], u8)>,

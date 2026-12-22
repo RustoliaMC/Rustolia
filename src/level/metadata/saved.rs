@@ -4,8 +4,7 @@ use crate::nbt::{Compound, Tag};
 use std::io;
 
 /// WorldOptions and the dimension IDs declared by WorldDimensions. The full
-/// generator definitions remain available as NBT. Decoding them into runtime
-/// generators would require the save's data packs and registries.
+/// generator definitions remain available for binding to the runtime registry.
 #[derive(Clone, Debug)]
 pub struct WorldGenSettings {
     pub data_version: i32,
@@ -58,6 +57,22 @@ impl WorldGenSettings {
             dimensions,
             root,
         })
+    }
+
+    pub(crate) fn stem(&self, id: &str) -> Option<&Compound> {
+        let Tag::Compound(data) = self.root.get("data")? else {
+            return None;
+        };
+        let Tag::Compound(stems) = data.get("dimensions")? else {
+            return None;
+        };
+        match stems
+            .get(id)
+            .or_else(|| stems.get(id.strip_prefix("minecraft:")?))?
+        {
+            Tag::Compound(stem) => Some(stem),
+            _ => None,
+        }
     }
 
     pub fn as_nbt(&self) -> &Compound {
