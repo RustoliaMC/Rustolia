@@ -1,9 +1,12 @@
 //! Scoped scalar transfers for the login worker and owner-thread upcalls.
 use crate::components::Transfer;
 use rustolia::play::{
-    AdmissionAccess, LoginDenial, LoginDenialKind, LoginEvent, LoginEvents, LoginMessage,
+    AdmissionAccess, LoginDecision, LoginDenial, LoginDenialKind, LoginEvent, LoginMessage,
+    LoginProfileEvents,
 };
-use rustolia::protocol::online::{AuthenticatedProfile, HandshakeDecision, LoginCookies};
+use rustolia::protocol::online::{
+    AuthenticatedProfile, HandshakeDecision, LoginCookies, ProfileProperty,
+};
 use std::cell::RefCell;
 use std::io;
 use std::net::IpAddr;
@@ -20,6 +23,8 @@ const SIGN_COMMAND: i32 = -4;
 const HANDLED: i32 = 5;
 const REJECT: i32 = 6;
 const EDIT: i32 = 7;
+const PROFILE_EDIT: i32 = 8;
+const LIVE_PROFILE: i32 = 9;
 
 struct Exchange {
     id: i32,
@@ -30,6 +35,7 @@ struct Exchange {
 
 thread_local! {
     static COOKIES: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    static PROFILE_TRANSFER: RefCell<Option<Transfer>> = const { RefCell::new(None) };
     static EXCHANGE: RefCell<Vec<Exchange>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -85,7 +91,7 @@ fn write_socket(request: &mut Vec<u8>, remote: std::net::SocketAddr) {
     request.extend(remote.port().to_be_bytes());
 }
 
-fn dispatch(callback: Dispatch, event: LoginEvent) -> io::Result<Option<LoginDenial>> {
+fn dispatch(callback: Dispatch, event: LoginEvent) -> io::Result<LoginDecision> {
     let (id, x, z) = event.player.map_or((0, 0, 0), |(id, at)| (id, at.x, at.z));
     let connection = event.connection;
     let mut request = Vec::new();
@@ -110,14 +116,85 @@ fn dispatch(callback: Dispatch, event: LoginEvent) -> io::Result<Option<LoginDen
     let response = exchange(callback, id, x, z, initial, request);
     COOKIES.set(previous);
     let (returned, bytes) = response?;
-    if returned == 0 {
-        return Ok(None);
+    match returned {
+        0 => Ok(LoginDecision {
+            denial: None,
+            profile: None,
+        }),
+        PROFILE_EDIT if event.player.is_none() => Ok(LoginDecision {
+            denial: None,
+            profile: Some(read_profile(&bytes)?),
+        }),
+        _ => {
+            let kind = denial_kind(returned).ok_or_else(|| io::Error::other("invalid login result"))?;
+            Ok(LoginDecision {
+                denial: Some(LoginDenial {
+                    kind,
+                    message: LoginMessage::Component(bytes),
+                }),
+                profile: None,
+            })
+        }
     }
-    let kind = denial_kind(returned).ok_or_else(|| io::Error::other("invalid login result"))?;
-    Ok(Some(LoginDenial {
-        kind,
-        message: LoginMessage::Component(bytes),
-    }))
+}
+
+fn read_profile(mut bytes: &[u8]) -> io::Result<AuthenticatedProfile> {
+    fn invalid() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, "invalid profile response")
+    }
+
+    fn fixed<const N: usize>(bytes: &mut &[u8]) -> io::Result<[u8; N]> {
+        bytes
+            .split_off(..N)
+            .and_then(|value| value.try_into().ok())
+            .ok_or_else(invalid)
+    }
+
+    fn number(bytes: &mut &[u8]) -> io::Result<i32> {
+        fixed(bytes).map(i32::from_be_bytes)
+    }
+
+    fn string(bytes: &mut &[u8], size: i32) -> io::Result<String> {
+        let size = usize::try_from(size).map_err(|_| invalid())?;
+        String::from_utf8(bytes.split_off(..size).ok_or_else(invalid)?.to_vec())
+            .map_err(|_| invalid())
+    }
+
+    fn read_text(bytes: &mut &[u8]) -> io::Result<String> {
+        let size = number(bytes)?;
+        string(bytes, size)
+    }
+
+    let id = fixed(&mut bytes)?;
+    let name = read_text(&mut bytes)?;
+    let count = number(&mut bytes)?;
+    if !(0..=16).contains(&count) {
+        return Err(invalid());
+    }
+    let mut properties = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let name = read_text(&mut bytes)?;
+        let value = read_text(&mut bytes)?;
+        let size = number(&mut bytes)?;
+        let signature = if size == -1 {
+            None
+        } else {
+            Some(string(&mut bytes, size)?)
+        };
+        properties.push(ProfileProperty {
+            name,
+            value,
+            signature,
+        });
+    }
+    if !bytes.is_empty() {
+        return Err(invalid());
+    }
+    Ok(AuthenticatedProfile {
+        id,
+        name,
+        properties,
+    })
 }
 
 fn write_profile(request: &mut Vec<u8>, profile: &AuthenticatedProfile) -> io::Result<()> {
@@ -236,7 +313,7 @@ fn sign_command(
     }
 }
 
-pub(crate) fn events(callback: Dispatch) -> LoginEvents {
+pub(crate) fn events(callback: Dispatch) -> LoginProfileEvents {
     let live = crate::plugins::live_access().expect("login events require a live server");
     assert!(AdmissionAccess::install_extra_events(
         &live.world.scheduler(),
@@ -271,7 +348,27 @@ pub(crate) fn word(offset: i32) -> i64 {
 }
 
 pub(crate) fn write(id: i32, mode: i32, offset: i32, word: i64, count: i32) -> Option<i32> {
-    if !matches!(mode, HANDLED | REJECT | EDIT) {
+    if mode == LIVE_PROFILE {
+        let bytes = PROFILE_TRANSFER.with_borrow_mut(|transfer| {
+            if offset == 0 {
+                *transfer = Some(Transfer::new());
+            }
+            let result = transfer.as_mut()?.accept(id, mode, offset, word, count, COMPONENT_LIMIT);
+            if !matches!(result, Some(None)) {
+                transfer.take();
+            }
+            result
+        })?;
+        return match bytes {
+            Some(bytes) => {
+                let profile = read_profile(&bytes).ok()?;
+                let live = crate::plugins::live_access()?;
+                live.players.set_display_profile(id, profile).then_some(1)
+            }
+            None => Some(1),
+        };
+    }
+    if !matches!(mode, HANDLED | REJECT | EDIT | PROFILE_EDIT) {
         denial_kind(mode)?;
     }
     EXCHANGE.with_borrow_mut(|exchange| {
@@ -378,6 +475,61 @@ mod tests {
             Some(LoginMessage::Component(b"\x08\0\x01X".to_vec()))
         );
         assert_eq!(word(0), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn prelogin_returns_the_edited_identity_and_signed_properties() -> io::Result<()> {
+        extern "C" fn callback(id: i32, _: i32, _: i32, initial: i32, len: i32) -> i32 {
+            if id != 0 || initial != 0 || !request(len).ends_with(b"Guest\0\0\0\0\0\0\0\0") {
+                return -1;
+            }
+            let data = b"\0\0\0\0\x10\0\0\0\0\0\0\0\0\0\0\x02\0\0\0\x06Edited\0\0\0\x01\0\0\0\x08textures\0\0\0\x04data\0\0\0\x03sig";
+            respond(id, PROFILE_EDIT, data)
+        }
+
+        let remote = "127.0.0.1:25565".parse().unwrap();
+        let event = LoginEvent {
+            profile: AuthenticatedProfile {
+                name: "Guest".into(),
+                id: [1; 16],
+                properties: Vec::new(),
+            },
+            connection: rustolia::play::ConnectionInfo {
+                remote,
+                host: "localhost".into(),
+                port: 25565,
+                protocol: 777,
+                transferred: false,
+                latency: 0,
+                locale: "en_us".into(),
+                view_distance: 2,
+                chat_visibility: 0,
+                chat_colors: true,
+                skin_parts: 0,
+                main_hand: 1,
+                text_filtering: false,
+                allow_listing: false,
+                particles: 0,
+            },
+            raw_remote: remote,
+            hostname: "localhost:25565".into(),
+            player: None,
+            denial: None,
+        };
+        let decision = dispatch(callback, event)?;
+        assert!(decision.denial.is_none());
+        let profile = decision.profile.expect("missing replacement");
+        assert_eq!(profile.name, "Edited");
+        assert_eq!(profile.id[15], 2);
+        assert_eq!(
+            profile.properties,
+            [ProfileProperty {
+                name: "textures".into(),
+                value: "data".into(),
+                signature: Some("sig".into()),
+            }]
+        );
         Ok(())
     }
 

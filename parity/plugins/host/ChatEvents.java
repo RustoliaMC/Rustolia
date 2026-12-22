@@ -13,6 +13,7 @@ import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.network.chat.PlayerChatMessage;
+import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
@@ -75,6 +76,7 @@ final class ChatEvents {
             }
         }
 
+        viewers.add(Bukkit.getConsoleSender());
         var event = new AsyncChatEvent(true, sender, viewers, renderer, message, decorated, unsigned.adventureView());
         event.setCancelled(cancelled);
         host.manager.callEvent(event);

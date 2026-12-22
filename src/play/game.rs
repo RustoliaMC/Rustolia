@@ -1028,6 +1028,24 @@ impl Player {
         Ok(false)
     }
 
+    fn refresh_after_profile_change(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let mut fields = spawn_info(self, session.world, session.registry)?;
+        fields.push(3); // KEEP_ALL_DATA
+        session.conn.send(84, &fields)?;
+        session.conn.send(65, &self.abilities.packet())?;
+        self.begin_teleport(self.pose.pos);
+        session.conn.send(73, &position_packet(self.teleport, self.pose))?;
+        session.resend_permissions()?;
+        session.send_level_info()?;
+        self.sync_contents(session)?;
+        self.refresh_self_data(session)?;
+        session.conn.send(107, &[self.selected as u8])?;
+        session.conn.send(crate::experience::SET_EXPERIENCE, &self.experience.packet())?;
+        self.send_active_effects(session)?;
+        self.life.sent = None;
+        self.sync_health(session)
+    }
+
     fn begin_teleport(&mut self, pos: [f64; 3]) {
         self.motion.reset_position(pos);
         if let Some(ride) = &mut self.ride {
@@ -1910,7 +1928,15 @@ fn run_session(
                 player.displays.reset(&mut session)?;
                 session.slot.region_samples.poll(false);
             } else {
-                session.refresh_permissions(player.confirmed.is_some())?;
+                let joined = player.confirmed.is_some();
+                if joined && slot.take_command_refresh() {
+                    session.resend_permissions()?;
+                } else {
+                    session.refresh_permissions(joined)?;
+                }
+                if joined && !player.dead() && !player.waiting {
+                    tracker.refresh_own_profile(&mut session, &mut player)?;
+                }
                 player.fit_spectator_view(&mut session)?;
                 session.sync_time()?;
                 player.stats.drain(&session);

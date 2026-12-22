@@ -1255,19 +1255,27 @@ fn chunk_header(sub: u8, world: rustolia::level::BuiltinDimension, x: i32, z: i3
 }
 
 pub(super) fn chunk_lifecycle(dispatch: Dispatch, event: rustolia::play::ChunkLifecycleEvent) {
-    if !event_mask::enabled(event_mask::chunk_bit(event.loaded)) {
-        return;
+    chunk_lifecycle_with_listeners(dispatch, event, event_mask::enabled);
+}
+
+fn chunk_lifecycle_with_listeners(
+    dispatch: Dispatch,
+    event: rustolia::play::ChunkLifecycleEvent,
+    enabled: impl Fn(u64) -> bool,
+) {
+    let send = |sub| {
+        let mut payload = chunk_header(sub, event.world, event.chunk.x, event.chunk.z).to_vec();
+        payload.push(u8::from(event.flag));
+        exchange_bytes(dispatch, -1, 253, payload)
+    };
+    if enabled(event_mask::chunk_bit(event.loaded)) {
+        let result = send(u8::from(!event.loaded));
+        if !event.loaded && result.is_some_and(|lines| lines == ["discard"]) {
+            event.suppress_save();
+        }
     }
-    let mut payload = chunk_header(
-        u8::from(!event.loaded),
-        event.world,
-        event.chunk.x,
-        event.chunk.z,
-    )
-    .to_vec();
-    payload.push(u8::from(event.flag));
-    if exchange_bytes(dispatch, -1, 253, payload).is_some_and(|lines| lines == ["discard"]) {
-        event.suppress_save();
+    if event.loaded && event.flag && enabled(event_mask::BIT_CHUNK_POPULATE) {
+        send(2);
     }
 }
 
@@ -1503,6 +1511,10 @@ fn native_command(word: i64, length: i32) -> Option<i32> {
                     .dispatch_command(i32::try_from(word).ok()?, input),
             ))
         }
+        -11 => {
+            let live = crate::plugins::live_access()?;
+            Some(i32::from(live.players.refresh_commands(i32::try_from(word).ok()?)))
+        }
         _ => None,
     }
 }
@@ -1677,6 +1689,37 @@ mod tests {
     }
 
     #[test]
+    fn population_only_listener_observes_new_loads_once() {
+        use rustolia::level::BuiltinDimension::Nether;
+        use rustolia::play::ChunkLifecycleEvent;
+        use rustolia::region::ChunkPos;
+
+        thread_local! {
+            static PACKETS: RefCell<Vec<(i32, i32, i32, i64)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        extern "C" fn dispatch(id: i32, action: i32, len: i32) -> i32 {
+            PACKETS.with_borrow_mut(|packets| packets.push((id, action, len, rustolia_command_read(0))));
+            1
+        }
+
+        let new = ChunkLifecycleEvent {
+            world: Nether,
+            chunk: ChunkPos::new(-2, 3),
+            loaded: true,
+            flag: true,
+        };
+        let populate = |bit| bit == event_mask::BIT_CHUNK_POPULATE;
+        chunk_lifecycle_with_listeners(dispatch, new, populate);
+        chunk_lifecycle_with_listeners(dispatch, ChunkLifecycleEvent { flag: false, ..new }, populate);
+        chunk_lifecycle_with_listeners(dispatch, ChunkLifecycleEvent { loaded: false, ..new }, populate);
+        assert_eq!(
+            PACKETS.take(),
+            [(-1, 253, 11, i64::from_be_bytes([2, 1, 255, 255, 255, 254, 0, 0]))]
+        );
+    }
+
+    #[test]
     fn wave_two_events_dispatch_exact_bytes_and_honor_cancel() {
         use rustolia::level::BuiltinDimension::{End, Nether, Overworld};
         use rustolia::play::{
@@ -1758,6 +1801,7 @@ mod tests {
             CALLS.take(),
             [
                 (-1, 253, vec![0, 1, 255, 255, 255, 254, 0, 1, 2, 3, 1]),
+                (-1, 253, vec![2, 1, 255, 255, 255, 254, 0, 1, 2, 3, 1]),
                 (-1, 253, vec![1, 2, 255, 255, 255, 254, 0, 1, 2, 3, 0]),
                 (-1, 253, vec![3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
                 (42, 254, vec![0, 2, 255, 255, 255, 254, 0, 1, 2, 3]),

@@ -3,8 +3,9 @@
 mod admission;
 mod configure;
 pub use admission::{
-    Admission, AdmissionAccess, BanRecord, BanTarget, LoginDenial, LoginDenialKind, LoginEvent,
-    LoginEvents, LoginMessage, install_login_events,
+    Admission, AdmissionAccess, BanRecord, BanTarget, LoginDecision, LoginDenial, LoginDenialKind,
+    LoginEvent, LoginEvents, LoginMessage, LoginProfileEvents, install_login_events,
+    install_login_profile_events,
 };
 pub use configure::{ConfigureEvent, ConfigureEvents};
 pub mod assets;
@@ -1982,7 +1983,7 @@ impl LocalServer {
                 let raw_remote = handshake.remote;
                 let Some(AcceptedLogin {
                     mut conn,
-                    profile,
+                    mut profile,
                     handshake,
                     hostname,
                 }) = session.accept(stream, handshake, extra)?
@@ -1991,7 +1992,7 @@ impl LocalServer {
                 };
                 let address = handshake.remote.ip().to_canonical();
                 let mut whitelist = admission::WhitelistCheck::default();
-                let mut denied = || {
+                let denied = |profile: &Profile, whitelist: &mut admission::WhitelistCheck| {
                     let operator = settings
                         .operators
                         .as_ref()
@@ -1999,11 +2000,11 @@ impl LocalServer {
                         .is_some();
                     Admission::login_denial(
                         rules.as_deref(),
-                        &profile,
+                        profile,
                         operator,
                         address,
                         extra,
-                        &mut whitelist,
+                        whitelist,
                     )
                 };
                 let events = login_state.login_events.get();
@@ -2014,19 +2015,31 @@ impl LocalServer {
                         raw_host: String::new(),
                         ..handshake
                     });
-                    let initial = denied()?.or_else(|| players.login_denial(&profile));
-                    if let Some(denial) = events(LoginEvent {
+                    let mut initial = denied(&profile, &mut whitelist)?
+                        .or_else(|| players.login_denial(&profile));
+                    let decision = events(LoginEvent {
                         profile: profile.clone(),
                         connection: connection.clone(),
                         raw_remote,
                         hostname: hostname.clone(),
                         player: None,
                         denial: initial.clone(),
-                    })? {
+                    })?;
+                    if let Some(denial) = decision.denial {
                         return disconnect_login(&mut conn, denial);
                     }
+                    if let Some(edited) = decision.profile.filter(|edited| edited != &profile) {
+                        conn.replace_login_profile(&edited)?;
+                        if edited.id != profile.id || edited.name != profile.name {
+                            // An override for the original identity cannot waive a
+                            // separate admission decision for the replacement.
+                            initial = None;
+                            whitelist = admission::WhitelistCheck::default();
+                        }
+                        profile = edited;
+                    }
                     pre_login = Some((connection, initial));
-                } else if let Some(denial) = denied()? {
+                } else if let Some(denial) = denied(&profile, &mut whitelist)? {
                     return disconnect_login(&mut conn, denial);
                 }
                 // Reserve the UUID before reading the saved world. A second
@@ -2063,7 +2076,7 @@ impl LocalServer {
                     };
                     // Recheck after publishing the reservation. Preserve a pre-login
                     // override for the same denial and surface a new denial to login.
-                    let current = denied()?.or(full);
+                    let current = denied(&profile, &mut whitelist)?.or(full);
                     if entered_play {
                         if let Some(denial) = current {
                             return disconnect_login(&mut conn, denial);

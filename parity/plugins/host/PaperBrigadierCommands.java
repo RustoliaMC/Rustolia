@@ -6,6 +6,7 @@ import com.mojang.brigadier.tree.LiteralCommandNode;
 import io.papermc.paper.command.brigadier.CommandRegistrationFlag;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.PaperCommands;
+import io.papermc.paper.plugin.bootstrap.BootstrapContext;
 import io.papermc.paper.plugin.configuration.PluginMeta;
 import io.papermc.paper.plugin.lifecycle.event.LifecycleEventOwner;
 import io.papermc.paper.plugin.lifecycle.event.LifecycleEventRunner;
@@ -13,6 +14,7 @@ import io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEven
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import java.util.Collection;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,11 +59,13 @@ import static org.mockito.Mockito.*;
 final class PaperBrigadierCommands extends PaperCommands {
     private record Registration(PluginMeta plugin, String description, boolean alias) {}
 
-    private final CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+    private volatile CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
     private final SimpleCommandMap map;
     private final MinecraftServer server;
     private final Map<CommandNode<CommandSourceStack>, LifecycleEventOwner> owners = new IdentityHashMap<>();
     private final Map<CommandNode<CommandSourceStack>, Registration> registrations = new IdentityHashMap<>();
+    private final Map<String, Entry> published = new LinkedHashMap<>();
+    private final Map<String, Command> replaced = new LinkedHashMap<>();
     private LifecycleEventOwner owner;
 
     PaperBrigadierCommands(SimpleCommandMap map) {
@@ -143,9 +147,23 @@ final class PaperBrigadierCommands extends PaperCommands {
         owner = next;
     }
 
-    void fire(Class<? extends LifecycleEventOwner> ownerType) {
-        LifecycleEventRunner.INSTANCE.callReloadableRegistrarEvent(LifecycleEvents.COMMANDS, this,
-            ownerType, ReloadableRegistrarEvent.Cause.INITIAL);
+    void registerBootstrapCommands() {
+        registerCommands(BootstrapContext.class, ReloadableRegistrarEvent.Cause.INITIAL);
+    }
+
+    void rebuild(ReloadableRegistrarEvent.Cause cause) {
+        if (cause == ReloadableRegistrarEvent.Cause.RELOAD) {
+            dispatcher = new CommandDispatcher<>();
+            owners.clear();
+            registrations.clear();
+        }
+        registerCommands(Plugin.class, cause);
+        publish();
+    }
+
+    private void registerCommands(Class<? extends LifecycleEventOwner> ownerType, ReloadableRegistrarEvent.Cause cause) {
+        setValid();
+        LifecycleEventRunner.INSTANCE.callReloadableRegistrarEvent(LifecycleEvents.COMMANDS, this, ownerType, cause);
     }
 
     @Override public Set<String> registerWithFlagsInternal(PluginMeta plugin, String namespace, String helpNamespace,
@@ -160,8 +178,20 @@ final class PaperBrigadierCommands extends PaperCommands {
         return labels;
     }
 
-    void publish() {
+    private void publish() {
         synchronized (map) {
+            var known = map.getKnownCommands();
+            for (var publishedEntry : published.entrySet()) {
+                String label = publishedEntry.getKey();
+                var entry = publishedEntry.getValue();
+                if (known.remove(label, entry)) {
+                    var previous = replaced.get(label);
+                    if (previous != null) known.put(label, previous);
+                }
+                entry.unregister(map);
+            }
+            published.clear();
+            replaced.clear();
             for (var node : dispatcher.getRoot().getChildren()) {
                 if (!(node instanceof LiteralCommandNode<CommandSourceStack> literal)) continue;
                 var registration = registrations.get(node);
@@ -171,11 +201,14 @@ final class PaperBrigadierCommands extends PaperCommands {
                 if (plugin == null || !plugin.isEnabled()) continue;
                 String label = literal.getLiteral();
                 var command = new Entry(literal, plugin, registration == null ? "" : registration.description());
-                var previous = map.getCommand(label);
+                String key = label.toLowerCase(java.util.Locale.ROOT);
+                var previous = known.get(key);
                 boolean unqualifiedAlias = registration != null && registration.alias() && label.indexOf(':') < 0;
                 if (unqualifiedAlias && previous != null && !(previous instanceof Entry)) continue;
                 command.register(map);
-                map.getKnownCommands().put(label, command);
+                if (previous != null) replaced.put(key, previous);
+                published.put(key, command);
+                known.put(key, command);
             }
         }
     }
@@ -204,11 +237,13 @@ final class PaperBrigadierCommands extends PaperCommands {
     }
 
     private final class Entry extends Command implements PluginIdentifiableCommand {
+        private final CommandDispatcher<CommandSourceStack> dispatcher;
         private final LiteralCommandNode<CommandSourceStack> node;
         private final Plugin plugin;
 
         Entry(LiteralCommandNode<CommandSourceStack> node, Plugin plugin, String description) {
             super(node.getLiteral(), description == null ? "" : description, "/" + node.getLiteral(), List.of());
+            this.dispatcher = PaperBrigadierCommands.this.dispatcher;
             this.node = node;
             this.plugin = plugin;
         }
@@ -222,11 +257,11 @@ final class PaperBrigadierCommands extends PaperCommands {
         }
 
         @Override public boolean execute(CommandSender sender, String label, String[] args) {
-            return plugin.isEnabled() && executeInput(sender, input(getLabel(), args));
+            return plugin.isEnabled() && executeInput(this, sender, input(node.getLiteral(), args));
         }
 
         @Override public List<String> tabComplete(CommandSender sender, String label, String[] args) {
-            return completeInput(sender, input(getLabel(), args));
+            return completeInput(this, sender, input(node.getLiteral(), args));
         }
     }
 
@@ -234,9 +269,10 @@ final class PaperBrigadierCommands extends PaperCommands {
         return command instanceof Entry;
     }
 
-    boolean executeInput(CommandSender sender, String body) {
+    boolean executeInput(Command command, CommandSender sender, String body) {
+        var entry = (Entry) command;
         try {
-            dispatcher.execute(body, source(sender));
+            entry.dispatcher.execute(body, source(sender));
         } catch (CommandSyntaxException error) {
             sender.sendMessage(Component.text(error.getMessage(), NamedTextColor.RED));
         } catch (RuntimeException error) {
@@ -245,7 +281,8 @@ final class PaperBrigadierCommands extends PaperCommands {
         return true;
     }
 
-    List<String> completeInput(CommandSender sender, String body) {
+    List<String> completeInput(Command command, CommandSender sender, String body) {
+        var dispatcher = ((Entry) command).dispatcher;
         try {
             return dispatcher.getCompletionSuggestions(dispatcher.parse(body, source(sender))).join()
                 .getList().stream().map(Suggestion::getText).toList();

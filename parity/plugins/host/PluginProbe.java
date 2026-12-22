@@ -1280,9 +1280,6 @@ public final class PluginProbe {
                 var dispatched = RustWorld.pluginLightningEvent(lightning);
                 super.callEvent(dispatched);
                 lightning.setCancelled(dispatched.isCancelled());
-            } else if (event instanceof io.papermc.paper.event.player.AsyncChatEvent
-                    || event instanceof org.bukkit.event.player.AsyncPlayerChatEvent) {
-                CommandBridge.callChatEvent(event, super::callEvent);
             } else {
                 if (event instanceof org.bukkit.event.player.PlayerLoginEvent login) {
                     PaperExtraEvents.checkServerCapacity(this, login);

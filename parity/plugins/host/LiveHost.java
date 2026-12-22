@@ -1,5 +1,4 @@
 import com.destroystokyo.paper.profile.CraftPlayerProfile;
-import com.destroystokyo.paper.profile.ProfileProperty;
 import com.destroystokyo.paper.event.player.PlayerJumpEvent;
 import io.papermc.paper.event.packet.ClientTickEndEvent;
 import io.papermc.paper.event.player.PlayerArmSwingEvent;
@@ -47,7 +46,6 @@ import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerLoginEvent;
-import org.bukkit.event.player.PlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerStatisticIncrementEvent;
@@ -95,6 +93,7 @@ abstract class LiveHost {
         {PlayerArmSwingEvent.getHandlerList()},            // 21, shared with PlayerAnimationEvent
         {VehicleBlockCollisionEvent.getHandlerList()},    // 22
         {FoodLevelChangeEvent.getHandlerList()},           // 23
+        {org.bukkit.event.world.ChunkPopulateEvent.getHandlerList()}, // 24
     };
 
     private final MethodHandle setEventMask;
@@ -321,6 +320,21 @@ abstract class LiveHost {
     }
     abstract void onServer(int port) throws Exception;
     void onStopped() {}
+
+    void onResourcesReloaded(io.papermc.paper.event.server.ServerResourcesReloadedEvent.Cause cause) {
+        WorldLifecycleEvents.resourcesReloaded(manager, cause);
+    }
+
+    void refreshCommands(int player) {
+        try {
+            int status = (int) commandWrite.invokeExact((long) player, -11);
+            if (status != 1 && player == -1) throw new IllegalStateException("Could not synchronize commands");
+        } catch (RuntimeException | Error error) {
+            throw error;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Could not synchronize commands", error);
+        }
+    }
     abstract int onEdit(long nameHi, long nameLo, long uuidHi, long uuidLo,
                         int x, int y, int z, int old, int next,
                         int ax, int ay, int az, int hand, int item, int count) throws Throwable;
@@ -383,7 +397,7 @@ abstract class LiveHost {
 
     // Negative selectors use the same bounded transfer as the login events.
     private static final int HANDSHAKE = -1, VERIFY = -2, UPDATE = -3, SIGN_COMMAND = -4;
-    private static final int HANDLED = 5, REJECT = 6, EDIT = 7;
+    private static final int HANDLED = 5, REJECT = 6, EDIT = 7, PROFILE_EDIT = 8, LIVE_PROFILE = 9;
 
     private static InetSocketAddress loginAddress(ByteBuffer input) throws java.net.UnknownHostException {
         var ip = new byte[Byte.toUnsignedInt(input.get())];
@@ -393,15 +407,17 @@ abstract class LiveHost {
 
     private static CraftPlayerProfile loginProfile(ByteBuffer input, UUID uuid) {
         String name = loginText(input, input.getInt());
-        var profile = new CraftPlayerProfile(uuid, name);
+        var values = com.google.common.collect.ArrayListMultimap.<String, com.mojang.authlib.properties.Property>create();
         int properties = input.getInt();
         for (int i = 0; i < properties; i++) {
             String key = loginText(input, input.getInt());
             String value = loginText(input, input.getInt());
             int size = input.getInt();
-            profile.setProperty(new ProfileProperty(key, value, size < 0 ? null : loginText(input, size)));
+            values.put(key, new com.mojang.authlib.properties.Property(
+                key, value, size < 0 ? null : loginText(input, size)));
         }
-        return profile;
+        return new CraftPlayerProfile(new com.mojang.authlib.GameProfile(uuid, name,
+            new com.mojang.authlib.properties.PropertyMap(values)));
     }
 
     private static Component loginMessage(ByteBuffer input) {
@@ -420,6 +436,34 @@ abstract class LiveHost {
     private int loginReply(int id, int code, String value) {
         var bytes = value.getBytes(StandardCharsets.UTF_8);
         return loginKick.sendBytes(id, code, ByteBuffer.wrap(bytes).position(bytes.length)) ? code : -1;
+    }
+
+    boolean replacePlayerProfile(int id, com.mojang.authlib.GameProfile profile) throws java.io.IOException {
+        return loginKick.sendBytes(id, LIVE_PROFILE, profileBytes(profile));
+    }
+
+    private static ByteBuffer profileBytes(com.mojang.authlib.GameProfile profile) throws java.io.IOException {
+        var buffer = new java.io.ByteArrayOutputStream();
+        var output = new java.io.DataOutputStream(buffer);
+        output.writeLong(profile.id().getMostSignificantBits());
+        output.writeLong(profile.id().getLeastSignificantBits());
+        writeProfileText(output, profile.name());
+        var properties = profile.properties().values();
+        output.writeInt(properties.size());
+        for (var property : properties) {
+            writeProfileText(output, property.name());
+            writeProfileText(output, property.value());
+            if (property.signature() == null) output.writeInt(-1);
+            else writeProfileText(output, property.signature());
+        }
+        byte[] bytes = buffer.toByteArray();
+        return ByteBuffer.wrap(bytes).position(bytes.length);
+    }
+
+    private static void writeProfileText(java.io.DataOutputStream output, String value) throws java.io.IOException {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        output.writeInt(bytes.length);
+        output.write(bytes);
     }
 
     private int handshake(ByteBuffer input) throws java.net.UnknownHostException {
@@ -522,10 +566,19 @@ abstract class LiveHost {
                 var connection = PluginAdmission.loginConnection(profile, remote, rawRemote, virtualHost, transferred);
                 var event = new AsyncPlayerPreLoginEvent(name, address, rawRemote, uuid, transferred, profile,
                     loginHostname, connection);
+                var originalProfile = profile.buildGameProfile();
                 event.disallow(AsyncPlayerPreLoginEvent.Result.valueOf(original.name()), message);
                 manager.callEvent(event);
                 result = PlayerLoginEvent.Result.valueOf(event.getLoginResult().name()).ordinal();
                 kick = event.kickMessage();
+                if (result == 0) {
+                    var edited = event.getPlayerProfile();
+                    if (!edited.isComplete()) edited.complete(true);
+                    var replacement = CraftPlayerProfile.asAuthlibCopy(edited);
+                    if (!originalProfile.equals(replacement)) {
+                        return loginKick.sendBytes(0, PROFILE_EDIT, profileBytes(replacement)) ? PROFILE_EDIT : -1;
+                    }
+                }
             } else {
                 if (!scheduler.enter()) return initial == 0 ? 0 : -1;
                 entered = true;
@@ -535,13 +588,7 @@ abstract class LiveHost {
                     throw new IllegalStateException("Unexpected login owner");
                 }
                 var player = commands.admission.loginPlayer(id, profile, remote, virtualHost, world);
-                if (PaperExtraEvents.listening(PlayerPreLoginEvent.getHandlerList())) {
-                    var preLogin = new PlayerPreLoginEvent(name, address, uuid);
-                    preLogin.disallow(PlayerPreLoginEvent.Result.valueOf(original.name()), message);
-                    manager.callEvent(preLogin);
-                    original = PlayerLoginEvent.Result.valueOf(preLogin.getResult().name());
-                    message = preLogin.kickMessage();
-                }
+                LiveGame.attachProfile(this, player);
                 if (PaperExtraEvents.listening(io.papermc.paper.event.connection.PlayerConnectionValidateLoginEvent.getHandlerList())) {
                     var validation = new io.papermc.paper.event.connection.PlayerConnectionValidateLoginEvent(
                         PluginAdmission.loginConnection(profile, remote, rawRemote, virtualHost, transferred),

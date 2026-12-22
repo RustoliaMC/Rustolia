@@ -1,7 +1,6 @@
 import com.destroystokyo.paper.utils.PaperPluginLogger;
 import com.google.common.io.Closer;
 import io.papermc.paper.datapack.PaperDatapackManager;
-import io.papermc.paper.plugin.bootstrap.BootstrapContext;
 import io.papermc.paper.plugin.bootstrap.PluginBootstrapContextImpl;
 import io.papermc.paper.plugin.bootstrap.PluginProviderContextImpl;
 import io.papermc.paper.plugin.configuration.PluginMeta;
@@ -309,7 +308,7 @@ final class PluginSet implements AutoCloseable {
         }
         if (!bootstrapProviders.isEmpty()) {
             loadBootstrapData((CraftServer) Bukkit.getServer());
-            if (commands != null) commands.fire(BootstrapContext.class);
+            if (commands != null) commands.registerBootstrapCommands();
         }
         for (var candidate : order) {
             try {

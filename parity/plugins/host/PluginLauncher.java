@@ -1,5 +1,7 @@
 import com.destroystokyo.paper.event.server.ServerTickEndEvent;
 import com.destroystokyo.paper.event.server.ServerTickStartEvent;
+import io.papermc.paper.event.server.ServerResourcesReloadedEvent;
+import io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -735,6 +737,22 @@ public final class PluginLauncher extends LiveHost {
         }
     }
 
+    private org.bukkit.craftbukkit.help.SimpleHelpMap helpMap() {
+        return (org.bukkit.craftbukkit.help.SimpleHelpMap) Bukkit.getHelpMap();
+    }
+
+    @Override void onResourcesReloaded(ServerResourcesReloadedEvent.Cause cause) {
+        scheduler.execute(consoleOwner, () -> {
+            commands.brigadier.rebuild(Cause.RELOAD);
+            var help = helpMap();
+            help.clear();
+            help.initializeGeneralTopics();
+            help.initializeCommands();
+            refreshCommands(-1);
+            super.onResourcesReloaded(cause);
+        });
+    }
+
     @SuppressWarnings({"deprecation", "removal"})
     private void startPlugins() {
         worlds.distances.attach(org.bukkit.Bukkit.getServer());
@@ -746,6 +764,9 @@ public final class PluginLauncher extends LiveHost {
         var config = Bukkit.getServer().spigot();
         boolean earlyPermissions = config.getPaperConfig().getBoolean("misc.load-permissions-yml-before-plugins", true);
         if (earlyPermissions) PluginProbe.loadCustomPermissions(manager, PluginLibraries.serverRoot(), config.getBukkitConfig());
+        var help = helpMap();
+        help.clear();
+        help.initializeGeneralTopics();
         plugins.enable(manager, PluginLoadOrder.STARTUP);
         syncEventMask();
         worldVisible = true;
@@ -755,11 +776,11 @@ public final class PluginLauncher extends LiveHost {
         }
         plugins.enable(manager, PluginLoadOrder.POSTWORLD);
         syncEventMask();
-        commands.brigadier.fire(Plugin.class);
-        commands.brigadier.publish();
+        commands.brigadier.rebuild(Cause.INITIAL);
         DefaultPermissions.registerCorePermissions();
         CraftDefaultPermissions.registerCorePermissions();
         if (!earlyPermissions) PluginProbe.loadCustomPermissions(manager, PluginLibraries.serverRoot(), config.getBukkitConfig());
+        help.initializeCommands();
         manager.callEvent(new io.papermc.paper.threadedregions.RegionizedServerInitEvent());
         manager.callEvent(new ServerLoadEvent(ServerLoadEvent.LoadType.STARTUP));
         ready = true;

@@ -359,6 +359,24 @@ pub(super) fn finish(
 }
 
 impl<S: Read + Write> Connection<S> {
+    pub(crate) fn replace_login_profile(
+        &mut self,
+        profile: &online::AuthenticatedProfile,
+    ) -> io::Result<()> {
+        let login = self
+            .login
+            .as_mut()
+            .ok_or_else(|| invalid("login already acknowledged"))?;
+        let (_, session) = login
+            .success
+            .split_last_chunk::<16>()
+            .ok_or_else(|| invalid("missing login session ID"))?;
+        login.success = profile
+            .encode(&profile.name, session)
+            .ok_or_else(|| invalid("invalid pre-login profile"))?;
+        Ok(())
+    }
+
     pub(super) fn resume_login(&mut self) -> io::Result<()> {
         if let Some(login) = self.login.take() {
             login.cookies.wait()?;
@@ -413,6 +431,40 @@ mod tests {
         put_string(&mut data, key);
         data.extend(body);
         data
+    }
+
+    #[test]
+    fn prelogin_profile_replaces_the_pending_success_packet() -> io::Result<()> {
+        let (mut server, mut client) = pair()?;
+        hello(&mut client)?;
+        LoginCookies::begin_admission();
+        let login = LoginSession::new(-1)?;
+        login.accept_offline(&mut server)?;
+        let profile = online::AuthenticatedProfile {
+            name: "Edited".into(),
+            id: [42; 16],
+            properties: vec![online::ProfileProperty {
+                name: "textures".into(),
+                value: "data".into(),
+                signature: Some("sig".into()),
+            }],
+        };
+        server.replace_login_profile(&profile)?;
+        let finish = std::thread::spawn(move || server.resume_login());
+        let packet = client.receive()?;
+        assert_eq!(packet.id, 2);
+        let mut data = &packet.payload[16..];
+        assert_eq!(packet.payload[..16], profile.id);
+        assert_eq!(read_string(&mut data, 16)?, "Edited");
+        assert_eq!(varint(&mut data, 5)?, 1);
+        assert_eq!(read_string(&mut data, 64)?, "textures");
+        assert_eq!(read_string(&mut data, 32767)?, "data");
+        assert_eq!(data.split_off(..1).unwrap(), [1]);
+        assert_eq!(read_string(&mut data, 1024)?, "sig");
+        assert_eq!(data, login.id);
+        client.send(3, &[])?;
+        finish.join().unwrap()?;
+        Ok(())
     }
 
     #[test]

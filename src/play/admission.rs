@@ -108,7 +108,14 @@ pub struct LoginEvent {
     pub denial: Option<LoginDenial>,
 }
 
+pub struct LoginDecision {
+    pub denial: Option<LoginDenial>,
+    /// An authenticated identity replacement supplied by the pre-login listener.
+    pub profile: Option<crate::protocol::online::AuthenticatedProfile>,
+}
+
 pub type LoginEvents = Arc<dyn Fn(LoginEvent) -> io::Result<Option<LoginDenial>> + Send + Sync>;
+pub type LoginProfileEvents = Arc<dyn Fn(LoginEvent) -> io::Result<LoginDecision> + Send + Sync>;
 
 type Handshake =
     dyn Fn(&str, std::net::IpAddr, bool) -> io::Result<HandshakeDecision> + Send + Sync;
@@ -156,7 +163,7 @@ static MOUNTS: LazyLock<Mutex<HashMap<usize, Weak<AdmissionState>>>> =
 pub(super) struct AdmissionState {
     access: Option<Arc<AdmissionAccess>>,
     pub(super) extra_events: ExtraEvents,
-    pub(super) login_events: OnceLock<LoginEvents>,
+    pub(super) login_events: OnceLock<LoginProfileEvents>,
 }
 
 pub(super) struct AdmissionMount {
@@ -203,6 +210,20 @@ impl Drop for AdmissionMount {
 
 /// Attach the host dispatch to the active server before publishing its port.
 pub fn install_login_events(scheduler: &Arc<Scheduler>, events: LoginEvents) -> bool {
+    install_login_profile_events(
+        scheduler,
+        Arc::new(move |event| {
+            let denial = events(event)?;
+            Ok(LoginDecision {
+                denial,
+                profile: None,
+            })
+        }),
+    )
+}
+
+/// Attach a host that can also replace the profile before admission completes.
+pub fn install_login_profile_events(scheduler: &Arc<Scheduler>, events: LoginProfileEvents) -> bool {
     AdmissionMount::lookup(scheduler).is_some_and(|state| {
         if state.login_events.set(events).is_err() {
             return false;

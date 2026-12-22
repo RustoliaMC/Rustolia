@@ -97,7 +97,7 @@ fn name_valid(name: &str) -> bool {
 impl AuthenticatedProfile {
     // Match ByteBufCodecs.GAME_PROFILE_PROPERTIES. Validate the entire
     // response before starting the compression transition.
-    fn valid_for(&self, requested: &str) -> bool {
+    pub(crate) fn valid_for(&self, requested: &str) -> bool {
         name_valid(requested)
             && self.name.eq_ignore_ascii_case(requested)
             && self.id != [0; 16]
@@ -112,7 +112,7 @@ impl AuthenticatedProfile {
             })
     }
 
-    fn encode(&self, requested: &str, session: &[u8; 16]) -> Option<Vec<u8>> {
+    pub(super) fn encode(&self, requested: &str, session: &[u8; 16]) -> Option<Vec<u8>> {
         if !self.valid_for(requested) {
             return None;
         }

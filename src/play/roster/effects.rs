@@ -449,6 +449,7 @@ mod tests {
         let recipients = PlayerEntities {
             limits: roster.limits.clone(),
             peers: Arc::downgrade(&peers),
+            tab_roster: Arc::downgrade(&roster.tab_roster),
             dimension: Some(world.dimension()),
         };
         let sound_count = |origin, except| {

@@ -50,6 +50,7 @@ use crate::status::{ListedPlayer, StatusPlayers};
 pub(super) use snow::{BlockLift, snow_top};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Weak, mpsc};
 use std::time::Duration;
 
@@ -351,6 +352,8 @@ impl Knockback {
 #[derive(Clone)]
 pub(super) struct Peer {
     pub profile: Profile,
+    display_profile: Option<Arc<Profile>>,
+    command_refresh: Arc<AtomicBool>,
     pub address: Option<std::net::IpAddr>,
     connection: Option<Arc<ConnectionInfo>>,
     pub visibility: Arc<visibility::Visibility>,
@@ -434,6 +437,7 @@ impl Peer {
 
 pub(super) struct TabPeer {
     pub profile: Profile,
+    pub display_profile: Option<Arc<Profile>>,
     pub visibility: Arc<visibility::Visibility>,
     pub mode: GameMode,
     pub chat_session: Option<Arc<crate::protocol::chat::SessionKey>>,
@@ -500,6 +504,7 @@ impl Default for Roster {
 pub struct PlayerEntities {
     pub(super) limits: Arc<super::limits::Limits>,
     peers: Weak<Mutex<BTreeMap<i32, Peer>>>,
+    tab_roster: Weak<Mutex<Option<Arc<TabRoster>>>>,
     dimension: Option<BuiltinDimension>,
 }
 
@@ -746,6 +751,46 @@ impl DetailSource<'_> {
 }
 
 impl PlayerEntities {
+    /// Keep account identity and entity tracking keyed to the admitted UUID.
+    /// Clients use that same entity UUID to find the replacement tab profile.
+    pub fn set_display_profile(&self, id: i32, mut profile: Profile) -> bool {
+        if !profile.valid_for(&profile.name) {
+            return false;
+        }
+        let (Some(peers), Some(tab_roster)) = (self.peers.upgrade(), self.tab_roster.upgrade()) else {
+            return false;
+        };
+        let mut peers = peers.lock().unwrap();
+        let Some(peer) = peers.get_mut(&id).filter(|peer| !peer.quitting) else {
+            return false;
+        };
+        profile.id = peer.profile.id;
+        if peer.display_profile.as_deref() != Some(&profile) {
+            peer.display_profile = Some(Arc::new(profile));
+            tab_roster.lock().unwrap().take();
+        }
+        true
+    }
+
+    /// Request a fresh command tree from each affected connection writer.
+    pub fn refresh_commands(&self, id: i32) -> bool {
+        let Some(peers) = self.peers.upgrade() else {
+            return false;
+        };
+        let peers = peers.lock().unwrap();
+        if id == -1 {
+            for peer in peers.values().filter(|peer| !peer.quitting) {
+                peer.command_refresh.store(true, Ordering::Release);
+            }
+            return true;
+        }
+        let Some(peer) = peers.get(&id).filter(|peer| !peer.quitting) else {
+            return false;
+        };
+        peer.command_refresh.store(true, Ordering::Release);
+        true
+    }
+
     #[cfg(test)]
     pub(crate) fn empty() -> Self {
         Roster::default().entities()
@@ -1956,6 +2001,7 @@ impl Roster {
         PlayerEntities {
             limits: self.limits.clone(),
             peers: Arc::downgrade(&self.peers),
+            tab_roster: Arc::downgrade(&self.tab_roster),
             dimension: None,
         }
     }
@@ -2413,6 +2459,7 @@ impl Roster {
         let (messages, inbox) = mpsc::sync_channel(128);
         let (player_chat, chat_inbox) = mpsc::sync_channel(128);
         let (announcements, received) = mpsc::sync_channel(128);
+        let command_refresh = Arc::new(AtomicBool::new(false));
         let (command_send, command_requests) = mpsc::sync_channel(mailbox::CAPACITY);
         let kick = Arc::new(console::KickSlot::default());
         let staged = Arc::new(Mutex::new(None));
@@ -2425,6 +2472,8 @@ impl Roster {
                 address: handshake.as_ref().map(|h| h.remote.ip().to_canonical()),
                 connection: handshake.map(|h| Arc::new(ConnectionInfo::from(h))),
                 profile: profile.clone(),
+                display_profile: Default::default(),
+                command_refresh: command_refresh.clone(),
                 dimension: world.dimension(),
                 live: Arc::downgrade(&world.live),
                 owner_revision: 0,
@@ -2503,6 +2552,7 @@ impl Roster {
             chat_inbox,
             announcements: received,
             command_requests,
+            command_refresh,
             kick,
             latency,
             notifications,
@@ -2731,6 +2781,7 @@ pub(super) struct Slot {
     pub chat_inbox: mpsc::Receiver<crate::protocol::chat::Delivery>,
     pub announcements: mpsc::Receiver<Arc<[u8]>>,
     pub command_requests: mpsc::Receiver<mailbox::Request>,
+    command_refresh: Arc<AtomicBool>,
     kick: Arc<console::KickSlot>,
     pub latency: mpsc::Receiver<Arc<[u8]>>,
     pub notifications: mpsc::Receiver<EntityEvent>,
@@ -2856,6 +2907,15 @@ impl Slot {
         self.roster.checkpoints.register()
     }
 
+    pub(super) fn take_command_refresh(&self) -> bool {
+        self.command_refresh.swap(false, Ordering::AcqRel)
+    }
+
+    pub(super) fn display_profile(&self) -> Option<Arc<Profile>> {
+        let peers = self.roster.peers.lock().unwrap();
+        peers.get(&self.id)?.display_profile.clone()
+    }
+
     pub(super) fn finish_joining(&self) {
         if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
             peer.joining = false;
@@ -2865,11 +2925,11 @@ impl Slot {
     pub(super) fn login(
         &self,
         world: &World,
-        events: super::LoginEvents,
+        events: super::LoginProfileEvents,
         mut event: super::LoginEvent,
     ) -> io::Result<Option<super::LoginDenial>> {
         event.player = Some((self.id, self.entity.chunk()));
-        self.on_owner(&world.live, move || events(event))?
+        self.on_owner(&world.live, move || events(event).map(|decision| decision.denial))?
     }
 
     pub fn join(&self, world: &World, events: &PlayerEvents) -> io::Result<()> {
@@ -3475,6 +3535,7 @@ impl Slot {
                                 id,
                                 TabPeer {
                                     profile: peer.profile.clone(),
+                                    display_profile: peer.display_profile.clone(),
                                     visibility: peer.visibility.clone(),
                                     mode: peer.mode,
                                     chat_session: peer.chat_session.clone(),

@@ -230,7 +230,8 @@ final class LiveGame extends LiveHost {
         attachPlayerState(host, player);
         attachLivingMethods(host, player, packets);
         attachEntityMethods(player, packets);
-        attachPlayerPresentation(player, packets);
+        attachProfile(host, player);
+        attachPlayerPresentation(host, player, packets);
         attachHumanMethods(host, player);
         doReturn(EntityType.PLAYER).when(player).getType();
         doAnswer(call -> player.getBoundingBox().getWidthX()).when(player).getWidth();
@@ -332,6 +333,29 @@ final class LiveGame extends LiveHost {
         doCallRealMethod().when(player).boostElytra(nullable(org.bukkit.inventory.ItemStack.class));
     }
 
+    static void attachProfile(LiveHost host, Player player) {
+        var handle = ((org.bukkit.craftbukkit.entity.CraftPlayer) player).getHandle();
+        var current = new AtomicReference<>(handle.getGameProfile());
+        handle.gameProfile = current.get();
+        doAnswer(call -> current.get()).when(handle).getGameProfile();
+        doAnswer(call -> handle.getGameProfile().name()).when(handle).getScoreboardName();
+        doAnswer(call -> handle.getGameProfile().name()).when(player).getName();
+        doAnswer(call -> new com.destroystokyo.paper.profile.CraftPlayerProfile(handle.getGameProfile()))
+            .when(player).getPlayerProfile();
+        doAnswer(call -> {
+            PlayerProfile value = Objects.requireNonNull(call.getArgument(0), "profile");
+            var profile = com.destroystokyo.paper.profile.CraftPlayerProfile.asAuthlibCopy(value);
+            synchronized (player) {
+                if (!host.replacePlayerProfile(player.getEntityId(), profile)) {
+                    throw new IllegalArgumentException("Invalid player profile or expired connection");
+                }
+                handle.gameProfile = profile;
+                current.set(profile);
+            }
+            return null;
+        }).when(player).setPlayerProfile(nullable(PlayerProfile.class));
+    }
+
     private static final class Presentation {
         volatile double healthScale = 20;
         volatile boolean healthScaled, sleepingIgnored, seenWinScreen;
@@ -340,7 +364,7 @@ final class LiveGame extends LiveHost {
         volatile Integer attackResetTick;
     }
 
-    private static void attachPlayerPresentation(Player player, PlayPackets packets) {
+    private static void attachPlayerPresentation(LiveHost host, Player player, PlayPackets packets) {
         var state = new Presentation();
         doAnswer(call -> state.healthScale).when(player).getHealthScale();
         doAnswer(call -> state.healthScaled).when(player).isHealthScaled();
@@ -368,16 +392,6 @@ final class LiveGame extends LiveHost {
             state.seenWinScreen = true;
             return null;
         }).when(player).showWinScreen();
-        var currentProfile = new AtomicReference<PlayerProfile>();
-        var admittedProfile = previousAnswer(player, "getPlayerProfile", null);
-        doAnswer(call -> {
-            var profile = currentProfile.get();
-            return profile == null ? admittedProfile.answer(call) : profile;
-        }).when(player).getPlayerProfile();
-        doAnswer(call -> {
-            currentProfile.set(Objects.requireNonNull(call.getArgument(0), "profile"));
-            return null;
-        }).when(player).setPlayerProfile(nullable(PlayerProfile.class));
         doAnswer(call -> sentChunks(player)).when(player).getSentChunks();
         doAnswer(call -> {
             var keys = new LinkedHashSet<Long>();
@@ -438,7 +452,10 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> Bukkit.getServer() == null ? null : Bukkit.getServer().getResourcePackHash())
             .when(player).getResourcePackHash();
         doReturn(new PostEffects(player, packets)).when(player).postEffects();
-        doAnswer(call -> null).when(player).updateCommands();
+        doAnswer(call -> {
+            if (player.isOnline()) host.refreshCommands(player.getEntityId());
+            return null;
+        }).when(player).updateCommands();
         doAnswer(call -> null).when(player).resetFlyingTicks();
         doAnswer(call -> { state.attackResetTick = Bukkit.getCurrentTick(); return null; }).when(player).resetCooldown();
         doAnswer(call -> {

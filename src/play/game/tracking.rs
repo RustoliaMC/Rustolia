@@ -32,6 +32,12 @@ pub(super) fn tab(conn: &mut Socket, profile: &Profile, mode: GameMode) -> io::R
     tab_entry(conn, profile, mode, true)
 }
 
+fn tab_remove(conn: &mut Socket, uuid: [u8; 16]) -> io::Result<()> {
+    let mut data = vec![1];
+    data.extend(uuid);
+    conn.send(70, &data)
+}
+
 fn tab_entry(conn: &mut Socket, profile: &Profile, mode: GameMode, listed: bool) -> io::Result<()> {
     let mut info = vec![0b1101, 1]; // add, update game mode, list
     info.extend(profile.id);
@@ -301,6 +307,7 @@ impl TabState {
 }
 
 struct TrackedTab {
+    display_profile: Option<Arc<Profile>>,
     state: TabState,
     profile: [u8; 16],
     mode: GameMode,
@@ -387,9 +394,26 @@ struct Tracked {
     metadata: Metadata,
 }
 
+impl Tracked {
+    fn unpair(&mut self, conn: &mut Socket, slot: &Slot, id: i32) -> io::Result<()> {
+        if self.shown.take().is_some() {
+            self.equipment = Default::default();
+            self.command_attributes = None;
+            self.metadata = Metadata::default();
+            self.score = ObserverScore::default();
+            self.armor = Default::default();
+            self.passives = Default::default();
+            remove(conn, id)?;
+            slot.visibility.untrack(id, self.profile);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tracker {
     own_tab: TabState,
+    own_profile: Option<Arc<Profile>>,
     tab_roster: Option<Arc<TabRoster>>,
     tab_peers: BTreeMap<i32, TrackedTab>,
     peers: BTreeMap<i32, Tracked>,
@@ -490,6 +514,29 @@ impl Tracker {
         }
     }
 
+    pub(super) fn refresh_own_profile(
+        &mut self,
+        session: &mut Session<'_>,
+        player: &mut Player,
+    ) -> io::Result<()> {
+        let profile = session.slot.display_profile();
+        if self.own_profile == profile {
+            return Ok(());
+        }
+        let listed = session.slot.visibility.listed(session.slot.profile_id);
+        if let Some(profile) = &profile {
+            tab_remove(session.conn, profile.id)?;
+            tab_entry(session.conn, profile, player.abilities.mode, listed)?;
+            self.own_tab = TabState {
+                listed,
+                ..Default::default()
+            };
+            player.refresh_after_profile_change(session)?;
+        }
+        self.own_profile = profile;
+        Ok(())
+    }
+
     fn sync_tab(
         &mut self,
         conn: &mut Socket,
@@ -501,13 +548,17 @@ impl Tracker {
             .tab_roster
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, &tab));
-        for (_, old) in self.tab_peers.extract_if(.., |&id, _| {
-            tab.get(&id)
-                .is_none_or(|peer| !slot.sees_peer(id, &peer.visibility))
+        for (id, old) in self.tab_peers.extract_if(.., |&id, old| {
+            tab.get(&id).is_none_or(|peer| {
+                !slot.sees_peer(id, &peer.visibility) || old.display_profile != peer.display_profile
+            })
         }) {
-            let mut data = vec![1];
-            data.extend(old.profile);
-            conn.send(70, &data)?;
+            if tab.get(&id).is_some_and(|peer| peer.display_profile != old.display_profile)
+                && let Some(tracked) = self.peers.get_mut(&id)
+            {
+                tracked.unpair(conn, slot, id)?;
+            }
+            tab_remove(conn, old.profile)?;
             chat.forget(old.profile);
         }
         for (&id, peer) in tab.iter() {
@@ -522,9 +573,11 @@ impl Tracker {
                         continue;
                     }
                     let listed = slot.visibility.listed(uuid);
-                    tab_entry(conn, &peer.profile, peer.mode, listed)?;
+                    let profile = peer.display_profile.as_deref().unwrap_or(&peer.profile);
+                    tab_entry(conn, profile, peer.mode, listed)?;
                     (
                         entry.insert(TrackedTab {
+                            display_profile: peer.display_profile.clone(),
                             state: TabState {
                                 listed,
                                 ..Default::default()
@@ -627,19 +680,10 @@ impl Tracker {
                 &peer,
                 pose,
             )?;
-            let previous = &mut tracked.shown;
             if !paired {
-                if previous.take().is_some() {
-                    tracked.equipment = Default::default();
-                    tracked.command_attributes = None;
-                    tracked.metadata = Metadata::default();
-                    tracked.score = ObserverScore::default();
-                    tracked.armor = Default::default();
-                    tracked.passives = Default::default();
-                    remove(conn, id)?;
-                    slot.visibility.untrack(id, tracked.profile);
-                }
+                tracked.unpair(conn, slot, id)?;
             } else {
+                let previous = &mut tracked.shown;
                 if previous.is_none() {
                     if !slot.visibility.track(id, tracked.profile) {
                         continue;

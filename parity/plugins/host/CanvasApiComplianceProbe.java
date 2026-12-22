@@ -140,7 +140,7 @@ import static org.mockito.Mockito.mock;
 public final class CanvasApiComplianceProbe {
     private static final String PLAYER = "CanvasCompliance";
     private static final String CHAT_INPUT = "canvas compliance chat";
-    private static final String CHAT_OUTPUT = "canvas sync chat verified";
+    private static final String CHAT_OUTPUT = "canvas async chat verified";
     private static final String SPIGOT_BROADCAST = "Canvas Spigot broadcast";
     private static final String SPIGOT_VARARGS_BROADCAST = "Canvas Spigot varargs broadcast";
     private static final int CHAT_RGB = 0xFF55AA;
@@ -920,23 +920,22 @@ public final class CanvasApiComplianceProbe {
         var previousName = player.displayName();
         var bridgeMessages = new ArrayList<Component>();
         var bridge = server.createCommandSender(bridgeMessages::add);
+        var asyncChat = new java.util.concurrent.atomic.AtomicInteger();
+        var syncChat = new java.util.concurrent.atomic.AtomicInteger();
         var custom = listen(plugin, AsyncChatEvent.class, event -> {
-            if (event.getPlayer() != player || !event.message().equals(Component.text("custom rich chat"))) return;
-            check(event.viewers().stream().allMatch(Player.class::isInstance), "Initial chat viewers are players");
+            if (event.getPlayer() != player) return;
+            check(event.viewers().containsAll(List.of(player, server.getConsoleSender())), "Initial chat viewers include the console");
+            if (event.message().equals(Component.text(CHAT_INPUT))) {
+                asyncChat.incrementAndGet();
+                event.message(rich);
+                return;
+            }
+            if (!event.message().equals(Component.text("custom rich chat"))) return;
             event.viewers().add(bridge);
             event.renderer((source, displayName, message, viewer) -> viewer == player ? rich : displayName.append(rich));
         });
-        var legacy = listen(plugin, PlayerChatEvent.class, event -> {
-            if (event.getPlayer() == player && event.getMessage().equals(CHAT_INPUT) && Bukkit.isGlobalTickThread()) {
-                event.setMessage("§x§F§F§5§5§A§Alegacy chat verified");
-            }
-        });
-        var modern = listen(plugin, ChatEvent.class, event -> {
-            if (event.getPlayer() == player && event.message().equals(Component.text("legacy chat verified", rgb))
-                    && Bukkit.isGlobalTickThread()) {
-                event.message(rich);
-            }
-        });
+        var legacy = listen(plugin, PlayerChatEvent.class, event -> syncChat.incrementAndGet());
+        var modern = listen(plugin, ChatEvent.class, event -> syncChat.incrementAndGet());
         try {
             owned(player, plugin, () -> player.setDisplayName(legacyName));
             check(player.displayName().equals(name)
@@ -946,6 +945,7 @@ public final class CanvasApiComplianceProbe {
             // The TCP chat response requires the native NBT bridge. Exercise the same Java
             // dispatch path directly so this check also runs against older host libraries.
             var deliveries = host.commands.chat(player, CHAT_INPUT);
+            check(asyncChat.get() == 1 && syncChat.get() == 0, "Chat dispatches only async listeners");
             var expected = Component.translatable("chat.type.text", name, rich);
             verifyChatDelivery(deliveries, player, expected, "<" + player.getName() + "> " + CHAT_OUTPUT + " badge");
 

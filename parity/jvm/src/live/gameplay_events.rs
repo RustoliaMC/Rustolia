@@ -42,7 +42,7 @@ impl Bridge {
             if let Some(previous) = &previous {
                 previous(event);
             }
-            if event_mask::enabled(event_mask::chunk_bit(event.loaded)) && enabled() {
+            if enabled() {
                 commands::chunk_lifecycle(dispatch, event);
             }
         }));
@@ -249,13 +249,13 @@ mod tests {
             flag: true,
         };
         callback(event);
-        assert_eq!(SEEN.get(), 1);
+        assert_eq!(SEEN.get(), 2);
         event.loaded = false;
         callback(event);
-        assert_eq!(SEEN.get(), 2);
+        assert_eq!(SEEN.get(), 3);
         drop(bridge);
         callback(event);
-        assert_eq!(SEEN.get(), 2);
+        assert_eq!(SEEN.get(), 3);
         Ok(())
     }
 

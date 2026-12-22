@@ -108,12 +108,12 @@ final class WorldLifecycleEvents {
     }
 
     static boolean listeningSupplemental(int sub) {
+        if (sub == 4) return true; // Commands and help reload even when no plugin listens.
         var handlers = switch (sub) {
             case 0 -> ServerTickStartEvent.getHandlerList();
             case 1 -> ServerTickEndEvent.getHandlerList();
             case 2 -> MapInitializeEvent.getHandlerList();
             case 3 -> AsyncPlayerSpawnLocationEvent.getHandlerList();
-            case 4 -> ServerResourcesReloadedEvent.getHandlerList();
             case 5 -> AsyncPlayerConnectionConfigureEvent.getHandlerList();
             default -> null;
         };
@@ -152,7 +152,7 @@ final class WorldLifecycleEvents {
                 int cause = Byte.toUnsignedInt(data.get());
                 var causes = ServerResourcesReloadedEvent.Cause.values();
                 if (cause >= causes.length) return null;
-                resourcesReloaded(host.manager, causes[cause]);
+                host.onResourcesReloaded(causes[cause]);
             }
             case 5 -> {
                 var connection = host.commands.channels.configuration(id);
