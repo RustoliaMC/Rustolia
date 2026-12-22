@@ -183,12 +183,14 @@ pub type WorldSaveEvents = Arc<dyn Fn(crate::level::BuiltinDimension) + Send + S
 pub enum ContainerAction {
     Open = 0,
     Close = 1,
+    Drag = 2,
     Craft = 3,
     PrepareEnchant = 9,
     Enchant = 10,
     FurnaceBurn = 11,
     FurnaceSmelt = 12,
     Brew = 15,
+    Creative = 18,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +206,74 @@ pub struct ContainerEvent<'a> {
 
 /// False vetoes a cancelable action before its staged changes are committed.
 pub type ContainerEvents = Arc<dyn Fn(ContainerEvent<'_>) -> bool + Send + Sync>;
+
+// The container callback is synchronous and returns a veto only. Scope
+// editable stacks to the owner call, including nested event dispatches.
+struct InventoryProposal {
+    player: i32,
+    action: ContainerAction,
+    old: Option<Item>,
+    cursor: Option<Item>,
+    slots: Vec<(u8, Item)>,
+}
+
+thread_local! {
+    static PROPOSAL: std::cell::Cell<Option<InventoryProposal>> = const { std::cell::Cell::new(None) };
+}
+
+impl ContainerEvent<'_> {
+    pub(super) fn propose(
+        self,
+        handler: &ContainerEvents,
+        old: Option<Item>,
+        cursor: Option<Item>,
+        slots: Vec<(u8, Item)>,
+    ) -> Option<Option<Item>> {
+        struct Restore(Option<InventoryProposal>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PROPOSAL.set(self.0.take());
+            }
+        }
+        let _restore = Restore(PROPOSAL.replace(Some(InventoryProposal {
+            player: self.player?,
+            action: self.action,
+            old,
+            cursor,
+            slots,
+        })));
+        if !handler(self) {
+            return None;
+        }
+        Some(PROPOSAL.take()?.cursor)
+    }
+
+    /// During a drag, inspect the original cursor and proposed raw slots.
+    /// During a creative edit the original stack is the target slot.
+    /// Returning None vetoes the action. Some(None) clears the stack.
+    pub fn edit_inventory(
+        self,
+        edit: impl FnOnce(Option<&Item>, Option<&Item>, &[(u8, Item)]) -> Option<Option<Item>>,
+    ) -> bool {
+        let Some(mut proposal) = PROPOSAL.take() else {
+            return false;
+        };
+        let accepted = if self.player == Some(proposal.player)
+            && self.action == proposal.action
+            && let Some(next) = edit(
+                proposal.old.as_ref(),
+                proposal.cursor.as_ref(),
+                &proposal.slots,
+            ) {
+            proposal.cursor = next;
+            true
+        } else {
+            false
+        };
+        PROPOSAL.set(Some(proposal));
+        accepted
+    }
+}
 
 mod raid;
 pub use raid::{RaidAction, RaidEvent, RaidEvents, RaidStatus};

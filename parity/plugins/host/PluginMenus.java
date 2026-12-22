@@ -28,6 +28,7 @@ import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent.Reason;
+import org.bukkit.event.inventory.InventoryCreativeEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
@@ -53,7 +54,7 @@ import static org.mockito.Mockito.doCallRealMethod;
 final class PluginMenus {
     static final int LIMIT = 256 * 1024;
     private static final int PULL = 3000, CLICK = 3001, COMMIT = 3002, CLOSE = 3003, DRAG = 3004;
-    private static final int PERSONAL_CLICK = 3005;
+    private static final int NATIVE_CLICK = 3005, NATIVE_DRAG = 3006, CREATIVE_SLOT = 3007;
     private static final int PLUGIN_CLOSED = 1, EXTERNAL_ON_QUIT = 2;
     private static final byte[] EMPTY = {}, ALLOW = {1}, DENY = {0};
     private final LiveHost host;
@@ -73,7 +74,7 @@ final class PluginMenus {
     }
 
     static boolean isCallback(int action) {
-        return action >= PULL && action <= PERSONAL_CLICK;
+        return action >= PULL && action <= CREATIVE_SLOT;
     }
 
     static class View extends CraftAbstractInventoryView {
@@ -206,7 +207,11 @@ final class PluginMenus {
         }
         @Override public String getTitle() { return window == 0 ? "Crafting" : super.getTitle(); }
         @Override public int countSlots() {
-            return window == 0 ? 46 : top.getSize() + (top.getType() == InventoryType.LECTERN ? 0 : 36);
+            return switch (top.getType()) {
+                case CRAFTING, CRAFTER -> 46;
+                case LECTERN -> 1;
+                default -> top.getSize() + 36;
+            };
         }
         @Override public org.bukkit.inventory.ItemStack getItem(int slot) {
             var click = preClick.get();
@@ -437,7 +442,7 @@ final class PluginMenus {
         requireOwner(player);
         int size = inventory.getSize();
         int kind = switch (inventory.getType()) {
-            case CHEST -> size >= 9 && size <= 54 && size % 9 == 0 ? 0 : -1;
+            case CHEST, BARREL, ENDER_CHEST -> size >= 9 && size <= 54 && size % 9 == 0 ? 0 : -1;
             case HOPPER -> size == 5 ? 1 : -1;
             case DISPENSER, DROPPER -> size == 9 ? 2 : -1;
             default -> -1;
@@ -594,7 +599,7 @@ final class PluginMenus {
         var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length),
             CraftRegistry.getMinecraftRegistry());
         try {
-            if (action == PERSONAL_CLICK) return personalClick(player, input);
+            if (action >= NATIVE_CLICK) return nativeAction(player, action, input);
             var view = active.get(player.getEntityId());
             int token = input.readInt();
             if (view == null || view.token != token) return null;
@@ -638,26 +643,67 @@ final class PluginMenus {
         return callClick(view, slot, button, mode, current, dragging);
     }
 
-    private byte[] personalClick(Player player, RegistryFriendlyByteBuf input) {
-        int slot = input.readInt(), button = input.readUnsignedByte(), mode = input.readUnsignedByte();
-        if (slot < 0 || slot > 45 || mode == 5 || active.containsKey(player.getEntityId())) return DENY;
-        var current = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
-        var cursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
-        if (input.isReadable()) return DENY;
+    private byte[] nativeAction(Player player, int action, RegistryFriendlyByteBuf input) {
+        int id = player.getEntityId();
         var state = snapshot(player, false);
-        if (state == null || state.window != 0) return DENY;
-        var view = nativeView(player, state);
-        view.cursor = cursor;
+        if (state == null) return DENY;
+        NativeView view;
+        if (action == CREATIVE_SLOT) {
+            // Creative assignments always target inventoryMenu, even with a container open.
+            view = personal.get(id);
+            if (state.window == 0) view.refresh(state);
+        } else {
+            long window = action == NATIVE_CLICK ? input.readLong() : input.readInt();
+            if (state.window != window || state.token >= 0 || (state.flags & PLUGIN_CLOSED) != 0
+                || active.containsKey(id)) return DENY;
+            view = nativeView(player, state);
+        }
         var before = dispatchView.get();
         var previous = preClick.get();
         dispatchView.set(view);
-        preClick.set(new PreClick(slot, current));
+        preClick.remove();
         try {
+            if (action == NATIVE_DRAG) return drag(view, input);
+            int slot = input.readInt();
+            if (slot != InventoryView.OUTSIDE && (slot < -1 || slot >= view.countSlots())) return DENY;
+            if (action == CREATIVE_SLOT) {
+                if (slot != InventoryView.OUTSIDE && slot < 1) return DENY;
+                var current = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+                var next = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+                if (input.isReadable()) return DENY;
+                preClick.set(new PreClick(slot, current));
+                var type = slot < 0 ? InventoryType.SlotType.OUTSIDE
+                    : slot >= 36 ? InventoryType.SlotType.QUICKBAR
+                    : slot >= 5 && slot < 9 ? InventoryType.SlotType.ARMOR : InventoryType.SlotType.CONTAINER;
+                var event = new InventoryCreativeEvent(view, type, slot, CraftItemStack.asBukkitCopy(next));
+                host.manager.callEvent(event);
+                return event.isCancelled() ? DENY : stackReply(event.getCursor());
+            }
+            int button = input.readByte(), mode = input.readUnsignedByte();
+            var current = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+            view.cursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+            if (input.isReadable() || mode == 5) return DENY;
+            // CraftItemEvent is dispatched separately with the resolved recipe.
+            if (slot == 0 && !current.isEmpty() && (view.window == 0 || view.getType() == InventoryType.WORKBENCH)) return ALLOW;
+            preClick.set(new PreClick(slot, current));
             return callClick(view, slot, button, mode, current, false);
         } finally {
             preClick.set(previous);
             dispatchView.set(before);
         }
+    }
+
+    private static byte[] stackReply(org.bukkit.inventory.ItemStack item) {
+        var stack = PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(item));
+        var reply = new byte[stack.length + 1];
+        reply[0] = 1;
+        System.arraycopy(stack, 0, reply, 1, stack.length);
+        return reply;
+    }
+
+    private boolean stillOpen(View view) {
+        var custom = active.get(view.player.getEntityId());
+        return !view.closing && (view instanceof NativeView ? custom == null : custom == view);
     }
 
     private byte[] callClick(View view, int slot, int button, int mode, ItemStack current, boolean dragging) {
@@ -670,9 +716,7 @@ final class PluginMenus {
             : new InventoryClickEvent(view, type, slot, details.click(), action);
         event.setCancelled(view.player.getGameMode() == GameMode.SPECTATOR);
         host.manager.callEvent(event);
-        var custom = active.get(view.player.getEntityId());
-        return !event.isCancelled() && view.cursorWrites == writes
-            && (view instanceof NativeView ? custom == null : custom == view) ? ALLOW : DENY;
+        return !event.isCancelled() && view.cursorWrites == writes && stillOpen(view) ? ALLOW : DENY;
     }
 
     private byte[] drag(View view, RegistryFriendlyByteBuf input) {
@@ -681,7 +725,7 @@ final class PluginMenus {
         var oldCursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
         var cursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
         int size = input.readUnsignedByte();
-        int bound = view.top.getSize() + 36;
+        int bound = view instanceof NativeView ? view.countSlots() : view.top.getSize() + 36;
         if (oldCursor.isEmpty() || size > bound) return DENY;
         var items = new HashMap<Integer, org.bukkit.inventory.ItemStack>();
         for (int i = 0; i < size; i++) {
@@ -697,12 +741,8 @@ final class PluginMenus {
         int writes = view.cursorWrites;
         try {
             host.manager.callEvent(event);
-            if (view.cursorWrites != writes || event.isCancelled() || active.get(view.player.getEntityId()) != view) return DENY;
-            var stack = PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(event.getCursor()));
-            var reply = new byte[stack.length + 1];
-            reply[0] = 1;
-            System.arraycopy(stack, 0, reply, 1, stack.length);
-            return reply;
+            if (view.cursorWrites != writes || event.isCancelled() || !stillOpen(view)) return DENY;
+            return stackReply(event.getCursor());
         } finally {
             if (view.cursorWrites == writes) view.cursor = oldCursor;
         }

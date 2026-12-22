@@ -19,32 +19,89 @@ impl Player {
         mut data: &[u8],
         session: &mut Session<'_>,
     ) -> io::Result<()> {
-        let Some(slot) = menu_index(i16::from_be_bytes(read(&mut data)?)) else {
+        let raw = i16::from_be_bytes(read(&mut data)?);
+        let drop = raw < 0;
+        let grid = (1..=4).contains(&raw);
+        let index = menu_index(raw);
+        if !drop && index.is_none() && !(grid && self.menus.active.id() == 0) {
             return Ok(());
-        };
-        if self.has_transient_items() {
-            return self.send_slot(session.conn, session.registry, slot);
         }
         let count = varint(&mut data, 5)?;
-        if count == 0 {
+        let proposal = if count == 0 {
             end(data)?;
-            self.inventory[slot] = None;
+            None
+        } else {
+            let id = varint(&mut data, 5)?;
+            let Some(stack) = Menu::creative_stack(session.registry, id, count, data) else {
+                return self.reject_creative(session, raw);
+            };
+            Some(stack)
+        };
+        let old = if grid {
+            self.menus.active.crafting()[raw as usize - 1].clone()
+        } else {
+            index.and_then(|i| self.inventory[i].clone())
+        };
+        if !drop && old == proposal {
             return Ok(());
         }
-        let id = varint(&mut data, 5)?;
-        let Some(stack) = Menu::creative_stack(session.registry, id, count, data) else {
-            return self.send_slot(session.conn, session.registry, slot);
-        };
-        if (36..=39).contains(&slot)
-            && let Some(tables) = session.armor
-        {
-            let mut proposal = self.inventory.clone();
-            proposal[slot] = Some(stack.clone());
-            if tables.stats(&proposal, session.registry).is_err() {
-                return self.send_slot(session.conn, session.registry, slot);
-            }
+        if session.player_details {
+            session.publish(self);
         }
-        self.inventory[slot] = Some(stack);
+        let slot = if drop { crate::menu::OUTSIDE } else { raw };
+        let Some(stack) = session.inventory_proposal(
+            ContainerAction::Creative,
+            [i32::from(slot), 0],
+            old,
+            proposal.clone(),
+            Vec::new(),
+        )?
+        else {
+            return self.reject_creative(session, raw);
+        };
+        if drop {
+            if let Some(item) = stack
+                && self.menus.allow_creative_drop(session.time.global_tick())
+            {
+                self.throw_items(session, vec![item])?;
+            }
+            return Ok(());
+        }
+        let replaced = stack != proposal;
+        if let Some(index) = index {
+            if (36..=39).contains(&index)
+                && let Some(tables) = session.armor
+            {
+                let mut equipment = self.inventory.clone();
+                equipment[index] = stack.clone();
+                if tables.stats(&equipment, session.registry).is_err() {
+                    return self.reject_creative(session, raw);
+                }
+            }
+            self.inventory[index] = stack;
+        } else if let Some(preview) = self.menus.active.replace_transient(
+            499 + raw as u16,
+            stack,
+            &self.inventory,
+            session.world.recipes.as_deref(),
+            session.registry,
+        )? {
+            session.conn.send(crate::menu::SET_SLOT, &preview)?;
+        }
+        if replaced {
+            self.sync_inventory_slot(session, raw as usize, self.blocking_sword())?;
+        }
+        if session.player_details {
+            session.publish(self);
+        }
+        Ok(())
+    }
+
+    fn reject_creative(&mut self, session: &mut Session<'_>, raw: i16) -> io::Result<()> {
+        if raw >= 0 {
+            self.sync_inventory_slot(session, raw as usize, self.blocking_sword())?;
+            session.conn.send(crate::menu::SET_CURSOR_ITEM, &[0])?;
+        }
         Ok(())
     }
 

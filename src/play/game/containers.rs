@@ -62,10 +62,20 @@ pub(super) struct Containers {
     plugin: Option<plugin::Screen>,
     last_station_sound: i64,
     close_overflow: Vec<Item>,
+    creative_drop_until: i64,
     next_id: u8,
 }
 
 impl Containers {
+    // TickThrottler(20, 1480) decays one point per server tick.
+    pub(super) fn allow_creative_drop(&mut self, tick: i64) -> bool {
+        if self.creative_drop_until.saturating_sub(tick) >= 1480 {
+            return false;
+        }
+        self.creative_drop_until = self.creative_drop_until.max(tick).saturating_add(20);
+        true
+    }
+
     pub(super) fn token(&self) -> i32 {
         self.token
     }
@@ -169,6 +179,7 @@ impl Default for Containers {
             plugin: None,
             last_station_sound: 0,
             close_overflow: Vec::new(),
+            creative_drop_until: 0,
             next_id: 1,
         }
     }
@@ -216,6 +227,36 @@ fn craft_click_codes(click: &Click, creative: bool) -> [i32; 2] {
 }
 
 impl Session<'_> {
+    pub(super) fn inventory_proposal(
+        &self,
+        action: ContainerAction,
+        aux: [i32; 2],
+        old: Option<Item>,
+        cursor: Option<Item>,
+        slots: Vec<(u8, Item)>,
+    ) -> io::Result<Option<Option<Item>>> {
+        let Some(handler) = self.world.container_events.clone() else {
+            return Ok(Some(cursor));
+        };
+        let event = ContainerEvent {
+            action,
+            player: Some(self.slot.id),
+            world: self.world.dimension(),
+            pos: [0; 3],
+            aux1: aux[0],
+            aux2: aux[1],
+            metadata: "",
+        };
+        let result = self.slot.on_owner(&self.world.live, move || {
+            event.propose(&handler, old, cursor, slots)
+        })?;
+        Ok(result.filter(|stack| {
+            stack
+                .as_ref()
+                .is_none_or(|item| menu::metadata(self.registry, item).is_ok())
+        }))
+    }
+
     fn container_event(
         &self,
         action: ContainerAction,
@@ -1832,8 +1873,21 @@ impl Player {
         if self.menus.active.id() != click.container_id {
             return Ok(());
         }
+        let creative = self.abilities.mode == GameMode::Creative;
+        if let Some(pickup) = self.menus.active.single_drag_click(&click, creative) {
+            self.menus.active.reset_drag();
+            click = pickup;
+        }
         if session.controls.is_some() && self.menus.plugin.is_none() {
             let active = &self.menus.active;
+            if click.slot >= active.slot_count() as i16
+                || click.slot < -1 && click.slot != menu::OUTSIDE
+            {
+                return self.resync_click(session, &click);
+            }
+            if session.player_details && click.input != menu::ContainerInput::QuickCraft {
+                session.publish(self);
+            }
             let clicked = usize::try_from(click.slot)
                 .ok()
                 .and_then(|slot| active.slot(slot, &self.inventory))
@@ -1854,15 +1908,8 @@ impl Player {
                 return self.resync_click(session, &click);
             }
         }
-        let creative = self.abilities.mode == GameMode::Creative;
-        if self.menus.plugin.is_some() {
-            if let Some(pickup) = self.menus.active.single_drag_click(&click, creative) {
-                self.menus.active.reset_drag();
-                click = pickup;
-            }
-            if !self.allow_plugin_click(session, &click)? {
-                return self.resync_click(session, &click);
-            }
+        if self.menus.plugin.is_some() && !self.allow_plugin_click(session, &click)? {
+            return self.resync_click(session, &click);
         }
         if self.menus.active.is_lectern()
             || self.abilities.mode == GameMode::Spectator && self.menus.plugin.is_none()
@@ -1918,6 +1965,40 @@ impl Player {
             };
         }
 
+        if let Some(drag) = &changes.drag
+            && (self.menus.plugin.is_some() || session.world.container_events.is_some())
+        {
+            // End the sequence even if a listener vetoes the whole proposal.
+            self.menus.active.reset_drag();
+            let decision = if self.menus.plugin.is_some() {
+                self.plugin_drag_cursor(session, &active, &inventory, drag)?
+            } else {
+                session.publish(self);
+                let mut slots = Vec::with_capacity(drag.slots.len());
+                for &slot in &drag.slots {
+                    let Some(Some(item)) = active.slot(slot, &inventory) else {
+                        return self.resync_click(session, &click);
+                    };
+                    slots.push((slot as u8, item.clone()));
+                }
+                session.inventory_proposal(
+                    ContainerAction::Drag,
+                    [i32::from(active.id()), i32::from(drag.right)],
+                    self.menus.active.cursor().cloned(),
+                    active.cursor().cloned(),
+                    slots,
+                )?
+            };
+            let Some(cursor) = decision else {
+                if self.menus.plugin.is_some() {
+                    self.poll_plugin_menu(session)?;
+                }
+                return self.resync_click(session, &click);
+            };
+            active.set_plugin_cursor(cursor);
+            changes.resync = true;
+        }
+
         if let Some(pos) = enchanting
             && active.container() != self.menus.active.container()
             && let Some(input) = &active.container()[0]
@@ -1929,19 +2010,6 @@ impl Player {
             )?
         {
             active.clear_enchanting_offers();
-        }
-
-        if self.menus.plugin.is_some()
-            && let Some(drag) = &changes.drag
-        {
-            // End the sequence even when a listener rejects the staged changes.
-            self.menus.active.reset_drag();
-            let Some(cursor) = self.plugin_drag_cursor(session, &active, &inventory, drag)? else {
-                self.poll_plugin_menu(session)?;
-                return self.resync_click(session, &click);
-            };
-            active.set_plugin_cursor(cursor);
-            changes.resync = true;
         }
 
         // Prepare every drop before any owner can debit a shared slot
@@ -2636,4 +2704,244 @@ fn native_chest_close_payload_distinguishes_client_plugin_and_unload() -> io::Re
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod inventory_event_tests {
+    use super::*;
+
+    fn stone(count: u8) -> Item {
+        Item::new("stone", count).unwrap()
+    }
+
+    fn event(action: ContainerAction, slot: i32) -> ContainerEvent<'static> {
+        ContainerEvent {
+            action,
+            player: Some(42),
+            world: BuiltinDimension::Overworld,
+            pos: [0; 3],
+            aux1: slot,
+            aux2: 0,
+            metadata: "",
+        }
+    }
+
+    #[test]
+    fn creative_proposal_distinguishes_veto_clear_and_replacement() {
+        let creative = event(ContainerAction::Creative, 36);
+        let clear: ContainerEvents = Arc::new(|e| {
+            e.edit_inventory(|old, next, slots| {
+                assert_eq!(old, Some(&stone(1)));
+                assert_eq!(next, Some(&stone(2)));
+                assert!(slots.is_empty());
+                Some(None)
+            })
+        });
+        assert_eq!(
+            creative.propose(&clear, Some(stone(1)), Some(stone(2)), vec![]),
+            Some(None)
+        );
+        let deny: ContainerEvents = Arc::new(|e| e.edit_inventory(|_, _, _| None));
+        assert_eq!(creative.propose(&deny, Some(stone(2)), None, vec![]), None);
+        let replace: ContainerEvents =
+            Arc::new(|e| e.edit_inventory(|_, _, _| Some(Some(stone(3)))));
+        assert_eq!(
+            creative.propose(&replace, None, Some(stone(1)), vec![]),
+            Some(Some(stone(3)))
+        );
+        assert!(!creative.edit_inventory(|_, _, _| panic!("event already finished")));
+    }
+
+    #[test]
+    fn drag_cursor_edits_are_scoped_to_the_owner_callback() {
+        let drag = event(ContainerAction::Drag, 7);
+        let handler: ContainerEvents = Arc::new(|e| {
+            let nested = event(ContainerAction::Creative, 36);
+            let deny: ContainerEvents = Arc::new(|_| false);
+            assert_eq!(nested.propose(&deny, None, Some(stone(9)), vec![]), None);
+            e.edit_inventory(|old, next, slots| {
+                assert_eq!(old, Some(&stone(5)));
+                assert_eq!(next, Some(&stone(1)));
+                assert_eq!(slots, [(0, stone(2)), (30, stone(2))]);
+                Some(None)
+            })
+        });
+        assert_eq!(
+            drag.propose(
+                &handler,
+                Some(stone(5)),
+                Some(stone(1)),
+                vec![(0, stone(2)), (30, stone(2))]
+            ),
+            Some(None)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn native_click_veto_prevents_top_pickup_and_outside_drop() -> io::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let settings = PlaySettings {
+            controls: Some(Arc::new(move |_, event| {
+                if let PlayerControl::InventoryClick {
+                    id,
+                    slot,
+                    clicked,
+                    cursor,
+                    ..
+                } = event
+                {
+                    tx.send((id, slot, clicked, cursor)).unwrap();
+                }
+                ControlReply {
+                    cancelled: true,
+                    ..Default::default()
+                }
+            })),
+            ..Default::default()
+        };
+        with_menu_session(&settings, |player, session| {
+            player.abilities.mode = GameMode::Survival;
+            player.menus.active = Menu::chest(7, 1, vec![Some(stone(3))])?;
+            player.handle_click(session, &[7, 0, 0, 0, 0, 0, 0, 0])?;
+            assert_eq!(rx.try_recv().unwrap(), (7, 0, Some(stone(3)), None));
+            assert_eq!(player.menus.active.container()[0], Some(stone(3)));
+            assert!(player.menus.active.cursor().is_none());
+            let [hi, lo] = menu::OUTSIDE.to_be_bytes();
+            for window in [7, 0] {
+                if window == 0 {
+                    player.menus.active = Menu::inventory();
+                }
+                player.menus.active.set_plugin_cursor(Some(stone(5)));
+                player.handle_click(session, &[window, 0, hi, lo, 1, 0, 0, 0])?;
+                assert_eq!(
+                    rx.try_recv().unwrap(),
+                    (u64::from(window), -999, None, Some(stone(5)))
+                );
+                assert_eq!(player.menus.active.cursor(), Some(&stone(5)));
+                assert!(session.world.drops(session.view.center, 0).items.is_empty());
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn native_drag_veto_then_replacement_is_atomic_across_both_inventories() -> io::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let veto = AtomicBool::new(true);
+        let settings = PlaySettings {
+            player_details: true,
+            container_events: Some(Arc::new(move |event| {
+                if event.action != ContainerAction::Drag {
+                    return true;
+                }
+                event.edit_inventory(|old, next, slots| {
+                    tx.send((
+                        event.aux1,
+                        event.aux2,
+                        old.cloned(),
+                        next.cloned(),
+                        slots.to_vec(),
+                    ))
+                    .unwrap();
+                    (!veto.fetch_xor(true, Ordering::Relaxed)).then(|| Some(stone(2)))
+                })
+            })),
+            ..Default::default()
+        };
+        with_menu_session(&settings, |player, session| {
+            player.abilities.mode = GameMode::Survival;
+            for (id, first, last, mode) in [(0, 9, 45, 0), (7, 0, 35, 4)] {
+                player.menus.active = if id == 0 {
+                    Menu::inventory()
+                } else {
+                    Menu::hopper(id, vec![None; 5])?
+                };
+                player.menus.active.set_plugin_cursor(Some(stone(5)));
+                let before = player.inventory.clone();
+                for denied in [true, false] {
+                    let [hi, lo] = menu::OUTSIDE.to_be_bytes();
+                    for (h, l, step) in [(hi, lo, 0), (0, first, 1), (0, last, 1), (hi, lo, 2)] {
+                        player.handle_click(session, &[id, 0, h, l, mode + step, 5, 0, 0])?;
+                    }
+                    let count = if mode == 0 { 2 } else { 1 };
+                    assert_eq!(
+                        rx.try_recv().unwrap(),
+                        (
+                            i32::from(id),
+                            i32::from(mode >> 2),
+                            Some(stone(5)),
+                            Some(stone(5 - count * 2)),
+                            vec![(first, stone(count)), (last, stone(count))]
+                        )
+                    );
+                    assert!(rx.try_recv().is_err());
+                    assert!(!player.menus.active.dragging());
+                    if denied {
+                        assert_eq!(player.inventory, before);
+                        assert_eq!(player.menus.active.cursor(), Some(&stone(5)));
+                        assert!(player.menus.active.container().iter().all(Option::is_none));
+                    } else {
+                        assert_eq!(player.menus.active.cursor(), Some(&stone(2)));
+                        for raw in [first, last] {
+                            assert_eq!(
+                                player.menus.active.slot(raw as usize, &player.inventory),
+                                Some(&Some(stone(count)))
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn creative_slot_veto_insert_clear_replace_and_skip_unchanged() -> io::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let settings = PlaySettings {
+            container_events: Some(Arc::new(move |event| {
+                if event.action != ContainerAction::Creative {
+                    return true;
+                }
+                event.edit_inventory(|old, next, _| {
+                    tx.send((event.aux1, old.cloned(), next.cloned())).unwrap();
+                    match next.map(|stack| stack.count) {
+                        Some(2) => Some(Some(stone(3))),
+                        Some(4) => Some(None),
+                        _ => None,
+                    }
+                })
+            })),
+            ..Default::default()
+        };
+        with_menu_session(&settings, |player, session| {
+            player.abilities.mode = GameMode::Creative;
+            player.inventory[0] = Some(stone(1));
+            let id = session
+                .registry
+                .id("minecraft:item", "minecraft:stone")
+                .unwrap();
+            for (count, expected) in [(1, 1), (5, 1), (0, 1), (2, 3), (4, 0)] {
+                let mut packet = vec![0, 36, count];
+                if count != 0 {
+                    put_varint(&mut packet, id as usize);
+                    packet.extend([0, 0]);
+                }
+                let old = player.inventory[0].clone();
+                player.creative_slot(&packet, session)?;
+                if count != 1 {
+                    assert_eq!(
+                        rx.try_recv().unwrap(),
+                        (36, old, (count > 0).then(|| stone(count)))
+                    );
+                }
+                assert!(rx.try_recv().is_err());
+                assert_eq!(player.inventory[0], (expected > 0).then(|| stone(expected)));
+            }
+            Ok(())
+        })
+    }
 }

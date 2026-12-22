@@ -318,7 +318,9 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
                 let Some(live) = crate::plugins::live_access() else {
                     return ControlReply::default();
                 };
-                return personal_click(dispatch, id, event, &live.registry);
+                return native_click(dispatch, id, event, |payload, stack| {
+                    rustolia::menu::write_stack(payload, &live.registry, stack)
+                });
             }
             // Routed by the gameplay bridge after native controls have run.
             PlayerControl::Food { .. }
@@ -405,15 +407,15 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
     })
 }
 
-fn personal_click(
+fn native_click(
     dispatch: Dispatch,
     id: i32,
     event: PlayerControl,
-    registry: &rustolia::registry::RegistrySnapshot,
+    write_stack: impl Fn(&mut Vec<u8>, Option<&rustolia::player_data::Item>) -> std::io::Result<()>,
 ) -> ControlReply {
     let PlayerControl::InventoryClick {
-        id: 0,
-        slot: slot @ 0..=45,
+        id: window,
+        slot,
         button,
         mode,
         clicked,
@@ -422,25 +424,19 @@ fn personal_click(
     else {
         return ControlReply::default();
     };
-    // Drag and occupied crafting results have their own callbacks.
-    let valid = match mode {
-        0 | 1 | 4 | 6 => button <= 1,
-        2 => button <= 8 || button == 40,
-        3 => button == 0 || button == 2,
-        _ => false,
-    };
-    if !valid || slot == 0 && clicked.is_some() {
+    // The connection validates the slot against its current menu. Java
+    // checks the window again before resolving the Bukkit inventory view.
+    if mode == 5 {
         return ControlReply::default();
     }
-    let mut payload = slot.to_be_bytes().to_vec();
+    let mut payload = window.to_be_bytes().to_vec();
+    payload.extend(slot.to_be_bytes());
     payload.extend([button, mode]);
-    for item in [&clicked, &cursor] {
-        if rustolia::menu::write_stack(&mut payload, registry, item.as_ref()).is_err() {
-            return ControlReply::default();
-        }
-    }
+    let allowed = write_stack(&mut payload, clicked.as_ref()).is_ok()
+        && write_stack(&mut payload, cursor.as_ref()).is_ok()
+        && menu_exchange(dispatch, id, 3005, payload).as_deref() == Some(&[1]);
     ControlReply {
-        cancelled: menu_exchange(dispatch, id, 3005, payload).as_deref() == Some(&[0]),
+        cancelled: !allowed,
         ..Default::default()
     }
 }
@@ -1200,6 +1196,38 @@ pub(super) fn player_chunk(dispatch: Dispatch, event: rustolia::play::PlayerChun
 }
 
 pub(super) fn container(dispatch: Dispatch, event: rustolia::play::ContainerEvent<'_>) -> bool {
+    use rustolia::play::ContainerAction;
+    if matches!(
+        event.action,
+        ContainerAction::Drag | ContainerAction::Creative
+    ) {
+        return event.edit_inventory(|old, cursor, slots| {
+            let live = crate::plugins::live_access()?;
+            let registry = &live.registry;
+            let mut payload = event.aux1.to_be_bytes().to_vec();
+            let drag = event.action == ContainerAction::Drag;
+            if drag {
+                payload.push(event.aux2 as u8);
+            }
+            rustolia::menu::write_stack(&mut payload, registry, old).ok()?;
+            rustolia::menu::write_stack(&mut payload, registry, cursor).ok()?;
+            if drag {
+                payload.push(u8::try_from(slots.len()).ok()?);
+                for (slot, stack) in slots {
+                    payload.push(*slot);
+                    rustolia::menu::write_stack(&mut payload, registry, Some(stack)).ok()?;
+                }
+            }
+            let action = if drag { 3006 } else { 3007 };
+            let reply = menu_exchange(dispatch, event.player?, action, payload)?;
+            let [1, stack @ ..] = reply.as_slice() else {
+                return None;
+            };
+            rustolia::menu::read_plugin_stacks(stack, 1, registry)
+                .ok()?
+                .pop()
+        });
+    }
     let mut payload = Vec::with_capacity(22 + event.metadata.len());
     payload.extend([
         event.action as u8,
@@ -1347,6 +1375,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_container_and_outside_clicks_require_an_explicit_allow() {
+        thread_local! {
+            static INPUT: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+        }
+        extern "C" fn veto(id: i32, action: i32, length: i32) -> i32 {
+            if id != 42 || action != 3005 {
+                return 0;
+            }
+            let mut bytes = Vec::new();
+            for offset in (0..length).step_by(8) {
+                bytes.extend(rustolia_command_read(offset).to_be_bytes());
+            }
+            bytes.truncate(length as usize);
+            INPUT.with_borrow_mut(|calls| calls.push(bytes));
+            i32::from(rustolia_command_write(0, 1) == 0)
+        }
+        extern "C" fn malformed(_: i32, _: i32, _: i32) -> i32 {
+            i32::from(rustolia_command_write(1 << 56, 2) == 0)
+        }
+        let click = |dispatch, id, slot| {
+            native_click(
+                dispatch,
+                42,
+                PlayerControl::InventoryClick {
+                    id,
+                    slot,
+                    button: 1,
+                    mode: 0,
+                    clicked: None,
+                    cursor: None,
+                },
+                |bytes, _| {
+                    bytes.push(0);
+                    Ok(())
+                },
+            )
+        };
+        for (window, raw) in [(7, 0), (1, 40), (7, -999), (0, -999)] {
+            assert!(click(veto, window, raw).cancelled);
+            let mut expected = window.to_be_bytes().to_vec();
+            expected.extend(raw.to_be_bytes());
+            expected.extend([1, 0, 0, 0]);
+            assert_eq!(INPUT.take(), [expected]);
+        }
+        assert!(click(malformed, 1, 9).cancelled);
+    }
+
+    #[test]
     #[ignore = "requires the vanilla registry snapshot"]
     fn personal_hotbar_click_exchanges_pre_click_stacks_and_veto() -> std::io::Result<()> {
         use rustolia::player_data::Item;
@@ -1373,7 +1449,7 @@ mod tests {
         )?;
         let stack = Some(Item::new("diamond", 5)?);
         let click = |id, slot, button, mode, clicked, cursor| {
-            personal_click(
+            native_click(
                 dispatch,
                 42,
                 PlayerControl::InventoryClick {
@@ -1384,18 +1460,18 @@ mod tests {
                     clicked,
                     cursor,
                 },
-                &registry,
+                |payload, stack| rustolia::menu::write_stack(payload, &registry, stack),
             )
         };
         assert!(click(0, 36, 1, 0, stack.clone(), None).cancelled);
         assert!(!click(0, 37, 0, 0, None, stack.clone()).cancelled);
-        for (id, slot, mode) in [(1, 36, 0), (0, 46, 0), (0, 0, 0), (0, 37, 5)] {
-            assert!(!click(id, slot, 0, mode, stack.clone(), None).cancelled);
-        }
-        let mut pickup = vec![0, 0, 0, 36, 1, 0];
+        assert!(!click(0, 37, 0, 5, stack.clone(), None).cancelled);
+        let mut pickup = vec![0; 8];
+        pickup.extend([0, 0, 0, 36, 1, 0]);
         rustolia::menu::write_stack(&mut pickup, &registry, stack.as_ref())?;
         pickup.push(0);
-        let mut deposit = vec![0, 0, 0, 37, 0, 0, 0];
+        let mut deposit = vec![0; 8];
+        deposit.extend([0, 0, 0, 37, 0, 0, 0]);
         rustolia::menu::write_stack(&mut deposit, &registry, stack.as_ref())?;
         assert_eq!(INPUT.take(), [(42, 3005, pickup), (42, 3005, deposit)]);
         Ok(())
