@@ -126,7 +126,61 @@ pub(crate) fn entity_views(
     if id < 0 {
         return None;
     }
+    if dimension >= 256 && id > 0 {
+        return living_view(dimension & 255, id, dimension >> 8, visit);
+    }
     visit_entity_views(dimension, EntityQuery::Id(id), visit)
+}
+
+// The low byte selects a dimension or a login. A nonzero selector requests
+// one additional row without changing the existing spatial enumeration ABI.
+const PLAYER: i32 = 3;
+
+fn living_view(
+    target: i32,
+    id: i32,
+    selector: i32,
+    visit: super::containers::VisitWord,
+) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    let mut bytes = Vec::new();
+    if selector == 1 {
+        let fields = if target == PLAYER {
+            live.players.plugin_living_properties(id)?
+        } else {
+            let [flags, ticks, maximum, last, absorption] =
+                live.dimension(target)?.plugin_mob_properties(id)?;
+            [
+                flags,
+                ticks,
+                maximum,
+                last,
+                absorption,
+                f32::NAN.to_bits() as i32,
+            ]
+        };
+        for value in fields {
+            bytes.extend(value.to_be_bytes());
+        }
+    } else {
+        let key = live
+            .registry
+            .name("minecraft:attribute", u32::try_from(selector - 2).ok()?)?;
+        let (base, value, modifiers) = if target == PLAYER {
+            live.players.plugin_living_attribute(id, key)?
+        } else {
+            live.dimension(target)?.plugin_mob_attribute(id, key)?
+        };
+        bytes.extend(base.to_be_bytes());
+        bytes.extend(value.to_be_bytes());
+        for (name, amount, operation) in modifiers {
+            bytes.extend(i32::try_from(name.len()).ok()?.to_be_bytes());
+            bytes.extend(name.as_bytes());
+            bytes.extend(amount.to_be_bytes());
+            bytes.push(operation);
+        }
+    }
+    super::visit_bytes(&bytes, visit)
 }
 
 pub(crate) fn entity_views_in_chunk(
@@ -342,6 +396,115 @@ fn mob_action(
 
 pub(crate) type ReadName = extern "C" fn(i32) -> i32;
 
+// Combat history outlives the mounted registry. As with DamageCommand, only
+// intern keys resolved against the server registry, never arbitrary input.
+fn damage_key(registry: &rustolia::registry::RegistrySnapshot, name: &str) -> Option<&'static str> {
+    use std::sync::{LazyLock, Mutex};
+    static KEYS: LazyLock<Mutex<std::collections::HashSet<&'static str>>> =
+        LazyLock::new(Default::default);
+    let name = registry.name(
+        "minecraft:damage_type",
+        registry.id("minecraft:damage_type", name)?,
+    )?;
+    let mut keys = KEYS.lock().ok()?;
+    if let Some(key) = keys.get(name) {
+        return Some(*key);
+    }
+    let key: &'static str = name.to_owned().leak();
+    keys.insert(key);
+    Some(key)
+}
+
+fn living_edit(
+    target: i32,
+    id: i32,
+    field: i32,
+    value: i32,
+    read: Option<ReadName>,
+) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    let player = target == PLAYER;
+    if !player && crate::live::in_event_frame() {
+        return None;
+    }
+    if matches!(field, 15..=18) {
+        let read = read?;
+        let payload = crate::plugins::bridge_text(value, 4096, |offset| read(offset))?;
+        if field == 17 {
+            let (name, edit) = payload.split_once(' ')?;
+            return entity_status(if player {
+                live.players.plugin_edit_living_attribute(id, name, edit)
+            } else {
+                live.dimension(target)?
+                    .plugin_edit_mob_attribute(id, name, edit)
+            });
+        }
+        if field == 18 {
+            let mut parts = payload.split(' ');
+            let key = parts.next()?;
+            let mut actor = || parts.next()?.parse::<i32>().ok().filter(|v| *v >= 0);
+            let direct = actor()?;
+            let source = actor()?;
+            let amount = parts
+                .next()?
+                .parse::<f64>()
+                .ok()
+                .filter(|v| *v > 0. && (*v as f32).is_finite())?;
+            let coord = |part: &str| part.parse::<f64>().ok().filter(|v| v.is_finite());
+            let at = match parts.next() {
+                Some(x) => Some([coord(x)?, coord(parts.next()?)?, coord(parts.next()?)?]),
+                None => None,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            let cause = damage_key(&live.registry, key)?;
+            if player {
+                return entity_status(live.players.plugin_living_damage(
+                    id,
+                    amount,
+                    [direct, source],
+                    at,
+                    cause,
+                    &live.registry,
+                ));
+            }
+            return entity_status(live.dimension(target)?.plugin_damage_mob_from(
+                id,
+                amount,
+                source,
+                live.players.plugin_player_uuid(source),
+                cause,
+            ));
+        }
+        let values = payload
+            .split(' ')
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        return entity_status(live.dimension(target)?.plugin_edit_mob_state(
+            id,
+            field as u8,
+            &values,
+        ));
+    }
+    if read.is_some() {
+        return None;
+    }
+    if player {
+        return entity_status(live.players.plugin_edit_living(id, field, value));
+    }
+    let number = match field {
+        11 | 12 => f64::from(value),
+        13 | 14 => f64::from(f32::from_bits(value as u32)),
+        _ => return None,
+    };
+    entity_status(
+        live.dimension(target)?
+            .plugin_edit_mob_state(id, field as u8, &[number]),
+    )
+}
+
 pub(crate) fn edit_entity(
     dimension: i32,
     id: i32,
@@ -352,8 +515,11 @@ pub(crate) fn edit_entity(
     if id <= 0 {
         return None;
     }
+    if dimension == PLAYER || (11..=18).contains(&field) {
+        return living_edit(dimension, id, field, value, read);
+    }
     let name = match (field, value, read) {
-        (0, -1, None) | (1..=4, 0..=1, None) => None,
+        (0, -1, None) | (1..=10, 0..=1, None) => None,
         (0, 0..=32767, Some(read)) => {
             let name = crate::plugins::bridge_text(value, 32767, |offset| read(offset))?;
             if name.is_empty() {
@@ -454,6 +620,9 @@ pub fn set_vitals(id: i32, field: i32, value: f64) -> Option<bool> {
     let live = crate::plugins::live_access()?;
     let float = value as f32;
     let vital = match field {
+        0 if value == 0. => {
+            return live.players.plugin_edit_living(id, 21, 0).ok();
+        }
         0 if float.is_finite() && float > 0. => {
             // Validate the original double before narrowing to the wire float.
             let Some(view) = live.players.details(id) else {

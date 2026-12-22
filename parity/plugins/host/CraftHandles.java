@@ -123,6 +123,26 @@ final class CraftHandles {
         }
     }
 
+    static void bindLiving(CraftPlayer player) {
+        var handle = player.getHandle();
+        doAnswer(call -> (float) player.getHealth()).when(handle).getHealth();
+        doAnswer(call -> (float) player.getMaxHealth()).when(handle).getMaxHealth();
+        doAnswer(call -> (float) player.getAbsorptionAmount()).when(handle).getAbsorptionAmount();
+        doAnswer(call -> player.isMarkedInvulnerable()).when(handle).isInvulnerable();
+        doAnswer(call -> {
+            player.setHealth(call.<Float>getArgument(0));
+            return null;
+        }).when(handle).setHealth(anyFloat());
+        doAnswer(call -> {
+            player.setAbsorptionAmount(call.<Float>getArgument(0));
+            return null;
+        }).when(handle).setAbsorptionAmount(anyFloat());
+        doAnswer(call -> {
+            player.setInvulnerable(call.getArgument(0));
+            return null;
+        }).when(handle).setPermanentlyInvulnerable(anyBoolean());
+    }
+
     static CraftPlayer player(int id, GameProfile profile) {
         var player = mock(CraftPlayer.class, EntityAdapterDefaults.mockSettings());
         var handle = mock(ServerPlayer.class, withSettings().stubOnly());

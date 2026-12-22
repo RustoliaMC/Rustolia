@@ -18,6 +18,8 @@ import org.bukkit.Sound;
 import org.bukkit.NamespacedKey;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.attribute.AttributeModifier;
+import org.bukkit.craftbukkit.attribute.CraftAttribute;
 import org.bukkit.craftbukkit.attribute.CraftAttributeInstance;
 import org.bukkit.craftbukkit.CraftSound;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
@@ -130,6 +132,7 @@ final class EntityAdapterDefaults {
 
     static Object mockDefault(InvocationOnMock call) throws Throwable {
         return switch (call.getMethod().getName()) {
+            case "saveData", "loadData" -> throw new IllegalStateException("Player data requires a live login owner");
             case "getPersistentDataContainer", "getPersistentDataView" -> persistentData((Entity) call.getMock());
             case "getMetadata" -> List.of();
             case "hasMetadata" -> false;
@@ -185,7 +188,7 @@ final class EntityAdapterDefaults {
         volatile Villager.Profession profession;
         volatile Villager.Type villagerType;
         private EntityEquipment equipment;
-        private AttributeInstance maxHealth;
+        private final Map<Attribute, AttributeInstance> attributes = new HashMap<>();
 
         LivingState(LivingEntity entity) {
             combat = new SnapshotCombatTracker(entity);
@@ -197,15 +200,78 @@ final class EntityAdapterDefaults {
             return equipment;
         }
 
-        synchronized AttributeInstance maxHealth(LivingEntity entity) {
-            if (maxHealth == null) {
-                var handle = new net.minecraft.world.entity.ai.attributes.AttributeInstance(
-                    net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH, ignored -> {});
-                handle.setBaseValue(defaultMaxHealth(entity));
-                maxHealth = new CraftAttributeInstance(handle, Attribute.MAX_HEALTH);
-            }
-            return maxHealth;
+        synchronized AttributeInstance attribute(LivingEntity entity, Attribute type) {
+            return attributes.computeIfAbsent(type, key -> {
+                var handle = CraftAttribute.bukkitToMinecraftHolder(key);
+                double base = defaultAttribute(entity, handle, Double.NaN);
+                if (Double.isNaN(base)) return null;
+                var instance = new net.minecraft.world.entity.ai.attributes.AttributeInstance(handle, ignored -> {});
+                instance.setBaseValue(base);
+                return new CraftAttributeInstance(instance, key);
+            });
         }
+    }
+
+    // Retained instances resolve the current owner and sample the native
+    // attribute on each access, including after a dimension transfer.
+    static AttributeInstance liveAttribute(LivingEntity entity, Attribute attribute, RustApiBridge api,
+            java.util.function.IntSupplier target) {
+        if (attribute == null) throw new IllegalArgumentException("attribute cannot be null");
+        var holder = CraftAttribute.bukkitToMinecraftHolder(attribute);
+        double initial = defaultAttribute(entity, holder, Double.NaN);
+        if (Double.isNaN(initial)) return null;
+        String key = attribute.getKey().asString();
+        int index = api.registryId("minecraft:attribute", key);
+        if (index < 0) return null;
+        return RustWorld.adapter(AttributeInstance.class, (proxy, method, args) -> {
+            int owner = target.getAsInt(), id = entity.getEntityId();
+            String name = method.getName();
+            if (name.equals("getAttribute")) return attribute;
+            if (name.equals("getDefaultValue")) return attribute.getDefaultValue();
+            var row = api.livingView(owner, id, 2 + index);
+            if (row == null) {
+                if (attribute == Attribute.MAX_HEALTH && (name.equals("getValue") || name.equals("getBaseValue")))
+                    return entity.getMaxHealth();
+                throw new IllegalStateException("Attribute is no longer available");
+            }
+            double base = row.getDouble(), value = row.getDouble();
+            if (name.equals("getBaseValue")) return base;
+            if (name.equals("getValue")) return value;
+            if (name.equals("setBaseValue")) {
+                double next = (double) args[0];
+                if (!Double.isFinite(next)) throw new IllegalArgumentException("Invalid attribute base");
+                return api.editLiving(owner, id, RustApiBridge.ATTRIBUTE, 0, key + " base " + next);
+            }
+            var handle = new net.minecraft.world.entity.ai.attributes.AttributeInstance(holder, ignored -> {});
+            while (row.hasRemaining()) {
+                byte[] bytes = new byte[row.getInt()];
+                row.get(bytes);
+                var identifier = net.minecraft.resources.Identifier.parse(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+                handle.addPermanentModifier(new net.minecraft.world.entity.ai.attributes.AttributeModifier(
+                    identifier, row.getDouble(), net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.values()[row.get()]));
+            }
+            var instance = new CraftAttributeInstance(handle, attribute);
+            if (name.equals("getModifiers")) return instance.getModifiers();
+            if (args[0] == null) throw new IllegalArgumentException("Modifier or key cannot be null");
+            AttributeModifier modifier = args[0] instanceof AttributeModifier m ? m
+                : args[0] instanceof UUID uuid ? instance.getModifier(uuid) : instance.getModifier((Key) args[0]);
+            if (name.equals("getModifier")) return modifier;
+            if (name.equals("removeModifier")) {
+                if (modifier == null) return null;
+                return api.editLiving(owner, id, RustApiBridge.ATTRIBUTE, 0, key + " remove " + modifier.getKey());
+            }
+            if (!Double.isFinite(modifier.getAmount())) throw new IllegalArgumentException("Invalid modifier amount");
+            if (instance.getModifier(modifier.getKey()) != null) throw new IllegalArgumentException("Duplicate modifier");
+            String op = name.equals("addTransientModifier") ? " transient " : " add ";
+            return api.editLiving(owner, id, RustApiBridge.ATTRIBUTE, 0,
+                key + op + modifier.getKey() + " " + modifier.getAmount() + " " + modifier.getOperation().ordinal());
+        });
+    }
+
+    static Void setMaxHealth(LivingEntity entity, double amount) {
+        if (!(amount > 0) || !Double.isFinite(amount)) throw new IllegalArgumentException("Invalid maximum health");
+        entity.getAttribute(Attribute.MAX_HEALTH).setBaseValue(amount);
+        return null;
     }
 
     private static final class SnapshotCombatTracker implements CombatTracker {
@@ -243,6 +309,7 @@ final class EntityAdapterDefaults {
         var value = entity(entity, method.getName(), args);
         if (value != UNHANDLED) return value;
         switch (method.getName()) {
+            case "saveData", "loadData": throw new IllegalStateException("Player data requires a live login owner");
             case "getPersistentDataContainer", "getPersistentDataView": return persistentData(entity);
             case "getScheduler": return scheduler(entity);
             case "getWidth": return entity.getBoundingBox().getWidthX();
@@ -259,7 +326,7 @@ final class EntityAdapterDefaults {
             case "getPickItemStack":
                 var material = Material.matchMaterial(entity.getType().getKey().asString() + "_spawn_egg");
                 return material == null ? null : ItemStack.of(material);
-            case "isInvulnerableTo": return entity.isInvulnerable();
+            case "isInvulnerableTo": return invulnerableTo(entity, (org.bukkit.damage.DamageSource) args[0]);
             case "isAlliedTo": return args.length > 0 && alliedTo(entity, (Entity) args[0]);
             case "collidesAt": return args.length > 0 && collidesAt(entity, (Location) args[0]);
             case "wouldCollideUsing": return args.length > 0 && collides(entity, (BoundingBox) args[0]);
@@ -553,6 +620,13 @@ final class EntityAdapterDefaults {
         return BuiltInRegistries.ENTITY_TYPE.getValue(CraftNamespacedKey.toMinecraft(entity.getType().getKey()));
     }
 
+    static boolean invulnerableTo(Entity entity, org.bukkit.damage.DamageSource source) {
+        if (source == null) throw new IllegalArgumentException("damageSource cannot be null");
+        return entity.isMarkedInvulnerable()
+            && !org.bukkit.craftbukkit.damage.CraftDamageType.bukkitToMinecraftHolder(source.getDamageType())
+                .is(net.minecraft.tags.DamageTypeTags.BYPASSES_INVULNERABILITY);
+    }
+
     static double gravity(Entity entity) {
         return switch (entity.getType()) {
             case ITEM, FALLING_BLOCK, TNT, OAK_BOAT -> 0.04;
@@ -628,9 +702,8 @@ final class EntityAdapterDefaults {
     static Object living(LivingEntity entity, String name, Object... args) {
         var data = state(entity);
         return switch (name) {
-            case "getAttribute" -> Attribute.MAX_HEALTH.equals(Objects.requireNonNull(args[0]))
-                ? data.maxHealth(entity) : null;
-            case "getMaxHealth" -> data.maxHealth(entity).getValue();
+            case "getAttribute" -> data.attribute(entity, (Attribute) Objects.requireNonNull(args[0]));
+            case "getMaxHealth" -> data.attribute(entity, Attribute.MAX_HEALTH).getValue();
             case "getAge" -> data.age;
             case "isAdult" -> data.age >= 0;
             case "isBaby" -> data.age < 0;

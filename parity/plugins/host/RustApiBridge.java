@@ -1141,6 +1141,50 @@ final class RustApiBridge {
         }
     }
 
+    // Target 3 denotes a login (independent of its current dimension).
+    // Entity view selector 1 is living state, 2 + registry ID is an attribute.
+    static final int PLAYER = 3;
+    static final int INVULNERABLE = 4, GRAVITY = 5, PERSISTENT = 6, AI = 7, COLLIDABLE = 8,
+        PICKUP = 9, DESPAWN = 10, IMMUNITY = 11, MAX_IMMUNITY = 12, LAST_DAMAGE = 13,
+        ABSORPTION = 14, MOTION = 15, ROTATION = 16, ATTRIBUTE = 17, DAMAGE = 18, SAVE = 19, LOAD = 20, HEALTH = 21,
+        FRESH_HIT = 22, STRONGER_HIT = 23;
+
+    ByteBuffer livingView(int target, int id, int selector) {
+        var receiver = new ContainerBytes();
+        int length;
+        try (var arena = Arena.ofConfined()) {
+            var visit = linker.upcallStub(receiveContainer.bindTo(receiver), CONTAINER_WORD, arena);
+            length = (int) entityViews.invokeExact((selector << 8) | target, id, visit);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust living state lookup failed", error);
+        }
+        if (length <= 0) return null;
+        return receiver.bytes.limit(length);
+    }
+
+    record LivingState(int flags, int ticks, int maximum, double last, double absorption, double pendingHealth) {
+        boolean flag(int bit) { return (flags & (1 << bit)) != 0; }
+    }
+
+    LivingState livingState(int target, int id) {
+        var data = livingView(target, id, 1);
+        if (data == null) throw new IllegalStateException("Living entity is no longer available");
+        return new LivingState(data.getInt(), data.getInt(), data.getInt(), data.getFloat(), data.getFloat(), data.getFloat());
+    }
+
+    Void editLiving(int target, int id, int field, int value, String payload) {
+        int status = editEntity(target, id, field, value, payload);
+        if (target == PLAYER) requirePlayerAction(status, "Player edit is unavailable");
+        else RustWorld.checkEntityWrite(status);
+        return null;
+    }
+
+    Void editAmount(int target, int id, int field, double value) {
+        if (!Float.isFinite((float) value) || (field == ABSORPTION && value < 0))
+            throw new IllegalArgumentException("Invalid combat amount");
+        return editLiving(target, id, field, Float.floatToRawIntBits((float) value), null);
+    }
+
     int editEntity(int dimension, int id, int field, int value, String name) {
         try (var arena = Arena.ofConfined()) {
             MemorySegment read = MemorySegment.NULL;

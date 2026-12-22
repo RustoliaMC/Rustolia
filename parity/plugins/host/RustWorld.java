@@ -1532,7 +1532,13 @@ final class RustWorld {
             case "setCustomNameVisible" -> 1;
             case "setGlowing" -> 2;
             case "setSilent" -> 3;
-            case "setInvulnerable" -> 4;
+            case "setInvulnerable" -> RustApiBridge.INVULNERABLE;
+            case "setGravity" -> RustApiBridge.GRAVITY;
+            case "setPersistent" -> RustApiBridge.PERSISTENT;
+            case "setAI" -> RustApiBridge.AI;
+            case "setCollidable" -> RustApiBridge.COLLIDABLE;
+            case "setCanPickupItems" -> RustApiBridge.PICKUP;
+            case "setRemoveWhenFarAway" -> RustApiBridge.DESPAWN;
             default -> throw new IllegalArgumentException(name);
         };
     }
@@ -1617,8 +1623,12 @@ final class RustWorld {
                     var at = level.entityLocation(current);
                     rotate(at, args);
                     if (current.yaw() != at.getYaw() || current.pitch() != at.getPitch()) {
-                        checkEntityWrite(api.teleportEntity(dimension, view.id(), at.getX(), at.getY(), at.getZ(),
-                            at.getYaw(), at.getPitch()));
+                        if (Float.isFinite(current.maxHealth())) {
+                            api.editLiving(dimension, view.id(), RustApiBridge.ROTATION, 0, at.getYaw() + " " + at.getPitch());
+                        } else {
+                            checkEntityWrite(api.teleportEntity(dimension, view.id(), at.getX(), at.getY(), at.getZ(),
+                                at.getYaw(), at.getPitch()));
+                        }
                     }
                     yield null;
                 }
@@ -1631,14 +1641,31 @@ final class RustWorld {
                     withOwner(mob, launcher, () -> launcher.visibility.setMobDefault(mob, (boolean) args[0]));
                     yield null;
                 }
-                case "setVelocity", "setPose", "setGravity", "setPersistent", "setTicksLived", "setNoDamageTicks",
-                    "setRemainingAir", "setMaximumAir", "setAI", "setGliding", "setCollidable", "setCanPickupItems",
-                    "setRemoveWhenFarAway", "setLastDamage" -> {
+                case "setVelocity" -> {
+                    Preconditions.checkArgument(args[0] != null, "velocity");
+                    var velocity = (Vector) args[0];
+                    velocity.checkFinite();
+                    yield api.editLiving(dimension, view.id(), RustApiBridge.MOTION, 0,
+                        velocity.getX() + " " + velocity.getY() + " " + velocity.getZ());
+                }
+                case "hasGravity" -> !level.currentOrInitial(view).flag(5);
+                case "hasAI" -> !level.currentOrInitial(view).flag(6);
+                case "isPersistent" -> !Float.isFinite(view.maxHealth()) || api.livingState(dimension, view.id()).flag(1);
+                case "isCollidable" -> api.livingState(dimension, view.id()).flag(2);
+                case "getCanPickupItems" -> api.livingState(dimension, view.id()).flag(3);
+                case "getRemoveWhenFarAway" -> api.livingState(dimension, view.id()).flag(4);
+                case "getNoDamageTicks" -> api.livingState(dimension, view.id()).ticks();
+                case "getMaximumNoDamageTicks" -> api.livingState(dimension, view.id()).maximum();
+                case "getLastDamage" -> api.livingState(dimension, view.id()).last();
+                case "getAbsorptionAmount" -> api.livingState(dimension, view.id()).absorption();
+                case "setGravity", "setPersistent", "setAI", "setCollidable", "setCanPickupItems", "setRemoveWhenFarAway" ->
+                    api.editLiving(dimension, view.id(), flagField(method.getName()), (boolean) args[0] ? 1 : 0, null);
+                case "setNoDamageTicks", "setMaximumNoDamageTicks" -> api.editLiving(dimension, view.id(),
+                    method.getName().equals("setNoDamageTicks") ? RustApiBridge.IMMUNITY : RustApiBridge.MAX_IMMUNITY, (int) args[0], null);
+                case "setLastDamage", "setAbsorptionAmount" -> api.editAmount(dimension, view.id(),
+                    method.getName().equals("setLastDamage") ? RustApiBridge.LAST_DAMAGE : RustApiBridge.ABSORPTION, (double) args[0]);
+                case "setPose", "setTicksLived", "setRemainingAir", "setMaximumAir", "setGliding" -> {
                     checkEntityWrite(api.checkEntityOwner(dimension, view.id()));
-                    if (method.getName().equals("setVelocity")) {
-                        Preconditions.checkArgument(args[0] != null, "velocity");
-                        ((Vector) args[0]).checkFinite();
-                    }
                     throw new UnsupportedOperationException("Native entity edit unavailable: " + method.getName());
                 }
                 case "teleport" -> throw new UnsupportedOperationException("Use teleportAsync for region-threaded worlds");
@@ -1663,26 +1690,13 @@ final class RustWorld {
                     if (!Float.isFinite(current.maxHealth())) yield EntityAdapterDefaults.read(proxy, method, args);
                     yield (double) current.maxHealth();
                 }
-                case "getAttribute" -> {
-                    var attribute = (org.bukkit.attribute.Attribute) args[0];
-                    Preconditions.checkArgument(attribute != null, "attribute cannot be null");
-                    if (!attribute.equals(org.bukkit.attribute.Attribute.MAX_HEALTH)) yield null;
-                    if (!Float.isFinite(level.currentOrInitial(view).maxHealth()))
-                        yield EntityAdapterDefaults.read(proxy, method, args);
-                    var living = (LivingEntity) proxy;
-                    yield adapter(org.bukkit.attribute.AttributeInstance.class, (instance, access, values) ->
-                        switch (access.getName()) {
-                            case "getAttribute" -> attribute;
-                            case "getValue" -> living.getMaxHealth();
-                            case "getBaseValue" -> {
-                                double base = level.currentOrInitial(view).baseHealth();
-                                yield Double.isFinite(base) ? base : EntityAdapterDefaults.defaultMaxHealth(living);
-                            }
-                            case "getDefaultValue" -> net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH
-                                .value().getDefaultValue();
-                            default -> throw new UnsupportedOperationException(access.toString());
-                        });
-                }
+                case "getAttribute" -> Float.isFinite(view.maxHealth())
+                    ? EntityAdapterDefaults.liveAttribute((LivingEntity) proxy, (org.bukkit.attribute.Attribute) args[0], api,
+                        () -> binding.get().level().dimension)
+                    : EntityAdapterDefaults.read(proxy, method, args);
+                case "setMaxHealth" -> EntityAdapterDefaults.setMaxHealth((LivingEntity) proxy, (double) args[0]);
+                case "resetMaxHealth" -> EntityAdapterDefaults.setMaxHealth((LivingEntity) proxy,
+                    org.bukkit.attribute.Attribute.MAX_HEALTH.getDefaultValue());
                 case "setHealth" -> {
                     checkEntityWrite(api.checkMobOwner(dimension, view.id()));
                     var current = level.currentOrInitial(view);
@@ -1701,20 +1715,23 @@ final class RustWorld {
                     yield null;
                 }
                 case "damage" -> {
-                    if (args.length > 1 && method.getParameterTypes()[1] != Entity.class) {
-                        throw new UnsupportedOperationException(method.toString());
-                    }
                     double amount = (double) args[0];
                     if (!Double.isFinite(amount)) throw new IllegalArgumentException("Damage must be finite");
                     checkEntityWrite(api.checkMobOwner(dimension, view.id()));
-                    Entity source = args.length == 1 ? null : (Entity) args[1];
-                    var event = CommandBridge.fireDamage(org.bukkit.Bukkit.getPluginManager(), (Entity) proxy, amount, source);
+                    boolean typed = args.length == 2 && method.getParameterTypes()[1] == org.bukkit.damage.DamageSource.class;
+                    Entity actor = !typed && args.length == 2 ? (Entity) args[1] : null;
+                    var source = typed ? (org.bukkit.damage.DamageSource) args[1] : CommandBridge.damageSource(actor);
+                    if (EntityAdapterDefaults.invulnerableTo((Entity) proxy, source)) yield null;
+                    var event = CommandBridge.fireDamage(org.bukkit.Bukkit.getPluginManager(), (Entity) proxy, amount, source, actor);
                     double damage = event.getFinalDamage();
                     if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0
                         && level.currentEntity(view) != null) {
                         var previous = lastDamage.getAndSet(event);
                         try {
-                            checkEntityWrite(api.damageMob(dimension, view.id(), damage, source == null ? 0 : source.getEntityId()));
+                            int status = api.editEntity(dimension, view.id(), RustApiBridge.DAMAGE, 0,
+                                CommandBridge.damagePayload(source, actor, damage));
+                            if (status == 0) lastDamage.compareAndSet(event, previous);
+                            else checkEntityWrite(status);
                         } catch (RuntimeException | Error error) {
                             lastDamage.compareAndSet(event, previous);
                             throw error;
@@ -1759,7 +1776,7 @@ final class RustWorld {
         return Objects.requireNonNullElse(currentEntity(initial), initial);
     }
 
-    private static void checkEntityWrite(int status) {
+    static void checkEntityWrite(int status) {
         if (status == -2) throw new IllegalStateException("Not on entity owner");
         if (status <= 0) throw new UnsupportedOperationException("Entity edit is unavailable");
     }

@@ -277,35 +277,97 @@ final class CommandBridge {
         doAnswer(call -> editEffect(player, RustApiBridge.EffectEdit.CLEAR, -1, null)).when(player).clearActivePotionEffects();
     }
 
-    @SuppressWarnings("removal")
-    static EntityDamageEvent fireDamage(PluginManager manager, Entity target, double amount, Entity source) {
+    static DamageSource damageSource(Entity source) {
         var builder = DamageSource.builder(source == null ? DamageType.GENERIC
             : source instanceof Player ? DamageType.PLAYER_ATTACK : DamageType.MOB_ATTACK);
         if (source != null) builder.withCausingEntity(source).withDirectEntity(source);
-        var damageSource = builder.build();
-        var event = source == null
-            ? new EntityDamageEvent(target, DamageCause.CUSTOM, damageSource, amount)
-            : new EntityDamageByEntityEvent(source, target, DamageCause.ENTITY_ATTACK, damageSource, amount);
+        return builder.build();
+    }
+
+    private static DamageCause damageCause(DamageSource source) {
+        return switch (source.getDamageType().getKey().getKey()) {
+            case "generic_kill" -> DamageCause.KILL;
+            case "player_attack", "mob_attack", "mob_attack_no_aggro", "sting", "mace_smash" -> DamageCause.ENTITY_ATTACK;
+            case "arrow", "trident", "mob_projectile", "spit", "thrown", "fireball", "wither_skull", "spear",
+                 "wind_charge", "unattributed_fireball" -> DamageCause.PROJECTILE;
+            case "in_fire" -> DamageCause.FIRE;
+            case "on_fire" -> DamageCause.FIRE_TICK;
+            case "in_wall" -> DamageCause.SUFFOCATION;
+            case "drown" -> DamageCause.DROWNING;
+            case "starve" -> DamageCause.STARVATION;
+            case "magic", "indirect_magic" -> DamageCause.MAGIC;
+            case "out_of_world" -> DamageCause.VOID;
+            case "outside_border" -> DamageCause.WORLD_BORDER;
+            case "lightning_bolt" -> DamageCause.LIGHTNING;
+            case "cactus", "sweet_berry_bush", "stalagmite" -> DamageCause.CONTACT;
+            case "dry_out" -> DamageCause.DRYOUT;
+            case "falling_anvil", "falling_stalactite" -> DamageCause.FALLING_BLOCK;
+            case "ender_pearl" -> DamageCause.FALL;
+            case "bad_respawn_point" -> DamageCause.BLOCK_EXPLOSION;
+            case "explosion", "player_explosion", "fireworks" -> source.getDirectEntity() == null
+                ? DamageCause.BLOCK_EXPLOSION : DamageCause.ENTITY_EXPLOSION;
+            default -> {
+                try { yield DamageCause.valueOf(source.getDamageType().getKey().getKey().toUpperCase(java.util.Locale.ROOT)); }
+                catch (IllegalArgumentException ignored) { yield DamageCause.CUSTOM; }
+            }
+        };
+    }
+
+    @SuppressWarnings("removal")
+    static EntityDamageEvent fireDamage(PluginManager manager, Entity target, double amount, DamageSource source, Entity fallback) {
+        Preconditions.checkArgument(source != null, "damageSource cannot be null");
+        var direct = source.getDirectEntity();
+        if (direct == null) direct = source.getCausingEntity();
+        if (direct == null) direct = fallback;
+        var cause = damageCause(source);
+        var event = direct == null
+            ? new EntityDamageEvent(target, cause, source, amount)
+            : new EntityDamageByEntityEvent(direct, target, cause, source, amount);
         manager.callEvent(event);
         return event;
     }
 
+    static String damagePayload(DamageSource source, Entity fallback, double damage) {
+        var direct = source.getDirectEntity();
+        var actor = source.getCausingEntity();
+        if (direct == null) direct = fallback;
+        if (actor == null) actor = fallback;
+        var location = source.getDamageLocation();
+        return source.getDamageType().getKey() + " " + (direct == null ? 0 : direct.getEntityId())
+            + " " + (actor == null ? 0 : actor.getEntityId()) + " " + damage
+            + (location == null ? "" : " " + location.getX() + " " + location.getY() + " " + location.getZ());
+    }
+
     @SuppressWarnings("removal")
-    private void damagePlayer(Player player, double amount, Entity source) {
-        Preconditions.checkArgument(Double.isFinite(amount), "Damage must be finite");
-        int id = player.getEntityId();
-        host.api.checkPlayerOwner(id);
-        var previousEvent = host.enterEvent(true);
-        try {
-            var event = fireDamage(host.manager, player, amount, source);
-            double damage = event.getFinalDamage();
-            if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0
-                && host.api.damagePlayer(id, damage, source == null ? 0 : source.getEntityId())) {
-                player.setLastDamageCause(event);
+    static void attachDamage(LiveHost host, Player player) {
+        org.mockito.stubbing.Answer<Void> apply = call -> {
+            double amount = call.getArgument(0);
+            Preconditions.checkArgument(Double.isFinite(amount), "Damage must be finite");
+            int id = player.getEntityId();
+            host.api.checkPlayerOwner(id);
+            var previousEvent = host.enterEvent(true);
+            try {
+                boolean typed = call.getMethod().getParameterCount() == 2
+                    && call.getMethod().getParameterTypes()[1] == DamageSource.class;
+                Entity actor = !typed && call.getArguments().length == 2 ? call.getArgument(1) : null;
+                DamageSource source = typed ? call.getArgument(1) : damageSource(actor);
+                if (EntityAdapterDefaults.invulnerableTo(player, source)) return null;
+                var event = fireDamage(host.manager, player, amount, source, actor);
+                double damage = event.getFinalDamage();
+                if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0) {
+                    int status = host.api.editEntity(RustApiBridge.PLAYER, id, RustApiBridge.DAMAGE, 0,
+                        damagePayload(source, actor, damage));
+                    if (status < 0) throw new IllegalStateException("Player damage is unavailable");
+                    if (status == 1) player.setLastDamageCause(event);
+                }
+            } finally {
+                host.leaveEvent(previousEvent);
             }
-        } finally {
-            host.leaveEvent(previousEvent);
-        }
+            return null;
+        };
+        doAnswer(apply).when(player).damage(anyDouble());
+        doAnswer(apply).when(player).damage(anyDouble(), nullable(Entity.class));
+        doAnswer(apply).when(player).damage(anyDouble(), nullable(DamageSource.class));
     }
 
     void attach(org.bukkit.craftbukkit.entity.CraftPlayer player) {
@@ -361,15 +423,6 @@ final class CommandBridge {
         doAnswer(call -> player.getName()).when(handle).getScoreboardName();
         doCallRealMethod().when(player).getScoreboardEntryName();
         inventory.attach(player, host);
-        doAnswer(call -> host.api.projectedPlayerHealth(id)).when(player).getHealth();
-        doAnswer(call -> {
-            damagePlayer(player, call.getArgument(0), null);
-            return null;
-        }).when(player).damage(anyDouble());
-        doAnswer(call -> {
-            damagePlayer(player, call.getArgument(0), call.getArgument(1));
-            return null;
-        }).when(player).damage(anyDouble(), nullable(Entity.class));
         menus.attach(player);
         var personal = menus.enderChest(player, ender.view(player, id));
         doReturn(personal).when(player).getEnderChest();
@@ -402,7 +455,6 @@ final class CommandBridge {
         doAnswer(call -> (living(id, 0) & 256) != 0).when(player).isInsideVehicle();
         doAnswer(call -> living(id, 1)).when(player).getArrowsInBody();
         doAnswer(call -> living(id, 2)).when(player).getBeeStingersInBody();
-        doAnswer(call -> (double) Float.intBitsToFloat(living(id, 3))).when(player).getAbsorptionAmount();
         doAnswer(call -> (living(id, 0) & 1) != 0).when(player).hasActiveItem();
         doAnswer(call -> (living(id, 0) & 2) != 0
             ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND).when(player).getActiveItemHand();
@@ -816,6 +868,29 @@ final class CommandBridge {
         long tail = 0;
         for (int n = 0; n < count; n++) tail |= Byte.toUnsignedLong(bytes.get()) << (56 - 8 * n);
         return count == 0 || (int) write.invokeExact(tail, count) == 0 ? 1 : 0;
+    }
+
+    @SuppressWarnings("removal")
+    private String nativeDamage(org.bukkit.craftbukkit.entity.CraftPlayer player, byte[] payload, int length) {
+        int id = player.getEntityId();
+        var state = host.api.livingState(RustApiBridge.PLAYER, id);
+        // Explicit API damage has already passed the synchronous Bukkit event.
+        if (state.flag(5)) return "allow";
+        var previous = state.flag(0) ? player.getLastDamageCause() : null;
+        String reply = LifeEvents.dispatch(host, player, 16, payload, length);
+        if (!reply.startsWith("damage ")) return reply;
+        var event = player.getLastDamageCause();
+        if (state.flag(0) && event != null && EntityAdapterDefaults.invulnerableTo(player, event.getDamageSource())) {
+            player.setLastDamageCause(previous);
+            return "cancel";
+        }
+        // LifeEvents serializes the accepted base first. A stronger hit
+        // has a nonzero prior reduction and retains its remaining ticks.
+        float base = Float.parseFloat(reply.split(" ", 3)[1]);
+        boolean fresh = ByteBuffer.wrap(payload).getFloat(Float.BYTES) == 0;
+        host.api.editAmount(RustApiBridge.PLAYER, id,
+            fresh ? RustApiBridge.FRESH_HIT : RustApiBridge.STRONGER_HIT, base);
+        return reply;
     }
 
     private int dispatch(int id, int action, int length) {
@@ -1683,8 +1758,9 @@ final class CommandBridge {
                 return 1;
             }
             if ((action >= 16 && action <= 20) || (action >= 51 && action <= 53) || action == 66 || action == 227) {
-                line(LifeEvents.dispatch(host, (org.bukkit.craftbukkit.entity.CraftPlayer) player,
-                    action, rawInput(length), length));
+                var payload = rawInput(length);
+                line(action == 16 ? nativeDamage((org.bukkit.craftbukkit.entity.CraftPlayer) player, payload, length)
+                    : LifeEvents.dispatch(host, (org.bukkit.craftbukkit.entity.CraftPlayer) player, action, payload, length));
                 return 1;
             }
             if (action == 12) {

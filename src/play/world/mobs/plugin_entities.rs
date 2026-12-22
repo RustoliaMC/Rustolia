@@ -310,7 +310,8 @@ impl Simulation {
                 mob.glowing_tag || mob.effects.get(crate::effects::Kind::Glowing).is_some(),
                 mob.silent,
                 mob.invulnerable,
-            );
+            ) | (u8::from(mob.no_gravity) << 5)
+                | (u8::from(mob.no_ai) << 6);
             view.health = Some(mob.health);
             view.max_health = Some((
                 mob.max_health(),
@@ -639,6 +640,79 @@ impl Simulation {
     }
 }
 
+impl Mob {
+    fn plugin_hit(
+        &mut self,
+        registry: &crate::registry::RegistrySnapshot,
+        amount: f32,
+        cause: &'static str,
+        source: i32,
+    ) -> bool {
+        // command_damage uses a fixed 20-tick window. Preserve elapsed time
+        // for stronger hits and use the entity's duration for fresh hits.
+        let remaining = self.damage_cooldown;
+        let partial = i32::from(remaining) > self.max_damage_ticks / 2
+            && !crate::armor::tags::DamageTags::new(registry, cause)
+                .has("minecraft:bypasses_cooldown");
+        self.damage_cooldown = if partial { 11 } else { 0 };
+        let accepted = self.command_damage(
+            registry,
+            amount,
+            cause,
+            None,
+            (source > 0).then_some(source),
+        );
+        self.damage_cooldown = if accepted && !partial {
+            self.max_damage_ticks.clamp(0, 255) as u8
+        } else {
+            remaining
+        };
+        accepted
+    }
+
+    fn plugin_properties(&self) -> [i32; 5] {
+        let pickup = self
+            .dolphin
+            .as_ref()
+            .map_or(self.can_pick_up, |d| d.can_pick_up);
+        [
+            i32::from(self.invulnerable)
+                | (i32::from(self.save_entity) << 1)
+                | (i32::from(self.collidable) << 2)
+                | (i32::from(pickup) << 3)
+                | (i32::from(!self.persistent) << 4),
+            i32::from(self.damage_cooldown),
+            self.max_damage_ticks,
+            self.last_damage.to_bits() as i32,
+            self.effects.absorption().to_bits() as i32,
+        ]
+    }
+
+    fn edit_plugin_state(&mut self, field: u8, values: &[f64]) -> Result<(), PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        if !values.iter().all(|n| n.is_finite()) {
+            return Err(Unavailable);
+        }
+        match (field, values) {
+            (11, &[ticks]) if (0.0..=255.).contains(&ticks) => self.damage_cooldown = ticks as u8,
+            (12, &[ticks]) => self.max_damage_ticks = ticks as i32,
+            (13, &[amount]) if (amount as f32).is_finite() => self.last_damage = amount as f32,
+            (14, &[amount]) if amount >= 0. => self
+                .effects
+                .plugin_absorption(amount as f32)
+                .map_err(|_| Unavailable)?,
+            (15, &[x, y, z]) => self.pose.motion = [x, y, z],
+            (16, &[yaw, pitch]) if (yaw as f32).is_finite() && (-90.0..=90.).contains(&pitch) => {
+                self.pose.rotation = [yaw as f32, pitch as f32];
+                self.brain.head_yaw = yaw as f32;
+                self.brain.body_yaw = yaw as f32;
+            }
+            _ => return Err(Unavailable),
+        }
+        Ok(())
+    }
+}
+
 fn metadata_flags(visible: bool, glowing: bool, silent: bool, invulnerable: bool) -> u8 {
     u8::from(visible)
         | (u8::from(glowing) << 1)
@@ -848,7 +922,7 @@ impl WorldAccess {
         if !health.is_finite() || health < 0. {
             return Err(PluginBlockError::Unavailable);
         }
-        self.edit_plugin_mob_health(id, health, None)
+        self.edit_plugin_mob_health(id, health, None).map(drop)
     }
 
     pub fn plugin_damage_mob(
@@ -861,7 +935,29 @@ impl WorldAccess {
         if !amount.is_finite() || amount <= 0. || source < 0 {
             return Err(PluginBlockError::Unavailable);
         }
-        self.edit_plugin_mob_health(id, amount, Some((source, player)))
+        let cause = if player.is_some() {
+            "minecraft:player_attack"
+        } else if source > 0 {
+            "minecraft:mob_attack"
+        } else {
+            "minecraft:generic"
+        };
+        self.plugin_damage_mob_from(id, amount, source, player, cause)
+            .map(drop)
+    }
+
+    pub fn plugin_damage_mob_from(
+        &self,
+        id: i32,
+        amount: f64,
+        source: i32,
+        player: Option<[u8; 16]>,
+        cause: &'static str,
+    ) -> Result<bool, PluginBlockError> {
+        if !(amount as f32).is_finite() || amount <= 0. || source < 0 {
+            return Err(PluginBlockError::Unavailable);
+        }
+        self.edit_plugin_mob_health(id, amount, Some((source, player, cause)))
     }
 
     fn with_plugin_mob<T>(
@@ -910,28 +1006,15 @@ impl WorldAccess {
         &self,
         id: i32,
         value: f64,
-        damage: Option<(i32, Option<[u8; 16]>)>,
-    ) -> Result<(), PluginBlockError> {
+        damage: Option<(i32, Option<[u8; 16]>, &'static str)>,
+    ) -> Result<bool, PluginBlockError> {
         use PluginBlockError::Unavailable;
 
         self.with_plugin_mob(id, |sim, chunks, mut impact| {
             let mob = &mut impact.mob;
-            if let Some((source, player)) = damage {
-                let cause = if player.is_some() {
-                    "minecraft:player_attack"
-                } else if source > 0 {
-                    "minecraft:mob_attack"
-                } else {
-                    "minecraft:generic"
-                };
-                if !mob.command_damage(
-                    &sim.registry,
-                    value as f32,
-                    cause,
-                    None,
-                    (source > 0).then_some(source),
-                ) {
-                    return Ok(());
+            if let Some((source, player, cause)) = damage {
+                if !mob.plugin_hit(&sim.registry, value as f32, cause, source) {
+                    return Ok(false);
                 }
                 if let Some(player) = player {
                     mob.credit_player_hit(player);
@@ -965,8 +1048,99 @@ impl WorldAccess {
                 None
             };
             sim.publish_witnessed(chunks, vec![impact], Vec::new());
+            Ok(true)
+        })
+    }
+
+    // Additional living state is requested by ID only. Keep the spatial
+    // enumeration and projectile/item rows at their existing fixed cost.
+    pub fn plugin_mob_properties(&self, id: i32) -> Option<[i32; 5]> {
+        let mobs = self.mobs.upgrade()?;
+        let sim = mobs.get()?;
+        let (key, Group::Mob) = sim.plugin_entity(id)? else {
+            return None;
+        };
+        let state = sim.state.lock().ok()?;
+        let mob = state
+            .by_chunk
+            .get(&key)?
+            .iter()
+            .find(|m| m.id == id && m.health > 0.)?;
+        Some(mob.plugin_properties())
+    }
+
+    pub fn plugin_mob_attribute(
+        &self,
+        id: i32,
+        name: &str,
+    ) -> Option<(f64, f64, Vec<(String, f64, u8)>)> {
+        let key = crate::attributes::Key::parse(name)?;
+        let mobs = self.mobs.upgrade()?;
+        let sim = mobs.get()?;
+        let (chunk, Group::Mob) = sim.plugin_entity(id)? else {
+            return None;
+        };
+        let state = sim.state.lock().ok()?;
+        let mob = state
+            .by_chunk
+            .get(&chunk)?
+            .iter()
+            .find(|m| m.id == id && m.health > 0.)?;
+        Some(mob.attributes.plugin_view(key, &mob.native_attribute(key)?))
+    }
+
+    pub fn plugin_edit_mob_attribute(
+        &self,
+        id: i32,
+        name: &str,
+        edit: &str,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        let key = crate::attributes::Key::parse(name)
+            .filter(|k| k.mob())
+            .ok_or(Unavailable)?;
+        self.mutate_plugin_mob(id, |mob| {
+            let native = mob.native_attribute(key).ok_or(Unavailable)?;
+            if !mob.attributes.plugin_edit(key, &native, edit) {
+                return Err(Unavailable);
+            }
+            mob.health = mob.health.min(mob.max_health());
+            mob.attributes.cap_absorption(&mut mob.effects);
             Ok(())
         })
+    }
+
+    pub fn plugin_edit_mob_state(
+        &self,
+        id: i32,
+        field: u8,
+        values: &[f64],
+    ) -> Result<bool, PluginBlockError> {
+        self.mutate_plugin_mob(id, |mob| mob.edit_plugin_state(field, values))
+    }
+
+    fn mutate_plugin_mob(
+        &self,
+        id: i32,
+        edit: impl FnOnce(&mut Mob) -> Result<(), PluginBlockError>,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let Some((key, Group::Mob)) = sim.plugin_entity(id) else {
+            return Ok(false);
+        };
+        self.check_plugin_entity_owner(key, id)?;
+        let mut state = sim.state.lock().unwrap();
+        let Some(mob) = state.by_chunk.get_mut(&key).and_then(|mobs| {
+            Arc::make_mut(mobs)
+                .iter_mut()
+                .find(|m| m.id == id && m.health > 0.)
+        }) else {
+            return Ok(false);
+        };
+        edit(mob)?;
+        Ok(true)
     }
 
     /// Update the published entity. Connection trackers diff their metadata
@@ -1005,6 +1179,17 @@ impl WorldAccess {
                     2 => mob.glowing_tag = value,
                     3 => mob.silent = value,
                     4 => mob.invulnerable = value,
+                    5 => mob.no_gravity = !value,
+                    6 => mob.save_entity = value,
+                    7 => mob.no_ai = !value,
+                    8 => mob.collidable = value,
+                    9 => {
+                        mob.can_pick_up = value;
+                        if let Some(dolphin) = &mut mob.dolphin {
+                            dolphin.can_pick_up = value;
+                        }
+                    }
+                    10 => mob.persistent = !value,
                     _ => return Err(Unavailable),
                 }
             }
@@ -1114,6 +1299,10 @@ impl TransferEntity {
                     let mut restored = Mob::load(id, &mob.save())?;
                     restored.villager.set_dimension(sim.dimension)?;
                     restored.baby_speed = sim.baby_zombie_movement_modifier;
+                    restored.save_entity = mob.save_entity;
+                    restored.collidable = mob.collidable;
+                    restored.can_pick_up = mob.can_pick_up;
+                    restored.max_damage_ticks = mob.max_damage_ticks;
                     **mob = restored;
                 }
                 mob.brain.head_yaw = location.rotation[0];
@@ -1516,6 +1705,39 @@ mod tests {
     use super::*;
     use crate::experience::OrbOrigin;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn rotation_preserves_motion_and_landing_state() -> io::Result<()> {
+        let mut mob = Mob::new(1, crate::mobs::Kind::Cow, Default::default(), false)?;
+        mob.fall_distance = 8.5;
+        mob.pose.grounded = true;
+        mob.edit_plugin_state(15, &[1., -2., 3.]).unwrap();
+        mob.edit_plugin_state(16, &[-40., 22.]).unwrap();
+        assert_eq!(mob.pose.motion, [1., -2., 3.]);
+        assert_eq!(mob.pose.rotation, [-40., 22.]);
+        assert_eq!(mob.brain.head_yaw, -40.);
+        assert_eq!(mob.fall_distance, 8.5);
+        assert!(mob.pose.grounded);
+        assert!(mob.edit_plugin_state(15, &[f64::NAN, 0., 1.]).is_err());
+        assert_eq!(mob.pose.motion, [1., -2., 3.]);
+        mob.edit_plugin_state(11, &[15.]).unwrap();
+        mob.edit_plugin_state(13, &[4.]).unwrap();
+        assert!(!mob.command_damage(
+            &crate::registry::terrain_registry(&[]),
+            3.,
+            "minecraft:generic",
+            None,
+            None
+        ));
+        let registry = crate::registry::terrain_registry(&[]);
+        mob.edit_plugin_state(12, &[40.]).unwrap();
+        assert!(mob.plugin_hit(&registry, 3., "minecraft:generic", 0));
+        assert_eq!(mob.damage_cooldown, 40);
+        assert!(!mob.plugin_hit(&registry, 2., "minecraft:generic", 0));
+        assert!(mob.plugin_hit(&registry, 5., "minecraft:generic", 0));
+        assert_eq!(mob.health, 5.);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the vanilla registry snapshot"]

@@ -1326,8 +1326,13 @@ pub(crate) struct Mob {
     // Mob retains the guaranteed drop chance after shearing the saddle.
     pub saddle_drop: bool,
     pub hurt_ticks: i32,
-    damage_cooldown: u8,
-    last_damage: f32,
+    pub(crate) damage_cooldown: u8,
+    pub(crate) last_damage: f32,
+    pub(crate) max_damage_ticks: i32,
+    // Bukkit save eligibility is separate from Mob.PersistenceRequired (despawning).
+    pub(crate) save_entity: bool,
+    pub(crate) collidable: bool,
+    pub(crate) can_pick_up: bool,
     pub damage_sequence: u32,
     /// Protection items in otherwise unoccupied hands. Species with their
     /// own hand state (e.g. Allay) retain that state as the single owner.
@@ -1608,6 +1613,10 @@ impl Mob {
             endermite_life: 0,
             hurt_ticks: 0,
             damage_cooldown: 0,
+            max_damage_ticks: 20,
+            save_entity: true,
+            collidable: true,
+            can_pick_up: false,
             last_damage: 0.,
             damage_sequence: 0,
             protectors: None,
@@ -1801,4 +1810,26 @@ pub(crate) struct DamageActor {
     pub id: i32,
     pub kind: &'static str,
     pub pos: [f64; 3],
+}
+
+impl crate::effects::ActiveEffects {
+    pub(crate) fn plugin_absorption(&mut self, amount: f32) -> io::Result<()> {
+        use crate::effects::{Details, Kind};
+        if !(0.0..=1024.).contains(&amount) {
+            return Err(crate::protocol::invalid("invalid absorption"));
+        }
+        if amount > 4.0 * self.level(Kind::Absorption) as f32 {
+            self.give(
+                Kind::Absorption,
+                Details {
+                    duration: -1,
+                    amplifier: ((amount / 4.).ceil() - 1.) as u8,
+                    ambient: false,
+                    visible: false,
+                    icon: false,
+                },
+            )?;
+        }
+        self.restore_absorption(amount)
+    }
 }

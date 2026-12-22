@@ -292,3 +292,121 @@ impl Mob {
         })
     }
 }
+
+// Bukkit and the native attribute command share the same base and modifier
+// store. Validate the whole edit before changing the resident instance.
+impl crate::attributes::Attributes {
+    pub(crate) fn plugin_edit(&mut self, key: Key, native: &Native, edit: &str) -> bool {
+        let number = |value: &str| value.parse::<f64>().ok().filter(|n| n.is_finite());
+        match edit.split(' ').collect::<Vec<_>>().as_slice() {
+            ["base", value] => {
+                let Some(value) = number(value) else {
+                    return false;
+                };
+                self.set(key, value);
+                true
+            }
+            ["remove", id] => {
+                self.remove(key, id);
+                true
+            }
+            ["add" | "transient", id, amount, op] => {
+                let Some(id) = crate::attributes::identifier(id) else {
+                    return false;
+                };
+                let Some(amount) = number(amount) else {
+                    return false;
+                };
+                let Ok(op @ 0..=2) = op.parse::<u8>() else {
+                    return false;
+                };
+                self.amount(key, native, &id).is_none()
+                    && self.add(
+                        key,
+                        native.base,
+                        crate::attributes::Modifier { id, amount, op },
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn plugin_view(
+        &self,
+        key: Key,
+        native: &Native,
+    ) -> (f64, f64, Vec<(String, f64, u8)>) {
+        use crate::nbt::{Compound, Tag};
+        let mut modifiers = Vec::new();
+        if self.has(key) {
+            // Read the operation from the packed entry as well as its amount.
+            let mut data = Compound::new();
+            self.save(&mut data);
+            if let Some(Tag::List(entries)) = data.get("attributes") {
+                for entry in entries {
+                    let Tag::Compound(entry) = entry else {
+                        continue;
+                    };
+                    if !matches!(entry.get("id"), Some(Tag::String(id)) if id.to_string_lossy() == key.id())
+                    {
+                        continue;
+                    }
+                    let Some(Tag::List(list)) = entry.get("modifiers") else {
+                        break;
+                    };
+                    for item in list {
+                        let Tag::Compound(item) = item else { continue };
+                        if let (
+                            Some(Tag::String(id)),
+                            Some(Tag::Double(bits)),
+                            Some(Tag::String(op)),
+                        ) = (item.get("id"), item.get("amount"), item.get("operation"))
+                            && let Some(index) = crate::attributes::OPERATIONS
+                                .iter()
+                                .position(|&s| s == op.to_string_lossy())
+                        {
+                            modifiers.push((
+                                id.to_string_lossy(),
+                                f64::from_bits(*bits),
+                                index as u8,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        (
+            self.base(key, native.base),
+            self.value(key, native),
+            modifiers,
+        )
+    }
+}
+
+#[test]
+fn plugin_base_and_modifiers_change_real_mob_attributes() -> std::io::Result<()> {
+    let mut mob = Mob::new(1, Kind::Cow, Default::default(), false)?;
+    let key = Key::MaxHealth;
+    let native = mob.native_attribute(key).unwrap();
+    assert!(mob.attributes.plugin_edit(key, &native, "base 22"));
+    assert!(
+        mob.attributes
+            .plugin_edit(key, &native, "add probe:bonus 0.5 1")
+    );
+    assert!(
+        !mob.attributes
+            .plugin_edit(key, &native, "add probe:bonus 1 0")
+    );
+    assert_eq!(mob.max_health(), 33.);
+    assert_eq!(
+        mob.attributes.plugin_view(key, &native),
+        (22., 33., vec![("probe:bonus".into(), 0.5, 1)])
+    );
+    assert!(
+        mob.attributes
+            .plugin_edit(key, &native, "remove probe:bonus")
+    );
+    assert_eq!(mob.max_health(), 22.);
+    assert!(!mob.attributes.plugin_edit(key, &native, "base NaN"));
+    Ok(())
+}

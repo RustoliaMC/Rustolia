@@ -447,7 +447,6 @@ final class LiveGame extends LiveHost {
             float elapsed = Bukkit.getCurrentTick() - reset + call.<Float>getArgument(0);
             return Math.clamp(elapsed / player.getCooldownPeriod(), 0F, 1F);
         }).when(player).getCooledAttackStrength(anyFloat());
-        doAnswer(call -> null).when(player).saveData();
         doCallRealMethod().when(player).banPlayerIP(nullable(String.class));
         doCallRealMethod().when(player).banPlayerIP(nullable(String.class), anyBoolean());
         doCallRealMethod().when(player).banPlayerIP(nullable(String.class), nullable(String.class));
@@ -747,8 +746,30 @@ final class LiveGame extends LiveHost {
         doAnswer(shared).when(player).isLeashed();
         doAnswer(shared).when(player).getLeashHolder();
         doAnswer(shared).when(player).setLeashHolder(nullable(Entity.class));
-        doAnswer(shared).when(player).getMaximumNoDamageTicks();
-        doAnswer(shared).when(player).setMaximumNoDamageTicks(anyInt());
+        int login = player.getEntityId();
+        int playerTarget = RustApiBridge.PLAYER;
+        var api = host.api;
+        doAnswer(call -> api.editLiving(playerTarget, login, RustApiBridge.SAVE, 0, null)).when(player).saveData();
+        doAnswer(call -> api.editLiving(playerTarget, login, RustApiBridge.LOAD, 0, null)).when(player).loadData();
+        doAnswer(call -> api.livingState(playerTarget, login).flag(0)).when(player).isMarkedInvulnerable();
+        doAnswer(call -> player.isMarkedInvulnerable()).when(player).isInvulnerable();
+        doAnswer(call -> EntityAdapterDefaults.invulnerableTo(player, call.getArgument(0)))
+            .when(player).isInvulnerableTo(nullable(org.bukkit.damage.DamageSource.class));
+        if (player instanceof CraftPlayer craft) CraftHandles.bindLiving(craft);
+        doAnswer(call -> api.editLiving(playerTarget, login, RustApiBridge.INVULNERABLE,
+            call.<Boolean>getArgument(0) ? 1 : 0, null)).when(player).setInvulnerable(anyBoolean());
+        doAnswer(call -> api.livingState(playerTarget, login).ticks()).when(player).getNoDamageTicks();
+        doAnswer(call -> api.editLiving(playerTarget, login, RustApiBridge.IMMUNITY, call.getArgument(0), null))
+            .when(player).setNoDamageTicks(anyInt());
+        doAnswer(call -> api.livingState(playerTarget, login).maximum()).when(player).getMaximumNoDamageTicks();
+        doAnswer(call -> api.editLiving(playerTarget, login, RustApiBridge.MAX_IMMUNITY, call.getArgument(0), null))
+            .when(player).setMaximumNoDamageTicks(anyInt());
+        doAnswer(call -> api.livingState(playerTarget, login).last()).when(player).getLastDamage();
+        doAnswer(call -> api.editAmount(playerTarget, login, RustApiBridge.LAST_DAMAGE, call.getArgument(0)))
+            .when(player).setLastDamage(anyDouble());
+        doAnswer(call -> api.livingState(playerTarget, login).absorption()).when(player).getAbsorptionAmount();
+        doAnswer(call -> api.editAmount(playerTarget, login, RustApiBridge.ABSORPTION, call.getArgument(0)))
+            .when(player).setAbsorptionAmount(anyDouble());
         var nativeSwimming = previousAnswer(player, "isSwimming", false);
         var swimming = new AtomicReference<Boolean>();
         doAnswer(call -> { swimming.set(call.getArgument(0)); return null; }).when(player).setSwimming(anyBoolean());

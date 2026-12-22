@@ -2,6 +2,7 @@
 //! A receipt goes back to the attacking login before its next inventory edit.
 use super::*;
 use crate::play::roster::combat::{CAPACITY, Request};
+mod plugin;
 
 pub(super) fn team_relation(
     session: &Session<'_>,
@@ -41,6 +42,7 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
     ) -> io::Result<()> {
+        self.apply_plugin_living(session)?;
         let slot = session.slot;
         for request in slot.incoming_hits.try_iter().take(CAPACITY) {
             let outcome = self.receive_hit(session, &request)?;

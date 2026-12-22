@@ -198,8 +198,7 @@ final class PlayerInventoryView {
         };
     }
 
-    private Object editContents(Player player, int id, java.lang.reflect.Method method, Object[] args,
-            int maxStackSize, boolean equipmentOnly) throws Throwable {
+    private Object editContents(int id, java.lang.reflect.Method method, Object[] args, int maxStackSize) throws Throwable {
         if (method.getName().equals("setContents")) {
             var items = (org.bukkit.inventory.ItemStack[]) args[0];
             Preconditions.checkArgument(items != null && items.length <= SIZE, "Expected at most %s items", SIZE);
@@ -220,16 +219,11 @@ final class PlayerInventoryView {
         var inventory = snapshot.getInventory();
         var before = new ItemStack[SIZE];
         for (int slot = 0; slot < SIZE; slot++) before[slot] = inventory.getItem(slot).copy();
-        Object result = null;
-        if (equipmentOnly && method.getName().equals("clear")) {
-            snapshot.clear(player.getInventory().getHeldItemSlot());
-            for (int slot = Inventory.INVENTORY_SIZE; slot < SIZE; slot++) snapshot.clear(slot);
-        } else {
-            try {
-                result = method.invoke(snapshot, args);
-            } catch (InvocationTargetException error) {
-                throw error.getCause();
-            }
+        Object result;
+        try {
+            result = method.invoke(snapshot, args);
+        } catch (InvocationTargetException error) {
+            throw error.getCause();
         }
         long slots = 0;
         var payload = new ByteArrayOutputStream();
@@ -243,10 +237,10 @@ final class PlayerInventoryView {
         return result;
     }
 
-    private <T> T view(Class<T> type, Player player, LiveHost host, int id) {
-        boolean equipmentOnly = type == org.bukkit.inventory.EntityEquipment.class;
+    private PlayerInventory view(Player player, LiveHost host, int id) {
         var maxStackSize = new java.util.concurrent.atomic.AtomicInteger(net.minecraft.world.Container.MAX_STACK);
-        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
+        return (PlayerInventory) Proxy.newProxyInstance(PlayerInventory.class.getClassLoader(),
+            new Class<?>[]{PlayerInventory.class, org.bukkit.inventory.EntityEquipment.class},
             (proxy, method, args) -> switch (method.getName()) {
                 case "hashCode" -> System.identityHashCode(proxy);
                 case "equals" -> proxy == args[0];
@@ -296,7 +290,7 @@ final class PlayerInventoryView {
                     int supportedArgs = name.equals("setItem") ? 2 : 1;
                     requireOwner(host, player);
                     if (name.equals("clear") && args == null) {
-                        yield editContents(player, id, method, args, maxStackSize.get(), equipmentOnly);
+                        yield editContents(id, method, args, maxStackSize.get());
                     }
                     boolean silent = args.length > supportedArgs && (boolean) args[supportedArgs];
                     int slot = switch (name) {
@@ -316,7 +310,7 @@ final class PlayerInventoryView {
                 case "setContents", "setStorageContents", "setArmorContents", "setExtraContents", "addItem",
                      "remove", "removeItem", "removeItemAnySlot" -> {
                     requireOwner(host, player);
-                    yield editContents(player, id, method, args, maxStackSize.get(), equipmentOnly);
+                    yield editContents(id, method, args, maxStackSize.get());
                 }
                 case "getContents" -> fetch(id, 0, SIZE).getContents();
                 case "getArmorContents" -> fetch(id, 36, 4).getArmorContents();
@@ -338,7 +332,7 @@ final class PlayerInventoryView {
                     }
                     throw new UnsupportedOperationException(method.toString());
                 }
-            }));
+            });
     }
 
     private static void requireOwner(LiveHost host, Player player) {
@@ -385,8 +379,7 @@ final class PlayerInventoryView {
         if (!Double.isFinite(value)) throw new IllegalArgumentException("Non-finite player vital");
         value = switch (field) {
             case 0 -> {
-                if (value == 0) throw new UnsupportedOperationException("Setting health to zero requires the death event");
-                if ((float) value <= 0 || value > status(id).maxHealth()) {
+                if (value < 0 || (value > 0 && (float) value == 0) || value > player.getMaxHealth()) {
                     throw new IllegalArgumentException("Health is outside the supported range");
                 }
                 yield value;
@@ -396,6 +389,7 @@ final class PlayerInventoryView {
             case 3 -> Math.clamp(value, 0, 40);
             default -> throw new IllegalArgumentException("Unknown player vital");
         };
+        if (field == 0) return api.editAmount(RustApiBridge.PLAYER, id, RustApiBridge.HEALTH, value);
         if (api.playerSetVitals(id, field, value) != 1) {
             throw new UnsupportedOperationException("Player vitals edit is unavailable");
         }
@@ -441,7 +435,7 @@ final class PlayerInventoryView {
 
     void attach(Player player, LiveHost host) {
         int id = player.getEntityId();
-        var items = view(PlayerInventory.class, player, host, id);
+        var items = view(player, host, id);
         doAnswer(call ->
             cooldown(player, cooldownStack(call.<Material>getArgument(0))) > 0).when(player).hasCooldown(nullable(Material.class));
         doAnswer(call ->
@@ -469,18 +463,24 @@ final class PlayerInventoryView {
             return null;
         }).when(player).updateInventory();
         doReturn(items).when(player).getInventory();
-        doReturn(view(org.bukkit.inventory.EntityEquipment.class, player, host, id)).when(player).getEquipment();
+        doReturn(items).when(player).getEquipment();
         doAnswer(call -> items.getItemInMainHand()).when(player).getItemInHand();
-        doAnswer(call -> (double) status(id).health()).when(player).getHealth();
-        doAnswer(call -> (double) status(id).maxHealth()).when(player).getMaxHealth();
-        // EntityDeathEvent validates a proposed revive against the actual
-        // maximum via AttributeInstance, including during event construction.
-        var maximum = mock(org.bukkit.attribute.AttributeInstance.class, withSettings().stubOnly());
-        doAnswer(call -> (double) status(id).maxHealth()).when(maximum).getValue();
-        doAnswer(call -> (double) status(id).maxHealth()).when(maximum).getBaseValue();
-        doReturn(org.bukkit.attribute.Attribute.MAX_HEALTH).when(maximum).getAttribute();
-        doReturn(maximum).when(player).getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
-        doAnswer(call -> status(id).health() <= 0).when(player).isDead();
+        CommandBridge.attachDamage(host, player);
+        doAnswer(call -> {
+            var row = api.livingView(RustApiBridge.PLAYER, id, 1);
+            double pending = row == null ? Double.NaN : row.getFloat(20);
+            return Double.isNaN(pending) ? api.projectedPlayerHealth(id) : pending;
+        }).when(player).getHealth();
+        doAnswer(call -> {
+            var row = api.livingView(RustApiBridge.PLAYER, id, 2 + api.registryId("minecraft:attribute", "minecraft:max_health"));
+            return row == null ? (double) status(id).maxHealth() : row.getDouble(8);
+        }).when(player).getMaxHealth();
+        doAnswer(call -> EntityAdapterDefaults.liveAttribute(player, call.getArgument(0), api, () -> RustApiBridge.PLAYER))
+            .when(player).getAttribute(nullable(org.bukkit.attribute.Attribute.class));
+        doAnswer(call -> EntityAdapterDefaults.setMaxHealth(player, call.getArgument(0))).when(player).setMaxHealth(anyDouble());
+        doAnswer(call -> EntityAdapterDefaults.setMaxHealth(player, org.bukkit.attribute.Attribute.MAX_HEALTH.getDefaultValue()))
+            .when(player).resetMaxHealth();
+        doAnswer(call -> player.getHealth() <= 0).when(player).isDead();
         doAnswer(call -> status(id).food()).when(player).getFoodLevel();
         doAnswer(call -> status(id).saturation()).when(player).getSaturation();
         doAnswer(call -> status(id).exhaustion()).when(player).getExhaustion();
