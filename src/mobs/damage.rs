@@ -640,7 +640,11 @@ impl Mob {
                     + f64::from(self.armor_stats().knockback_resistance)
                     + f64::from(self.horse.defense().2)
             });
-        knockback_after_resistance(1., resistance)
+        if self.filled_sulfur_cube() {
+            1. - resistance.clamp(-2., 1.)
+        } else {
+            knockback_after_resistance(1., resistance)
+        }
     }
 
     pub(crate) fn hurt_sonic_boom(
@@ -822,6 +826,22 @@ impl Mob {
         breach: u8,
     ) -> bool {
         let tags = DamageTags::new(registry, cause);
+        if self.filled_sulfur_cube() && self.health > 0. {
+            if tags.has("minecraft:is_fire") {
+                self.prime_sulfur_cube(false);
+            } else if tags.has("minecraft:is_explosion") {
+                self.prime_sulfur_cube(true);
+            }
+            if tags.has("minecraft:sulfur_cube_with_block_immune_to") {
+                if !tags.has("minecraft:no_knockback") && x.hypot(z) > 0. && damage.is_finite() {
+                    self.sulfur_hit_impulse([x, z], damage);
+                }
+                return true;
+            }
+            if self.sulfur_primed() && !tags.has("minecraft:bypasses_invulnerability") {
+                return false;
+            }
+        }
         if self.kind == Kind::Wither && !self.wither_damage(registry, cause) {
             return false;
         }

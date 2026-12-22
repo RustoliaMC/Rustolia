@@ -559,6 +559,7 @@ pub(super) struct Simulation {
     collision_mode: crate::config::EntityCollisionMode,
     pub(super) vanilla_fixes: crate::config::VanillaFixes,
     pub(super) reload: Arc<super::reload::LiveConfig>,
+    disable_signals: bool,
     pub(super) beacon_events: Option<events::BeaconEvents>,
     pub(super) anvil_damage_events: Option<events::AnvilDamageEvents>,
     pub(super) grindstone_events: Option<events::GrindstoneEvents>,
@@ -992,6 +993,10 @@ impl Simulation {
             persistent || kind == Kind::ElderGuardian,
         )?;
         mob.baby_speed = self.baby_zombie_movement_modifier;
+        if let Some(cube) = &mut mob.sulfur_cube {
+            cube.tnt_explodes = self.clock.rules().tnt_explodes;
+            mob.resize_sulfur_cube(2);
+        }
         if kind.nautilus() {
             use crate::random::RandomSource;
             let mut random = mob.brain.rng();
@@ -1517,6 +1522,14 @@ impl Simulation {
         let mut removals = Vec::new();
         let mut detonations = Vec::new();
         let mut departures = Vec::new();
+        let sulfur_items = groups
+            .iter()
+            .any(|(_, group)| group.iter().any(|mob| mob.sulfur_cube.is_some()))
+            .then(|| sulfur::CubeItems::load(&self.registry))
+            .transpose()?;
+        let mut sulfur_detonations = Vec::new();
+        let mut hot_cubes = Vec::new();
+        let mut sulfur_pickups = Vec::new();
         let mut next = HashMap::<ChunkPos, Vec<Mob>>::with_capacity(groups.len());
         let mut horsemen = Vec::new();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
@@ -1556,6 +1569,18 @@ impl Simulation {
                 // Keep the published Arc immutable for concurrent observers
                 // and this tick's pre-movement AI and collision queries.
                 let mut mob = source.clone();
+                if mob.sulfur_cube.is_some() && mob.health > 0. {
+                    sulfur_items
+                        .as_ref()
+                        .unwrap()
+                        .refresh(&self.registry, &mut mob);
+                    if self.tick_sulfur_cube(chunks, &mut mob) {
+                        sulfur_detonations.push(mob.clone());
+                        removals.push(source);
+                        removed.push(mob);
+                        continue;
+                    }
+                }
                 if mob.kind == Kind::Villager {
                     village.apply_claims(&mut mob);
                 }
@@ -1733,6 +1758,7 @@ impl Simulation {
                             // snapshot before decrementing the final duration.
                             if !source.effects.is_empty()
                                 || matches!(source.kind.cube_size(), Some(2 | 4))
+                                || source.sulfur_split_count() > 0
                             {
                                 removals.push(source);
                             }
@@ -2200,6 +2226,17 @@ impl Simulation {
                                 &decisions,
                             )?;
                             ([0.; 2], false, None)
+                        } else if mob.sulfur_cube.is_some() {
+                            self.sulfur_ai(
+                                chunks,
+                                live,
+                                ground,
+                                &mut mob,
+                                sulfur_items.as_ref().unwrap(),
+                                &block,
+                                &players,
+                                &mut sulfur_pickups,
+                            )?
                         } else if mob.kind == Kind::Enderman {
                             let light = terrain.get(&pos).map_or(0., |chunk| {
                                 climate.enderman_daylight(&mob, chunk, &self.registry)
@@ -2416,7 +2453,7 @@ impl Simulation {
                             // No implicit ticket acquisition or cross-owner edit.
                             mob.pose = source.pose;
                         }
-                        if mob.kind.cube_size().is_some() {
+                        if mob.kind.cube_size().is_some() || mob.sulfur_cube.is_some() {
                             if mob.pose.grounded && !mob.brain.was_on_ground {
                                 self.voice(&mut mob, "squish");
                             }
@@ -2678,6 +2715,12 @@ impl Simulation {
                 if let Some(request) = self.portal_contact(&mut mob, source, &terrain, chunks) {
                     departures.push(request);
                 }
+                if mob.health > 0. && mob.filled_sulfur_cube() {
+                    self.sulfur_push_players(&mut mob, live, &players);
+                    if sulfur::hot_contact(&mob).is_some() {
+                        hot_cubes.push(mob.clone());
+                    }
+                }
                 next.entry(mob.pose.chunk()).or_default().push(mob);
             }
         }
@@ -2922,6 +2965,15 @@ impl Simulation {
         if !snow_trails.is_empty() {
             farming::golem::trail(self, chunks, live, ground, flow, snow_trails)?;
         }
+        if let Some(rules) = &sulfur_items {
+            self.take_sulfur_pickups(ground, rules, sulfur_pickups)?;
+        }
+        for cube in &hot_cubes {
+            self.cube_contacts(chunks, live, ground, cube)?;
+        }
+        for cube in &sulfur_detonations {
+            self.detonate_sulfur_cube(chunks, ground, flow, cube)?;
+        }
         for creeper in &detonations {
             if self.detonate_creeper(creeper, chunks, live, ground, flow)? {
                 self.creeper_cloud(creeper)?;
@@ -2932,6 +2984,8 @@ impl Simulation {
             // AbstractCubeMob splits before delegating to LivingEntity.remove.
             if let Some(size @ (2 | 4)) = victim.kind.cube_size() {
                 self.split_slime(victim, size / 2, chunks, live)?;
+            } else if victim.sulfur_split_count() > 0 && victim.health <= 0. {
+                self.split_slime(victim, 1, chunks, live)?;
             }
             for effect in victim.effects.iter() {
                 use crate::effects::Kind as Effect;
@@ -3663,6 +3717,7 @@ impl World {
             collision_mode: settings.entity_collision_mode,
             vanilla_fixes: settings.vanilla_fixes.clone(),
             reload: self.reload.clone(),
+            disable_signals: settings.disable_signals,
             beacon_events: settings.beacon_events.clone(),
             anvil_damage_events: settings.anvil_damage_events.clone(),
             grindstone_events: settings.grindstone_events.clone(),

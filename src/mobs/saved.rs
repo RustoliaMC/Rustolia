@@ -327,7 +327,7 @@ impl Mob {
         } else if record.id == "minecraft:mooshroom" {
             &["Type"]
         } else if record.id == "minecraft:sulfur_cube" {
-            &["fuse", "from_bucket"]
+            &["fuse", "from_bucket", "pickup_timer"]
         } else if record.id == "minecraft:copper_golem" {
             &["weather_state", "next_weather_age"]
         } else if record.id == "minecraft:zombie_villager" {
@@ -1219,6 +1219,19 @@ impl Mob {
             if effects.get(crate::effects::Kind::Wither).is_some() {
                 return Err(invalid("wither skeletons are immune to wither"));
             }
+        } else if kind == Kind::SulfurCube {
+            if let Some(equipment) = tag.get("equipment") {
+                let Tag::Compound(slots) = equipment else {
+                    return Err(invalid("invalid sulfur cube equipment"));
+                };
+                if let Some(Tag::Compound(body)) = slots.get("body") {
+                    let item = crate::player_data::Item::parse(body)?;
+                    if item.count != 1 {
+                        return Err(invalid("invalid sulfur cube body item count"));
+                    }
+                    mob.mouth = Some(Box::new(item));
+                }
+            }
         } else if tag.get("equipment").is_some() || tag.get("drop_chances").is_some() {
             // Only plain player-equipped saddles are supported on mounts.
             if !matches!(kind, Kind::Pig | Kind::Strider)
@@ -1279,7 +1292,14 @@ impl Mob {
         }
         if let Some(cube) = &mut mob.sulfur_cube {
             if let Some(Tag::Int(size)) = tag.get("Size") {
-                cube.size = *size as u8 + 1;
+                cube.size = match size {
+                    0 => 1,
+                    1 => 2,
+                    _ => return Err(invalid("invalid sulfur cube size")),
+                };
+            }
+            if let Some(Tag::Int(timer)) = tag.get("pickup_timer") {
+                cube.pickup_timer = (*timer).clamp(0, 100) as u8;
             }
             cube.fuse = match tag.get("fuse") {
                 None => -1,
@@ -1709,6 +1729,17 @@ impl Mob {
             }
         }
         if let Some(cube) = self.sulfur_cube {
+            if let Some(body) = self.sulfur_body_item() {
+                tag.insert(
+                    "equipment",
+                    Tag::Compound([("body", body.compound(None))].into_iter().collect()),
+                );
+                tag.insert(
+                    "drop_chances",
+                    Tag::Compound([("body", Tag::Float(2f32.to_bits()))].into_iter().collect()),
+                );
+            }
+            tag.insert("pickup_timer", Tag::Int(i32::from(cube.pickup_timer)));
             tag.insert("fuse", Tag::Int(cube.fuse));
             tag.insert("from_bucket", Tag::Byte(cube.from_bucket.into()));
         }

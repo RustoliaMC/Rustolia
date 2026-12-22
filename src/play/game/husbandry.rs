@@ -444,6 +444,19 @@ impl Player {
         {
             return self.finish_lead(session, entity, index, offhand, shift, reply);
         }
+        if matches!(target, Some((Kind::SulfurCube, _)))
+            && let Some(held) = self.inventory[index].clone()
+            && let Some(action) = session.world.use_sulfur_cube(
+                &session.view,
+                session.slot,
+                entity,
+                eye,
+                reach,
+                held,
+            )?
+        {
+            return self.finish_husbandry(session, offhand, action, None, true);
+        }
         if matches!(target, Some((Kind::Allay, _))) {
             let Some(sample) = session.world.interact_allay(
                 &session.view,

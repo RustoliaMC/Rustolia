@@ -586,11 +586,11 @@ fn move_with_lids(
                 _ => 0.,
             };
             let portion = movement[1] / delta[1];
-            let drag = 1. + portion * (f64::from(mob.attributes.friction(Key::Drag, DRAG)) - 1.);
+            let drag = 1. + portion * (f64::from(mob.travel_friction(Key::Drag, DRAG)) - 1.);
             pose.motion[1] = (portion * gravity - delta[1]) * drag * restitution.max(bounce);
         } else if !pose.grounded && bounce > 0. && !mob.brain.powder_drag {
             let portion = movement[1] / delta[1];
-            let drag = 1. + portion * (f64::from(mob.attributes.friction(Key::Drag, DRAG)) - 1.);
+            let drag = 1. + portion * (f64::from(mob.travel_friction(Key::Drag, DRAG)) - 1.);
             pose.motion[1] = (portion * gravity - delta[1]) * drag * bounce;
         }
     }
@@ -631,6 +631,14 @@ impl Mob {
     ) -> [f64; 2] {
         let mut view = Blocks { registry, block };
         fluid_depths(&mut view, self.body(self.pose.pos)).unwrap_or_default()
+    }
+
+    fn travel_friction(&self, key: Key, original: f32) -> f32 {
+        if self.filled_sulfur_cube() {
+            (1. - (1. - original) * self.custom_value(key).unwrap_or(1.) as f32).clamp(0., 1.)
+        } else {
+            self.attributes.friction(key, original)
+        }
     }
 
     pub fn travel(
@@ -887,8 +895,7 @@ impl Mob {
             self.movement_speed()
         };
         let friction = if pose.grounded {
-            self.attributes
-                .friction(Key::Friction, ground.map_or(0.6, |(_, meta)| meta.friction))
+            self.travel_friction(Key::Friction, ground.map_or(0.6, |(_, meta)| meta.friction))
         } else {
             1.
         };
@@ -1123,7 +1130,7 @@ impl Mob {
             if !discard_friction {
                 for i in [0, 2] {
                     pose.motion[i] *=
-                        f64::from(friction * self.attributes.friction(Key::Drag, AIR_DRAG as f32));
+                        f64::from(friction * self.travel_friction(Key::Drag, AIR_DRAG as f32));
                 }
             }
             // LivingEntity.travelInAir adjusts the post-collision motion.
@@ -1139,10 +1146,14 @@ impl Mob {
                 vertical
             } else {
                 vertical
-                    * f64::from(
-                        self.attributes
-                            .friction(Key::Drag, if flying { AIR_DRAG as f32 } else { DRAG }),
-                    )
+                    * f64::from(self.travel_friction(
+                        Key::Drag,
+                        if flying || self.filled_sulfur_cube() {
+                            AIR_DRAG as f32
+                        } else {
+                            DRAG
+                        },
+                    ))
             };
         }
         // Strider.tick floats after ordinary travel. Use the base tick's
@@ -1157,6 +1168,11 @@ impl Mob {
                 pose.motion = pose.motion.map(|n| n * 0.5);
                 pose.motion[1] += 0.05;
             }
+        }
+        if wet && self.sulfur_archetypes().any(|data| data.buoyant) {
+            let oscillation = f64::from(0.2 * (self.ticks as f32 * 0.4).sin());
+            let immersion = water.max(lava) - self.dimensions()[1] * 0.2 + oscillation;
+            pose.motion[1] += immersion.clamp(0., 1.) * f64::from(0.04f32);
         }
         if self.kind == Kind::Chicken && !pose.grounded && pose.motion[1] < 0. {
             pose.motion[1] *= 0.6;

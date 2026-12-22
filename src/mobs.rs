@@ -6,6 +6,7 @@ mod age;
 mod attributes;
 mod frog;
 mod squid;
+pub(crate) mod sulfur;
 pub(crate) use frog::Frog;
 #[cfg(test)]
 mod animal_comparison;
@@ -1233,6 +1234,12 @@ pub(crate) struct SulfurCube {
     pub size: u8,
     pub fuse: i32,
     pub from_bucket: bool,
+    pub archetypes: u16,
+    pub pickup_timer: u8,
+    pub push_sound_cooldown: u8,
+    pub tnt_explodes: bool,
+    pub just_primed: bool,
+    pub hit_sound: bool,
 }
 
 impl Default for SulfurCube {
@@ -1241,6 +1248,12 @@ impl Default for SulfurCube {
             size: 1,
             fuse: -1,
             from_bucket: false,
+            archetypes: 0,
+            pickup_timer: 0,
+            push_sound_cooldown: 0,
+            tnt_explodes: true,
+            just_primed: false,
+            hit_sound: false,
         }
     }
 }
@@ -1257,7 +1270,9 @@ impl Mob {
 
 impl Kind {
     pub fn supports_lead(self) -> bool {
-        (self.farm_animal() && self != Self::Turtle) || self.ageable_water() || self == Self::Allay
+        (self.farm_animal() && self != Self::Turtle)
+            || self.ageable_water()
+            || matches!(self, Self::Allay | Self::SulfurCube)
     }
 }
 

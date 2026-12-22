@@ -652,6 +652,7 @@ impl Mob {
             None => self.species_loot(rng, credit, true)?,
         };
         match self.kind {
+            Kind::SulfurCube => drops.extend(self.mouth.as_deref().cloned()),
             Kind::Fox | Kind::Panda if self.plugin_equipment_slot(0).is_none() => {
                 if let Some(item) = self.mouth.as_deref()
                     && (self.mouth_drop
@@ -878,7 +879,13 @@ impl Mob {
             Kind::Endermite => 3,
             Kind::Vex => 3 + 1 + rng.next_bounded(3),
             Kind::Slime(size) | Kind::MagmaCube(size) => i32::from(size),
-            Kind::SulfurCube => 1,
+            Kind::SulfurCube => {
+                if self.baby() {
+                    0
+                } else {
+                    1 + rng.next_bounded(2)
+                }
+            }
             Kind::Horse
             | Kind::ZombieHorse
             | Kind::SkeletonHorse

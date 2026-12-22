@@ -990,6 +990,9 @@ impl Player {
             return Ok(());
         }
         if self.menus.active.is_lectern() {
+            if self.menus.plugin.is_some() {
+                return Ok(());
+            }
             return self.lectern_button(session, button);
         }
         if self.menus.active.is_loom() {

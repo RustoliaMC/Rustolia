@@ -46,22 +46,113 @@ pub enum PluginMenuKind {
     Chest(u8),
     Hopper,
     Grid,
+    Furnace,
+    BlastFurnace,
+    Smoker,
+    Workbench,
+    Brewing,
+    Enchanting,
+    Anvil,
+    Grindstone,
+    Loom,
+    Stonecutter,
+    Cartography,
+    Smithing,
+    Beacon,
+    Merchant,
+    Lectern,
+    Shulker,
+    Crafter,
+    Player,
 }
 
 impl PluginMenuKind {
+    pub fn from_wire(kind: i32, size: usize) -> Option<Self> {
+        let layout = match kind {
+            0 if (9..=54).contains(&size) && size.is_multiple_of(9) => {
+                Self::Chest((size / 9) as u8)
+            }
+            1 => Self::Hopper,
+            2 => Self::Grid,
+            3 => Self::Furnace,
+            4 => Self::BlastFurnace,
+            5 => Self::Smoker,
+            6 => Self::Workbench,
+            7 => Self::Brewing,
+            8 => Self::Enchanting,
+            9 => Self::Anvil,
+            10 => Self::Grindstone,
+            11 => Self::Loom,
+            12 => Self::Stonecutter,
+            13 => Self::Cartography,
+            14 => Self::Smithing,
+            15 => Self::Beacon,
+            16 => Self::Merchant,
+            17 => Self::Lectern,
+            18 => Self::Shulker,
+            19 => Self::Crafter,
+            20 => Self::Player,
+            _ => return None,
+        };
+        (size == layout.slots()).then_some(layout)
+    }
+
     pub fn slots(self) -> usize {
         match self {
             Self::Chest(rows) => usize::from(rows) * 9,
-            Self::Hopper => 5,
-            Self::Grid => 9,
+            Self::Hopper | Self::Brewing => 5,
+            Self::Grid | Self::Crafter => 9,
+            Self::Furnace
+            | Self::BlastFurnace
+            | Self::Smoker
+            | Self::Anvil
+            | Self::Grindstone
+            | Self::Cartography
+            | Self::Merchant => 3,
+            Self::Workbench => 10,
+            Self::Enchanting | Self::Stonecutter => 2,
+            Self::Loom | Self::Smithing => 4,
+            Self::Beacon | Self::Lectern => 1,
+            Self::Shulker => 27,
+            Self::Player => 36,
+        }
+    }
+
+    fn result_slot(self) -> Option<usize> {
+        match self {
+            Self::Workbench => Some(0),
+            Self::Stonecutter => Some(1),
+            Self::Furnace
+            | Self::BlastFurnace
+            | Self::Smoker
+            | Self::Anvil
+            | Self::Grindstone
+            | Self::Cartography
+            | Self::Merchant => Some(2),
+            Self::Loom | Self::Smithing => Some(3),
+            _ => None,
         }
     }
 
     pub(crate) fn create(self, id: u8, contents: Vec<Option<Item>>) -> io::Result<Menu> {
+        if id == 0 || contents.len() != self.slots() {
+            return Err(invalid("invalid custom inventory id or size"));
+        }
         match self {
             Self::Chest(rows) => Menu::chest(id, rows, contents),
             Self::Hopper => Menu::hopper(id, contents),
             Self::Grid => Menu::chest(id, 1, contents),
+            _ => Ok(Menu {
+                id,
+                plugin_layout: Some(self),
+                // A custom inventory owns its slots, including workbench inputs.
+                // Zero rows selects native personal crafting when there is no station.
+                rows: 1,
+                shulker: self == Self::Shulker,
+                lectern: self == Self::Lectern,
+                top: contents,
+                ..Menu::inventory()
+            }),
         }
     }
 }
@@ -195,6 +286,7 @@ pub struct Menu {
     rows: u8,
     hopper: bool,
     plugin_stack_limit: Option<u8>,
+    plugin_layout: Option<PluginMenuKind>,
     horse: Option<crate::mobs::Kind>,
     shulker: bool,
     lectern: bool,
@@ -269,6 +361,7 @@ impl Menu {
             rows: 0,
             hopper: false,
             plugin_stack_limit: None,
+            plugin_layout: None,
             horse: None,
             shulker: false,
             lectern: false,
@@ -309,6 +402,7 @@ impl Menu {
             rows,
             hopper: false,
             plugin_stack_limit: None,
+            plugin_layout: None,
             horse: None,
             shulker: false,
             lectern: false,
@@ -398,19 +492,28 @@ impl Menu {
         self.state
     }
     pub fn rows(&self) -> u8 {
-        self.rows
+        match self.plugin_layout {
+            Some(PluginMenuKind::Player) => 4,
+            Some(PluginMenuKind::Shulker) => 3,
+            Some(_) => 0,
+            None => self.rows,
+        }
     }
     pub fn slot_count(&self) -> usize {
         if self.id == 0 {
             46
         } else if self.lectern {
             1
-        } else if self.is_crafter() {
+        } else if self.has_crafter_result_slot() {
             46
         } else {
             self.top.len() + 36
         }
     }
+    fn has_crafter_result_slot(&self) -> bool {
+        self.is_crafter() || self.plugin_layout == Some(PluginMenuKind::Crafter)
+    }
+
     pub(crate) fn set_plugin_cursor(&mut self, cursor: Option<Item>) {
         self.cursor = cursor;
     }
@@ -497,7 +600,7 @@ impl Menu {
         if let Some(item) = &value {
             Item::new(&item.id, item.count)?;
             if !supported(item)
-                || self.is_shulker_box() && item.is_shulker_box()
+                || self.is_shulker_box() && self.plugin_layout.is_none() && item.is_shulker_box()
                 || self.horse.is_some_and(|kind| {
                     index < 2
                         && (item.count != 1 || !crate::mobs::Horse::equippable(kind, index, item))
@@ -514,7 +617,7 @@ impl Menu {
     }
 
     pub fn player_index(&self, slot: usize) -> Option<usize> {
-        if slot >= self.slot_count() || (self.is_crafter() && slot == 45) {
+        if slot >= self.slot_count() || (self.has_crafter_result_slot() && slot == 45) {
             return None;
         }
         if self.id == 0 {
@@ -533,6 +636,9 @@ impl Menu {
             && let Some(crafter) = &self.crafter
         {
             return Some(&crafter.result);
+        }
+        if slot == 45 && self.plugin_layout == Some(PluginMenuKind::Crafter) {
+            return Some(&None);
         }
         if let Some(index) = self.player_index(slot) {
             Some(&inventory[index])
@@ -585,7 +691,7 @@ impl Menu {
         xp: Option<&mut crate::experience::Experience>,
     ) -> io::Result<Changes> {
         if self.lectern
-            || self.is_crafter() && click.slot == 45
+            || self.has_crafter_result_slot() && click.slot == 45
             || click.container_id != self.id
             || click.slot >= self.slot_count() as i16
             || (click.slot < -1 && click.slot != OUTSIDE)
@@ -712,6 +818,22 @@ impl Menu {
                     && old.top[i]
                         .as_ref()
                         .is_some_and(brewing::has_potion_contents)
+            });
+        }
+        if let Some(slot) = self.plugin_layout.and_then(PluginMenuKind::result_slot)
+            && let Some(after) = &self.top[slot]
+            && !old.top[slot].as_ref().is_some_and(|before| {
+                after.count <= before.count
+                    && after.id == before.id
+                    && after.components() == before.components()
+            })
+        {
+            *self = old;
+            self.reset_drag();
+            *inventory = previous;
+            return Ok(Changes {
+                resync: true,
+                ..Changes::default()
             });
         }
         result.cursor_changed = self.cursor != old.cursor;

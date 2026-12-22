@@ -165,18 +165,40 @@ impl Mob {
             }
             _ => Native::new(key.common_base()?),
         };
+        for data in self.sulfur_archetypes() {
+            for modifier in &data.attribute_modifiers {
+                if modifier.attribute == key.id() {
+                    let operation = match modifier.operation {
+                        crate::entity_core::sulfur_cube::AttributeOperation::AddValue => 0,
+                        crate::entity_core::sulfur_cube::AttributeOperation::AddMultipliedTotal => {
+                            2
+                        }
+                    };
+                    native.add(&modifier.modifier_id, modifier.amount, operation);
+                }
+            }
+        }
         native.effect(key, &self.effects);
         Some(native)
     }
 
     pub(super) fn custom_value(&self, key: Key) -> Option<f64> {
-        if !self.attributes.has(key) {
+        if !self.attributes.has(key)
+            && !(self.filled_sulfur_cube()
+                && matches!(
+                    key,
+                    Key::Resistance | Key::Explosion | Key::Bounce | Key::Friction | Key::Drag
+                ))
+        {
             return None;
         }
         Some(self.attributes.value(key, &self.native_attribute(key)?))
     }
 
     pub(super) fn default_step(&self) -> f32 {
+        if self.filled_sulfur_cube() {
+            return 0.;
+        }
         if self.kind == Kind::Creaking {
             return 1.0625;
         }

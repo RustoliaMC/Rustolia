@@ -16,6 +16,7 @@ pub(in crate::play::world) const MAX_RADIUS: f32 = 16.;
 pub(in crate::play) enum BlastSource<'a> {
     Pillar,
     Plugin {
+        sulfur_cube: Option<i32>,
         radius: f32,
         fire: bool,
         terrain: bool,
@@ -300,7 +301,11 @@ fn targets(
         BlastSource::Creeper { .. } | BlastSource::Fireball { .. } => {
             rules.mob_explosion_drop_decay
         }
-        BlastSource::Tnt { .. } => rules.tnt_explosion_drop_decay,
+        BlastSource::Tnt { .. }
+        | BlastSource::Plugin {
+            sulfur_cube: Some(_),
+            ..
+        } => rules.tnt_explosion_drop_decay,
         // Canvas STANDARD does not use blockExplosionDropDecay.
         BlastSource::Plugin { .. } => false,
         _ => rules.block_explosion_drop_decay,
@@ -311,7 +316,11 @@ fn targets(
         1.
     };
     let hooked = match source {
-        BlastSource::Pillar => false,
+        BlastSource::Pillar
+        | BlastSource::Plugin {
+            sulfur_cube: Some(_),
+            ..
+        } => false,
         BlastSource::Block { .. } | BlastSource::Plugin { .. } => {
             patch.sim.block_explode_events.is_some()
         }
@@ -502,6 +511,7 @@ pub(in crate::play::world) fn explode_plugin(
         flow,
         center,
         BlastSource::Plugin {
+            sulfur_cube: None,
             radius,
             fire,
             terrain,
@@ -528,8 +538,14 @@ fn run_explosion(
     {
         return Ok(false);
     }
-    if matches!(source, BlastSource::Plugin { terrain: true, .. })
-        && sim.clock.rules().block_drops
+    if matches!(
+        source,
+        BlastSource::Plugin {
+            sulfur_cube: None,
+            terrain: true,
+            ..
+        }
+    ) && sim.clock.rules().block_drops
         && sim.loot.is_none()
     {
         return Err(invalid("plugin explosion loot tables unavailable"));
@@ -546,7 +562,13 @@ fn run_explosion(
         power.blast_event(chunks, sim, center, source);
     }
     let mut patch = Patch::new(sim, chunks, ground);
-    if matches!(source, BlastSource::Plugin { .. }) {
+    if matches!(
+        source,
+        BlastSource::Plugin {
+            sulfur_cube: None,
+            ..
+        }
+    ) {
         patch.terrain.retain(|&key, _| {
             !patch.writing.contains(&key) && owner.owns_full_columns(std::iter::once(key))
         });

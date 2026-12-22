@@ -451,6 +451,7 @@ impl Mob {
             !self.kind.undead()
                 && !matches!(self.kind, Kind::IronGolem | Kind::Frog | Kind::Turtle)
                 && !self.kind.guardian()
+                && !self.filled_sulfur_cube()
                 && !(self.kind == Kind::HappyGhast && self.baby()),
             &start_tick.effects,
             |current| {
@@ -620,7 +621,8 @@ impl Mob {
             matches!(
                 self.kind,
                 Kind::Skeleton | Kind::Stray | Kind::PolarBear | Kind::SnowGolem | Kind::Wither
-            ) || self.gear.insulated(),
+            ) || self.gear.insulated()
+                || self.filled_sulfur_cube(),
             end.fire > 0 || end.lava || end.lava_cauldron,
             self.ticks.unsigned_abs(),
         );

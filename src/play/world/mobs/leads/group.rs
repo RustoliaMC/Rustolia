@@ -48,6 +48,7 @@ impl Endpoint {
 
     pub(super) fn animal(m: &Mob) -> Self {
         let can_tie = m.kind.supports_lead()
+            && (m.sulfur_cube.is_none() || m.filled_sulfur_cube())
             && !(m.kind == Kind::Wolf && m.wolf.anger_end > 0)
             && !(m.kind.nautilus()
                 && (m.nautilus.anger.is_some()

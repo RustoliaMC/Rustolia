@@ -174,6 +174,7 @@ impl Simulation {
         let child_kind = match victim.kind {
             Kind::Slime(_) => Kind::Slime(child_size),
             Kind::MagmaCube(_) => Kind::MagmaCube(child_size),
+            Kind::SulfurCube => Kind::SulfurCube,
             _ => return Err(invalid("unsupported cube split")),
         };
         if !self.allowed(child_kind) {
@@ -182,7 +183,11 @@ impl Simulation {
         let [x, y, z] = victim.pose.pos;
         let spacing = victim.dimensions()[0] * 0.5;
         let mut random = victim.brain.rng();
-        let mut count = 2 + random.next_bounded(3);
+        let mut count = if victim.kind == Kind::SulfurCube {
+            victim.sulfur_split_count()
+        } else {
+            2 + random.next_bounded(3)
+        };
         if let Some(listener) = &self.slime_split_events {
             let center = victim.pose.chunk();
             let Some(owner) = self.owner.upgrade() else {
@@ -241,6 +246,10 @@ impl Simulation {
                 // persistence before setSize(halfSize, true) restores full health.
                 let mut child = self.spawn_at(child_kind, pose, victim.persistent)?;
                 child.effects = victim.effects.clone();
+                if child_kind == Kind::SulfurCube {
+                    child.age = -24000;
+                    child.resize_sulfur_cube(1);
+                }
                 child.health = child.max_health();
                 spawned.push(child);
             }

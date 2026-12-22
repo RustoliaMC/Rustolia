@@ -319,6 +319,9 @@ impl Mob {
                 self.age -= 1;
             } else if !self.age_locked && !self.kind.undead_horse() {
                 self.age += 1;
+                if self.age == 0 {
+                    self.resize_sulfur_cube(2);
+                }
             }
         } else if self.in_love > 0 {
             self.in_love -= 1;
@@ -344,6 +347,9 @@ impl Mob {
             if self.brain.forced_age_timer == 0 {
                 self.brain.forced_age_timer = 40;
             }
+        }
+        if self.baby() && next == 0 {
+            self.resize_sulfur_cube(2);
         }
         self.age = if next == 0 { self.forced_age } else { next };
         true

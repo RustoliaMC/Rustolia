@@ -10,14 +10,7 @@ pub(crate) const LIMIT: usize = 256 * 1024;
 pub(crate) type ReadWord = extern "C" fn(i32) -> i64;
 
 pub(crate) fn decode_kind(kind: i32, size: usize) -> Option<menu::PluginMenuKind> {
-    use menu::PluginMenuKind::{Chest, Grid, Hopper};
-
-    match (kind, size) {
-        (0, 9..=54) if size.is_multiple_of(9) => Some(Chest((size / 9) as u8)),
-        (1, 5) => Some(Hopper),
-        (2, 9) => Some(Grid),
-        _ => None,
-    }
+    menu::PluginMenuKind::from_wire(kind, size)
 }
 
 fn read_payload(length: usize, read: ReadWord) -> Vec<u8> {
@@ -98,6 +91,26 @@ pub(crate) fn cursor(id: i32, token: i32, length: i32, read: Option<ReadWord>) -
 #[cfg(test)]
 mod tests {
     use std::{env, fs, io, path::Path, process::Command};
+
+    #[test]
+    fn decodes_custom_inventory_sizes() {
+        let sizes = [
+            27, 5, 9, 3, 3, 3, 10, 5, 2, 3, 3, 4, 2, 3, 4, 1, 3, 1, 27, 9, 36,
+        ];
+        for (id, size) in sizes.into_iter().enumerate() {
+            let id = id as i32;
+            assert_eq!(super::decode_kind(id, size).unwrap().slots(), size);
+            assert_eq!(super::decode_kind(id, size + 1), None);
+        }
+        assert_eq!(super::decode_kind(21, 27), None);
+        assert_eq!(super::decode_kind(-1, 27), None);
+        for size in (9..=54).step_by(9) {
+            assert_eq!(
+                super::decode_kind(0, size),
+                Some(rustolia::menu::PluginMenuKind::Chest((size / 9) as u8))
+            );
+        }
+    }
 
     // Use the assembled server's registry and Bukkit view implementations.
     // Stub the player, native boundary and listener decisions.
@@ -243,12 +256,59 @@ class MenuSmoke {
             var data = action == 3006 ? drag : creative;
             check(java.util.Arrays.equals(menus.dispatch(p, action, data, data.length), new byte[]{1, 1, 0}));
         }
-        when(api.openMenu(eq(42), anyInt(), eq(0), eq(27), any(), any())).thenReturn(1);
-        for (var type : new InventoryType[]{InventoryType.BARREL, InventoryType.ENDER_CHEST}) {
-            var view = p.openInventory(new CraftInventoryCustom(null, type));
-            check(view.getType() == type && view.getMenuType() == MenuType.GENERIC_9X3);
+        record Case(InventoryType type, int kind, int size, int slots) {}
+        var cases = java.util.List.of(
+            new Case(InventoryType.BARREL, 0, 27, 63),
+            new Case(InventoryType.ENDER_CHEST, 0, 27, 63),
+            new Case(InventoryType.HOPPER, 1, 5, 41),
+            new Case(InventoryType.DISPENSER, 2, 9, 45),
+            new Case(InventoryType.DROPPER, 2, 9, 45),
+            new Case(InventoryType.FURNACE, 3, 3, 39),
+            new Case(InventoryType.BLAST_FURNACE, 4, 3, 39),
+            new Case(InventoryType.SMOKER, 5, 3, 39),
+            new Case(InventoryType.WORKBENCH, 6, 10, 46),
+            new Case(InventoryType.BREWING, 7, 5, 41),
+            new Case(InventoryType.ENCHANTING, 8, 2, 38),
+            new Case(InventoryType.ANVIL, 9, 3, 39),
+            new Case(InventoryType.GRINDSTONE, 10, 3, 39),
+            new Case(InventoryType.LOOM, 11, 4, 40),
+            new Case(InventoryType.STONECUTTER, 12, 2, 38),
+            new Case(InventoryType.CARTOGRAPHY, 13, 3, 39),
+            new Case(InventoryType.SMITHING, 14, 4, 40),
+            new Case(InventoryType.SMITHING_NEW, 14, 4, 40),
+            new Case(InventoryType.BEACON, 15, 1, 37),
+            new Case(InventoryType.MERCHANT, 16, 3, 39),
+            new Case(InventoryType.LECTERN, 17, 1, 1),
+            new Case(InventoryType.SHULKER_BOX, 18, 27, 63),
+            new Case(InventoryType.CRAFTER, 19, 9, 46),
+            new Case(InventoryType.PLAYER, 20, 36, 72)
+        );
+        when(api.openMenu(eq(42), anyInt(), anyInt(), anyInt(), any(), any())).thenAnswer(call -> {
+            check(cases.stream().anyMatch(c -> c.kind() == (int) call.getArgument(2)
+                && c.size() == (int) call.getArgument(3)));
+            return 1;
+        });
+        for (var c : cases) {
+            var inventory = new CraftInventoryCustom(null, c.type());
+            check(PluginMenus.layout(inventory).kind() == c.kind());
+            var view = p.openInventory(inventory);
+            check(view.getType() == c.type() && view.getMenuType() == c.type().getMenuType());
+            check(view.countSlots() == c.slots());
         }
-        Bootstrap.realStdoutPrintln("PASS native click, outside, drag, creative, barrel, ender chest");
+        for (var type : new InventoryType[]{InventoryType.CRAFTING, InventoryType.CREATIVE, InventoryType.COMPOSTER}) {
+            try {
+                PluginMenus.layout(new CraftInventoryCustom(null, type));
+                throw new AssertionError(type);
+            } catch (IllegalArgumentException expected) {}
+        }
+        var malformed = mock(Inventory.class);
+        when(malformed.getType()).thenReturn(InventoryType.FURNACE);
+        when(malformed.getSize()).thenReturn(5);
+        try {
+            PluginMenus.layout(malformed);
+            throw new AssertionError("Invalid furnace size accepted");
+        } catch (IllegalArgumentException expected) {}
+        Bootstrap.realStdoutPrintln("PASS native click, outside, drag, creative and 24 custom inventory layouts");
     }
     public static void main(String[] args) throws Exception {
         CraftAliases.install();

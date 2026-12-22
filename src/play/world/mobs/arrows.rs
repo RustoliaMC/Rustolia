@@ -569,6 +569,9 @@ impl Simulation {
                     .find(|source| source.id == shot.owner && source.uuid == shooter)
                     .map(|source| source.kind.id())
             });
+        if hit.burning && !trident {
+            mob.prime_sulfur_cube(false);
+        }
         let accepted = mob.hurt_arrow(
             &self.registry,
             damage,

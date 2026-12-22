@@ -1097,10 +1097,30 @@ impl Menu {
         title: Tag,
         registry: &RegistrySnapshot,
     ) -> io::Result<Vec<u8>> {
-        if kind == super::PluginMenuKind::Grid {
-            return self.open_type("minecraft:generic_3x3", title, registry);
-        }
-        self.open_with_title(title, registry)
+        use super::PluginMenuKind::*;
+        let name = match kind {
+            Chest(_) | Hopper => return self.open_with_title(title, registry),
+            Grid => "minecraft:generic_3x3",
+            Furnace => "minecraft:furnace",
+            BlastFurnace => "minecraft:blast_furnace",
+            Smoker => "minecraft:smoker",
+            Workbench => "minecraft:crafting",
+            Brewing => "minecraft:brewing_stand",
+            Enchanting => "minecraft:enchantment",
+            Anvil => "minecraft:anvil",
+            Grindstone => "minecraft:grindstone",
+            Loom => "minecraft:loom",
+            Stonecutter => "minecraft:stonecutter",
+            Cartography => "minecraft:cartography_table",
+            Smithing => "minecraft:smithing",
+            Beacon => "minecraft:beacon",
+            Merchant => "minecraft:merchant",
+            Lectern => "minecraft:lectern",
+            Shulker => "minecraft:shulker_box",
+            Crafter => "minecraft:crafter_3x3",
+            Player => "minecraft:generic_9x4",
+        };
+        self.open_type(name, title, registry)
     }
 
     pub(crate) fn open_with_title(
@@ -1481,5 +1501,71 @@ fn creative_instruments_round_trip_in_slot_and_nested_templates() -> io::Result<
     unknown.set_instrument("fixture:unknown")?;
     assert!(!supported_with_registry(&unknown, &registry));
     assert!(write_stack(&mut Vec::new(), &registry, Some(&unknown)).is_err());
+    Ok(())
+}
+
+#[test]
+fn custom_open_packets_use_specialized_screens_and_slot_counts() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let layouts = [
+        ("furnace", 3, 39),
+        ("blast_furnace", 3, 39),
+        ("smoker", 3, 39),
+        ("crafting", 10, 46),
+        ("brewing_stand", 5, 41),
+        ("enchantment", 2, 38),
+        ("anvil", 3, 39),
+        ("grindstone", 3, 39),
+        ("loom", 4, 40),
+        ("stonecutter", 2, 38),
+        ("cartography_table", 3, 39),
+        ("smithing", 4, 40),
+        ("beacon", 1, 37),
+        ("merchant", 3, 39),
+        ("lectern", 1, 1),
+        ("shulker_box", 27, 63),
+        ("crafter_3x3", 9, 46),
+        ("generic_9x4", 36, 72),
+    ];
+    for (offset, (name, size, slots)) in layouts.into_iter().enumerate() {
+        let kind = super::PluginMenuKind::from_wire(3 + offset as i32, size).unwrap();
+        let mut menu = kind.create(1, vec![None; size])?;
+        let packet = menu.open_type_for_plugin(kind, Tag::String("Custom".into()), &registry)?;
+        let menu_id = registry
+            .id("minecraft:menu", &format!("minecraft:{name}"))
+            .unwrap();
+        assert_eq!(&packet[..2], &[1, menu_id as u8], "{name}");
+        assert_eq!(menu.slot_count(), slots, "{name}");
+        assert_eq!(menu.container().len(), size, "{name}");
+        let inventory = std::array::from_fn(|_| None);
+        let content = menu.full_sync(&inventory, &registry)?;
+        assert_eq!(content[2] as usize, slots, "{name}");
+        if name != "lectern" {
+            assert_eq!(menu.player_index(size), Some(9), "{name}");
+            assert_eq!(menu.player_index(size + 35), Some(8), "{name}");
+        }
+        assert!(kind.create(1, vec![None; size + 1]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn custom_workbench_keeps_plugin_owned_contents_on_close() -> io::Result<()> {
+    let registry = crate::registry::heightmap_registry();
+    let stone = Item::new("minecraft:stone", 1)?;
+    let mut backing = vec![None; 10];
+    backing[1] = Some(stone.clone());
+    let mut menu = super::PluginMenuKind::Workbench.create(1, backing.clone())?;
+    let mut inventory = std::array::from_fn(|_| None);
+    menu.set_plugin_cursor(Some(stone.clone()));
+    let click = Click::new(1, 0, 0, 0, super::ContainerInput::Pickup);
+    let edit = menu.click(&mut inventory, &click, false, &registry)?;
+    assert!(edit.resync);
+    assert_eq!(menu.container(), backing);
+    assert_eq!(menu.cursor(), Some(&stone));
+
+    assert!(menu.close(&mut inventory, &registry)?.is_empty());
+    assert_eq!(menu.container(), backing);
+    assert_eq!(inventory.iter().flatten().collect::<Vec<_>>(), vec![&stone]);
     Ok(())
 }

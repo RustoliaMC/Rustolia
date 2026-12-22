@@ -111,17 +111,27 @@ final class PluginMenus {
         @Override public MenuType getMenuType() {
             if (utilityType != null) return utilityType;
             if (token == 0) return null;
-            if (getType() == InventoryType.HOPPER) return MenuType.HOPPER;
-            if (getType() == InventoryType.DISPENSER || getType() == InventoryType.DROPPER) return MenuType.GENERIC_3X3;
-            return switch (top.getSize() / 9) {
-                case 1 -> MenuType.GENERIC_9X1;
-                case 2 -> MenuType.GENERIC_9X2;
-                case 3 -> MenuType.GENERIC_9X3;
-                case 4 -> MenuType.GENERIC_9X4;
-                case 5 -> MenuType.GENERIC_9X5;
-                case 6 -> MenuType.GENERIC_9X6;
-                default -> throw new AssertionError(top.getSize());
+            return layout(top).menu();
+        }
+        private int visibleTopSize() {
+            return getType() == InventoryType.PLAYER && token > 0 ? 36 : top.getSize();
+        }
+        @Override public int countSlots() {
+            if (token <= 0) return super.countSlots();
+            return switch (getType()) {
+                case LECTERN -> 1;
+                case CRAFTER -> 46;
+                default -> visibleTopSize() + 36;
             };
+        }
+        @Override public Inventory mapValidSlotToInventory(int slot) {
+            if (token > 0 && getType() == InventoryType.CRAFTER && slot == 45) return null;
+            return slot < visibleTopSize() ? top : getBottomInventory();
+        }
+        @Override public int convertSlot(int slot) {
+            if (getType() != InventoryType.PLAYER || token <= 0) return super.convertSlot(slot);
+            int relative = slot - visibleTopSize();
+            return relative < 0 ? slot : relative < 27 ? relative + 9 : relative - 27;
         }
         @Override public void setTitle(String title) { throw new UnsupportedOperationException("Live menu title edit"); }
         @Override public org.bukkit.inventory.ItemStack getCursor() { return CraftItemStack.asBukkitCopy(cursor); }
@@ -437,17 +447,66 @@ final class PluginMenus {
         if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
     }
 
+    record Layout(int kind, int size, MenuType menu) {}
+
+    static Layout layout(Inventory inventory) {
+        var type = inventory.getType();
+        int size = inventory.getSize();
+        if (type == InventoryType.CHEST || type == InventoryType.BARREL || type == InventoryType.ENDER_CHEST) {
+            var menu = switch (size) {
+                case 9 -> MenuType.GENERIC_9X1;
+                case 18 -> MenuType.GENERIC_9X2;
+                case 27 -> MenuType.GENERIC_9X3;
+                case 36 -> MenuType.GENERIC_9X4;
+                case 45 -> MenuType.GENERIC_9X5;
+                case 54 -> MenuType.GENERIC_9X6;
+                default -> throw new IllegalArgumentException("Unsupported custom inventory size " + size);
+            };
+            return new Layout(0, size, menu);
+        }
+        int kind = switch (type) {
+            case HOPPER -> 1;
+            case DISPENSER, DROPPER -> 2;
+            case FURNACE -> 3;
+            case BLAST_FURNACE -> 4;
+            case SMOKER -> 5;
+            case WORKBENCH -> 6;
+            case BREWING -> 7;
+            case ENCHANTING -> 8;
+            case ANVIL -> 9;
+            case GRINDSTONE -> 10;
+            case LOOM -> 11;
+            case STONECUTTER -> 12;
+            case CARTOGRAPHY -> 13;
+            case SMITHING, SMITHING_NEW -> 14;
+            case BEACON -> 15;
+            case MERCHANT -> 16;
+            case LECTERN -> 17;
+            case SHULKER_BOX -> 18;
+            case CRAFTER -> 19;
+            case PLAYER -> 20;
+            default -> throw new IllegalArgumentException("Unsupported custom inventory type " + type);
+        };
+        int expectedSize = switch (kind) {
+            case 1, 7 -> 5;
+            case 2, 19 -> 9;
+            case 3, 4, 5, 9, 10, 13, 16 -> 3;
+            case 6 -> 10;
+            case 8, 12 -> 2;
+            case 11, 14 -> 4;
+            case 15, 17 -> 1;
+            case 18 -> 27;
+            case 20 -> 43;
+            default -> throw new AssertionError(kind);
+        };
+        if (size != expectedSize) throw new IllegalArgumentException("Unsupported custom inventory size " + size);
+        return new Layout(kind, kind == 20 ? 36 : size, type.getMenuType());
+    }
+
     private InventoryView open(Player player, Inventory inventory) {
         Preconditions.checkArgument(inventory != null, "Inventory cannot be null");
         requireOwner(player);
-        int size = inventory.getSize();
-        int kind = switch (inventory.getType()) {
-            case CHEST, BARREL, ENDER_CHEST -> size >= 9 && size <= 54 && size % 9 == 0 ? 0 : -1;
-            case HOPPER -> size == 5 ? 1 : -1;
-            case DISPENSER, DROPPER -> size == 9 ? 2 : -1;
-            default -> -1;
-        };
-        if (kind < 0) throw new UnsupportedOperationException("Unsupported live custom inventory layout");
+        var layout = layout(inventory);
         int id = player.getEntityId();
         var previous = active.get(id);
         var title = inventory.getType().defaultTitle();
@@ -457,7 +516,7 @@ final class PluginMenus {
             title = PaperAdventure.asAdventure(named.getDisplayName());
         }
         int token = tokens.updateAndGet(value -> value == Integer.MAX_VALUE ? 1 : value + 1);
-        var view = new View(token, player, inventory, title);
+        var view = new View(token, player, inventory, title, layout.menu());
         view.menus = this;
         var event = new InventoryOpenEvent(view);
         if (!event.callEvent() || active.get(id) != previous) return null;
@@ -466,9 +525,9 @@ final class PluginMenus {
         try {
             var windowTitle = event.titleOverride() == null ? title : event.titleOverride();
             ComponentSerialization.TRUSTED_STREAM_CODEC.encode(output, PaperAdventure.asVanilla(windowTitle));
-            view.published = contents(inventory);
+            view.published = contents(inventory, layout.size());
             output.writeBytes(view.published);
-            if (host.api.openMenu(id, token, kind, size, bytes(output), callback) != 1) {
+            if (host.api.openMenu(id, token, layout.kind(), layout.size(), bytes(output), callback) != 1) {
                 throw new IllegalStateException("Live custom menu open was rejected");
             }
         } finally {
@@ -552,13 +611,14 @@ final class PluginMenus {
         return bytes;
     }
 
-    private static byte[] contents(Inventory inventory) {
+    private static byte[] contents(Inventory inventory, int size) {
         var payload = buffer();
         var stack = buffer();
         try {
             synchronized (inventory) {
-                for (var item : inventory.getContents()) {
-                    writeDelimitedStack(payload, stack, item);
+                var items = inventory.getContents();
+                for (int slot = 0; slot < size; slot++) {
+                    writeDelimitedStack(payload, stack, items[slot]);
                 }
             }
             return bytes(payload);
@@ -605,7 +665,7 @@ final class PluginMenus {
             if (view == null || view.token != token) return null;
             return switch (action) {
                 case PULL -> {
-                    var contents = contents(view.top);
+                    var contents = contents(view.top, view.visibleTopSize());
                     byte limit = (byte) Math.clamp(view.top.getMaxStackSize(), 0, 99);
                     if (contents.length >= LIMIT || Arrays.equals(view.published, contents)) yield new byte[] {limit};
                     view.published = contents;
@@ -725,7 +785,7 @@ final class PluginMenus {
         var oldCursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
         var cursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
         int size = input.readUnsignedByte();
-        int bound = view instanceof NativeView ? view.countSlots() : view.top.getSize() + 36;
+        int bound = view.countSlots();
         if (oldCursor.isEmpty() || size > bound) return DENY;
         var items = new HashMap<Integer, org.bukkit.inventory.ItemStack>();
         for (int i = 0; i < size; i++) {

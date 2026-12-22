@@ -374,6 +374,14 @@ impl Simulation {
             };
             let mut mob = source.clone();
             match blast {
+                BlastSource::Plugin {
+                    sulfur_cube: Some(entity),
+                    ..
+                } => {
+                    if mob.hurt_crystal(&self.registry, damage, entity, -1) {
+                        mob.record_direct(entity, "minecraft:sulfur_cube", gust.center);
+                    }
+                }
                 BlastSource::Pillar | BlastSource::Plugin { .. } => {
                     mob.hurt_pillar(&self.registry, damage)
                 }
@@ -429,6 +437,11 @@ impl Simulation {
             // Immunity to a weaker, repeated hit is not a damage-event veto.
             if mob.kind != Kind::Shulker {
                 mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
+                let impulse = if mob.filled_sulfur_cube() {
+                    impulse.map(|axis| axis * mob.explosion_multiplier())
+                } else {
+                    impulse
+                };
                 push(&mut mob.pose.motion, impulse);
             }
             impacts.push(Impact {
