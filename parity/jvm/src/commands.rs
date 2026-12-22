@@ -30,13 +30,19 @@ struct Exchange {
     partial: Vec<u8>,
     bytes: usize,
     chat_output: bool,
+    command_output: bool,
     packed_limit: usize,
     menu_reply: Option<Vec<u8>>,
 }
 
 thread_local! {
     static FRAME: RefCell<Option<Exchange>> = const { RefCell::new(None) };
+    // An outbound Bukkit dispatch can be nested inside any inbound exchange.
+    static NATIVE_COMMAND: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
+
+const COMMAND_BYTES: usize =
+    3 * rustolia::protocol_game::ServerboundCommandSuggestionPacket::COMMAND_LIMIT + 1;
 
 pub(super) fn provider(dispatch: Dispatch) -> PluginCommands {
     Arc::new(move |id, action| {
@@ -567,6 +573,8 @@ pub(super) fn exchange_bytes(
         return Some(vec!["allow".into()]);
     }
     let limit = match kind {
+        2 | 5 => COMMAND_BYTES,
+        27 => 8192,
         16
         | 24
         | 28
@@ -640,6 +648,7 @@ pub(super) fn exchange_bytes(
     let length = input.len() as i32;
     FRAME.set(Some(Exchange {
         chat_output: kind == 4,
+        command_output: kind == 5,
         packed_limit: if kind == 34 {
             crate::live::growth::packed_limit(input.len())
         } else {
@@ -1357,12 +1366,44 @@ pub extern "C" fn rustolia_command_read(offset: i32) -> i64 {
     })
 }
 
+// Negative lengths use the same big-endian words in the reverse direction.
+// Reset before writing, append 1..8 bytes at a time, then submit with the
+// login ID. Never borrow or change the enclosing callback's reply buffer.
+fn native_command(word: i64, length: i32) -> Option<i32> {
+    match length {
+        -10 => {
+            NATIVE_COMMAND.with_borrow_mut(Vec::clear);
+            Some(0)
+        }
+        -8..=-1 => NATIVE_COMMAND.with_borrow_mut(|input| {
+            let bytes = &word.to_be_bytes()[..(-length) as usize];
+            if input.len() + bytes.len() > COMMAND_BYTES {
+                return None;
+            }
+            input.extend_from_slice(bytes);
+            Some(0)
+        }),
+        -9 => {
+            let input = String::from_utf8(NATIVE_COMMAND.take()).ok()?;
+            let live = crate::plugins::live_access()?;
+            Some(i32::from(
+                live.players
+                    .dispatch_command(i32::try_from(word).ok()?, input),
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// A zero length terminates the current line. Bound per-line, cumulative
 /// and record counts independently, including the zero-length case.
 // SAFETY: this library owns this symbol with this C ABI.
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
     ffi(|| {
+        if length < 0 {
+            return native_command(word, length);
+        }
         FRAME.with_borrow_mut(|frame| {
             let frame = frame.as_mut()?;
             let count = usize::try_from(length).ok()?;
@@ -1377,6 +1418,8 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
             }
             let (line_limit, total_limit) = if frame.chat_output {
                 (256 * 1024, 2 * 1024 * 1024)
+            } else if frame.command_output {
+                (COMMAND_BYTES, COMMAND_BYTES + 65536)
             } else {
                 (8192, 65536)
             };

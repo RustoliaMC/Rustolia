@@ -47,6 +47,7 @@ import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerCombatKillPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket;
 import net.minecraft.network.protocol.game.ClientboundResetScorePacket;
@@ -271,6 +272,13 @@ final class LiveApiProbe {
             throw new AssertionError("Expected " + expected.getSimpleName(), failure);
         }
         throw new AssertionError("Expected " + expected.getSimpleName());
+    }
+
+    static void verifyZeroHealth(Player player) {
+        player.setHealth(0.0);
+        if (!player.isDead() || player.getHealth() != 0.0) {
+            throw new AssertionError("Zero health did not start the death transition");
+        }
     }
 
     private static void verifyFlightAndExposure(Player player) {
@@ -4525,6 +4533,11 @@ final class LiveApiProbe {
 
             @Override
             public boolean execute(CommandSender sender, String label, String[] args) {
+                if (sender instanceof Player observer && observer.getName().equals("BridgeObserver")
+                        && List.of(args).equals(List.of("death"))) {
+                    verifyZeroHealth(observer);
+                    return true;
+                }
                 if (sender != player) throw new AssertionError("Unexpected player state probe sender");
                 if (args.length == 2 && args[0].equals("wire")) {
                     packetPipeline(player, args[1].equals("on"));
@@ -4584,7 +4597,7 @@ final class LiveApiProbe {
         expectFailure(IllegalArgumentException.class, () -> player.setHealth(Double.NaN));
         expectFailure(IllegalArgumentException.class, () -> player.setSaturation(Float.NaN));
         expectFailure(IllegalArgumentException.class, () -> player.setExhaustion(Float.POSITIVE_INFINITY));
-        expectFailure(UnsupportedOperationException.class, () -> player.setHealth(0.0));
+        expectFailure(IllegalArgumentException.class, () -> player.setHealth(-1.0));
         player.setHealth(14.0);
         player.setFoodLevel(12);
         player.setSaturation(3.5f);
@@ -4998,6 +5011,9 @@ final class LiveApiProbe {
             while (!observer.next(ClientboundSystemChatPacket.class).content().getString().equals(PERMISSION_RETIRED)) {
                 // Retirement runs after the quit listener and menu cleanup.
             }
+            // Death closes open menus, so use the observer after the disconnect checks.
+            observer.command(PLAYER_STATE_COMMAND + " death");
+            MenuProbe.next(observer, ClientboundPlayerCombatKillPacket.class);
         }
     }
 }

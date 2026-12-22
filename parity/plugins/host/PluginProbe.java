@@ -37,6 +37,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -58,7 +59,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.core.SectionPos;
-import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.ReloadableServerRegistries;
 import net.minecraft.server.level.ServerLevel;
@@ -105,6 +105,7 @@ import org.bukkit.map.MapView;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.command.CommandMap;
 import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.map.CraftMapView;
@@ -195,7 +196,7 @@ public final class PluginProbe {
             @Override public YamlConfiguration getSpigotConfig() { return spigotConfig; }
             @Override public YamlConfiguration getBukkitConfig() { return bukkitConfig; }
             @Override public YamlConfiguration getPaperConfig() { return paperConfig; }
-            @Override public void restart() { server.shutdown(); }
+            @Override public void restart() { server.restart(); }
 
             @Override public void broadcast(BaseComponent component) {
                 server.broadcast(PaperAdventure.asAdventure(CraftChatMessage.bungeeToVanilla(new BaseComponent[] { component })));
@@ -208,6 +209,9 @@ public final class PluginProbe {
         bindField(CraftServer.class, server, "spigot", spigot);
         bindField(CraftServer.class, server, "configuration", bukkitConfig);
         doReturn(spigot).when(server).spigot();
+        doCallRealMethod().when(server).restart();
+        doCallRealMethod().when(server).reload();
+        doCallRealMethod().when(server).reloadData();
         return spigot;
     }
 
@@ -236,8 +240,7 @@ public final class PluginProbe {
         server.activeCompatibilities = Set.of();
         CraftMagicNumbers.INSTANCE.getCommodore().updateReroute(server.activeCompatibilities::contains);
         doCallRealMethod().when(server).getServer();
-        var reloadable = new AtomicReference<>(new ReloadableServerRegistries.Holder(registries));
-        doAnswer(call -> reloadable.get()).when(dedicated).reloadableRegistries();
+        doReturn(new ReloadableServerRegistries.Holder(registries)).when(dedicated).reloadableRegistries();
         doReturn(registries.freeze()).when(dedicated).registryAccess();
         doReturn(CraftMagicNumbers.INSTANCE).when(server).getUnsafe();
         field(server, "logger", Logger.getLogger("Rustolia"));
@@ -261,7 +264,7 @@ public final class PluginProbe {
         doCallRealMethod().when(server).getPlayerMetadata();
         doCallRealMethod().when(server).getWorldMetadata();
         bindServerDirectory(dedicated);
-        bindResources(registries, reloadable);
+        bindResources(registries);
         bindWorldFactories(dedicated);
         bindRecipes(dedicated, registries);
         PluginAdmission.bindProfiles(server);
@@ -527,7 +530,7 @@ public final class PluginProbe {
         doAnswer(call -> ((LiveTickManager) server.getServerTickManager()).isPaused()).when(server).isPaused();
     }
 
-    private void bindResources(RegistryAccess registries, AtomicReference<ReloadableServerRegistries.Holder> reloadable) {
+    private void bindResources(RegistryAccess registries) {
         var root = server.getLevelDirectory();
         var properties = serverProperties(root);
         var level = PluginAdmission.playerWorld();
@@ -560,33 +563,6 @@ public final class PluginProbe {
             refresh.run();
             return null;
         }).when(server).updateResources();
-        var registryTypes = RegistryDataLoader.RELOADABLE_REGISTRIES;
-        var reloadableKeys = registryTypes.stream().map(RegistryDataLoader.RegistryData::key)
-            .collect(java.util.stream.Collectors.toUnmodifiableSet());
-        var stableLookups = registries.listRegistries().filter(registry -> !reloadableKeys.contains(registry.key())).toList();
-        Runnable reload = () -> {
-            var session = live;
-            if (session != null) session.runNativeConsoleCommand("reload");
-            synchronized (packs) {
-                refresh.run();
-                var loaded = RegistryDataLoader.load(resources, stableLookups, registryTypes, Runnable::run,
-                    io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.RELOAD).join();
-                var access = new RegistryAccess.ImmutableRegistryAccess(java.util.stream.Stream.concat(
-                    registries.registries().filter(entry -> !reloadableKeys.contains(entry.key())), loaded.registries()));
-                reloadable.set(new ReloadableServerRegistries.Holder(access));
-                server.resetRecipes();
-            }
-        };
-        doAnswer(call -> {
-            // A tick callback cannot wait on Rust while its owner is waiting for Java.
-            if (live != null && server.isPrimaryThread()) {
-                java.util.concurrent.CompletableFuture.runAsync(reload).exceptionally(error -> {
-                    server.getLogger().log(java.util.logging.Level.WARNING, "Could not reload server data", error);
-                    return null;
-                });
-            } else reload.run();
-            return null;
-        }).when(server).reloadData();
     }
 
     @SuppressWarnings({"deprecation", "removal"})
@@ -731,13 +707,39 @@ public final class PluginProbe {
                     net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().deserialize(prompt)));
     }
 
+    static void loadCustomPermissions(PaperPluginManagerImpl manager, Path root, YamlConfiguration settings) {
+        var file = root.resolve(settings.getString("settings.permissions-file", "permissions.yml"));
+        if (!Files.isRegularFile(file)) return;
+        // Bukkit configuration sections split dotted names. Permission.loadPermissions
+        // needs the literal keys and nested child maps that CraftServer reads.
+        Map<?, ?> nodes;
+        try (var input = Files.newInputStream(file)) {
+            var yaml = new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(
+                new org.yaml.snakeyaml.LoaderOptions()));
+            nodes = yaml.load(input);
+        } catch (IOException | RuntimeException error) {
+            Bukkit.getLogger().log(java.util.logging.Level.WARNING, "Could not load permissions from " + file, error);
+            return;
+        }
+        if (nodes == null) return;
+        // Batch registration populates both default sets before Paper
+        // recalculates subscribers, including non-operators with inherited grants.
+        var names = new HashSet<String>();
+        var permissions = Permission.loadPermissions(nodes,
+            "Permission node '%s' in " + file + " is invalid", Permission.DEFAULT_PERMISSION);
+        permissions.removeIf(permission -> {
+            String name = permission.getName();
+            if (manager.getPermission(name) == null && names.add(name.toLowerCase(Locale.ROOT))) return false;
+            Bukkit.getLogger().warning("Permission '" + name + "' in " + file + " was already defined");
+            return true;
+        });
+        manager.addPermissions(permissions);
+    }
+
     private void reloadPermissions(Path root, YamlConfiguration settings) {
         if (manager == null) return;
         manager.clearPermissions();
-        var file = root.resolve(settings.getString("settings.permissions-file", "permissions.yml")).toFile();
-        var custom = YamlConfiguration.loadConfiguration(file);
-        manager.addPermissions(org.bukkit.permissions.Permission.loadPermissions(custom.getValues(false),
-            "Permission node '%s' in " + file + " is invalid", org.bukkit.permissions.PermissionDefault.OP));
+        loadCustomPermissions(manager, root, settings);
         for (var plugin : manager.getPlugins()) {
             for (var permission : plugin.getPluginMeta().getPermissions()) {
                 if (manager.getPermission(permission.getName()) == null) manager.addPermission(permission);

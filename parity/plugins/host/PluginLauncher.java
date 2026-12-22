@@ -34,7 +34,6 @@ import net.minecraft.world.level.block.Blocks;
 import org.apache.commons.lang3.StringUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
-import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.craftbukkit.CraftServer;
@@ -52,6 +51,7 @@ import org.bukkit.event.world.WorldInitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.plugin.Plugin;
@@ -73,6 +73,8 @@ public final class PluginLauncher extends LiveHost {
     private final CountDownLatch finished = new CountDownLatch(1);
     // The native global scheduler requires an owner even for host work.
     private final Plugin consoleOwner = mock(Plugin.class, withSettings().stubOnly());
+    // Native entity views share the non-operator defaults like CraftEntity.
+    private final PermissibleBase entityPermissions = new PermissibleBase(null);
     private final PluginSet plugins;
     private final CanvasTpsCommand tps;
     private final Listener tpsInput = new Listener() {};
@@ -89,6 +91,8 @@ public final class PluginLauncher extends LiveHost {
     private final PlayerTeleports teleports;
     private final CanvasRegions regions;
     private final PluginAsyncScheduler async = new PluginAsyncScheduler();
+    // Preserve submission order without blocking an owner on native work.
+    private final PluginAsyncScheduler nativeConsole = new PluginAsyncScheduler(1, 256, 256);
     private volatile boolean worldVisible;
     private volatile boolean ready;
     private int ticksUntilEventMaskSync = 20;
@@ -133,26 +137,13 @@ public final class PluginLauncher extends LiveHost {
             || tps.getAliases().contains(name));
         commandMap.register("rustolia", tps);
         commandMap.register("rustolia", profiler);
-        directory(Bukkit.getServer(), map);
+        directory(Bukkit.getServer());
         commands.admission.bind(org.bukkit.Bukkit.getServer());
         commands.channels.bind(org.bukkit.Bukkit.getServer());
     }
 
     @SuppressWarnings("deprecation")
-    private void directory(org.bukkit.Server server, SimpleCommandMap map) {
-        doAnswer(call -> {
-            CommandSender sender = call.getArgument(0);
-            String line = call.getArgument(1);
-            if (commands.dispatchCommand(sender, line)) return true;
-            if (!(sender instanceof ConsoleCommandSender)) return false;
-            // The bridge handles enabled plugin commands. The console can
-            // also run built-ins registered directly in the Bukkit map.
-            String body = StringUtils.normalizeSpace(line);
-            if (body.startsWith("/")) body = body.substring(1).trim();
-            var registered = map.getCommand(body.split(" ", 2)[0].toLowerCase(Locale.ROOT));
-            return registered != null && !(registered instanceof PluginIdentifiableCommand)
-                && map.dispatch(sender, body);
-        }).when(server).dispatchCommand(nullable(CommandSender.class), nullable(String.class));
+    private void directory(org.bukkit.Server server) {
         var console = server.getConsoleSender();
         doAnswer(call -> {
             Bootstrap.realStdoutPrintln(PlainTextComponentSerializer.plainText().serialize(call.<Component>getArgument(0)));
@@ -545,6 +536,55 @@ public final class PluginLauncher extends LiveHost {
         return new ItemStack(type, count);
     }
 
+    private static final Set<String> NATIVE_CONSOLE_COMMANDS = Set.of(
+        "save-all", "save-on", "save-off", "op", "deop", "whitelist", "ban", "banlist",
+        "pardon", "ban-ip", "pardon-ip", "kick", "say", "tick", "time", "weather",
+        "gamerule", "difficulty", "gamemode", "defaultgamemode", "tp", "teleport",
+        "give", "clear", "summon", "kill", "seed", "effect", "enchant", "xp",
+        "experience", "forceload", "setworldspawn", "spawnpoint", "worldborder",
+        "datapack", "reload", "locate", "scoreboard", "team", "bossbar", "tag",
+        "title", "tellraw", "playsound", "stopsound", "particle", "fill", "setblock",
+        "clone", "spreadplayers", "transfer", "setidletimeout", "execute", "function", "data");
+
+    boolean dispatchNative(CommandSender sender, String body) {
+        String label = body.split(" ", 2)[0];
+        if (sender instanceof Entity entity) {
+            var permissions = java.lang.reflect.Proxy.isProxyClass(entity.getClass()) ? entityPermissions : entity;
+            String node = switch (label) {
+                case "tp" -> "teleport";
+                case "xp" -> "experience";
+                default -> label;
+            };
+            if (!permissions.isOp() && !permissions.hasPermission("minecraft.command." + node)) return false;
+            if (body.contains(" @") && !permissions.isOp()
+                    && !permissions.hasPermission("minecraft.command.selector")) return false;
+            // Capture identity on the owner. Never resolve @s as the console,
+            // or replace literal text in a chat or component argument.
+            if (label.equals("kill") && body.equals("kill")) body = "kill @s";
+            if (Set.of("tag", "kill", "tp", "teleport", "give", "clear", "enchant", "title", "tellraw").contains(label)
+                    && (body.startsWith(label + " @s ") || body.equals(label + " @s"))) {
+                body = label + " " + entity.getUniqueId() + body.substring(label.length() + 3);
+            }
+        } else if (consoleBuiltin(sender, body)) {
+            return true;
+        }
+        if (!NATIVE_CONSOLE_COMMANDS.contains(label)) return false;
+        String command = body;
+        // The native dispatcher may need the calling region or global tick.
+        // Never wait for that work from inside the Bukkit callback.
+        try {
+            nativeConsole.runNow(consoleOwner, task -> {
+                String output = runNativeConsoleCommand(command);
+                if (output != null && !(sender instanceof Entity)) {
+                    scheduler.execute(consoleOwner, () -> output.lines().filter(line -> !line.isEmpty()).forEach(sender::sendMessage));
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException full) {
+            return false;
+        }
+        return true;
+    }
+
     // Bukkit dispatch belongs to the global scheduler. Return native work to the
     // console reader so a command can wait for global or region callbacks.
     @SuppressWarnings("deprecation")
@@ -555,16 +595,36 @@ public final class PluginLauncher extends LiveHost {
         String commandLine = event.getCommand();
         var body = StringUtils.normalizeSpace(commandLine);
         if (body.startsWith("/")) body = body.substring(1).trim();
+        if (consoleBuiltin(sender, body) || commands.dispatchCommand(sender, commandLine, false)) return null;
+        return () -> {
+            String nativeOut = runNativeConsoleCommand(commandLine);
+            if (nativeOut == null) {
+                if (PaperExtraEvents.listening(org.bukkit.event.command.UnknownCommandEvent.getHandlerList())) {
+                    scheduler.execute(consoleOwner, () -> PaperExtraEvents.unknownConsoleCommand(manager, sender, commandLine));
+                } else {
+                    sender.sendMessage("Unknown command. Type help for available commands.");
+                }
+            } else {
+                for (String message : nativeOut.split("\n")) {
+                    if (!message.isEmpty()) sender.sendMessage(message);
+                }
+                // Successful reloads are reported once by LiveHost action 265.
+            }
+        };
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean consoleBuiltin(CommandSender sender, String body) {
         var words = body.split(" ");
         String commandLabel = words[0].toLowerCase(Locale.ROOT);
         switch (commandLabel) {
             case "tps", "bukkit:tps", "paper:tps", "canvas:tps", "rustolia:tps" -> {
                 tps.execute(sender, commandLabel, Arrays.copyOfRange(words, 1, words.length));
-                return null;
+                return true;
             }
             case "profiler", "rustolia:profiler", "canvas:profiler" -> {
                 profiler.execute(sender, commandLabel, Arrays.copyOfRange(words, 1, words.length));
-                return null;
+                return true;
             }
             default -> {}
         }
@@ -593,15 +653,8 @@ public final class PluginLauncher extends LiveHost {
             }
             case "help", "bukkit:help", "minecraft:help" -> {
                 var labels = new TreeSet<>(List.of(
-                    "help", "list", "pl", "plugins", "profiler", "status", "stop", "tps", "ver", "version",
-                    "save-all", "save-on", "save-off", "op", "deop", "whitelist", "ban", "banlist",
-                    "pardon", "ban-ip", "pardon-ip", "kick", "say", "tick", "time", "weather",
-                    "gamerule", "difficulty", "gamemode", "defaultgamemode", "tp", "teleport",
-                    "give", "clear", "summon", "kill", "seed", "effect", "enchant", "xp",
-                    "experience", "forceload", "setworldspawn", "spawnpoint", "worldborder",
-                    "datapack", "reload", "locate", "scoreboard", "team", "bossbar", "tag",
-                    "title", "tellraw", "playsound", "stopsound", "particle", "fill", "setblock",
-                    "clone", "spreadplayers", "transfer", "setidletimeout", "execute", "function", "data"));
+                    "help", "list", "pl", "plugins", "profiler", "status", "stop", "tps", "ver", "version"));
+                labels.addAll(NATIVE_CONSOLE_COMMANDS);
                 Bukkit.getCommandMap().getKnownCommands().forEach((name, command) -> {
                     if (command instanceof PluginIdentifiableCommand owned) {
                         var plugin = owned.getPlugin();
@@ -611,27 +664,9 @@ public final class PluginLauncher extends LiveHost {
                 });
                 sender.sendMessage("Available console commands: " + String.join(", ", labels));
             }
-            default -> {
-                if (!Bukkit.dispatchCommand(sender, commandLine)) {
-                    return () -> {
-                        String nativeOut = runNativeConsoleCommand(commandLine);
-                        if (nativeOut == null) {
-                            if (PaperExtraEvents.listening(org.bukkit.event.command.UnknownCommandEvent.getHandlerList())) {
-                                scheduler.execute(consoleOwner, () -> PaperExtraEvents.unknownConsoleCommand(manager, sender, commandLine));
-                            } else {
-                                sender.sendMessage("Unknown command. Type help for available commands.");
-                            }
-                        } else {
-                            for (String message : nativeOut.split("\n")) {
-                                if (!message.isEmpty()) sender.sendMessage(message);
-                            }
-                            // Successful reloads are reported once by LiveHost action 265.
-                        }
-                    };
-                }
-            }
+            default -> { return false; }
         }
-        return null;
+        return true;
     }
 
     private void console() {
@@ -700,6 +735,7 @@ public final class PluginLauncher extends LiveHost {
         }
     }
 
+    @SuppressWarnings({"deprecation", "removal"})
     private void startPlugins() {
         worlds.distances.attach(org.bukkit.Bukkit.getServer());
         limits.attach(Bukkit.getServer());
@@ -707,6 +743,9 @@ public final class PluginLauncher extends LiveHost {
         scheduler.runAtFixedRate(consoleOwner, task -> observeGlobalTick(tickManager), 1, 1);
         if (probeApi) plugins.verifyActivePreflight();
         plugins.load(manager, commands.brigadier);
+        var config = Bukkit.getServer().spigot();
+        boolean earlyPermissions = config.getPaperConfig().getBoolean("misc.load-permissions-yml-before-plugins", true);
+        if (earlyPermissions) PluginProbe.loadCustomPermissions(manager, PluginLibraries.serverRoot(), config.getBukkitConfig());
         plugins.enable(manager, PluginLoadOrder.STARTUP);
         syncEventMask();
         worldVisible = true;
@@ -720,6 +759,7 @@ public final class PluginLauncher extends LiveHost {
         commands.brigadier.publish();
         DefaultPermissions.registerCorePermissions();
         CraftDefaultPermissions.registerCorePermissions();
+        if (!earlyPermissions) PluginProbe.loadCustomPermissions(manager, PluginLibraries.serverRoot(), config.getBukkitConfig());
         manager.callEvent(new io.papermc.paper.threadedregions.RegionizedServerInitEvent());
         manager.callEvent(new ServerLoadEvent(ServerLoadEvent.LoadType.STARTUP));
         ready = true;
@@ -790,7 +830,7 @@ public final class PluginLauncher extends LiveHost {
         // Quit and save callbacks have returned. Keep the async scheduler and
         // region checkpoints available through plugin disable, then drain
         // their workers before the native registration is released.
-        try (regions; async; profiler) {
+        try (regions; async; profiler; nativeConsole) {
             retirePlugins();
         }
     }

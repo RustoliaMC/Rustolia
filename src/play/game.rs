@@ -554,6 +554,8 @@ struct Session<'a> {
     targeting: Option<&'a crate::targeting::Targeting>,
     consumables: Option<&'a crate::consumption::Consumables>,
     plugin_commands: Option<&'a PluginCommands>,
+    native_commands: Option<command::NativeCommands>,
+    join_commands: Vec<Packet>,
     sent_level: Option<u8>,
     sent_commands: crate::commands::CommandSet,
     chat: chat::Chat<'a>,
@@ -669,6 +671,11 @@ impl<'a> Session<'a> {
             targeting: settings.targeting.as_deref(),
             consumables: settings.consumables.as_deref(),
             plugin_commands: settings.plugin_commands.as_ref(),
+            native_commands: settings
+                .plugin_commands
+                .as_ref()
+                .map(|_| command::NativeCommands::register(slot)),
+            join_commands: Vec::new(),
             sent_level: None,
             sent_commands: crate::commands::CommandSet::only(&[]),
             chat: chat::Chat::new(settings),
@@ -1167,7 +1174,22 @@ impl Player {
                 }
             }
             6 => session.chat_ack(data)?,
-            7 | 8 if !self.waiting => {
+            7 | 8
+                if self.waiting
+                    && self.confirmed.is_none()
+                    && session.plugin_commands.is_some() =>
+            {
+                // The initial position precedes PlayerJoinEvent. There is no
+                // Bukkit sender yet, so retain only a bounded set of packets.
+                // Allow the full command plus signature and last-seen fields.
+                if data.len() > 128 * 1024
+                    || session.join_commands.len() >= command::mailbox::CAPACITY
+                {
+                    return Err(invalid("command buffer exceeded before join").into());
+                }
+                session.join_commands.push(packet);
+            }
+            7 | 8 if !self.waiting || session.plugin_commands.is_some() => {
                 // The listener checks spam after dispatch, including a
                 // command cancelled by a preprocessing callback.
                 if packet.id == 8 {
@@ -1412,6 +1434,9 @@ impl Player {
         );
         println!("{message}");
         crate::util_runtime::eventlog::log_line(&message);
+        for packet in std::mem::take(&mut session.join_commands) {
+            self.handle_packet(packet, session)?;
+        }
         Ok(())
     }
 }
@@ -1875,6 +1900,7 @@ fn run_session(
                 player.advance_owner_events(&mut session)?;
                 player.flush_recipe_edits(&mut session)?;
                 player.poll_commands(&mut session)?;
+                player.poll_native_commands(&mut session)?;
                 if player.post_effects.dirty {
                     player.send_post_effects(&mut session)?;
                 }

@@ -153,6 +153,8 @@ final class CommandBridge {
 
     void bind(Server server) {
         doReturn(map).when(server).getCommandMap();
+        doAnswer(call -> dispatchCommand(call.getArgument(0), call.getArgument(1), true))
+            .when(server).dispatchCommand(nullable(CommandSender.class), nullable(String.class));
         doAnswer(call -> {
             Command command = command(call.getArgument(0));
             return command instanceof PluginCommand plugin ? plugin : null;
@@ -176,16 +178,31 @@ final class CommandBridge {
     }
 
     private void line(String text) throws Throwable {
+        writeText(text, false);
+        if ((int) write.invokeExact(0L, 0) != 0) throw new IllegalStateException("Plugin command output rejected");
+    }
+
+    private void writeText(String text, boolean nativeCommand) throws Throwable {
         var bytes = text.getBytes(StandardCharsets.UTF_8);
         for (int i = 0; i < bytes.length; i += 8) {
             int count = Math.min(bytes.length - i, 8);
             long word = 0;
             for (int j = 0; j < count; ++j) word |= (bytes[i + j] & 255L) << (56 - 8 * j);
-            if ((int) write.invokeExact(word, count) != 0) {
+            if ((int) write.invokeExact(word, nativeCommand ? -count : count) != 0) {
                 throw new IllegalStateException("Plugin command output exceeded response limits");
             }
         }
-        if ((int) write.invokeExact(0L, 0) != 0) throw new IllegalStateException("Plugin command output rejected");
+    }
+
+    private boolean dispatchNative(Player player, String body) {
+        // Negative lengths are independent of the active callback reply.
+        try {
+            if ((int) write.invokeExact(0L, -10) != 0) return false;
+            writeText(body, true);
+            return (int) write.invokeExact((long) player.getEntityId(), -9) == 1;
+        } catch (Throwable failure) {
+            throw new CommandException("Could not submit native player command", failure);
+        }
     }
 
     private long state(int id) throws Throwable {
@@ -534,13 +551,19 @@ final class CommandBridge {
         doCallRealMethod().when(player).sendMessage(any(ChatMessageType.class), any(BaseComponent[].class));
     }
 
-    boolean dispatchCommand(CommandSender rawSender, String commandLine) {
+    boolean dispatchCommand(CommandSender rawSender, String commandLine, boolean nativeFallback) {
         Preconditions.checkArgument(rawSender != null, "sender cannot be null");
         Preconditions.checkArgument(commandLine != null, "commandLine cannot be null");
-        if (rawSender instanceof Player player) {
-            if (!host.ownsEntity(player)) throw new IllegalStateException("Dispatching command async");
-        } else if (rawSender instanceof ConsoleCommandSender || rawSender instanceof RemoteConsoleCommandSender) {
+        if (rawSender instanceof Entity entity) {
+            if (!host.ownsEntity(entity) && (entity instanceof Player || !entity.isValid()
+                    || !Bukkit.isOwnedByCurrentRegion(entity.getLocation()))) {
+                throw new IllegalStateException("Dispatching command async");
+            }
+        } else if (rawSender instanceof ConsoleCommandSender || rawSender instanceof RemoteConsoleCommandSender
+                || rawSender instanceof io.papermc.paper.commands.FeedbackForwardingSender) {
             if (!Bukkit.isGlobalTickThread()) throw new IllegalStateException("Dispatching command async");
+        } else {
+            throw new UnsupportedOperationException("Dispatching command for " + rawSender);
         }
 
         var previousEvent = host.enterEvent(true);
@@ -554,7 +577,14 @@ final class CommandBridge {
             if (body.startsWith("/")) body = body.substring(1).stripLeading();
             if (body.isEmpty()) return false;
             var target = command(body.split(" ", 2)[0]);
-            if (target == null || target instanceof PluginIdentifiableCommand owned
+            if (target == null) {
+                if (!nativeFallback) return false;
+                body = StringUtils.removeStart(body, "minecraft:");
+                if (body.isEmpty() || body.length() > 32500 || body.indexOf('\0') >= 0) return false;
+                if (rawSender instanceof Player player) return dispatchNative(player, body);
+                return host instanceof PluginLauncher launcher && launcher.dispatchNative(rawSender, body);
+            }
+            if (target instanceof PluginIdentifiableCommand owned
                     && (owned.getPlugin() == null || !owned.getPlugin().isEnabled())) return false;
             try {
                 if (!(target instanceof PluginCommand) && !brigadier.owns(target) && isPluginCommand(target)

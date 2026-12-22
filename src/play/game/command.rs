@@ -119,6 +119,53 @@ pub enum PluginCommand {
     Permissions(Vec<&'static str>),
 }
 
+// A Bukkit callback runs on a tick worker, often while the connection is
+// waiting for its reply. Native commands must run back on that connection.
+// Key the bounded sender by server and login, never by reusable player name.
+type Login = (usize, i32);
+static DISPATCHERS: Mutex<BTreeMap<Login, mpsc::SyncSender<String>>> = Mutex::new(BTreeMap::new());
+
+pub(super) struct NativeCommands {
+    login: Login,
+    requests: mpsc::Receiver<String>,
+}
+
+impl NativeCommands {
+    pub(super) fn register(slot: &Slot) -> Self {
+        let login = (Arc::as_ptr(&slot.roster.limits) as usize, slot.id);
+        let (tx, requests) = mpsc::sync_channel(mailbox::CAPACITY);
+        DISPATCHERS.lock().unwrap().insert(login, tx);
+        Self { login, requests }
+    }
+}
+
+impl Drop for NativeCommands {
+    fn drop(&mut self) {
+        DISPATCHERS.lock().unwrap().remove(&self.login);
+    }
+}
+
+impl PlayerEntities {
+    /// Accept a native command for the current login. The connection resolves
+    /// its source and rechecks permissions immediately before execution.
+    pub fn dispatch_command(&self, id: i32, input: String) -> bool {
+        if !crate::commands::function_command_root(&input)
+            || input.contains(['\n', '\r', '\0'])
+            || input.encode_utf16().count()
+                > crate::protocol_game::ServerboundCommandSuggestionPacket::COMMAND_LIMIT
+            || self.plugin_player_uuid(id).is_none()
+        {
+            return false;
+        }
+        let login = (Arc::as_ptr(&self.limits) as usize, id);
+        DISPATCHERS
+            .lock()
+            .unwrap()
+            .get(&login)
+            .is_some_and(|sender| sender.try_send(input).is_ok())
+    }
+}
+
 /// Match the dedicated command requirements. The local spawn shortcut
 /// is available alongside public help, messaging and trigger.
 pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bool) -> CommandSet {
@@ -860,7 +907,27 @@ impl Player {
                 return Ok(());
             }
         }
+        // Preprocessing and plugin execution are safe on the current owner.
+        // Never run a native movement command against an unconfirmed pose.
+        if self.waiting {
+            return Ok(());
+        }
         self.execute_native_command(session, input, commands, &mut functions::Run::default())
+    }
+
+    pub(super) fn poll_native_commands(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        if self.waiting || self.dead() || session.slot.kick_message().is_some() {
+            return Ok(());
+        }
+        if let Some(queue) = &session.native_commands
+            && let Ok(input) = queue.requests.try_recv()
+        {
+            let commands = session.input_commands(true)?;
+            // Bukkit.dispatchCommand is not a second client packet. It must
+            // neither fire another preprocess event nor reuse signed arguments.
+            self.execute_native_command(session, &input, commands, &mut functions::Run::default())?;
+        }
+        Ok(())
     }
 
     pub(super) fn run_datapack_function(
