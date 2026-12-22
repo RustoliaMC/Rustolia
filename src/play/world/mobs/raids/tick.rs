@@ -7,7 +7,12 @@ impl Simulation {
         &self,
         chunks: &Chunks,
         live: &TickWorld,
+        redstone_time: i64,
     ) -> io::Result<()> {
+        let enabled = self.clock.rules().raids;
+        if enabled {
+            self.recruit_raiders(chunks, live, redstone_time);
+        }
         let snapshots: Vec<_> = {
             let all = self.raids.lock().unwrap();
             if all.raids.is_empty() {
@@ -15,7 +20,6 @@ impl Simulation {
             }
             all.raids.values().cloned().collect()
         };
-        let enabled = self.clock.rules().raids;
         for mut raid in snapshots {
             if !live.owns_teleport_area(cell(raid.center)) {
                 continue;

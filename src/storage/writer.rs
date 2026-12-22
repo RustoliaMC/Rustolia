@@ -124,6 +124,26 @@ pub fn write_new_region<'a>(
 mod pair;
 pub(crate) use pair::PairJournal;
 
+pub(crate) enum RegionEdit<'a> {
+    Replace(RegionChunk<'a>),
+    Delete(ChunkPos),
+}
+
+impl<'a> From<RegionChunk<'a>> for RegionEdit<'a> {
+    fn from(record: RegionChunk<'a>) -> Self {
+        Self::Replace(record)
+    }
+}
+
+impl RegionEdit<'_> {
+    fn chunk(&self) -> ChunkPos {
+        match self {
+            Self::Replace(record) => record.chunk,
+            Self::Delete(chunk) => *chunk,
+        }
+    }
+}
+
 fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(directory)?.sync_all()?;
@@ -146,7 +166,14 @@ pub(crate) fn replace_inline(directory: &Path, record: RegionChunk<'_>) -> io::R
         return write_new_region(directory, region, [record]);
     };
     let mut sidecars = Vec::new();
-    let output = stage_region(directory, region, Some(old), &[record], &mut sidecars)?;
+    let output = stage_region(
+        directory,
+        region,
+        Some(old),
+        &[record.into()],
+        &mut sidecars,
+    )?
+    .expect("replacement produces a region");
     if !sidecars.is_empty() {
         return Err(invalid(
             "external chunk replacement requires a region journal",
@@ -166,16 +193,16 @@ fn stage_region(
     directory: &Path,
     region: RegionPos,
     mut old: Option<RegionFile>,
-    records: &[RegionChunk<'_>],
+    records: &[RegionEdit<'_>],
     sidecars: &mut Vec<Sidecar>,
-) -> io::Result<Staged> {
+) -> io::Result<Option<Staged>> {
     let mut replacements = [None; SLOTS];
     for record in records {
-        let index = region.index(record.chunk)?;
+        let index = region.index(record.chunk())?;
         if replacements[index].replace(record).is_some() {
             return Err(invalid("duplicate play-world chunk"));
         }
-        if record.bytes.len() > DEFAULT_MAX {
+        if matches!(record, RegionEdit::Replace(record) if record.bytes.len() > DEFAULT_MAX) {
             return Err(invalid("chunk exceeds decoded size limit"));
         }
     }
@@ -188,9 +215,20 @@ fn stage_region(
         if record.is_none() && existing.is_none() {
             continue;
         }
+        if let Some(RegionEdit::Delete(chunk)) = record {
+            let entry = existing.ok_or_else(|| invalid("missing chunk to delete"))?;
+            if entry.external {
+                crate::level::open_regular(&external_path(directory, *chunk), false)?;
+                sidecars.push(Sidecar {
+                    chunk: *chunk,
+                    output: None,
+                });
+            }
+            continue;
+        }
         file.seek(SeekFrom::Start(u64::from(first) * SECTOR as u64))?;
         let (size, timestamp) = match (record, existing) {
-            (Some(record), existing) => {
+            (Some(RegionEdit::Replace(record)), existing) => {
                 let data = record.compression.encode(record.bytes)?;
                 if data.len() > DEFAULT_MAX {
                     return Err(invalid("chunk exceeds encoded size limit"));
@@ -237,6 +275,7 @@ fn stage_region(
                 (size, entry.timestamp)
             }
             (None, None) => continue,
+            (Some(RegionEdit::Delete(_)), _) => unreachable!(),
         };
         let sectors = size.div_ceil(SECTOR);
         if first > 0x00ff_ffff {
@@ -248,9 +287,16 @@ fn stage_region(
         header[SECTOR + index..SECTOR + index + 4].copy_from_slice(&timestamp.to_be_bytes());
         first += sectors as u32;
     }
+    if first == 2
+        && records
+            .iter()
+            .any(|edit| matches!(edit, RegionEdit::Delete(_)))
+    {
+        return Ok(None);
+    }
     file.set_len(u64::from(first) * SECTOR as u64)?;
     file.rewind()?;
     file.write_all(&header)?;
     file.sync_all()?;
-    Ok(output)
+    Ok(Some(output))
 }

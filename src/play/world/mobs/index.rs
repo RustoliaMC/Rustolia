@@ -26,6 +26,10 @@ impl<T> EntityIndex<T> {
         self.by_id.get(id).map(|(_, value)| value)
     }
 
+    pub(super) fn get_mut(&mut self, id: &i32) -> Option<&mut T> {
+        self.by_id.get_mut(id).map(|(_, value)| value)
+    }
+
     pub(super) fn values(&self) -> impl Iterator<Item = &T> {
         self.by_id.values().map(|(_, value)| value)
     }

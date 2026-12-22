@@ -632,13 +632,16 @@ impl Mob {
         // LivingEntity.shouldDropLoot and shouldDropExperience both
         // reject young farm animals, even with direct player kill credit.
         if self.kind.farm_animal() && self.baby() {
-            if self.mouth_drop
+            if self.drop_chance(0).is_none()
+                && self.mouth_drop
                 && let Some(item) = self.mouth.as_deref()
             {
                 return Ok((vec![item.clone()], 0));
             }
+            let mut drops = Vec::new();
+            self.drop_custom_equipment(rng, credit, &mut drops)?;
             return Ok((
-                Vec::new(),
+                drops,
                 if self.kind == Kind::Hoglin && player_kill {
                     3
                 } else {
@@ -652,8 +655,12 @@ impl Mob {
             None => self.species_loot(rng, credit, true)?,
         };
         match self.kind {
-            Kind::SulfurCube => drops.extend(self.mouth.as_deref().cloned()),
-            Kind::Fox | Kind::Panda if self.plugin_equipment_slot(0).is_none() => {
+            Kind::SulfurCube if self.drop_chance(6).is_none() => {
+                drops.extend(self.mouth.as_deref().cloned())
+            }
+            Kind::Fox | Kind::Panda
+                if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
+            {
                 if let Some(item) = self.mouth.as_deref()
                     && (self.mouth_drop
                         || player_kill && rng.next_float() < credit.equipment_chance())
@@ -661,7 +668,9 @@ impl Mob {
                     drops.push(item.clone());
                 }
             }
-            Kind::Dolphin if self.plugin_equipment_slot(0).is_none() => {
+            Kind::Dolphin
+                if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
+            {
                 if let Some(item) = self.mouth.as_deref()
                     && item.enchantment("vanishing_curse") == 0
                     && (self.mouth_drop
@@ -671,14 +680,17 @@ impl Mob {
                 }
             }
             Kind::Allay => {
-                if let Some(item) = self.allay.held.as_deref()
+                if self.drop_chance(0).is_none()
+                    && let Some(item) = self.allay.held.as_deref()
                     && item.enchantment("vanishing_curse") == 0
                 {
                     drops.push(item.clone());
                 }
                 drops.extend(self.allay.cargo.as_deref().cloned());
             }
-            Kind::Pillager if self.plugin_equipment_slot(0).is_none() => {
+            Kind::Pillager
+                if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
+            {
                 if player_kill
                     && let Some(mut bow) = self.main_hand()
                     && rng.next_float() < credit.equipment_chance()
@@ -688,7 +700,9 @@ impl Mob {
                     drops.push(bow);
                 }
             }
-            Kind::Vindicator if self.plugin_equipment_slot(0).is_none() => {
+            Kind::Vindicator
+                if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
+            {
                 if player_kill
                     && rng.next_float() < credit.equipment_chance()
                     && let Some(mut axe) = self.main_hand()
@@ -698,7 +712,9 @@ impl Mob {
                     drops.push(axe);
                 }
             }
-            Kind::CopperGolem if self.plugin_equipment_slot(0).is_none() => {
+            Kind::CopperGolem
+                if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
+            {
                 if let Some(item) = self.carried_item()
                     && item.enchantment("minecraft:vanishing_curse") == 0
                 {
@@ -708,15 +724,19 @@ impl Mob {
             Kind::Piglin | Kind::PiglinBrute => {
                 if let Some(state) = &self.nether {
                     drops.extend(state.inventory.iter().cloned());
-                    drops.extend(state.offhand.iter().cloned());
+                    if self.drop_chance(1).is_none() {
+                        drops.extend(state.offhand.iter().cloned());
+                    }
                 }
             }
-            Kind::Wolf => {
+            Kind::Wolf if self.drop_chance(6).is_none() => {
                 if let Some(item) = &self.wolf.armor {
                     drops.push(item.clone());
                 }
             }
-            Kind::WitherSkeleton if self.plugin_equipment_slot(0).is_none() => {
+            Kind::WitherSkeleton
+                if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
+            {
                 // Mob.dropCustomDeathLoot: standard equipment chance and
                 // nested damage roll for a 131-durability stone sword.
                 if player_kill && rng.next_float() < credit.equipment_chance() {
@@ -733,7 +753,9 @@ impl Mob {
                     drops.push(Item::new(&block.name().to_string_lossy(), 1)?);
                 }
             }
-            Kind::Witch if self.plugin_equipment_slot(0).is_none() => {
+            Kind::Witch
+                if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
+            {
                 if player_kill
                     && let Some(potion) = self.carried_item()
                     && rng.next_float() < credit.equipment_chance()
@@ -741,7 +763,9 @@ impl Mob {
                     drops.push(potion.clone());
                 }
             }
-            Kind::ZombifiedPiglin if self.plugin_equipment_slot(0).is_none() => {
+            Kind::ZombifiedPiglin
+                if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
+            {
                 if player_kill
                     && rng.next_float() < credit.equipment_chance()
                     && let Some(mut item) = self.main_hand()
@@ -752,14 +776,18 @@ impl Mob {
                 }
             }
             Kind::Drowned => {
-                if self.gear.shell && self.plugin_equipment_slot(1).is_none() {
+                if self.drop_chance(1).is_none()
+                    && self.gear.shell
+                    && self.plugin_equipment_slot(1).is_none()
+                {
                     drops.push(Item::new("minecraft:nautilus_shell", 1)?);
                 }
             }
             _ => {}
         }
         if self.kind.horse_family() || self.kind.nautilus() || self.kind == Kind::HappyGhast {
-            if let Some(armor) = &self.horse.armor
+            if self.drop_chance(6).is_none()
+                && let Some(armor) = &self.horse.armor
                 && (self.kind != Kind::HappyGhast
                     || self.horse.armor_drop
                     || player_kill && rng.next_float() < credit.equipment_chance())
@@ -772,20 +800,27 @@ impl Mob {
                 drops.extend(self.horse.slots.iter().flatten().cloned());
             }
         }
-        if let Some(item) = &self.saddle {
+        if self.drop_chance(7).is_none()
+            && let Some(item) = &self.saddle
+        {
             drops.push(item.clone());
         }
-        if self.captain() && self.plugin_equipment_slot(5).is_none() {
+        if self.drop_chance(5).is_none()
+            && self.captain()
+            && self.plugin_equipment_slot(5).is_none()
+        {
             drops.push(Item::ominous_banner());
         }
+        self.drop_custom_equipment(rng, credit, &mut drops)?;
         self.drop_overrides(rng, credit, &mut drops);
         if !player_kill {
             return Ok((drops, 0));
         }
         if let Some(hands) = &self.protectors {
             for item in hands.iter().enumerate().filter_map(|(slot, item)| {
-                item.as_ref()
-                    .filter(|_| self.plugin_equipment_slot(slot).is_none())
+                item.as_ref().filter(|_| {
+                    self.drop_chance(slot).is_none() && self.plugin_equipment_slot(slot).is_none()
+                })
             }) {
                 if item.enchantment("minecraft:vanishing_curse") == 0
                     && rng.next_float() < credit.equipment_chance()

@@ -165,7 +165,9 @@ pub(super) fn despawn(
     }
     // Monster.updateNoActionTime adds two more ticks in bright light.
     // Blazes always return 1.0. Cubes extend AgeableMob, not Monster.
-    if let Some(chunk) = terrain.get(&mob.pose.chunk()) {
+    if mob.kind.raider() {
+        mob.brain.no_action_time = mob.brain.no_action_time.wrapping_add(2);
+    } else if let Some(chunk) = terrain.get(&mob.pose.chunk()) {
         let bright = if matches!(mob.kind, Kind::Blaze | Kind::Vex) {
             true
         } else if mob.kind.cube_size().is_some()
@@ -972,6 +974,7 @@ impl Pass<'_> {
         };
         let mut mob = self.sim.spawn_at(kind, pose, false)?;
         mob.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
+        mob.brain.cannot_join_raid = kind == Kind::Witch;
         if kind == Kind::Spider {
             mob.brain.spider_effect = data.spider_effect(|| {
                 let difficulty = self.sim.difficulty();

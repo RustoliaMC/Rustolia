@@ -19,7 +19,7 @@ fn pending(i: usize) -> String {
 }
 const MAGIC: &[u8; 8] = b"RPAIR02\n";
 const OLD_MAGIC: &[u8; 8] = b"RPAIR01\n";
-const MAX_FILES: usize = PairJournal::MAX_REGIONS * (SLOTS + 1);
+const MAX_FILES: usize = 2 * PairJournal::MAX_REGIONS * (SLOTS + 1);
 type Digest = [u8; 32];
 
 /// Serialize publication of a region and all of its sidecars.
@@ -89,7 +89,24 @@ impl PairJournal {
         directory: &Path,
         records: impl IntoIterator<Item = RegionChunk<'a>>,
     ) -> io::Result<()> {
-        let groups = grouped(records)?;
+        self.edit_many(directory, records.into_iter().map(RegionEdit::from))
+    }
+
+    pub(crate) fn edit_many<'a>(
+        &self,
+        directory: &Path,
+        edits: impl IntoIterator<Item = RegionEdit<'a>>,
+    ) -> io::Result<()> {
+        let groups = grouped(edits)?;
+        if groups.len() > Self::MAX_REGIONS
+            && !groups.iter().any(|(_, edits)| {
+                edits
+                    .iter()
+                    .any(|edit| matches!(edit, RegionEdit::Delete(_)))
+            })
+        {
+            return Err(invalid("too many regions for one write"));
+        }
         if groups.is_empty() {
             return Ok(());
         }
@@ -105,7 +122,7 @@ impl PairJournal {
             let output = stage_region(directory, *region, old, records, &mut sidecars)?;
             regions.push((*region, output));
         }
-        if let [(.., output)] = regions.as_slice()
+        if let [(.., Some(output))] = regions.as_slice()
             && sidecars.is_empty()
         {
             fs::rename(&output.temp, &output.destination)?;
@@ -251,7 +268,7 @@ impl Change {
         } else {
             digest(&bytes[41..])?
         };
-        if after.is_none() && (before.is_none() || matches!(target, Target::Region(_))) {
+        if after.is_none() && before.is_none() {
             return Err(invalid("invalid region journal removal"));
         }
         Ok(Self {
@@ -268,15 +285,18 @@ fn scratch(directory: &Path) -> io::Result<TempDir> {
         .tempdir_in(directory)
 }
 
-type Group<'a> = (RegionPos, Vec<RegionChunk<'a>>);
+type Group<'a> = (RegionPos, Vec<RegionEdit<'a>>);
 
-fn grouped<'a>(records: impl IntoIterator<Item = RegionChunk<'a>>) -> io::Result<Vec<Group<'a>>> {
+fn grouped<'a>(
+    records: impl IntoIterator<Item = impl Into<RegionEdit<'a>>>,
+) -> io::Result<Vec<Group<'a>>> {
     // Preserve the caller's first-occurrence order, including the original
     // two-chunk API's choice of the first region to publish.
     let mut indices = HashMap::new();
     let mut groups = Vec::new();
     for record in records {
-        let p = RegionPos::from(record.chunk);
+        let record = record.into();
+        let p = RegionPos::from(record.chunk());
         let index = *indices.entry((p.x, p.z)).or_insert_with(|| {
             groups.push((p, Vec::new()));
             groups.len() - 1
@@ -286,7 +306,7 @@ fn grouped<'a>(records: impl IntoIterator<Item = RegionChunk<'a>>) -> io::Result
             return Err(invalid("too many writes for one region"));
         }
         group.push(record);
-        if groups.len() > PairJournal::MAX_REGIONS {
+        if groups.len() > 2 * PairJournal::MAX_REGIONS {
             return Err(invalid("too many regions for one write"));
         }
     }
@@ -309,13 +329,13 @@ fn prepare(directory: &Path, groups: &[Group<'_>]) -> io::Result<TempDir> {
 
 fn prepare_files(
     directory: &Path,
-    regions: Vec<(RegionPos, Staged)>,
+    regions: Vec<(RegionPos, Option<Staged>)>,
     sidecars: Vec<Sidecar>,
 ) -> io::Result<(TempDir, Vec<Change>)> {
     let work = scratch(directory)?;
     let targets = regions
         .into_iter()
-        .map(|(region, output)| (Target::Region(region), Some(output)))
+        .map(|(region, output)| (Target::Region(region), output))
         .chain(
             sidecars
                 .into_iter()
@@ -337,7 +357,7 @@ fn prepare_files(
             Some(fingerprint(&staged)?.ok_or_else(|| invalid("missing staged region file"))?)
         } else {
             if before.is_none() {
-                return Err(invalid("missing external chunk to remove"));
+                return Err(invalid("missing region journal target to remove"));
             }
             None
         };

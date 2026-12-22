@@ -6,7 +6,7 @@ pub use chunks::{flat_chunk, write_new_chunks};
 mod compression;
 mod writer;
 pub use compression::Compression;
-pub(crate) use writer::{PairJournal, replace_inline};
+pub(crate) use writer::{PairJournal, RegionEdit, replace_inline};
 pub use writer::{RegionChunk, write_new_region};
 
 use crate::region::ChunkPos;

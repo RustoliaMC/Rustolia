@@ -33,7 +33,154 @@ impl Mob {
     }
 }
 
+impl Mob {
+    fn transfer_single_conversion(&self, converted: &mut Mob) {
+        converted.fall_distance = self.fall_distance;
+        converted.hurt_ticks = self.hurt_ticks;
+        converted.damage_cooldown = self.damage_cooldown;
+        converted.last_damage = self.last_damage;
+        converted.kill_credit = self.kill_credit;
+        converted.brain.body_yaw = self.brain.body_yaw;
+        converted.effects = self.effects.clone();
+        converted.custom_name = self.custom_name.clone();
+        converted.custom_name_component = self.custom_name_component.clone();
+        converted.name_visible = self.name_visible;
+        converted.no_ai = self.no_ai;
+        converted.no_gravity = self.no_gravity;
+        converted.invulnerable = self.invulnerable;
+        converted.silent = self.silent;
+        converted.fire_ticks = self.fire_ticks;
+        converted.portal_cooldown = self.portal_cooldown;
+        converted.scoreboard_tags = self.scoreboard_tags.clone();
+        converted.extra_nbt = self
+            .extra_nbt
+            .as_deref()
+            .and_then(|saved| saved.conversion_data())
+            .map(Arc::new);
+        converted.leash = self.leash.filter(|link| link.holder.is_some());
+        converted.gear.left = self.gear.left;
+        if !matches!(
+            converted.kind,
+            Kind::Frog | Kind::Villager | Kind::ZombieVillager
+        ) {
+            converted.gear = self.gear;
+            converted.plugin_equipment = self.plugin_equipment.clone();
+            converted.drop_chances = self.drop_chances.clone();
+            converted.protectors = self.protectors.clone();
+            converted.baby_zombie = self.baby_zombie;
+        }
+        if matches!(
+            converted.kind,
+            Kind::Stray | Kind::Drowned | Kind::Zombie | Kind::ZombifiedPiglin
+        ) {
+            converted.can_pick_up = self.can_pick_up;
+        }
+        if converted.kind == Kind::Stray {
+            converted.brain.bow.unarmed = self.brain.bow.unarmed;
+        }
+        converted.brain.conversion_source = Some((self.id, self.uuid));
+        converted.brain.cart = self.brain.cart;
+        converted.brain.mob_mount = self.brain.mob_mount;
+        converted.brain.previous_rider_id = self.brain.mob_mount.map(|_| self.id);
+        converted.set_mob_passenger(self.mob_passenger().or(self.camel.rear_mob));
+    }
+}
+
+// The first passenger retains its identity. Match pre-conversion IDs so
+// nested mounts and riders can both convert during the same owner tick.
+pub(super) fn rebind_passengers(next: &mut HashMap<ChunkPos, Vec<Mob>>) {
+    let mounts: HashMap<_, _> = next
+        .values()
+        .flatten()
+        .filter_map(|mob| {
+            let (old, _) = mob.brain.conversion_source?;
+            Some((old, (mob.id, mob.mob_passenger())))
+        })
+        .collect();
+    if mounts.is_empty() {
+        return;
+    }
+    for rider in next.values_mut().flatten() {
+        if let Some((mount, first)) = rider.brain.mob_mount.and_then(|id| mounts.get(&id)) {
+            let previous = rider.brain.previous_rider_id.unwrap_or(rider.id);
+            if *first == Some(previous) {
+                rider.brain.mob_mount = Some(*mount);
+                rider.brain.boarding_cooldown = 0;
+            }
+        }
+    }
+}
+
 impl Simulation {
+    pub(super) fn rebind_conversion_vehicles(&self, next: &mut HashMap<ChunkPos, Vec<Mob>>) {
+        for mob in next.values_mut().flatten() {
+            let Some(old) = mob.brain.conversion_source.take() else {
+                continue;
+            };
+            let Some(vehicle) = mob.brain.cart else {
+                continue;
+            };
+            let key = mob.pose.chunk();
+            let neighbors = || {
+                (-1..=1).flat_map(move |dz| {
+                    (-1..=1).map(move |dx| ChunkPos::new(key.x + dx, key.z + dz))
+                })
+            };
+            let boat_seat = {
+                let mut boats = self.boats.lock().unwrap();
+                neighbors().any(|key| {
+                    boats.get_mut(&key).is_some_and(|group| {
+                        group.iter_mut().any(|boat| {
+                            boat.id == vehicle && boat.replace_conversion_rider(old, mob)
+                        })
+                    })
+                })
+            };
+            if boat_seat {
+                continue;
+            }
+
+            let seat = Some(old);
+            let replacement = Some((mob.id, mob.uuid));
+            let mut stands = self.stands.lock().unwrap();
+            let stand_seat = neighbors().any(|key| {
+                let Some(group) = stands.get_mut(&key) else {
+                    return false;
+                };
+                let Some(stand) = group.iter_mut().find(|stand| {
+                    stand.id == vehicle && stand.health > 0. && stand.java_nbt.rider == seat
+                }) else {
+                    return false;
+                };
+                stand.java_nbt.rider = replacement;
+                true
+            });
+            if stand_seat {
+                continue;
+            }
+            drop(stands);
+            if let Some(painting) = self.paintings.lock().unwrap().get_mut(&vehicle)
+                && painting.java_nbt.rider == seat
+            {
+                painting.java_nbt.rider = replacement;
+                continue;
+            }
+            if let Some(frame) = self
+                .frames
+                .lock()
+                .unwrap()
+                .values_mut()
+                .flatten()
+                .find(|frame| frame.id == vehicle && frame.java_nbt.rider == seat)
+            {
+                frame.java_nbt.rider = replacement;
+                continue;
+            }
+            mob.brain.cart = None;
+            mob.brain.boarding_cooldown = 60;
+        }
+    }
+
     /// True retires the original. Publish both changes with the normal
     /// owner snapshot so no viewer can see duplicate occupants.
     pub(super) fn convert_mob(
@@ -53,7 +200,7 @@ impl Simulation {
         origin: [f64; 3],
     ) -> io::Result<bool> {
         let key = mob.pose.chunk();
-        let Some(loaded) = chunks.get(&key).filter(|c| c.editable && !c.copied) else {
+        let Some(loaded) = chunks.get(&key).filter(|c| self.gameplay_editable(c)) else {
             return Ok(false);
         };
         // ConversionType.SINGLE transfers position, motion, ground state,
@@ -72,35 +219,15 @@ impl Simulation {
             _ => return Ok(false),
         };
         let mut converted = self.spawn_at(kind, mob.pose, mob.persistent)?;
-        converted.fall_distance = mob.fall_distance;
-        if !matches!(kind, Kind::Villager | Kind::ZombieVillager) {
-            converted.gear = mob.gear;
-            if matches!(kind, Kind::Stray | Kind::Drowned | Kind::Zombie) {
-                converted.plugin_equipment = mob.plugin_equipment.clone();
-                converted.can_pick_up = mob.can_pick_up;
-            }
-            converted.baby_zombie = mob.baby_zombie;
-        }
-        converted.hurt_ticks = mob.hurt_ticks;
-        converted.brain.body_yaw = mob.brain.body_yaw;
-        if kind == Kind::Stray {
-            converted.brain.bow.unarmed = mob.brain.bow.unarmed;
-        }
-        converted.effects = mob.effects.clone();
-        converted.custom_name = mob.custom_name.clone();
-        converted.name_visible = mob.name_visible;
-        converted.no_ai = mob.no_ai;
-        converted.no_gravity = mob.no_gravity;
-        converted.invulnerable = mob.invulnerable;
-        converted.silent = mob.silent;
+        mob.transfer_single_conversion(&mut converted);
         if kind == Kind::ZombifiedPiglin {
             converted.baby_zombie = mob.baby();
-            converted.plugin_equipment = mob.plugin_equipment.clone();
             converted.brain.piglin.spear = mob
                 .main_hand()
                 .is_some_and(|it| it.id == "minecraft:golden_spear");
             converted.nether = Some(Box::new(crate::mobs::Nether {
                 weapon: mob.main_hand(),
+                offhand: mob.offhand(),
                 ..Default::default()
             }));
         } else if kind == Kind::Zoglin {
@@ -191,17 +318,15 @@ impl Simulation {
             return Ok(false);
         }
         if approve(ConversionStage::Spawn) {
-            // ConversionType.SINGLE transfers the seat. The optional Canvas
-            // cure fix makes a baby villager leave the chicken instead.
-            if let Some(mount) = mob.brain.mob_mount
-                && !(self
-                    .reload
-                    .get(self.vanilla_fixes.mc200418, |s| s.vanilla_fixes.mc200418)
-                    && kind == Kind::Villager
-                    && converted.baby())
+            // Canvas can make a newly cured baby leave its chicken.
+            if self
+                .reload
+                .get(self.vanilla_fixes.mc200418, |s| s.vanilla_fixes.mc200418)
+                && kind == Kind::Villager
+                && converted.baby()
             {
-                converted.brain.mob_mount = Some(mount);
-                converted.brain.previous_rider_id = Some(mob.id);
+                converted.brain.mob_mount = None;
+                converted.brain.previous_rider_id = None;
             }
             next.entry(key).or_default().push(converted);
         }
@@ -483,4 +608,95 @@ fn skeleton_and_husk_conversion_replaces_identity_and_respects_both_vetoes() -> 
     assert!(ids.iter().all(|id| world.removed_mob(*id).is_none()));
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[test]
+fn zombification_transfers_resolved_leash_passenger_and_shared_state() -> io::Result<()> {
+    alerts::ground_test(false, |sim, _, chunks, key, _| {
+        let mut hoglin = sim.spawn(Kind::Hoglin, [40.5, 64., 40.5], false)?;
+        let mut passenger = sim.spawn(Kind::Chicken, hoglin.pose.pos, false)?;
+        hoglin.link_java_rider(&mut passenger, 0);
+        passenger.brain.boarding_cooldown = 60;
+        let rider = (passenger.id, passenger.uuid);
+        hoglin.leash = Some(crate::mobs::Leash::new([52; 16], Some(17)));
+        hoglin.portal_cooldown = 172;
+        hoglin.damage_cooldown = 12;
+        hoglin.kill_credit = Some(([53; 16], 44));
+        let mut next = HashMap::from([(key, vec![passenger])]);
+        assert!(sim.convert_mob(&hoglin, chunks, &mut next)?);
+        rebind_passengers(&mut next);
+        ravager::position_riders(&mut next);
+        let group = &next[&key];
+        let zoglin = group.iter().find(|mob| mob.kind == Kind::Zoglin).unwrap();
+        let passenger = group.iter().find(|mob| mob.kind == Kind::Chicken).unwrap();
+        assert_ne!(zoglin.id, hoglin.id);
+        assert_ne!(zoglin.uuid, hoglin.uuid);
+        assert_eq!(zoglin.leash_holder(), Some(17));
+        assert_eq!(zoglin.portal_cooldown, 172);
+        assert_eq!(zoglin.damage_cooldown, 12);
+        assert_eq!(zoglin.kill_credit, hoglin.kill_credit);
+        assert_eq!(zoglin.mob_passenger(), Some(rider.0));
+        assert_eq!((passenger.id, passenger.uuid), rider);
+        assert_eq!(passenger.brain.mob_mount, Some(zoglin.id));
+        assert_eq!(passenger.brain.boarding_cooldown, 0);
+        let restored = Mob::load(1, &zoglin.save())?;
+        assert_eq!(restored.leash.unwrap().uuid, [52; 16]);
+        assert_eq!(restored.portal_cooldown, 172);
+        hoglin.leash.as_mut().unwrap().holder = None;
+        let mut pending = HashMap::new();
+        assert!(sim.convert_mob(&hoglin, chunks, &mut pending)?);
+        assert!(pending[&key][0].leash.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn drowned_conversion_replaces_the_rear_boat_seat_and_keeps_equipment() -> io::Result<()> {
+    alerts::ground_test(false, |sim, _, chunks, key, _| {
+        let pos = [40.5, 64., 40.5];
+        let mut zombie = sim.spawn(Kind::Zombie, pos, false)?;
+        let mut other = sim.spawn(Kind::Chicken, pos, false)?;
+        let mut boat = Boat::new(sim.allocate()?, [54; 16], "minecraft:oak_boat", zombie.pose);
+        boat.link_java_rider(&mut other, 0);
+        boat.link_java_rider(&mut zombie, 1);
+        let vehicle = boat.id;
+        sim.boats.lock().unwrap().insert(key, vec![boat]);
+        let item = crate::player_data::Item::new("minecraft:diamond_sword", 1)?;
+        zombie.acquired_gear(0, item.clone());
+        let mut fields = zombie.save();
+        fields.insert(
+            "drop_chances",
+            crate::nbt::Tag::Compound(
+                [("mainhand", crate::nbt::Tag::Float(0.25f32.to_bits()))]
+                    .into_iter()
+                    .collect(),
+            ),
+        );
+        // Retain the original runtime seat while importing a chance override.
+        let mut restored = Mob::load(zombie.id, &fields)?;
+        restored.brain.cart = Some(vehicle);
+        restored.brain.eyes_in_water = true;
+        restored.conversion_time = Some(0);
+        assert!(restored.conversion_due());
+        let mut next = HashMap::new();
+        assert!(sim.convert_mob(&restored, chunks, &mut next)?);
+        assert!(sim.has_cart_seat(key, vehicle, &zombie));
+        sim.rebind_conversion_vehicles(&mut next);
+        let drowned = &next[&key][0];
+        assert_eq!(drowned.kind, Kind::Drowned);
+        assert_eq!(drowned.equipped_item(0), Some(item));
+        assert_eq!(drowned.drop_chance(0), Some(0.25));
+        assert_eq!(drowned.brain.cart, Some(vehicle));
+        assert!(!sim.has_cart_seat(key, vehicle, &zombie));
+        assert!(sim.has_cart_seat(key, vehicle, drowned));
+        let boats = sim.boats.lock().unwrap();
+        assert_eq!(
+            boats[&key][0]
+                .mob_seats()
+                .map(|seat| seat.0)
+                .collect::<Vec<_>>(),
+            [other.id, drowned.id]
+        );
+        Ok(())
+    })
 }

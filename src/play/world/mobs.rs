@@ -1779,8 +1779,7 @@ impl Simulation {
                     if mob.health > 0.
                         && mob.zombifies(self.dimension != crate::level::BuiltinDimension::Nether)
                     {
-                        let mut cargo = mob.nether.as_ref().unwrap().inventory.clone();
-                        cargo.extend(mob.offhand());
+                        let cargo = mob.nether.as_ref().unwrap().inventory.clone();
                         let loose = if cargo.is_empty() {
                             Vec::new()
                         } else {
@@ -2898,6 +2897,7 @@ impl Simulation {
             next.entry(mob.pose.chunk()).or_default().push(mob);
         }
         if riding {
+            conversion::rebind_passengers(&mut next);
             ravager::position_riders(&mut next);
         }
         let max_cramming = self.clock.rules().max_entity_cramming;
@@ -2982,6 +2982,13 @@ impl Simulation {
             Some(guard)
         };
         grazing.publish(self, chunks);
+        let conversion_checkpoint = publication.is_none()
+            && next
+                .values()
+                .flatten()
+                .any(|mob| mob.brain.conversion_source.is_some() && mob.brain.cart.is_some());
+        let conversion_checkpoint = conversion_checkpoint.then(|| self.rewards.read().unwrap());
+        self.rebind_conversion_vehicles(&mut next);
         let mut state = self.state.lock().unwrap();
         for mut mob in removed {
             if let Some(copper) = &mut mob.copper {
@@ -3028,6 +3035,7 @@ impl Simulation {
         if !portal_drops.is_empty() {
             ground.publish(portal_drops);
         }
+        drop(conversion_checkpoint);
         drop(publication);
         // Publish movement before trampling so the lift sees every current
         // pose, including other mobs standing on the same block.

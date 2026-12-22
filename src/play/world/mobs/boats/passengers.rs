@@ -32,6 +32,22 @@ impl Boat {
         }
     }
 
+    pub(in crate::play::world::mobs) fn replace_conversion_rider(
+        &mut self,
+        previous: (i32, [u8; 16]),
+        mob: &Mob,
+    ) -> bool {
+        for seat in [&mut self.occupant, &mut self.rear_occupant] {
+            if let Some(entry) = seat.as_deref_mut()
+                && (entry.0, entry.1.uuid) == previous
+            {
+                *entry = (mob.id, actor(mob));
+                return true;
+            }
+        }
+        false
+    }
+
     pub(in crate::play::world::mobs) fn set_occupant(&mut self, mob: &Mob) {
         self.occupant = Some(Box::new((mob.id, actor(mob))));
     }

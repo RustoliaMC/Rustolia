@@ -24,6 +24,7 @@ pub(super) use overlay::{matches_brain, matches_managed};
 // Preserve explicit slot overrides separately from species-specific gear.
 // An empty compound means the underlying generated slot was cleared.
 const OVERRIDES: &str = "Rustolia.EquipmentOverrides";
+const WAVE_LEADER: &str = "Rustolia.RaidWaveLeader";
 pub(super) const SLOTS: [&str; 6] = ["mainhand", "offhand", "feet", "legs", "chest", "head"];
 
 const LAST_PLAYER: &str = "last_hurt_by_player";
@@ -36,6 +37,79 @@ const CANVAS_SPAWNER: &str = "from_spawner";
 // newly created sentry also has Peek=0 but has not yet acquired it.
 fn vex_chances() -> Tag {
     Tag::Compound([("mainhand", Tag::Float(0))].into_iter().collect())
+}
+
+// Some species use legacy drop markers while decoding their equipment.
+// Supply just those markers to their codecs and retain the original
+// probabilities independently of the species-specific state.
+fn equipment_preset(mob: &Mob, tag: &Compound) -> Option<Compound> {
+    let kind = mob.kind;
+    if kind.rolls_gear() || kind == Kind::WitherSkeleton {
+        return None;
+    }
+    let original = tag.get("drop_chances");
+    let equipment = match tag.get("equipment") {
+        Some(Tag::Compound(slots)) => Some(slots),
+        _ => None,
+    };
+    let marked = |name| {
+        matches!(original, Some(Tag::Compound(slots))
+        if slots.get(name).and_then(super::equipment::DropChances::probability) == Some(2.))
+    };
+    let markers: &[&str] = match kind {
+        Kind::Piglin | Kind::ZombifiedPiglin => &SLOTS,
+        Kind::Wolf | Kind::HappyGhast => &["body"],
+        Kind::Fox | Kind::Panda | Kind::Dolphin => &["mainhand"],
+        _ if kind.horse_family() || kind.nautilus() => &["body", "saddle"],
+        _ => &[],
+    };
+    let preset = match kind {
+        Kind::Vex => Some(vex_chances()),
+        Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner => {
+            mob.captain_chances()
+        }
+        Kind::Pig | Kind::Strider
+            if marked("saddle") || equipment.is_some_and(|slots| slots.get("saddle").is_some()) =>
+        {
+            Some(saddle_slot(Tag::Float(2f32.to_bits())))
+        }
+        Kind::CopperGolem => {
+            let slots: Compound = ["mainhand", "saddle"]
+                .into_iter()
+                .filter(|name| equipment.is_some_and(|slots| slots.get(name).is_some()))
+                .map(|name| (name, Tag::Float(2f32.to_bits())))
+                .collect();
+            (!slots.is_empty()).then_some(Tag::Compound(slots))
+        }
+        _ => {
+            let slots: Compound = markers
+                .iter()
+                .copied()
+                .filter(|name| {
+                    marked(name)
+                        && (!matches!(
+                            kind,
+                            Kind::Piglin | Kind::ZombifiedPiglin | Kind::Fox | Kind::Panda
+                        ) || equipment.is_some_and(|slots| slots.get(name).is_some()))
+                })
+                .map(|name| (name, Tag::Float(2f32.to_bits())))
+                .collect();
+            (!slots.is_empty()).then_some(Tag::Compound(slots))
+        }
+    };
+    if original == preset.as_ref() {
+        return None;
+    }
+    let mut projected = tag.clone();
+    match preset {
+        Some(marker) => {
+            projected.insert("drop_chances", marker);
+        }
+        None => {
+            projected.remove("drop_chances");
+        }
+    }
+    Some(projected)
 }
 
 fn hand_equipment(item: &crate::player_data::Item) -> Tag {
@@ -216,6 +290,7 @@ impl Mob {
     /// Restore a standalone living mob and retain fields outside its codec.
     pub fn load(id: i32, tag: &Compound) -> io::Result<Self> {
         let original = tag;
+        let drop_chances = super::equipment::DropChances::load(tag)?;
         let managed_stacks = overlay::equipment(tag);
         let tag = managed_stacks.as_ref().unwrap_or(tag);
         let detached = super::protection::separate(tag)?;
@@ -401,6 +476,7 @@ impl Mob {
             "RaidId",
             "Wave",
             "PatrolLeader",
+            WAVE_LEADER,
             "CanJoinRaid",
             "carriedBlockState",
             "leash",
@@ -831,17 +907,21 @@ impl Mob {
             };
             mob.brain.patrol_leader = leader;
             mob.brain.raid = match (tag.get("RaidId"), tag.get("Wave")) {
-                (Some(Tag::Int(id @ 1..)), Some(Tag::Int(wave @ 1..=8))) => {
+                (Some(Tag::Int(id @ 1..)), Some(Tag::Int(wave @ 0..=8))) => {
                     Some(super::RaidMember {
                         id: *id,
                         wave: *wave,
-                        leader,
+                        leader: match tag.get(WAVE_LEADER) {
+                            None => leader,
+                            Some(Tag::Byte(0)) if leader => false,
+                            _ => return Err(invalid("invalid wave leader flag")),
+                        },
                     })
                 }
-                (None, None | Some(Tag::Int(0..=8))) => None,
+                (None, None | Some(Tag::Int(0..=8))) if tag.get(WAVE_LEADER).is_none() => None,
                 _ => return Err(invalid("invalid raid membership")),
             };
-        } else if ["RaidId", "Wave", "PatrolLeader", "CanJoinRaid"]
+        } else if ["RaidId", "Wave", "PatrolLeader", "CanJoinRaid", WAVE_LEADER]
             .iter()
             .any(|k| tag.get(k).is_some())
         {
@@ -1100,6 +1180,8 @@ impl Mob {
                 _ => return Err(invalid("invalid illager spell ticks")),
             };
         }
+        let equipment_preset = equipment_preset(&mob, tag);
+        let equipment_tag = equipment_preset.as_ref().unwrap_or(tag);
         if kind == Kind::Vex {
             let vex = &mut mob.brain.vex;
             if let Some(owner) = tag.get("owner") {
@@ -1121,22 +1203,22 @@ impl Mob {
                 vex.life = Some(remaining);
             }
             if tag.get("equipment") != mob.equipment().as_ref()
-                || tag.get("drop_chances") != Some(&vex_chances())
+                || equipment_tag.get("drop_chances") != Some(&vex_chances())
             {
                 return Err(invalid("invalid vex equipment"));
             }
         } else if kind == Kind::Pillager {
-            mob.load_pillager(tag)?;
+            mob.load_pillager(equipment_tag)?;
         } else if kind == Kind::Illusioner {
             mob.brain.bow.unarmed = tag.get("equipment").is_none();
             if tag.get("equipment") != mob.equipment().as_ref()
-                || tag.get("drop_chances") != mob.captain_chances().as_ref()
+                || equipment_tag.get("drop_chances") != mob.captain_chances().as_ref()
             {
                 return Err(invalid("unsupported illusioner equipment"));
             }
         } else if matches!(kind, Kind::Vindicator | Kind::Evoker) {
             if tag.get("equipment") != mob.equipment().as_ref()
-                || tag.get("drop_chances") != mob.captain_chances().as_ref()
+                || equipment_tag.get("drop_chances") != mob.captain_chances().as_ref()
             {
                 return Err(invalid("unsupported illager equipment"));
             }
@@ -1155,16 +1237,17 @@ impl Mob {
                 }
                 mob.brain.witch.get_or_insert_default().potion = Some(Box::new(item));
             }
-            if tag.get("equipment") != mob.equipment().as_ref() || tag.get("drop_chances").is_some()
+            if tag.get("equipment") != mob.equipment().as_ref()
+                || equipment_tag.get("drop_chances").is_some()
             {
                 return Err(invalid("unsupported witch equipment"));
             }
         } else if kind == Kind::Allay {
-            mob.load_allay(tag)?;
+            mob.load_allay(equipment_tag)?;
         } else if kind.horse_family() {
-            mob.load_horse(tag)?;
+            mob.load_horse(equipment_tag)?;
         } else if kind.nautilus() {
-            mob.load_nautilus(tag)?;
+            mob.load_nautilus(equipment_tag)?;
         } else if kind == Kind::Parrot {
             mob.parrot_variant = match tag.get("Variant") {
                 Some(&Tag::Int(value @ 0..=4)) => value as u8,
@@ -1182,13 +1265,13 @@ impl Mob {
                 _ => return Err(invalid("invalid parrot sit order")),
             };
             mob.wolf.seated = mob.wolf.sitting;
-            if tag.get("equipment").is_some() || tag.get("drop_chances").is_some() {
+            if tag.get("equipment").is_some() || equipment_tag.get("drop_chances").is_some() {
                 return Err(invalid("unexpected parrot gear"));
             }
         } else if kind == Kind::CopperGolem {
-            mob.load_copper(tag)?;
+            mob.load_copper(equipment_tag)?;
         } else if matches!(kind, Kind::Fox | Kind::Panda | Kind::Dolphin) {
-            mob.load_wild(tag)?;
+            mob.load_wild(equipment_tag)?;
         } else if let Some(armadillo) = &mut mob.armadillo {
             armadillo.load(tag)?;
         } else if let Some(goat) = &mut mob.goat {
@@ -1210,24 +1293,24 @@ impl Mob {
                 None => 0,
                 _ => return Err(invalid("invalid rabbit carrot cooldown")),
             };
-            if tag.get("equipment").is_some() || tag.get("drop_chances").is_some() {
+            if tag.get("equipment").is_some() || equipment_tag.get("drop_chances").is_some() {
                 return Err(invalid("unexpected rabbit gear"));
             }
         } else if matches!(kind, Kind::Wolf | Kind::Cat) {
-            mob.load_pet(tag)?;
+            mob.load_pet(equipment_tag)?;
         } else if kind == Kind::HappyGhast {
-            mob.load_happy_ghast(tag)?;
+            mob.load_happy_ghast(equipment_tag)?;
         } else if kind.nether() {
-            mob.load_nether(tag)?;
+            mob.load_nether(equipment_tag)?;
         } else if kind == Kind::ZombifiedPiglin {
             let saved = tag.get("equipment");
             let item =
                 |name| crate::player_data::Item::new(name, 1).map(|item| hand_equipment(&item));
             mob.brain.piglin.spear = saved == Some(&item("minecraft:golden_spear")?);
-            if tag.get("drop_chances").is_some()
+            if equipment_tag.get("drop_chances").is_some()
                 || !mob.brain.piglin.spear && saved != Some(&item("minecraft:golden_sword")?)
             {
-                mob.load_nether(tag)?;
+                mob.load_nether(equipment_tag)?;
             }
         } else if kind.rolls_gear() || kind == Kind::WitherSkeleton {
             mob.load_gear(tag)?;
@@ -1247,11 +1330,12 @@ impl Mob {
                     mob.mouth = Some(Box::new(item));
                 }
             }
-        } else if tag.get("equipment").is_some() || tag.get("drop_chances").is_some() {
+        } else if tag.get("equipment").is_some() || equipment_tag.get("drop_chances").is_some() {
             // Only plain player-equipped saddles are supported on mounts.
             if !matches!(kind, Kind::Pig | Kind::Strider)
                 || mob.baby()
-                || tag.get("drop_chances") != Some(&saddle_slot(Tag::Float(2f32.to_bits())))
+                || equipment_tag.get("drop_chances")
+                    != Some(&saddle_slot(Tag::Float(2f32.to_bits())))
             {
                 return Err(invalid("invalid mob equipment drop chance"));
             }
@@ -1477,6 +1561,7 @@ impl Mob {
                         .into_iter()
                         .any(|name| *key == name))
         };
+        mob.drop_chances = drop_chances;
         let canonical = mob.save_managed();
         mob.extra_nbt = ExtraNbt::read(original, &canonical, is_managed).map(Arc::new);
         Ok(mob)
@@ -1655,6 +1740,9 @@ impl Mob {
             tag.insert("PatrolLeader", Tag::Byte(self.captain().into()));
             if let Some(member) = self.brain.raid {
                 tag.insert("RaidId", Tag::Int(member.id));
+                if self.captain() && !member.leader {
+                    tag.insert(WAVE_LEADER, Tag::Byte(0));
+                }
             }
         }
         if let Some(chances) = self.gear_chances() {
@@ -1918,6 +2006,9 @@ impl Mob {
             tag.insert(MEMORY_TIME, Tag::Int(i32::from(ticks)));
         }
         self.save_protectors(&mut tag);
+        if let Some(chances) = &self.drop_chances {
+            chances.save(&mut tag);
+        }
         tag
     }
 }

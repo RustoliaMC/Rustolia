@@ -67,6 +67,14 @@ impl ExtraNbt {
         self.nested.retain(|(name, _)| *name != key);
     }
 
+    pub(crate) fn conversion_data(&self) -> Option<Self> {
+        let data = self.fields.get("data")?.clone();
+        Some(Self {
+            fields: [("data", data)].into_iter().collect(),
+            nested: Vec::new(),
+        })
+    }
+
     pub(super) fn read(
         original: &Compound,
         canonical: &Compound,

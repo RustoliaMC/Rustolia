@@ -136,9 +136,6 @@ impl Raid {
     }
 
     fn members(&self, sim: &Simulation, live: &TickWorld) -> Members {
-        if !self.started {
-            return vec![];
-        }
         // A wave can start ninety-eight blocks from the village. Tracking
         // range is independent of a connected player's packet view radius.
         let origin = cell(self.center);
@@ -174,9 +171,6 @@ impl Raid {
     // Live raiders of this raid standing outside the chunks the current owner
     // controls. They are only counted, never touched or reported to plugins.
     fn foreign_alive(&self, sim: &Simulation, live: &TickWorld) -> i32 {
-        if !self.started {
-            return 0;
-        }
         let origin = cell(self.center);
         let state = sim.state.lock().unwrap();
         state

@@ -315,7 +315,7 @@ fn interrupted_ground_publication_recovers_before_loading_or_editing() {
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
     );
-    assert!(fixture.read(WEST).entities().is_empty());
+    assert!(!fixture.path(WEST).exists());
     assert!(!fixture.path(EAST).exists());
     assert!(fixture.directory.join(".rustolia-pair").is_dir());
     let denied = crate::auxiliary::Auxiliary::open_disposable(&fixture.root, "minecraft:overworld")
@@ -803,6 +803,128 @@ fn mounted_external_terrain_and_entity_chunks_activate_and_checkpoint() -> io::R
         Some(&Tag::Short(i16::MAX))
     );
     drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn vacated_entity_chunks_release_checkpoint_capacity_and_external_payloads() -> io::Result<()> {
+    let fixture = Fixture::new(|dir| {
+        let mut west = chunk(WEST, [item(1, -8., 0.).to_nbt().unwrap()]);
+        west.insert("fixture:large", Tag::ByteArray(vec![42; 1024 * 1024]));
+        write(dir, WEST, &west);
+        let legacy = ChunkPos::new(-2, 0);
+        write(dir, legacy, &chunk(legacy, []));
+    });
+    let save = Save::open(&fixture.root)?;
+    let mut store = Ground::new(
+        &fixture.root,
+        registry(),
+        Default::default(),
+        Default::default(),
+    );
+    let mut copied = Copied::load(&save, &mut store)?;
+    assert_eq!(copied.slots.lock().unwrap().len(), 2);
+    // Fill the remainder with protected slots. They count toward admission
+    // but don't need physical region records to exercise the capacity limit.
+    copied
+        .blocked
+        .extend((1..(MAX_CHUNKS - 1) as i32).map(|x| ChunkPos::new(x, 0)));
+    assert_eq!(
+        copied.blocked.len() + copied.slots.lock().unwrap().len(),
+        MAX_CHUNKS
+    );
+    let old = store.state.get_mut().unwrap().items.remove(&WEST).unwrap();
+    store.state.get_mut().unwrap().slices.remove(old[0].id());
+    store.publish(vec![item(1, 0.25, 0.)]);
+    copied.save(&save, &store, |_| unreachable!())?;
+    assert_eq!(
+        copied
+            .slots
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [EAST]
+    );
+    assert!(!fixture.path(WEST).exists());
+    assert!(!fixture.directory.join("c.-1.0.mcc").exists());
+    assert!(fixture.read(EAST).find([1; 16]).is_some());
+
+    drop(copied);
+    let mut reopened = Ground::new(
+        &fixture.root,
+        registry(),
+        Default::default(),
+        Default::default(),
+    );
+    let copied = Copied::load(&save, &mut reopened)?;
+    assert_eq!(
+        copied
+            .slots
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [EAST]
+    );
+    Ok(())
+}
+
+#[test]
+fn mounted_wither_skeleton_with_custom_equipment_drop_chances_activates() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    let terrain = path.join("region");
+    fs::rename(crate::play::world::tests::java_world(path), &terrain)?;
+    let mob = Mob::new(
+        1,
+        Kind::WitherSkeleton,
+        crate::auxiliary::EntityPose {
+            pos: POS,
+            ..Default::default()
+        },
+        false,
+    )?;
+    let mut fields = mob.save();
+    let chances = Tag::Compound(
+        [("mainhand", Tag::Float(0.25f32.to_bits()))]
+            .into_iter()
+            .collect(),
+    );
+    fields.insert("drop_chances", chances.clone());
+    write(
+        &terrain.with_file_name("entities"),
+        WEST,
+        &chunk(WEST, [fields]),
+    );
+    let settings = crate::play::PlaySettings::default();
+    let (mut world, executor) = World::open_java(level::MountedJava::primary(path)?, &settings)?;
+    world.registry = Some(registry());
+    world.install_ground(path, registry(), Default::default(), Default::default())?;
+    world.time = Some(crate::play::time::Time::start(
+        path,
+        &registry(),
+        &world,
+        None,
+    )?);
+    world.install_mobs(
+        path,
+        registry(),
+        Roster::default().entities(),
+        &settings,
+        false,
+    )?;
+    let active = world.mob_snapshot(WEST);
+    let restored = active
+        .iter()
+        .flat_map(|group| group.iter())
+        .find(|resident| resident.uuid == mob.uuid)
+        .expect("mounted wither skeleton was not activated");
+    assert_eq!(restored.equipped_item(0), mob.equipped_item(0));
+    assert_eq!(restored.save().get("drop_chances"), Some(&chances));
     executor.shutdown().unwrap();
     Ok(())
 }

@@ -1006,6 +1006,7 @@ pub(crate) struct Brain {
     pub mob_mount: Option<i32>,
     pub jockey_rider: Option<i32>,
     pub previous_rider_id: Option<i32>,
+    pub conversion_source: Option<(i32, [u8; 16])>,
     /// Zombie.finalizeSpawn chooses an existing chicken before a new one.
     pub jockey: Option<bool>,
     pub boarding_cooldown: u8,
@@ -1389,6 +1390,7 @@ pub(crate) struct Mob {
     // Transient Paper world setting. Zombie.setBaby installs an ADD_MULTIPLIED_BASE modifier.
     pub baby_speed: f64,
     pub gear: Gear,
+    pub(crate) drop_chances: Option<Box<equipment::DropChances>>,
     pub(crate) plugin_equipment: Option<Box<PluginEquipment>>,
     pub(crate) plugin_teleports: u32,
     pub horse: Horse,
@@ -1668,6 +1670,7 @@ impl Mob {
             baby_zombie: false,
             baby_speed: 0.5,
             gear: Gear::default(),
+            drop_chances: None,
             horse: Horse::new(kind),
             camel: Default::default(),
             ravager: (kind == Kind::Ravager).then(Box::default),

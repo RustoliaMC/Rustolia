@@ -21,6 +21,61 @@ const SLOTS: [&str; 4] = ["feet", "legs", "chest", "head"];
 // Species-specific gear still supplies slots that the plugin has never set.
 // An explicit empty slot overrides that gear just like a nonempty stack.
 pub(crate) type PluginEquipment = [Option<Option<Item>>; 6];
+pub(super) const DROP_SLOTS: [&str; 8] = [
+    "mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle",
+];
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DropChances([Option<Tag>; 8]);
+
+impl DropChances {
+    pub(super) fn probability(chance: &Tag) -> Option<f32> {
+        let value = match *chance {
+            Tag::Byte(n) => n.into(),
+            Tag::Short(n) => n.into(),
+            Tag::Int(n) => n as f32,
+            Tag::Long(n) => n as f32,
+            Tag::Float(bits) => f32::from_bits(bits),
+            Tag::Double(bits) => f64::from_bits(bits) as f32,
+            _ => return None,
+        };
+        (value.is_finite() && value >= 0.).then_some(value)
+    }
+
+    pub(super) fn load(tag: &Compound) -> io::Result<Option<Box<Self>>> {
+        let Some(chances) = tag.get("drop_chances") else {
+            return Ok(None);
+        };
+        let Tag::Compound(chances) = chances else {
+            return Err(invalid("invalid equipment drop chances"));
+        };
+        let mut values = Self::default();
+        for (name, chance) in chances.iter() {
+            let Some(slot) = DROP_SLOTS.iter().position(|key| *name == *key) else {
+                return Err(invalid("unknown equipment drop slot"));
+            };
+            if Self::probability(chance).is_none() {
+                return Err(invalid("invalid equipment drop chance"));
+            }
+            values.0[slot] = Some(chance.clone());
+        }
+        Ok(Some(Box::new(values)))
+    }
+
+    pub(super) fn save(&self, tag: &mut Compound) {
+        let mut slots = match tag.remove("drop_chances") {
+            Some(Tag::Compound(slots)) => slots,
+            _ => Compound::new(),
+        };
+        for (name, value) in DROP_SLOTS.into_iter().zip(&self.0) {
+            if let Some(chance) = value {
+                slots.insert(name, chance.clone());
+            }
+        }
+        tag.insert("drop_chances", Tag::Compound(slots));
+    }
+}
+
 const PIECES: [(&str, u16); 4] = [
     ("boots", 13),
     ("leggings", 15),
@@ -380,11 +435,17 @@ impl Mob {
             self.reset_bow();
         }
         self.gear.preserve(slot);
+        if let Some(chances) = &mut self.drop_chances {
+            chances.0[slot] = Some(Tag::Float(2f32.to_bits()));
+        }
         self.exact_gear(slot, item);
         self.persistent = true;
     }
 
     pub(crate) fn replacement_drop(&self, slot: usize, roll: f32) -> bool {
+        if let Some(chance) = self.drop_chance(slot) {
+            return (roll - 0.1).max(0.) < chance;
+        }
         if self.gear.preserved(slot) {
             return true;
         }
@@ -558,7 +619,7 @@ impl Mob {
                 if slot >= 2 && item.count != 1 {
                     return Err(invalid("invalid armor count"));
                 }
-                if chances.get(name) == Some(&Tag::Float(2f32.to_bits()))
+                if chances.get(name).and_then(DropChances::probability) == Some(2.)
                     && !(slot == 1 && self.gear.shell)
                 {
                     self.gear.preserve(slot);
@@ -571,7 +632,6 @@ impl Mob {
                         item.id.as_str(),
                         "minecraft:carved_pumpkin" | "minecraft:jack_o_lantern"
                     )
-                    && chances.get(name) == Some(&Tag::Float(0))
                 {
                     self.gear.seasonal = true;
                     self.exact_gear(slot, item);
@@ -607,9 +667,12 @@ impl Mob {
                 continue;
             }
             if let Some(item) = stack(slots.get(slot))? {
-                let tier = (0..MATERIALS.len() as u8)
-                    .find(|&tier| identifier(tier, index) == item.id)
-                    .ok_or_else(|| invalid("unsupported armor type"))?;
+                let Some(tier) =
+                    (0..MATERIALS.len() as u8).find(|&tier| identifier(tier, index) == item.id)
+                else {
+                    self.exact_gear(index + 2, item);
+                    continue;
+                };
                 if index == 3 {
                     let wear =
                         u16::try_from(item.damage()).map_err(|_| invalid("invalid helmet wear"))?;
@@ -626,13 +689,87 @@ impl Mob {
             && values.iter().any(|(_, v)| *v == Tag::Float(0))
             && let Some(weapon) = hand
         {
-            self.gear.load_trial(self.kind, &weapon, chances)?;
+            // A zero chance can also belong to an ordinary item obtained
+            // after spawning. Reconstruct the preset only when it fits.
+            let mut trial = self.gear;
+            if trial.load_trial(self.kind, &weapon, chances).is_ok() {
+                self.gear = trial;
+            }
         }
-        // Reject noncanonical counts, components, unknown slots and item variants.
-        if tag.get("drop_chances") != self.gear_chances().as_ref()
-            || tag.get("equipment") != self.equipment().as_ref()
-        {
+        // An item can have changed since the equipment preset was applied.
+        // Retain the actual stack wherever the preset fails to reproduce it.
+        let generated = self.equipment();
+        let generated = match &generated {
+            Some(Tag::Compound(slots)) => slots,
+            _ => &empty,
+        };
+        for (slot, name) in super::saved::SLOTS.into_iter().enumerate() {
+            if slots.get(name) != generated.get(name) {
+                if let Some(item) = stack(slots.get(name))? {
+                    self.exact_gear(slot, item);
+                } else {
+                    self.gear.exact |= 1 << slot;
+                    self.plugin_equipment.get_or_insert_with(Default::default)[slot] = Some(None);
+                }
+            }
+        }
+        if tag.get("equipment") != self.equipment().as_ref() {
             return Err(invalid("unsupported mob equipment"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn drop_chance(&self, slot: usize) -> Option<f32> {
+        DropChances::probability(self.drop_chances.as_ref()?.0[slot].as_ref()?)
+    }
+
+    pub(super) fn drop_custom_equipment(
+        &self,
+        rng: &mut impl RandomSource,
+        credit: super::LootCredit,
+        drops: &mut Vec<Item>,
+    ) -> io::Result<()> {
+        let Some(chances) = self.drop_chances.as_ref() else {
+            return Ok(());
+        };
+        for (slot, chance) in chances.0.iter().enumerate() {
+            let Some(chance) = chance.as_ref().and_then(DropChances::probability) else {
+                continue;
+            };
+            let preserved = chance > 1.;
+            if chance == 0. || !(credit.player_kill || preserved) {
+                continue;
+            }
+            let stack = match slot {
+                0 if self.kind == Kind::Dolphin && self.plugin_equipment_slot(0).is_none() => {
+                    self.mouth.as_deref().cloned()
+                }
+                6 => self
+                    .wolf
+                    .armor
+                    .as_ref()
+                    .or(self.horse.armor.as_ref())
+                    .cloned()
+                    .or_else(|| self.sulfur_body_item().cloned()),
+                7 => self.saddle.clone(),
+                _ => self.equipped_item(slot),
+            };
+            let Some(mut item) = stack else {
+                continue;
+            };
+            if item.enchantment("minecraft:vanishing_curse") != 0
+                || (!preserved && rng.next_float() >= chance + f32::from(credit.looting) * 0.01)
+            {
+                continue;
+            }
+            let default = crate::item_behaviors_inventory::Items::by_name(&item.id)
+                .map_or(0, |definition| u32::from(definition.max_damage));
+            let max = item.durability(default) as i32;
+            if !preserved && !item.unbreakable() && max > 0 {
+                let inner = rng.next_bounded((max - 3).max(1));
+                item.set_damage((max - rng.next_bounded(1 + inner)) as u32)?;
+            }
+            drops.push(item);
         }
         Ok(())
     }
@@ -646,6 +783,7 @@ impl Mob {
         if let Some(equipment) = self.plugin_equipment.as_deref() {
             for (slot, entry) in equipment.iter().enumerate() {
                 if let Some(Some(item)) = entry
+                    && self.drop_chance(slot).is_none()
                     && !(slot == 5 && self.gear.seasonal)
                     && item.enchantment("minecraft:vanishing_curse") == 0
                     && (self.gear.preserved(slot)
@@ -676,7 +814,8 @@ impl Mob {
             }
             Ok(())
         };
-        if self.plugin_equipment_slot(0).is_none()
+        if self.drop_chance(0).is_none()
+            && self.plugin_equipment_slot(0).is_none()
             && let Some(item) = self.main_hand()
         {
             let nether_weapon = match item.id.as_str() {
@@ -701,7 +840,8 @@ impl Mob {
             )?;
         }
         for (slot, tier) in self.gear.pieces.into_iter().enumerate() {
-            if self.plugin_equipment_slot(slot + 2).is_none()
+            if self.drop_chance(slot + 2).is_none()
+                && self.plugin_equipment_slot(slot + 2).is_none()
                 && let Some(tier) = tier
             {
                 roll(
@@ -846,5 +986,82 @@ fn picked_up_hands_and_trial_armor_round_trip_without_duplicate_drops() -> io::R
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn wither_skeleton_drop_probabilities_round_trip_and_control_live_loot() -> io::Result<()> {
+    let original = Mob::new(1, Kind::WitherSkeleton, Default::default(), false)?;
+    let mut fields = original.save();
+    let mut random = crate::random::XoroshiroRandomSource::new(517);
+    for (chance, player, drops) in [
+        (0.0f32, true, false),
+        (0.25, false, false),
+        (1.0, true, true),
+        (1.0, false, false),
+        (1.25, false, true),
+    ] {
+        let chances = Tag::Compound(
+            [
+                ("mainhand", Tag::Float(chance.to_bits())),
+                ("offhand", Tag::Float(0.25f32.to_bits())),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        fields.insert("drop_chances", chances.clone());
+        let restored = Mob::load(2, &fields)?;
+        assert_eq!(restored.uuid, original.uuid);
+        assert_eq!(restored.save().get("drop_chances"), Some(&chances));
+        let (items, _) = restored.death_drops(
+            &mut random,
+            super::LootCredit {
+                player_kill: player,
+                looting: 3,
+                ..Default::default()
+            },
+            Some(Vec::new()),
+        )?;
+        assert_eq!(items.len(), usize::from(drops));
+        if let Some(sword) = items.first() {
+            assert_eq!(sword.id, "minecraft:stone_sword");
+            assert_eq!(sword.damage() == 0, chance > 1.);
+        }
+    }
+    let fractional = Tag::Compound(
+        [
+            ("mainhand", Tag::Double(0.25f64.to_bits())),
+            ("offhand", Tag::Float(0.25f32.to_bits())),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    fields.insert("drop_chances", fractional.clone());
+    let restored = Mob::load(2, &fields)?;
+    assert_eq!(restored.save().get("drop_chances"), Some(&fractional));
+    let mut dropped = 0;
+    for _ in 0..128 {
+        let (items, _) = restored.death_drops(
+            &mut random,
+            super::LootCredit {
+                player_kill: true,
+                ..Default::default()
+            },
+            Some(Vec::new()),
+        )?;
+        dropped += items.len();
+    }
+    assert!((16..=48).contains(&dropped));
+
+    let mut restored = Mob::load(2, &fields)?;
+    restored.acquired_gear(0, Item::new("minecraft:diamond_sword", 1)?);
+    let checkpoint = restored.save();
+    let restored = Mob::load(3, &checkpoint)?;
+    assert_eq!(restored.drop_chance(0), Some(2.));
+    assert_eq!(restored.drop_chance(1), Some(0.25));
+    assert_eq!(
+        restored.equipped_item(0).unwrap().id,
+        "minecraft:diamond_sword"
+    );
     Ok(())
 }

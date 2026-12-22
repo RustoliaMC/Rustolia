@@ -97,19 +97,19 @@ impl Copied {
             .copied()
             .chain(active.keys().copied())
             .collect();
-        if positions.len() + self.blocked.len() > MAX_CHUNKS {
-            return Err(invalid("copied entity chunk limit exceeded"));
-        }
         let mut changes = BTreeMap::new();
         let mut total = self.blocked_bytes;
+        let mut records = self.blocked.len();
         for pos in positions {
             let old = prior.get(&pos);
             let current = active.remove(&pos).unwrap_or_default();
             if let Some(old) = old
+                && !old.empty
                 && old.managed == current.managed
                 && old.order == current.order
             {
                 total += old.size;
+                records += 1;
             } else {
                 let region = RegionPos::from(pos);
                 changes
@@ -121,30 +121,37 @@ impl Copied {
         if changes.is_empty() {
             return Ok(());
         }
-        if regions(&dir)?
-            .into_iter()
-            .chain(changes.keys().copied())
-            .collect::<BTreeSet<_>>()
-            .len()
-            > MAX_REGIONS
-        {
-            return Err(invalid("copied entity region limit exceeded"));
-        }
+        let mut region_count = regions(&dir)?.len();
         let mut edits = BTreeMap::new();
         let mut mob_columns = Vec::new();
         for ((x, z), updates) in changes {
             let mut file = open_region(&dir, RegionPos { x, z })?;
+            let mut region_records = file.as_ref().map_or(0, |file| file.entries().count());
             for (pos, current) in updates {
                 if current.has_mobs {
                     mob_columns.push(pos);
                 }
-                let edit = update(file.as_mut(), pos, prior.get(&pos), current)?;
-                total += edit.bytes.len();
-                if total > MAX_TOTAL_BYTES {
-                    return Err(invalid("copied entity byte limit exceeded"));
+                let old = prior.get(&pos);
+                let edit = update(file.as_mut(), pos, old, current)?;
+                region_records -= usize::from(old.is_some());
+                if let Some(edit) = &edit {
+                    region_records += 1;
+                    records += 1;
+                    total += edit.bytes.len();
+                    if total > MAX_TOTAL_BYTES {
+                        return Err(invalid("copied entity byte limit exceeded"));
+                    }
                 }
                 edits.insert(pos, edit);
             }
+            region_count -= usize::from(file.is_some());
+            region_count += usize::from(region_records > 0);
+        }
+        if records > MAX_CHUNKS {
+            return Err(invalid("copied entity chunk limit exceeded"));
+        }
+        if region_count > MAX_REGIONS {
+            return Err(invalid("copied entity region limit exceeded"));
         }
         for pos in mob_columns {
             ensure_mob_terrain(pos)?;
@@ -156,17 +163,24 @@ impl Copied {
             fs::File::open(dir.parent().unwrap())?.sync_all()?;
         }
         let timestamp = save::timestamp();
-        self.journal.replace_many(
+        self.journal.edit_many(
             &dir,
-            edits.iter().map(|(&chunk, edit)| RegionChunk {
-                chunk,
-                timestamp,
-                bytes: &edit.bytes,
-                compression: edit.compression,
+            edits.iter().map(|(&chunk, edit)| match edit {
+                Some(edit) => RegionEdit::Replace(RegionChunk {
+                    chunk,
+                    timestamp,
+                    bytes: &edit.bytes,
+                    compression: edit.compression,
+                }),
+                None => RegionEdit::Delete(chunk),
             }),
         )?;
         for (pos, edit) in edits {
-            prior.insert(pos, edit.slot);
+            if let Some(edit) = edit {
+                prior.insert(pos, edit.slot);
+            } else {
+                prior.remove(&pos);
+            }
         }
         Ok(())
     }
@@ -177,7 +191,7 @@ fn update(
     pos: ChunkPos,
     prior: Option<&Slot>,
     current: Current,
-) -> io::Result<Edit> {
+) -> io::Result<Option<Edit>> {
     let mut compression = Compression::Deflate;
     let mut raw = None;
     if let Some(file) = file
@@ -235,6 +249,9 @@ fn update(
     for tag in managed {
         next.push(tag?);
     }
+    if next.is_empty() {
+        return Ok(None);
+    }
     *records = next;
     let bytes = nbt::write_file(&root).map_err(io::Error::other)?;
     if bytes.len() > MAX_CHUNK_BYTES {
@@ -246,12 +263,13 @@ fn update(
     let slot = Slot {
         disk: sha256(&bytes),
         size: bytes.len(),
+        empty: false,
         managed: current.managed,
         order: current.order,
     };
-    Ok(Edit {
+    Ok(Some(Edit {
         slot,
         compression,
         bytes,
-    })
+    }))
 }

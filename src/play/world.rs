@@ -2643,7 +2643,7 @@ impl World {
                 if tick.runs_game_elements
                     && let (Some(sim), Some(ground)) = (residents.get(), items.get())
                     && let Err(error) = sim
-                        .tick_raids(chunks, live)
+                        .tick_raids(chunks, live, redstone_time)
                         .and_then(|()| {
                             crate::scheduler::trace::mark("raids");
                             sim.tick_natural_spawns(chunks, live, redstone_time, &mut farm_random)

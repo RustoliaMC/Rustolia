@@ -11,6 +11,66 @@ const WAVES: [(Kind, [i32; 8]); 5] = [
     (Kind::Ravager, [0, 0, 0, 1, 0, 1, 0, 2]),
 ];
 
+fn eligible_recruit(mob: &Mob) -> bool {
+    mob.kind.raider()
+        && mob.health > 0.
+        && mob.brain.raid.is_none()
+        && !mob.brain.cannot_join_raid
+        && mob.brain.no_action_time <= 2400
+}
+
+impl Raid {
+    fn recruit(&mut self, mob: &mut Mob) {
+        mob.brain.raid = Some(RaidMember {
+            id: self.id,
+            wave: self.groups,
+            // A patrol captain keeps its banner, but does not become the
+            // raid's appointed wave captain by joining.
+            leader: false,
+        });
+        self.total += mob.health;
+    }
+}
+
+impl Simulation {
+    pub(super) fn recruit_raiders(&self, chunks: &Chunks, live: &TickWorld, redstone_time: i64) {
+        if redstone_time % 20 != 0 {
+            return;
+        }
+        let _checkpoint = self.rewards.read().unwrap();
+        let mut all = self.raids.lock().unwrap();
+        if all.raids.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        for &key in chunks.entity_ticking_keys().iter() {
+            if !chunks.ticks_entities(live, key) {
+                continue;
+            }
+            let Some(group) = state.by_chunk.get_mut(&key) else {
+                continue;
+            };
+            for index in 0..group.len() {
+                let mob = &group[index];
+                if !eligible_recruit(mob) {
+                    continue;
+                }
+                let pos = mob.pose.pos.map(|coord| coord.floor() as i32);
+                let Some(id) = all
+                    .nearest(pos, Some(live))
+                    .and_then(|raid| (raid.status == RaidStatus::Ongoing).then_some(raid.id))
+                else {
+                    continue;
+                };
+                all.raids
+                    .get_mut(&id)
+                    .unwrap()
+                    .recruit(&mut Arc::make_mut(group)[index]);
+            }
+        }
+    }
+}
+
 impl Raid {
     fn bonus(&self, kind: Kind, difficulty: Difficulty, rng: &mut impl RandomSource) -> i32 {
         let easy = difficulty == Difficulty::Easy;
@@ -416,6 +476,63 @@ fn banner_recovery_requires_an_active_leaderless_wave_and_takes_once() -> io::Re
         assert!(promoted.captain() && promoted.pillager.as_ref().unwrap().leader);
         assert_eq!(promoted.equipped_item(5), Some(Item::ominous_banner()));
         assert!(Mob::load(5, &promoted.save())?.captain());
+        Ok(())
+    })
+}
+
+#[test]
+fn recruitment_joins_existing_raiders_on_the_redstone_boundary() -> io::Result<()> {
+    alerts::ground_test(false, |sim, live, chunks, key, _| {
+        let mut raid = Raid::new([40, 64, 40], Difficulty::Normal);
+        raid.id = 7;
+        raid.started = true;
+        raid.groups = 2;
+        raid.total = 24.;
+        let mut patrol = sim.spawn(Kind::Pillager, [40.5, 64., 40.5], false)?;
+        patrol.pillager.as_mut().unwrap().leader = true;
+        patrol.pillager.as_mut().unwrap().patrolling = true;
+        patrol.brain.patrol_leader = true;
+        patrol.brain.no_action_time = 2400;
+        patrol.health = 8.;
+        let mut inactive = sim.spawn(Kind::Vindicator, patrol.pose.pos, false)?;
+        inactive.brain.no_action_time = 2401;
+        let mut disabled = sim.spawn(Kind::Vindicator, patrol.pose.pos, false)?;
+        disabled.brain.cannot_join_raid = true;
+        let mut dead = sim.spawn(Kind::Vindicator, patrol.pose.pos, false)?;
+        dead.health = 0.;
+        assert!(live.owns_teleport_area(key));
+
+        let identity = (patrol.id, patrol.uuid, patrol.pose);
+        let exclusions = [inactive.id, disabled.id, dead.id];
+        {
+            let mut state = sim.state.lock().unwrap();
+            for mob in [patrol, inactive, disabled, dead] {
+                state.insert(mob);
+            }
+        }
+        let mut raids = sim.raids.lock().unwrap();
+        raids.raids.insert(raid.id, raid);
+        drop(raids);
+        // Call the production enrollment path with the region's redstone time.
+        sim.recruit_raiders(chunks, live, 19);
+        assert_eq!(sim.raids.lock().unwrap().raids[&7].total, 24.);
+        sim.recruit_raiders(chunks, live, 20);
+        sim.recruit_raiders(chunks, live, 40);
+        assert_eq!(sim.raids.lock().unwrap().raids[&7].total, 32.);
+        let state = sim.state.lock().unwrap();
+        let all = &state.by_chunk[&key];
+        let joined = all.iter().find(|mob| mob.id == identity.0).unwrap();
+        assert_eq!((joined.id, joined.uuid, joined.pose), identity);
+        let member = joined.brain.raid.unwrap();
+        assert_eq!((member.id, member.wave, member.leader), (7, 2, false));
+        assert!(joined.captain() && joined.pillager.as_ref().unwrap().patrolling);
+        let restored = Mob::load(joined.id, &joined.save())?;
+        assert!(restored.captain() && !restored.brain.raid.unwrap().leader);
+        assert!(
+            all.iter()
+                .filter(|mob| exclusions.contains(&mob.id))
+                .all(|mob| mob.brain.raid.is_none())
+        );
         Ok(())
     })
 }

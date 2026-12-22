@@ -8,7 +8,7 @@ use crate::crypto::sha256;
 use crate::level;
 use crate::mobs::{Kind, Mob};
 use crate::nbt::Compound;
-use crate::storage::{Compression, PairJournal, RegionChunk, RegionFile, RegionPos};
+use crate::storage::{Compression, PairJournal, RegionChunk, RegionEdit, RegionFile, RegionPos};
 use mobs::portal::JavaTree;
 use std::collections::BTreeSet;
 use std::fs;
@@ -36,6 +36,7 @@ type Digest = [u8; 32];
 struct Slot {
     disk: Digest,
     size: usize,
+    empty: bool,
     managed: BTreeMap<Uuid, Digest>,
     order: Vec<Uuid>,
 }
@@ -409,6 +410,7 @@ impl Copied {
                     Slot {
                         disk: sha256(&raw),
                         size: raw.len(),
+                        empty: chunk.entity_count() == 0,
                         managed,
                         order,
                     },

@@ -52,14 +52,9 @@ impl Pillager {
 
 impl Mob {
     pub(crate) fn captain(&self) -> bool {
-        self.brain.raid.map_or_else(
-            || {
-                self.pillager
-                    .as_deref()
-                    .map_or(self.brain.patrol_leader, |p| p.leader)
-            },
-            |r| r.leader,
-        )
+        self.brain.patrol_leader
+            || self.pillager.as_deref().is_some_and(|p| p.leader)
+            || self.brain.raid.is_some_and(|member| member.leader)
     }
 
     pub(super) fn captain_chances(&self) -> Option<Tag> {
