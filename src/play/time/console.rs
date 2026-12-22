@@ -34,7 +34,7 @@ impl LocalServer {
         use crate::region::ChunkPos;
         use crate::tick::{Action, TickRate};
         const TICK_USAGE: &str = concat!(
-            "tick query [target] | tick rate <tps> | tick pause|play|walk <target> | tick sprint <ticks> <target>\n",
+            "tick query [target] | tick rate <tps> | tick pause|play|walk <target> | tick sprint <ticks> <target> | tick freeze|unsuspend [target] | tick step [<ticks>|stop] [target]\n",
             "target = global | server | <block-x> <block-z> | chunk <x> <z>"
         );
 
@@ -59,7 +59,7 @@ impl LocalServer {
             }
         }
 
-        let (action, target) = match args {
+        let (action, mut target) = match args {
             ["query"] => return Ok(status()),
             ["rate", value] => {
                 let rate = value
@@ -74,9 +74,19 @@ impl LocalServer {
                 return Ok(format!("Tick rate set to {} TPS", rate.tps()));
             }
             ["query", target @ ..] => (None, target),
-            ["pause", target @ ..] => (Some(Action::Pause), target),
-            ["play" | "resume", target @ ..] => (Some(Action::Play), target),
+            ["pause" | "freeze", target @ ..] => (Some(Action::Pause), target),
+            ["play" | "resume" | "unsuspend", target @ ..] => (Some(Action::Play), target),
             ["walk", target @ ..] => (Some(Action::Walk), target),
+            ["step"] => (Some(Action::Step(1)), &[][..]),
+            ["step", "stop", target @ ..] => (Some(Action::StopStepping), target),
+            ["step", value, target @ ..] => {
+                let ticks = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| !value.starts_with('+') && (1..=100_000).contains(n))
+                    .ok_or_else(|| invalid("Step duration must be 1 to 100000 ticks"))?;
+                (Some(Action::Step(ticks)), target)
+            }
             ["sprint", value, target @ ..] => {
                 let ticks = value
                     .parse::<i64>()
@@ -87,6 +97,9 @@ impl LocalServer {
             }
             _ => return Err(invalid(TICK_USAGE)),
         };
+        if target.is_empty() && matches!(args[0], "freeze" | "unsuspend" | "step") {
+            target = &["server"];
+        }
         if let [scope] = target
             && (scope.eq_ignore_ascii_case("server") || scope.eq_ignore_ascii_case("global"))
         {
@@ -153,6 +166,7 @@ impl LocalServer {
                     selector,
                 )
             },
+            &mut None,
         )
     }
 
@@ -171,9 +185,6 @@ impl LocalServer {
             time,
             cart: None,
         };
-        if let Some(runtime) = library.worker() {
-            worlds.primary().bind_schedule_runtime(runtime);
-        }
         let id = tag.parse().expect("built-in function tag");
         if library.tag(&id).is_empty() {
             return;
@@ -326,15 +337,31 @@ impl ConsoleSource<'_> {
         while let Some(work) = queue.next(run)? {
             match work {
                 functions::Work::Command(input, redirected) => {
-                    match self.command_at(&input, run, redirected, queue) {
+                    let mut storing = false;
+                    match self.command_at(&input, run, redirected, queue, &mut storing) {
                         Ok(output) if !output.is_empty() && !run.is_nested() => feedback = output,
                         Ok(_) => {}
                         Err(_) if queue.in_fork() => run.result = None,
-                        Err(error) if run.is_nested() => {
+                        Err(error) if run.is_nested() || storing => {
                             run.result = None;
                             first_error.get_or_insert(error);
                         }
                         Err(error) => return Err(error),
+                    }
+                }
+                functions::Work::Store(stores) => {
+                    if let Some(registry) = self.world.registry.as_deref() {
+                        let environment = execute::Environment {
+                            world: self.world,
+                            worlds: Some(self.worlds),
+                            roster: self.roster,
+                            registry,
+                            time: self.time,
+                            view: None,
+                        };
+                        for store in stores {
+                            store.write(environment, run.result);
+                        }
                     }
                 }
                 functions::Work::FunctionDone(executed) => {
@@ -356,8 +383,9 @@ impl ConsoleSource<'_> {
         &self,
         input: &str,
         run: &mut functions::Run,
-        redirected: CommandPosition,
+        mut redirected: CommandPosition,
         queue: &mut functions::Queue<CommandPosition>,
+        storing: &mut bool,
     ) -> io::Result<String> {
         let commands = CommandSet::only(&[
             CommandKind::Data,
@@ -507,6 +535,10 @@ impl ConsoleSource<'_> {
         let command = match commands.parse_for_dispatch(input, coordinates, registry) {
             Ok(command) => command,
             Err(error) => {
+                run.result = None;
+                if let Some(redirected) = &mut redirected {
+                    *storing = queue.store_result(redirected.take_stores());
+                }
                 if let Some(reply) =
                     give_limit_error(error, registry, |target| !players(target).is_empty())
                 {
@@ -517,7 +549,12 @@ impl ConsoleSource<'_> {
         };
         let command = match execute::bind_actor(command, &source, environment, None) {
             Ok(command) => command,
-            Err(reply) => return reply.console(),
+            Err(reply) => {
+                if let Some(redirected) = &mut redirected {
+                    *storing = queue.store_result(redirected.take_stores());
+                }
+                return reply.console_result(&mut run.result);
+            }
         };
         let send = |target: &str, action| {
             mailbox::console_selected(
@@ -530,6 +567,11 @@ impl ConsoleSource<'_> {
                 action,
             )
         };
+        if !matches!(command, Command::Execute(_))
+            && let Some(redirected) = &mut redirected
+        {
+            *storing = queue.store_result(redirected.take_stores());
+        }
         run.result = Some(1);
         if !matches!(
             command,
@@ -544,7 +586,7 @@ impl ConsoleSource<'_> {
             }
             Command::Schedule(request) => {
                 if let Some(reply) = run.schedule_worker(request.clone()) {
-                    return reply.console();
+                    return reply.console_result(&mut run.result);
                 }
                 let primary = self.worlds.primary();
                 let Some(runtime) = primary.schedule_runtime() else {
@@ -552,7 +594,7 @@ impl ConsoleSource<'_> {
                 };
                 runtime
                     .schedule(&primary.function_library(), request)
-                    .console()
+                    .console_result(&mut run.result)
             }
             command @ (Command::Dialog(_)
             | Command::FetchProfile(_)
@@ -581,16 +623,16 @@ impl ConsoleSource<'_> {
                     self.time,
                     mode,
                 )
-                .console()
+                .console_result(&mut run.result)
             }
             Command::Version => crate::play::game::command::server::version()
                 .into_iter()
-                .map(|reply| reply.console())
+                .map(|reply| reply.console_result(&mut run.result))
                 .collect::<io::Result<Vec<_>>>()
                 .map(|lines| lines.join("\n")),
             action @ (Command::AutoSave(_) | Command::IdleTimeout(_)) => {
                 crate::play::game::command::server::execute(world, self.time, self.roster, action)
-                    .console()
+                    .console_result(&mut run.result)
             }
             Command::Admin(request) => crate::play::game::command::admin::console(
                 self.worlds,
@@ -609,14 +651,14 @@ impl ConsoleSource<'_> {
                 rotation,
                 *request,
             )
-            .console(),
+            .console_result(&mut run.result),
             Command::Random(request) => {
                 crate::play::game::command::random::execute(world, self.roster, None, request)
-                    .console()
+                    .console_result(&mut run.result)
             }
             Command::WorldBorder(request) => {
                 crate::play::game::command::border::execute(world, local, self.world, request)
-                    .console()
+                    .console_result(&mut run.result)
             }
             Command::EntityTag(request) => crate::play::game::command::tags::run(
                 self.worlds,
@@ -626,7 +668,7 @@ impl ConsoleSource<'_> {
                 origin,
                 *request,
             )
-            .console(),
+            .console_result(&mut run.result),
             Command::Harm(request) => crate::play::game::command::mailbox::harm::console(
                 self.worlds,
                 world,
@@ -644,7 +686,7 @@ impl ConsoleSource<'_> {
             ),
             Command::WaypointList => {
                 crate::play::game::command::mailbox::view::list_waypoints(world, self.roster, None)
-                    .console()
+                    .console_result(&mut run.result)
             }
             Command::CanvasHelp => Ok(crate::play::game::command::canvas::help::console(commands)),
             Command::CanvasReload => {
@@ -658,18 +700,18 @@ impl ConsoleSource<'_> {
                 None,
                 request,
             )
-            .console(),
+            .console_result(&mut run.result),
             Command::Advancement {
                 target,
                 grant,
                 scope,
             } => match advancement::action(self.worlds, grant, scope) {
                 Ok(action) => send(&target, action),
-                Err(reply) => reply.console(),
+                Err(reply) => reply.console_result(&mut run.result),
             },
             Command::Sound { target, action } => match target {
                 Some(target) => send(&target, sounds::request(action, dimension)),
-                None => sounds::too_far().console(),
+                None => sounds::too_far().console_result(&mut run.result),
             },
             Command::Emote(text) => message::console_emote(registry, self.time, self.roster, &text),
             Command::TeamMessage(_) => Err(io::Error::other(
@@ -695,7 +737,7 @@ impl ConsoleSource<'_> {
                 recipe,
             } => match crate::play::game::command::recipe::action(world, give, recipe) {
                 Ok(action) => send(&target, action),
-                Err(reply) => reply.console(),
+                Err(reply) => reply.console_result(&mut run.result),
             },
             Command::Function(call) => {
                 let lines = functions::instantiate(
@@ -741,8 +783,10 @@ impl ConsoleSource<'_> {
                 mode,
                 data.map(|data| *data),
             ),
-            Command::DataPack(request) => datapack::run(self.world, request).console(),
-            Command::Reload => datapack::reload(self.world).console(),
+            Command::DataPack(request) => {
+                datapack::run(self.world, request).console_result(&mut run.result)
+            }
+            Command::Reload => datapack::reload(self.world).console_result(&mut run.result),
             Command::Data(request) => data::console(
                 self.worlds,
                 world,
@@ -750,6 +794,7 @@ impl ConsoleSource<'_> {
                 coordinates,
                 *request,
                 |selector| source.select_arg_in(environment, selector, false),
+                &mut run.result,
             ),
             Command::Loot(request) => crate::play::game::command::item::loot::console(
                 self.worlds,
@@ -775,8 +820,11 @@ impl ConsoleSource<'_> {
             Command::Difficulty(requested) => self
                 .time
                 .difficulty_command(self.world, None, requested)?
-                .console(),
-            Command::Stopwatch(action) => self.time.stopwatch(self.world, action)?.console(),
+                .console_result(&mut run.result),
+            Command::Stopwatch(action) => self
+                .time
+                .stopwatch(self.world, action)?
+                .console_result(&mut run.result),
             Command::Give {
                 target,
                 item,
@@ -785,13 +833,13 @@ impl ConsoleSource<'_> {
             // Bare clear calls getPlayerOrException. Explicit @s uses the
             // selector path and fails with "No player was found" instead.
             Command::Clone(request) => {
-                fill::clone_blocks(world, Some(self.worlds), *request).console()
+                fill::clone_blocks(world, Some(self.worlds), *request).console_result(&mut run.result)
             }
-            Command::Fill(request) => fill::run(world, request).console(),
-            Command::Place(request) => fill::place(world, request).console(),
-            Command::FillBiome(request) => fill::biome(world, request).console(),
+            Command::Fill(request) => fill::run(world, request).console_result(&mut run.result),
+            Command::Place(request) => fill::place(world, request).console_result(&mut run.result),
+            Command::FillBiome(request) => fill::biome(world, request).console_result(&mut run.result),
             Command::ForceLoad(request) => {
-                forceload::run(self.worlds, dimension, origin, request).console()
+                forceload::run(self.worlds, dimension, origin, request).console_result(&mut run.result)
             }
             Command::Execute(command) => {
                 use crate::commands::execute::Run;
@@ -822,8 +870,8 @@ impl ConsoleSource<'_> {
                     Some,
                 ) {
                     Ok(None) => Ok(String::new()),
-                    Ok(Some(reply)) => reply.console(),
-                    Err(reply) => reply.console(),
+                    Ok(Some(reply)) => reply.console_result(&mut run.result),
+                    Err(reply) => reply.console_result(&mut run.result),
                 }
             }
             Command::TeleportTargets(request) => {
@@ -926,13 +974,14 @@ impl ConsoleSource<'_> {
                 action,
                 players,
             )?
-            .console(),
-            Command::Scoreboard(action) => crate::play::game::command::scoreboard::console(
+            .console_result(&mut run.result),
+            Command::Scoreboard(action) => crate::play::game::command::scoreboard::console_result(
                 self.time,
                 self.world,
                 &self.roster.team_targets(),
                 action,
                 run.is_nested(),
+                &mut run.result,
             ),
             Command::Team(action) => crate::play::game::command::team::run(
                 self.time,
@@ -941,7 +990,7 @@ impl ConsoleSource<'_> {
                 &self.roster.team_targets(),
                 action,
             )?
-            .console(),
+            .console_result(&mut run.result),
             Command::Summon { entity, pos } => {
                 let pos = entity.position(pos, rotation);
                 if world.copied() && !world.in_place_java()
@@ -971,23 +1020,29 @@ impl ConsoleSource<'_> {
                 request,
             ),
             Command::LocatePoi { poi, origin } => {
-                crate::play::game::command::locate::poi(world, registry, &poi, origin).console()
+                crate::play::game::command::locate::poi(world, registry, &poi, origin)
+                    .console_result(&mut run.result)
             }
             Command::LocateBiome { biome, origin } => {
                 crate::play::game::command::locate::biome::console(world, biome, origin)
             }
             Command::Locate { structure, origin } => {
-                crate::play::game::command::locate::execute(world, &structure, origin).console()
+                crate::play::game::command::locate::execute(world, &structure, origin)
+                    .console_result(&mut run.result)
             }
             Command::Seed => world
                 .seed()
                 .map(|seed| format!("Seed: [{seed}]"))
                 .ok_or_else(|| io::Error::other("this world has no seed")),
             Command::TimeQuery(crate::commands::TimeQuery::GameTime) => {
-                Ok(format!("The time is {}", local.game_time()))
+                let ticks = local.game_time();
+                run.result = Some(ticks.rem_euclid(i64::from(i32::MAX)) as i32);
+                Ok(format!("The time is {ticks}"))
             }
             Command::TimeQuery(kind) if std::ptr::eq(world, self.world.as_ref()) => {
-                Ok(format!("The time is {}", self.time.query(kind)))
+                let ticks = self.time.query(kind);
+                run.result = Some(ticks as i32);
+                Ok(format!("The time is {ticks}"))
             }
             Command::TimeSet(_) | Command::TimeMarker(_)
                 if std::ptr::eq(world, self.world.as_ref()) =>
@@ -1008,7 +1063,9 @@ impl ConsoleSource<'_> {
                     (local, world)
                 };
                 if let Command::TimeQuery(kind) = command {
-                    Ok(format!("The time is {}", manager.query_clock(clock, kind)?))
+                    let ticks = manager.query_clock(clock, kind)?;
+                    run.result = Some(ticks as i32);
+                    Ok(format!("The time is {ticks}"))
                 } else {
                     let ticks = manager.set_clock(owner, clock, command)?;
                     Ok(format!("Set the time to {ticks}"))
@@ -1023,22 +1080,21 @@ impl ConsoleSource<'_> {
                 }
                 .into())
             }
-            Command::GameRule(rule, value) => local.on_global(world, move |time| {
+            Command::GameRule(rule, None) => {
+                let value = local.rules().get(rule);
+                run.result = Some(value.command_result());
+                Ok(format!("Game rule {} is {value}", rule.identifier()))
+            }
+            Command::GameRule(rule, Some(value)) => local.on_global(world, move |time| {
                 let old = time.rules().get(rule);
                 let name = rule.identifier();
-                match value {
-                    None => Ok(format!("Game rule {name} is {old}")),
-                    Some(value) if old == value => Ok(format!("Game rule {name} is already {old}")),
-                    Some(value) => {
-                        if !time.update(None, rule, value)? {
-                            return Err(io::Error::other("game rule change cancelled"));
-                        }
-                        Ok(format!(
-                            "Game rule {name} is now {}",
-                            time.rules().get(rule)
-                        ))
-                    }
+                if old == value {
+                    return Ok(format!("Game rule {name} is already {old}"));
                 }
+                if !time.update(None, rule, value)? {
+                    return Err(io::Error::other("game rule change cancelled"));
+                }
+                Ok(format!("Game rule {name} is now {}", time.rules().get(rule)))
             }),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1108,6 +1164,140 @@ fn format_region_tps(summary: &str, rows: &[RegionTpsRow]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn execute_store_writes_command_results_to_each_destination() -> io::Result<()> {
+        use crate::nbt::Tag;
+        let root = tempfile::tempdir()?;
+        let registry = std::sync::Arc::new(crate::registry::RegistrySnapshot::load(
+            crate::registry::VANILLA_SNAPSHOT,
+        )?);
+        crate::datapack::tests::write_pack(
+            root.path(),
+            "store",
+            None,
+            &[(
+                "demo/function/result.mcfunction",
+                "return run data get storage demo:store count\n",
+            )],
+        )?;
+        let server = LocalServer::start(root.path(), 0, registry)?;
+        let (_view, _) = server.world.watch(crate::play::CENTER)?;
+        let run = |command| server.world_command(command);
+        run("data merge storage demo:store {count:7}")?;
+        run("scoreboard objectives add stored dummy")?;
+        run("bossbar add demo:stored Stored")?;
+        run(
+            "execute store result score #value stored store result bossbar demo:stored max \
+             store result storage demo:store answer short -2 run function demo:result",
+        )?;
+        assert_eq!(server.time.objectives().score("#value", "stored"), Some(7));
+        assert_eq!(server.time.bosses().get("demo:stored").unwrap().max, 7);
+        assert_eq!(
+            server.command_storage("demo:store")?.get("answer"),
+            Some(&Tag::Short(-14)),
+        );
+
+        let failed = run(
+            "execute store success storage demo:store passed byte 1 \
+             store result bossbar demo:stored value if score #value stored matches 8",
+        );
+        assert!(failed.is_err());
+        assert_eq!(
+            server.command_storage("demo:store")?.get("passed"),
+            Some(&Tag::Byte(0)),
+        );
+        assert_eq!(server.time.bosses().get("demo:stored").unwrap().value, 0);
+
+        run(r#"fill 40 100 40 40 100 40 chest{Items:[{Slot:0b,id:"minecraft:diamond",count:1}]}"#)?;
+        run(
+            "execute positioned 40 100 40 store result block ~ ~ ~ Items[0].count int 1 \
+             positioned 44 100 40 run data get storage demo:store count",
+        )?;
+        assert!(run("data get block 40 100 40 Items[0].count")?.ends_with(": 7"));
+
+        run("summon pig 40 101 40 {NoAI:1b}")?;
+        run("summon pig 42 101 40 {NoAI:1b}")?;
+        run(
+            "execute as @e[type=pig] store success entity @s Silent byte 1 \
+             run data get storage demo:store count",
+        )?;
+        run(
+            "execute store result storage demo:store pigs int 1 if entity @e[type=pig,nbt={Silent:1b}]",
+        )?;
+        assert_eq!(server.command_storage("demo:store")?.get("pigs"), Some(&Tag::Int(2)));
+        server.shutdown()
+    }
+
+    #[test]
+    fn tick_controls_execute_on_both_console_paths() -> io::Result<()> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::time::{Duration, Instant};
+        let root = tempfile::tempdir()?;
+        let registry = std::sync::Arc::new(crate::registry::RegistrySnapshot::load(
+            crate::registry::VANILLA_SNAPSHOT,
+        )?);
+        let server = LocalServer::start(root.path(), 0, registry)?;
+        let control = server.world.live.global_control().unwrap();
+        let wait = |condition: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !condition() {
+                assert!(Instant::now() < end, "tick action did not reach its owner");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        server.tick_command(&["freeze", "global"])?;
+        wait(&|| control.is_frozen());
+        assert!(server.world_command("tick query global")?.contains("paused"));
+        let stepped = std::sync::Arc::new(AtomicU32::new(0));
+        let observed = stepped.clone();
+        let task = server
+            .world
+            .live
+            .schedule_global(1, Some(1), move |_, tick| {
+                if tick.runs_game_elements {
+                    observed.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+            .map_err(io::Error::other)?;
+        server.world_command("tick step 2 global")?;
+        wait(&|| stepped.load(Ordering::Relaxed) >= 2 && control.is_frozen());
+        assert_eq!(stepped.load(Ordering::Relaxed), 2);
+        task.cancel();
+        server.tick_command(&["unsuspend", "global"])?;
+        wait(&|| !control.is_frozen());
+        server.shutdown()
+    }
+
+    #[test]
+    fn fill_destroy_replaces_filtered_blocks_and_drops_container_contents() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let registry = std::sync::Arc::new(crate::registry::RegistrySnapshot::load(
+            crate::registry::VANILLA_SNAPSHOT,
+        )?);
+        let server = LocalServer::start(root.path(), 0, registry)?;
+        let (view, _) = server.world.watch(crate::play::CENTER)?;
+        let run = |command| server.world_command(command);
+        run(r#"fill 40 100 40 41 100 40 chest{Items:[{Slot:0b,id:"minecraft:diamond",count:2}]}"#)?;
+        run("setblock 42 100 40 stone")?;
+        run("fill 40 100 40 42 100 40 air replace chest destroy")?;
+        for x in [40, 41] {
+            assert_eq!(*view.block([x, 100, 40]).unwrap().name(), "minecraft:air");
+        }
+        assert_eq!(*view.block([42, 100, 40]).unwrap().name(), "minecraft:stone");
+        let drops = server.world.drops(crate::play::CENTER, 0);
+        assert_eq!(
+            drops.items
+                .values()
+                .filter_map(|drop| drop.item())
+                .filter(|item| item.id == "minecraft:diamond")
+                .map(|item| u32::from(item.count))
+                .sum::<u32>(),
+            4,
+        );
+        server.shutdown()
+    }
 
     #[test]
     fn tps_without_regions_is_the_plain_summary() {

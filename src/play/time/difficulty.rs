@@ -182,6 +182,15 @@ impl Reply {
         format!("The difficulty did not change; it is already set to {level:?}")
     }
 
+    pub(super) fn console_result(self, result: &mut Option<i32>) -> io::Result<String> {
+        *result = match &self {
+            Self::Query(level) => Some(*level as i32),
+            Self::Changed(_) => Some(0),
+            Self::Unchanged(_) => None,
+        };
+        self.console()
+    }
+
     pub(super) fn console(self) -> io::Result<String> {
         match self {
             Self::Query(level) => Ok(format!("The difficulty is {level:?}")),

@@ -29,6 +29,11 @@ impl From<io::Error> for FillError {
 }
 
 type Pos = [i32; 3];
+struct Destruction {
+    pos: Pos,
+    state: u32,
+    items: Vec<crate::player_data::Item>,
+}
 
 fn chunk([x, _, z]: Pos) -> ChunkPos {
     ChunkPos::new(x >> 4, z >> 4)
@@ -369,7 +374,7 @@ impl Batch {
         min: Pos,
         max: Pos,
         destroy: Option<&BlockState>,
-    ) -> Result<(Self, usize), FillError> {
+    ) -> Result<(Self, Vec<Destruction>), FillError> {
         let registry = world.registry.as_deref().ok_or(FillError::Unloaded)?;
         let air = BlockState::new("minecraft:air");
         let mut batch = Self {
@@ -378,6 +383,11 @@ impl Batch {
             strict: request.mode == FillMode::Strict,
         };
         let mut records = Records::capture(&batch.columns)?;
+        let mut destroyed = Vec::new();
+        let block_drops = world
+            .time
+            .as_ref()
+            .is_none_or(|time| time.rules().block_drops);
         // BlockPos.betweenClosed visits X, then Y, then Z. The original
         // predicate applies even to the air in a hollow selection.
         for z in min[2]..=max[2] {
@@ -402,6 +412,31 @@ impl Batch {
                     {
                         continue;
                     }
+                    let destroying = request.mode == FillMode::Destroy
+                        && !registry.block_metadata(before).is_some_and(|m| m.is_air);
+                    if destroying {
+                        let mut items = Vec::new();
+                        if block_drops {
+                            let snapshot = &batch.columns[&chunk(pos)].base;
+                            items = world
+                                .block_loot_from_snapshot(snapshot, pos, None, false)
+                                .map(|(_, drops)| drops)
+                                .unwrap_or_default();
+                            let name = old.name().to_string_lossy();
+                            if name != "minecraft:decorated_pot"
+                                && !name.ends_with("shulker_box")
+                                && let Ok(slots) =
+                                    snapshot.filled_slots(pos, registry, world.barrel_rows)
+                            {
+                                items.extend(slots.into_iter().flatten());
+                            }
+                        }
+                        destroyed.push(Destruction {
+                            pos,
+                            state: before,
+                            items,
+                        });
+                    }
                     let (state, data) = if inside && request.mode == FillMode::Hollow {
                         (&air, None)
                     } else {
@@ -414,15 +449,14 @@ impl Batch {
                         state,
                         EntityInput::Place {
                             data,
-                            reset: destroy.is_some(),
+                            reset: destroying || destroy.is_some(),
                         },
                     )?;
                 }
             }
         }
-        let count = batch.edits.len();
         batch.finish_staging(world, registry, records)?;
-        Ok((batch, count))
+        Ok((batch, destroyed))
     }
 
     fn edit_cell(
@@ -619,9 +653,8 @@ impl World {
         let max: Pos = std::array::from_fn(|i| request.from[i].max(request.to[i]));
         self.edit_volume(min, max)?;
         let center = self.edit_center(min)?;
-        let (batch, count) = Batch::stage(self, &request, min, max, destroy)?;
-        self.commit_batch(center, batch, Updates::default())?;
-        Ok(count)
+        let (batch, destroyed) = Batch::stage(self, &request, min, max, destroy)?;
+        self.commit_batch_with_drops(center, batch, Updates::default(), destroyed)
     }
 
     fn edit_volume(&self, min: Pos, max: Pos) -> Result<(), FillError> {
@@ -652,8 +685,18 @@ impl World {
     fn commit_batch(
         &self,
         center: ChunkPos,
+        batch: Batch,
+        updates: Updates,
+    ) -> Result<usize, FillError> {
+        self.commit_batch_with_drops(center, batch, updates, Vec::new())
+    }
+
+    fn commit_batch_with_drops(
+        &self,
+        center: ChunkPos,
         mut batch: Batch,
         updates: Updates,
+        mut destroyed: Vec<Destruction>,
     ) -> Result<usize, FillError> {
         let live = self.live.clone();
         let dirty = self.dirty.clone();
@@ -661,7 +704,29 @@ impl World {
         let items = self.ground.clone();
         let fluids = self.liquid.clone();
         self.commit(center, move |chunks| {
+            let mut pending = Vec::new();
+            if destroyed.iter().any(|block| !block.items.is_empty()) {
+                Batch::validate(&batch.columns, chunks, &live)?;
+                let ground = items.get().ok_or(FillError::Protected)?;
+                for block in &mut destroyed {
+                    pending.extend(ground.prepare(
+                        chunks,
+                        ground::Source::Block(block.pos),
+                        std::mem::take(&mut block.items),
+                    )?);
+                }
+            }
             batch.publish(chunks, &live, &dirty)?;
+            for block in destroyed {
+                chunks[&chunk(block.pos)]
+                    .effects
+                    .level_event_data(block.pos, 2001, block.state);
+            }
+            if !pending.is_empty()
+                && let Some(ground) = items.get()
+            {
+                ground.publish(pending);
+            }
             // Canvas queues neighbor notifications until after all writes.
             // Release staging snapshots first to avoid copying the new
             // columns again on the first circuit or fluid update.

@@ -10,10 +10,13 @@ use crate::commands::execute::{
     Anchor, Condition, Facing, ItemsTarget, ItemsTest, Relation, Score, ScoreCheck, Teleport,
     TeleportDestination,
 };
-use crate::commands::execute::{Context, Destination, Execute, Run};
-use crate::commands::{Command, data::Selector};
+use crate::commands::execute::{
+    Context, Destination, Execute, Run, Store, StoreNumber, StoreTarget,
+};
+use crate::commands::data::{Accessor, Candidate, Request, Selector};
+use crate::commands::Command;
 use crate::level::BuiltinDimension;
-use crate::nbt::Tag;
+use crate::nbt::{Compound, Tag};
 use mailbox::Action;
 use std::sync::Arc;
 use team::{Reply, argument_error, string};
@@ -358,12 +361,111 @@ impl<'a> Environment<'a> {
 }
 
 #[derive(Clone)]
+pub(in crate::play) struct BoundStore {
+    result: bool,
+    target: StoreDestination,
+}
+
+#[derive(Clone)]
+enum StoreDestination {
+    Score(Vec<String>, String),
+    BossBar(String, bool),
+    Data {
+        destination: DataDestination,
+        accessor: Accessor,
+        path: String,
+        number: StoreNumber,
+        scale: f64,
+    },
+}
+
+#[derive(Clone)]
+enum DataDestination {
+    Storage,
+    Block(BuiltinDimension, [i32; 3]),
+    Entity(Candidate),
+}
+
+impl BoundStore {
+    pub(in crate::play) fn write(self, environment: Environment<'_>, outcome: Option<i32>) {
+        use crate::play::time::{boss, edit::BoardAction};
+        let value = if self.result {
+            outcome.unwrap_or_default()
+        } else {
+            i32::from(outcome.is_some())
+        };
+        match self.target {
+            StoreDestination::Score(holders, objective) => {
+                for holder in holders {
+                    loop {
+                        let board = environment.time.objectives();
+                        let action = BoardAction::Set(holder.clone(), objective.clone(), value);
+                        if !matches!(environment.time.change_scoreboard(&board, action), Ok(false)) {
+                            break;
+                        }
+                    }
+                }
+            }
+            StoreDestination::BossBar(id, max) => {
+                let change = if max {
+                    boss::Change::Max(value)
+                } else {
+                    boss::Change::Value(value)
+                };
+                let _ = environment.time.bosses().store(&id, change);
+            }
+            StoreDestination::Data {
+                destination,
+                accessor,
+                path,
+                number,
+                scale,
+            } => {
+                // Data-access failures are local to the callback.
+                let request = Request::store(accessor, path, number.tag(value, scale));
+                match destination {
+                    DataDestination::Storage => {
+                        if let Some(worlds) = environment.worlds {
+                            let _ = worlds.data_command(request);
+                        }
+                    }
+                    DataDestination::Block(level, pos) => {
+                        if let Some(world) = environment.resolve_world(level.id()) {
+                            let _ = world.block_data(pos, move |fields| request.apply(fields, Compound::new()));
+                        }
+                    }
+                    DataDestination::Entity(actor) => {
+                        let target = targets::select_in(
+                            environment.worlds,
+                            environment.world,
+                            environment.roster,
+                            None,
+                            actor.pos,
+                            &Selector::Uuid(actor.uuid),
+                            false,
+                        )
+                        .into_iter()
+                        .find(|target| target.player.is_none());
+                        if let Some(target) = target
+                            && let Some(world) = environment.resolve_world(target.dimension.id())
+                        {
+                            let _ = world.access_data(target.actor, move |fields| request.apply(fields, Compound::new()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(in crate::play) struct Source {
     pub level: BuiltinDimension,
     pub pos: [f64; 3],
     pub rotation: [f32; 2],
     pub actor: Option<targets::Target>,
     anchor: Anchor,
+    stores: Vec<BoundStore>,
 }
 
 impl Source {
@@ -378,6 +480,7 @@ impl Source {
             rotation,
             actor: None,
             anchor: Anchor::Feet,
+            stores: Vec::new(),
         }
     }
 
@@ -388,6 +491,7 @@ impl Source {
             rotation: player.pose.rotation,
             actor: None,
             anchor: Anchor::Feet,
+            stores: Vec::new(),
         };
         let mut actor = None;
         Selector::SelfPlayer.consider(
@@ -405,6 +509,78 @@ impl Source {
             dimension: source.level,
         });
         source
+    }
+
+    pub(in crate::play) fn take_stores(&mut self) -> Vec<BoundStore> {
+        std::mem::take(&mut self.stores)
+    }
+
+    fn store(&mut self, environment: Environment<'_>, store: &Store) -> Result<(), Reply> {
+        let target = match &store.target {
+            StoreTarget::Score(score) => {
+                let board = environment.time.objectives();
+                if board.get(&score.objective).is_none() {
+                    return Err(team::failure(format!("Unknown objective '{}'", score.objective)));
+                }
+                let holders = if score.holder == "*" {
+                    board.owners()
+                } else if score.holder.starts_with('@') {
+                    self.select_in(environment, &score.holder, false)
+                        .into_iter()
+                        .map(|target| target.player.unwrap_or_else(|| {
+                            crate::play::operators::format_uuid(target.actor.uuid)
+                        }))
+                        .collect()
+                } else {
+                    vec![score.holder.clone()]
+                };
+                if holders.is_empty() {
+                    return Err(team::failure("No score holders were found"));
+                }
+                StoreDestination::Score(holders, score.objective.clone())
+            }
+            StoreTarget::BossBar { id, max } => {
+                if environment.time.bosses().get(id).is_none() {
+                    return Err(team::failure(format!("Unknown boss bar '{id}'")));
+                }
+                StoreDestination::BossBar(id.clone(), *max)
+            }
+            StoreTarget::Data {
+                accessor,
+                path,
+                number,
+                scale,
+            } => {
+                let destination = match accessor {
+                    Accessor::Storage(_) => DataDestination::Storage,
+                    Accessor::Block(position) => {
+                        let (world, pos) = self.located(environment, position)?;
+                        loaded_chunk(world, pos)?;
+                        DataDestination::Block(world.dimension(), pos)
+                    }
+                    Accessor::Entity(selector) => {
+                        let mut targets = self.select_arg_in(environment, selector, false);
+                        let target = targets.pop().ok_or_else(|| team::failure("No entity was found"))?;
+                        if !targets.is_empty() {
+                            return Err(team::failure("Only one entity is allowed"));
+                        }
+                        if target.player.is_some() {
+                            return Err(team::failure("Unable to modify player data"));
+                        }
+                        DataDestination::Entity(target.actor)
+                    }
+                };
+                StoreDestination::Data {
+                    destination,
+                    accessor: accessor.clone(),
+                    path: path.clone(),
+                    number: *number,
+                    scale: *scale,
+                }
+            }
+        };
+        self.stores.push(BoundStore { result: store.result, target });
+        Ok(())
     }
 
     pub(super) fn id(&self) -> Option<i32> {
@@ -560,6 +736,24 @@ impl Source {
         }
     }
 
+    fn condition_result(
+        &self,
+        environment: Environment<'_>,
+        condition: &Condition,
+        unless: bool,
+    ) -> Result<Option<i32>, Reply> {
+        let count = match condition {
+            Condition::Entity(raw) => self.select_in(environment, raw, false).len() as i32,
+            Condition::Items(test) => self.items(environment, test)?,
+            _ => i32::from(self.check(environment, condition)?),
+        };
+        Ok(if unless {
+            (count == 0).then_some(1)
+        } else {
+            (count != 0).then_some(count)
+        })
+    }
+
     fn check(&self, environment: Environment<'_>, condition: &Condition) -> Result<bool, Reply> {
         Ok(match condition {
             Condition::Entity(raw) => self.one(environment, raw).is_some(),
@@ -610,7 +804,7 @@ impl Source {
                 )
             }
             Condition::Predicate(id) => self.predicate(environment, id)?,
-            Condition::Items(test) => self.items(environment, test)?,
+            Condition::Items(test) => self.items(environment, test)? != 0,
             Condition::Block(position, test) => {
                 let world = self
                     .world_in(environment)
@@ -667,7 +861,7 @@ impl Source {
         Ok((world, pos))
     }
 
-    fn items(&self, environment: Environment<'_>, test: &ItemsTest) -> Result<bool, Reply> {
+    fn items(&self, environment: Environment<'_>, test: &ItemsTest) -> Result<i32, Reply> {
         let ItemsTarget::Block(position) = &test.target else {
             return Err(team::failure(
                 "Item slot checks on entities are unavailable for this source",
@@ -678,7 +872,7 @@ impl Source {
             .block_data(pos, |data| Ok(data.get("Items").cloned()))
             .map_err(|error| team::failure(error.to_string()))?;
         let Some(Tag::List(stacks)) = stacks else {
-            return Ok(false);
+            return Ok(0);
         };
         let allowed = match test.item.as_deref() {
             Some(tag) if tag.starts_with('#') => Some(
@@ -691,20 +885,20 @@ impl Source {
             ),
             _ => None,
         };
-        Ok(stacks.iter().any(|stack| {
+        Ok(stacks.iter().map(|stack| {
             let Tag::Compound(stack) = stack else {
-                return false;
+                return 0;
             };
             let slot = match stack.get("Slot") {
                 None => 0,
                 Some(Tag::Byte(slot)) => u16::from(*slot as u8),
-                Some(_) => return false,
+                Some(_) => return 0,
             };
             let Some(Tag::String(id)) = stack.get("id") else {
-                return false;
+                return 0;
             };
             let id = id.to_string_lossy();
-            test.slots.ids.contains(&slot)
+            let matches = test.slots.ids.contains(&slot)
                 && match (&test.item, &allowed) {
                     (None, _) => true,
                     (Some(_), Some(ids)) => environment
@@ -712,8 +906,16 @@ impl Source {
                         .id(ITEM_REGISTRY, &id)
                         .is_some_and(|id| ids.contains(&id)),
                     (Some(name), None) => *name == id,
+                };
+            if matches {
+                match stack.get("count") {
+                    Some(Tag::Int(count)) => *count,
+                    _ => 1,
                 }
-        }))
+            } else {
+                0
+            }
+        }).fold(0, i32::saturating_add))
     }
 
     fn score(&self, environment: Environment<'_>, score: &Score) -> Option<i32> {
@@ -955,7 +1157,7 @@ pub(in crate::play) fn redirect<S: Clone>(
     queue: &mut super::functions::Queue<S>,
     bind: impl FnMut(Source) -> S,
 ) -> Result<Option<Reply>, Reply> {
-    let sources = sources(environment, source.clone(), contexts, run, input.is_none())?;
+    let (sources, count) = sources(environment, source.clone(), contexts, run, input.is_none())?;
     if let Some(input) = input {
         queue.branches(
             input,
@@ -982,9 +1184,9 @@ pub(in crate::play) fn redirect<S: Clone>(
         let mut reply = team::translated(
             "commands.execute.conditional.pass_count",
             "Test passed, count: %s",
-            [team::count(sources.len())],
+            [team::count(count as usize)],
         );
-        reply.value = sources.len() as i32;
+        reply.value = count;
         reply
     } else {
         team::translated("commands.execute.conditional.pass", "Test passed", [])
@@ -1017,7 +1219,8 @@ fn sources(
     contexts: &[Context],
     run: &mut super::functions::Run,
     terminal_test: bool,
-) -> Result<Vec<Source>, Reply> {
+) -> Result<(Vec<Source>, i32), Reply> {
+    let mut count: i32 = 0;
     let limit = || team::failure("Execute fork limit exceeded");
     let mut current = vec![source];
     for (index, context) in contexts.iter().enumerate() {
@@ -1078,6 +1281,7 @@ fn sources(
                 continue;
             }
             match context {
+                Context::Store(store) => source.store(environment, store)?,
                 Context::In(id) => {
                     let Some(world) = environment.resolve_world(id) else {
                         return Err(invalid_dimension(id));
@@ -1134,7 +1338,19 @@ fn sources(
                     source.rotation = look_at(source.anchored_in(environment), point);
                 }
                 Context::Check { unless, condition } => {
-                    if source.check(environment, condition)? == *unless {
+                    let outcome = if predicate {
+                        source.condition_result(environment, condition, *unless)
+                    } else {
+                        source.check(environment, condition).map(|passed| (passed != *unless).then_some(1))
+                    };
+                    if predicate {
+                        let value = outcome.as_ref().ok().copied().flatten();
+                        count = count.saturating_add(value.unwrap_or_default());
+                        for store in source.take_stores() {
+                            store.write(environment, value);
+                        }
+                    }
+                    if outcome?.is_none() {
                         if !predicate && next.len() >= run.fork_limit() {
                             return Err(limit());
                         }
@@ -1150,7 +1366,7 @@ fn sources(
         }
         current = next;
     }
-    Ok(current)
+    Ok((current, count))
 }
 
 pub(in crate::play) fn console_teleport(

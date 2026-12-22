@@ -51,6 +51,7 @@ pub enum Handle {
 pub enum Admin {
     Tick(crate::tick::Action, Handle),
     Rate(crate::tick::TickRate),
+    Query(Handle),
     Players {
         count: i32,
         persist: bool,
@@ -73,11 +74,36 @@ fn count(word: &str) -> Result<i32, CommandError> {
         .ok_or(UNKNOWN)
 }
 
+fn tick_duration(word: &str, min: i32) -> Result<i32, CommandError> {
+    let ticks = count(word)?;
+    (min..=100_000).contains(&ticks).then_some(ticks).ok_or(UNKNOWN)
+}
+
+fn tick_handle(input: &str, optional: bool) -> Result<Handle, CommandError> {
+    let fields: Vec<_> = input.split_whitespace().collect();
+    let coordinate = |s: &str| {
+        if s == "~" {
+            Ok(None)
+        } else {
+            s.parse().map(Some).map_err(|_| UNKNOWN)
+        }
+    };
+    match fields.as_slice() {
+        [] if optional => Ok(Handle::Server),
+        [scope, ..] if scope.eq_ignore_ascii_case("global") => Ok(Handle::Global),
+        [scope, ..] if scope.eq_ignore_ascii_case("server") => Ok(Handle::Server),
+        [x, z] => Ok(Handle::Region(coordinate(x)?, coordinate(z)?)),
+        [_, _, _, ..] => Err(CommandError("Too many arguments provided for handle definition")),
+        _ => Err(CommandError("Unknown argument(s) provided for handle definition")),
+    }
+}
+
 pub(super) fn parse(kind: CommandKind, args: &str) -> Result<Command, CommandError> {
     if kind == CommandKind::RegionTick {
         use crate::tick::{Action, TickRate};
-        let (verb, tail) = args.split_once(' ').ok_or(UNKNOWN)?;
+        let (verb, tail) = args.split_once(' ').unwrap_or((args, ""));
         let (action, handle) = match verb {
+            "query" => return Ok(Command::Canvas(Admin::Query(tick_handle(tail, true)?))),
             "rate" => {
                 if !tail.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
                     return Err(UNKNOWN);
@@ -88,39 +114,26 @@ pub(super) fn parse(kind: CommandKind, args: &str) -> Result<Command, CommandErr
             }
             "sprint" => {
                 let (duration, handle) = tail.split_once(' ').ok_or(UNKNOWN)?;
-                let ticks = count(duration)?;
-                if ticks > 100000 {
-                    return Err(UNKNOWN);
-                }
-                (Action::Sprint(i64::from(ticks)), handle)
+                (
+                    Action::Sprint(i64::from(tick_duration(duration, 0)?)),
+                    tick_handle(handle, false)?,
+                )
             }
-            "walk" => (Action::Walk, tail),
-            "play" => (Action::Play, tail),
-            "pause" => (Action::Pause, tail),
+            "step" => {
+                let (duration, handle) = tail.split_once(' ').unwrap_or((tail, ""));
+                let action = match duration {
+                    "" => Action::Step(1),
+                    "stop" => Action::StopStepping,
+                    duration => Action::Step(tick_duration(duration, 1)? as u32),
+                };
+                (action, tick_handle(handle, true)?)
+            }
+            "freeze" => (Action::Pause, tick_handle(tail, true)?),
+            "unsuspend" => (Action::Play, tick_handle(tail, true)?),
+            "walk" => (Action::Walk, tick_handle(tail, false)?),
+            "play" => (Action::Play, tick_handle(tail, false)?),
+            "pause" => (Action::Pause, tick_handle(tail, false)?),
             _ => return Err(UNKNOWN),
-        };
-        let coords: Vec<_> = handle.split_whitespace().collect();
-        let coordinate = |s: &str| {
-            if s == "~" {
-                Ok(None)
-            } else {
-                s.parse().map(Some).map_err(|_| UNKNOWN)
-            }
-        };
-        let handle = match coords.as_slice() {
-            [first, ..] if first.eq_ignore_ascii_case("global") => Handle::Global,
-            [first, ..] if first.eq_ignore_ascii_case("server") => Handle::Server,
-            [x, z] => Handle::Region(coordinate(x)?, coordinate(z)?),
-            [_, _, _, ..] => {
-                return Err(CommandError(
-                    "Too many arguments provided for handle definition",
-                ));
-            }
-            _ => {
-                return Err(CommandError(
-                    "Unknown argument(s) provided for handle definition",
-                ));
-            }
         };
         return Ok(Command::Canvas(Admin::Tick(action, handle)));
     }
@@ -206,5 +219,32 @@ impl CommandSet {
             .into_iter()
             .find(|&(name, kind, _)| name == root && self.contains(kind))
             .map(|(_, kind, _)| kind)
+    }
+}
+
+#[test]
+fn tick_controls_parse_at_player_command_roots() {
+    use crate::tick::Action;
+    let registry = crate::registry::terrain_registry(&[]);
+    let commands = CommandSet::only(&[CommandKind::RegionTick]);
+    for (input, request) in [
+        ("tick query", Admin::Query(Handle::Server)),
+        ("canvas:tick query ~ -32", Admin::Query(Handle::Region(None, Some(-32)))),
+        ("canvas tick query global", Admin::Query(Handle::Global)),
+        ("tick freeze", Admin::Tick(Action::Pause, Handle::Server)),
+        ("tick unsuspend ~ ~", Admin::Tick(Action::Play, Handle::Region(None, None))),
+        ("tick step", Admin::Tick(Action::Step(1), Handle::Server)),
+        ("tick step 12 global", Admin::Tick(Action::Step(12), Handle::Global)),
+        ("tick step stop", Admin::Tick(Action::StopStepping, Handle::Server)),
+    ] {
+        assert_eq!(commands.parse(input, [0.; 3], &registry), Ok(Command::Canvas(request)));
+    }
+    for input in ["tick step 0", "tick step 100001", "tick step +2", "tick query 1"] {
+        assert!(commands.parse(input, [0.; 3], &registry).is_err(), "{input}");
+    }
+
+    let tree = commands.tree();
+    for literal in ["query", "freeze", "unsuspend", "step", "stepTicks"] {
+        assert!(tree.windows(literal.len()).any(|bytes| bytes == literal.as_bytes()));
     }
 }

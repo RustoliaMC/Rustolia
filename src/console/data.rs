@@ -97,7 +97,7 @@ fn scaled(value: &Tag, path: &str, scale: f64) -> io::Result<i32> {
 
 pub(crate) enum Feedback {
     Modified,
-    Pretty(String),
+    Pretty(String, i32),
     Scaled {
         path: String,
         factor: String,
@@ -106,28 +106,35 @@ pub(crate) enum Feedback {
 }
 
 fn query(data: &Compound, tail: &str) -> io::Result<Feedback> {
-    let text = if tail.is_empty() {
-        snbt::pretty(&Tag::Compound(data.clone()))?
-    } else {
-        let (path, rest) = Path::parse(tail).ok_or_else(|| invalid(USAGE))?;
-        let value = path.get(data)?;
-        if !rest.is_empty() {
-            let factor = scale(rest).ok_or_else(|| invalid(USAGE))?;
-            return Ok(Feedback::Scaled {
-                path: path.name.to_owned(),
-                factor: scale_text(factor),
-                result: scaled(&value, path.name, factor)?,
-            });
-        }
-        snbt::pretty(&value)?
+    if tail.is_empty() {
+        return Ok(Feedback::Pretty(snbt::pretty(&Tag::Compound(data.clone()))?, 1));
+    }
+    let (path, rest) = Path::parse(tail).ok_or_else(|| invalid(USAGE))?;
+    let value = path.get(data)?;
+    if !rest.is_empty() {
+        let factor = scale(rest).ok_or_else(|| invalid(USAGE))?;
+        return Ok(Feedback::Scaled {
+            path: path.name.to_owned(),
+            factor: scale_text(factor),
+            result: scaled(&value, path.name, factor)?,
+        });
+    }
+    let result = match &value {
+        Tag::String(text) => text.as_utf16().len() as i32,
+        Tag::Compound(fields) => fields.iter().count() as i32,
+        Tag::List(items) => items.len() as i32,
+        Tag::ByteArray(items) => items.len() as i32,
+        Tag::IntArray(items) => items.len() as i32,
+        Tag::LongArray(items) => items.len() as i32,
+        _ => scaled(&value, path.name, 1.)?,
     };
-    Ok(Feedback::Pretty(text))
+    Ok(Feedback::Pretty(snbt::pretty(&value)?, result))
 }
 
 /// Render a storage query without a network connection.
 pub fn get(id: &str, data: Compound, tail: &str) -> io::Result<String> {
     Ok(match query(&data, tail)? {
-        Feedback::Pretty(text) => format!("Storage {id} has the following contents: {text}"),
+        Feedback::Pretty(text, _) => format!("Storage {id} has the following contents: {text}"),
         Feedback::Scaled {
             path,
             factor,
@@ -339,6 +346,13 @@ impl Request {
         match self.source_accessor() {
             Some(Accessor::Storage(id)) => Some(id),
             _ => None,
+        }
+    }
+
+    pub(crate) fn store(target: Accessor, path: String, value: Tag) -> Self {
+        Self {
+            target,
+            action: Action::Modify(path, Operation::Set, Source::Value(value), None),
         }
     }
 

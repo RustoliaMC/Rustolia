@@ -2,7 +2,7 @@
 pub(in crate::play) mod help;
 use super::team::{Reply, failure};
 use super::*;
-use crate::commands::{CanvasChange, CanvasCommand, canvas::CATEGORIES};
+use crate::commands::{CanvasChange, CanvasCommand, TickHandle, canvas::CATEGORIES};
 use crate::play::limits::Limits;
 
 pub(in crate::play) fn run(
@@ -30,8 +30,35 @@ pub(in crate::play) fn run(
             Err(e) => failure(e.to_string()),
         };
     }
+    let region_chunk = |x: Option<i32>, z: Option<i32>| {
+        let [px, _, pz] = source.ok_or_else(|| {
+            failure("You must be a player to execute with local arguments")
+        })?;
+        Ok(crate::region::ChunkPos::new(
+            x.unwrap_or(px.floor() as i32) >> 4,
+            z.unwrap_or(pz.floor() as i32) >> 4,
+        ))
+    };
+    if let CanvasCommand::Query(handle) = request {
+        let (label, control) = match handle {
+            TickHandle::Global | TickHandle::Server => ("Global".into(), global.live.global_control()),
+            TickHandle::Region(x, z) => {
+                let chunk = match region_chunk(x, z) {
+                    Ok(chunk) => chunk,
+                    Err(reply) => return reply,
+                };
+                (format!("Region at chunk {} {}", chunk.x, chunk.z), current.live.control(chunk))
+            }
+        };
+        let Some(control) = control else {
+            return failure(format!("No tick handle for {label}"));
+        };
+        let state = if control.is_frozen() { "paused" } else { "running" };
+        let sprint = if control.is_sprinting() { ", sprinting" } else { "" };
+        let rate = current.live.tick_rate().tps();
+        return Reply::plain(format!("{label} | {rate} TPS | {state}{sprint}"));
+    }
     if let CanvasCommand::Tick(action, handle) = request {
-        use crate::commands::TickHandle;
         use crate::tick::Action;
         let result = match handle {
             TickHandle::Global | TickHandle::Server => each_level(&|world| {
@@ -40,13 +67,10 @@ pub(in crate::play) fn run(
                     .post_console(action, handle == TickHandle::Server)
             }),
             TickHandle::Region(x, z) => {
-                let Some([px, _, pz]) = source else {
-                    return failure("You must be a player to execute with local arguments");
+                let chunk = match region_chunk(x, z) {
+                    Ok(chunk) => chunk,
+                    Err(reply) => return reply,
                 };
-                let chunk = crate::region::ChunkPos::new(
-                    x.unwrap_or(px.floor() as i32) >> 4,
-                    z.unwrap_or(pz.floor() as i32) >> 4,
-                );
                 let Some(control) = current.live.control(chunk) else {
                     return failure("No region exists at the specified block coordinates");
                 };
@@ -61,6 +85,8 @@ pub(in crate::play) fn run(
             Action::Play => "run game elements".to_string(),
             Action::Walk => "stop sprinting".to_string(),
             Action::Sprint(ticks) => format!("sprint for {ticks} ticks"),
+            Action::Step(ticks) => format!("step for {ticks} ticks"),
+            Action::StopStepping => "stop stepping".to_string(),
         };
         return Reply::plain(format!("Posted to marked schedule handles to {text}"));
     }
@@ -148,7 +174,10 @@ pub(in crate::play) fn run(
                 };
                 Ok(Reply::plain(text))
             }
-            CanvasCommand::Distance { .. } | CanvasCommand::Tick(..) | CanvasCommand::Rate(_) => {
+            CanvasCommand::Distance { .. }
+            | CanvasCommand::Tick(..)
+            | CanvasCommand::Rate(_)
+            | CanvasCommand::Query(_) => {
                 unreachable!()
             }
         }

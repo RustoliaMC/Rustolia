@@ -987,6 +987,11 @@ impl Player {
                 functions::Work::Command(input, (source, commands)) => {
                     self.execute_native_at(session, &input, commands, run, &source, queue)?;
                 }
+                functions::Work::Store(stores) => {
+                    for store in stores {
+                        store.write((&*session).into(), run.result);
+                    }
+                }
                 functions::Work::FunctionDone(executed) => {
                     count = executed;
                     if feedback {
@@ -1015,6 +1020,7 @@ impl Player {
             Err(error) => {
                 session.command_result = None;
                 run.result = None;
+                queue.store_result(source.clone().take_stores());
                 if let DispatchError::GiveLimit { target, .. } = error
                     && target.starts_with('@')
                     && !run.is_nested()
@@ -1054,7 +1060,13 @@ impl Player {
                     ..
                 })
         );
-        let result = self.dispatch_native_command(session, command, commands, run, source, queue);
+        let mut source = source.clone();
+        if !matches!(command, Command::Execute(_)) {
+            queue.store_result(source.take_stores());
+        } else {
+            run.result = None;
+        }
+        let result = self.dispatch_native_command(session, command, commands, run, &source, queue);
         if result.is_err() {
             run.result = None;
         } else if !deferred {
@@ -1362,7 +1374,7 @@ impl Player {
             Command::Canvas(request) => {
                 let reply = canvas::run(
                     session.worlds,
-                    session.world,
+                    world,
                     session.time,
                     &session.slot.roster.limits,
                     Some(source.pos),
@@ -1639,7 +1651,14 @@ impl Player {
                 mode,
                 data,
             } => set_block(session, world, pos, state, mode, data.map(|data| *data)),
-            Command::GameRule(rule, value) => session.game_rule_command(rule, value),
+            Command::GameRule(rule, value) => {
+                session.game_rule_command(rule, value)?;
+                if value.is_none() {
+                    session.command_result =
+                        Some(session.level_time.rules().get(rule).command_result());
+                }
+                Ok(())
+            }
             Command::GameModeTargets(mode, selector) => {
                 mailbox::mode::player(self, session, mode, *selector)
             }

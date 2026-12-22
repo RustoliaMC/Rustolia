@@ -19,6 +19,7 @@ enum Outcome {
 pub(in crate::play) struct Reply {
     id: String,
     outcome: Outcome,
+    result: Option<i32>,
 }
 
 // Java narrows to int after the multiplication. In particular, with a
@@ -28,7 +29,7 @@ fn query(ms: i64, scale: f64) -> (f64, i32) {
     (seconds, (seconds * scale) as i32)
 }
 
-fn execute(watches: &mut Stopwatches, now: i64, action: &StopwatchCommand) -> (Reply, Option<i32>) {
+fn execute(watches: &mut Stopwatches, now: i64, action: &StopwatchCommand) -> Reply {
     use StopwatchCommand::*;
     let (id, outcome, result) = match action {
         Create(id) if watches.add(id, now) => (id, Outcome::Created, Some(1)),
@@ -41,13 +42,11 @@ fn execute(watches: &mut Stopwatches, now: i64, action: &StopwatchCommand) -> (R
         }
         Query(id, _) | Restart(id) | Remove(id) => (id, Outcome::Missing, None),
     };
-    (
-        Reply {
-            id: id.clone(),
-            outcome,
-        },
+    Reply {
+        id: id.clone(),
+        outcome,
         result,
-    )
+    }
 }
 
 impl Time {
@@ -64,8 +63,7 @@ impl Time {
         let apply = move |time: &Time| {
             let mut state = time.0.lock().unwrap();
             let now = state.now_ms();
-            // Canvas executeOnGlobal discards the supplier's numeric result.
-            Ok(execute(&mut state.stopwatches, now, &action).0)
+            Ok(execute(&mut state.stopwatches, now, &action))
         };
         if world.live.owns_global() && !world.live.is_stopped() {
             return apply(self);
@@ -125,6 +123,11 @@ impl Reply {
             Outcome::Exists => format!("Stopwatch '{id}' already exists"),
             Outcome::Missing => format!("Stopwatch '{id}' does not exist"),
         }
+    }
+
+    pub(super) fn console_result(self, result: &mut Option<i32>) -> io::Result<String> {
+        *result = self.result;
+        self.console()
     }
 
     pub(super) fn console(self) -> io::Result<String> {

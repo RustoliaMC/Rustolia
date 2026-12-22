@@ -282,6 +282,8 @@ pub struct PlaySettings {
     pub dev_commands: bool,
     /// Enable Rustolia's runtime datapack management commands.
     pub datapack_management: bool,
+    /// Run automatic load and tick tags for hosts opting out of Canvas function lifecycle parity.
+    pub automatic_function_tags: bool,
     pub default_mode: GameMode,
     pub difficulty: crate::properties::Difficulty,
     pub force_mode: bool,
@@ -574,6 +576,7 @@ impl Default for PlaySettings {
             dev_commands: crate::commands::debug_commands(),
             datapack_management: std::env::var("RUSTOLIA_DATAPACK_MANAGEMENT")
                 .is_ok_and(|value| value.eq_ignore_ascii_case("true")),
+            automatic_function_tags: false,
             default_mode: GameMode::Creative,
             difficulty: crate::properties::Difficulty::Easy,
             force_mode: false,
@@ -1249,19 +1252,23 @@ impl FunctionWorker {
         roster: &crate::play::Roster,
         time: &time::Time,
         commands: Arc<game::command::vanilla::Runtime>,
+        automatic_tags: bool,
     ) -> io::Result<Self> {
         use crate::server_services::functions::{LOAD_FUNCTION_TAG, TICK_FUNCTION_TAG};
         let world = worlds.primary();
         let initial_tick = time.game_time().max(0) as u64;
         commands.advance(initial_tick, time.global_tick());
-        LocalServer::run_world_function_tag(
-            worlds,
-            roster,
-            time,
-            &world.function_library().for_worker(&commands),
-            LOAD_FUNCTION_TAG,
-            None,
-        );
+        world.bind_schedule_runtime(&commands);
+        if automatic_tags {
+            LocalServer::run_world_function_tag(
+                worlds,
+                roster,
+                time,
+                &world.function_library().for_worker(&commands),
+                LOAD_FUNCTION_TAG,
+                None,
+            );
+        }
         let (wake, receiver) = std::sync::mpsc::sync_channel(1);
         let weak_worlds = Arc::downgrade(worlds);
         let stop = Arc::new(AtomicBool::new(false));
@@ -1307,27 +1314,31 @@ impl FunctionWorker {
                         .is_ok();
                     let (library, loading) = world.function_work();
                     let library = library.for_worker(&scheduled);
-                    for generation in loading {
-                        LocalServer::run_world_function_tag(
-                            &worlds,
-                            &roster,
-                            &time,
-                            &generation.for_worker(&scheduled),
-                            LOAD_FUNCTION_TAG,
-                            Some(stopped.clone()),
-                        );
+                    if automatic_tags {
+                        for generation in loading {
+                            LocalServer::run_world_function_tag(
+                                &worlds,
+                                &roster,
+                                &time,
+                                &generation.for_worker(&scheduled),
+                                LOAD_FUNCTION_TAG,
+                                Some(stopped.clone()),
+                            );
+                        }
                     }
                     if tick {
                         time::run_cart_commands(&worlds, &roster, &time);
                         game_tick += 1;
-                        LocalServer::run_world_function_tag(
-                            &worlds,
-                            &roster,
-                            &time,
-                            &library,
-                            TICK_FUNCTION_TAG,
-                            Some(stopped.clone()),
-                        );
+                        if automatic_tags {
+                            LocalServer::run_world_function_tag(
+                                &worlds,
+                                &roster,
+                                &time,
+                                &library,
+                                TICK_FUNCTION_TAG,
+                                Some(stopped.clone()),
+                            );
+                        }
                         for call in scheduled.ready(game_tick) {
                             if stopped.load(Ordering::Acquire) || scheduled.stopped() {
                                 break;
@@ -2199,7 +2210,13 @@ impl LocalServer {
             }
             result
         };
-        let functions = FunctionWorker::start(&worlds, &roster, &time, commands)?;
+        let functions = FunctionWorker::start(
+            &worlds,
+            &roster,
+            &time,
+            commands,
+            settings.automatic_function_tags,
+        )?;
         if let Some(plugins) = &rust_plugins {
             plugins.ready();
             plugins.serve_mixed_console()?;
@@ -3094,6 +3111,7 @@ fn datapack_milestone_c_live_reload() -> io::Result<()> {
     write_pack(root, "milestone", None, &files)?;
     let mut settings = PlaySettings {
         datapack_management: true,
+        automatic_function_tags: true,
         ..PlaySettings::default()
     };
     assets::load(&mut settings, &registry, true)?;
@@ -3217,5 +3235,51 @@ fn datapack_milestone_c_live_reload() -> io::Result<()> {
             .roll_datapack_loot("demo:nested/drops")
             .is_none()
     );
+    server.shutdown()
+}
+
+
+#[test]
+fn canvas_skips_automatic_function_tags_at_start_and_reload() -> io::Result<()> {
+    use crate::datapack::tests::write_pack;
+    use crate::nbt::Tag;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir()?;
+    write_pack(
+        root.path(),
+        "lifecycle",
+        None,
+        &[
+            ("demo/function/load.mcfunction", "data merge storage demo:lifecycle {load:1}\n"),
+            ("demo/function/tick.mcfunction", "data merge storage demo:lifecycle {tick:1}\n"),
+            ("demo/function/manual.mcfunction", "data merge storage demo:lifecycle {manual:1}\n"),
+            ("demo/function/scheduled.mcfunction", "data merge storage demo:lifecycle {scheduled:1}\n"),
+            ("minecraft/tags/function/load.json", r#"{"values":["demo:load"]}"#),
+            ("minecraft/tags/function/tick.json", r#"{"values":["demo:tick"]}"#),
+        ],
+    )?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings {
+        datapack_management: true,
+        ..PlaySettings::default()
+    };
+    let server = LocalServer::with_settings(root.path(), 0, registry, settings)?;
+    assert!(server.command_storage("demo:lifecycle")?.get("load").is_none());
+    server.world_command("function demo:manual")?;
+    server.world_command("reload")?;
+    server.world_command("schedule function demo:scheduled 2t")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let values = server.command_storage("demo:lifecycle")?;
+        if values.get("scheduled") == Some(&Tag::Int(1)) {
+            assert_eq!(values.get("manual"), Some(&Tag::Int(1)));
+            assert!(values.get("load").is_none());
+            assert!(values.get("tick").is_none());
+            break;
+        }
+        assert!(Instant::now() < deadline, "scheduled function did not run");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     server.shutdown()
 }

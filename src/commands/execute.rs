@@ -22,7 +22,53 @@ pub enum Context {
     On(Relation),
     PositionedOver(Heightmap),
     Summon(String),
+    Store(Store),
     Check { unless: bool, condition: Condition },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Store {
+    pub(crate) result: bool,
+    pub(crate) target: StoreTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum StoreTarget {
+    Score(Score),
+    BossBar { id: String, max: bool },
+    Data {
+        accessor: super::data::Accessor,
+        path: String,
+        number: StoreNumber,
+        scale: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StoreNumber {
+    Byte,
+    Short,
+    Int,
+    Long,
+    Float,
+    Double,
+}
+
+impl StoreNumber {
+    pub(crate) const NAMES: &[&str] = &["byte", "short", "int", "long", "float", "double"];
+
+    pub(crate) fn tag(self, value: i32, scale: f64) -> crate::nbt::Tag {
+        use crate::nbt::Tag;
+        let scaled = f64::from(value) * scale;
+        match self {
+            Self::Byte => Tag::Byte(scaled as i32 as i8),
+            Self::Short => Tag::Short(scaled as i32 as i16),
+            Self::Int => Tag::Int(scaled as i32),
+            Self::Long => Tag::Long(scaled as i64),
+            Self::Float => Tag::Float((scaled as f32).to_bits()),
+            Self::Double => Tag::Double(scaled.to_bits()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -330,6 +376,69 @@ fn score(args: &mut &str) -> Result<Score, CommandError> {
     Ok(Score { holder, objective })
 }
 
+fn store(args: &mut &str) -> Result<Store, CommandError> {
+    use super::data::Accessor;
+    let result = match word(args) {
+        "result" => true,
+        "success" => false,
+        _ => return Err(UNKNOWN),
+    };
+    let target = match word(args) {
+        "score" => {
+            let holder = if args.starts_with('@') {
+                target(args, true)?
+            } else {
+                word(args).to_owned()
+            };
+            let objective = word(args).to_owned();
+            if holder.is_empty() || objective.is_empty() {
+                return Err(UNKNOWN);
+            }
+            StoreTarget::Score(Score { holder, objective })
+        }
+        "bossbar" => {
+            let id = stopwatch_id(word(args)).ok_or(UNKNOWN)?;
+            let max = match word(args) {
+                "max" => true,
+                "value" => false,
+                _ => return Err(UNKNOWN),
+            };
+            StoreTarget::BossBar { id, max }
+        }
+        kind @ ("storage" | "block" | "entity") => {
+            let accessor = match kind {
+                "storage" => Accessor::Storage(crate::play::LocalServer::command_storage_id(word(args)).ok_or(UNKNOWN)?),
+                "block" => Accessor::Block(block_position(args)?),
+                _ => Accessor::Entity(Selector::read(args).map_err(|_| UNKNOWN)?),
+            };
+            let tail = super::data::path_tail(args).ok_or(UNKNOWN)?;
+            let path = args[..args.len() - tail.len()].trim_end().to_owned();
+            if path.is_empty() {
+                return Err(UNKNOWN);
+            }
+            *args = tail;
+            let number = match word(args) {
+                "byte" => StoreNumber::Byte,
+                "short" => StoreNumber::Short,
+                "int" => StoreNumber::Int,
+                "long" => StoreNumber::Long,
+                "float" => StoreNumber::Float,
+                "double" => StoreNumber::Double,
+                _ => return Err(UNKNOWN),
+            };
+            let raw = word(args);
+            let scale = raw
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && raw.chars().all(super::numeric))
+                .ok_or(UNKNOWN)?;
+            StoreTarget::Data { accessor, path, number, scale }
+        }
+        _ => return Err(UNKNOWN),
+    };
+    Ok(Store { result, target })
+}
+
 fn condition(
     args: &mut &str,
     registry: &super::RegistrySnapshot,
@@ -396,7 +505,7 @@ fn condition(
         "biome" => {
             let position = block_position(args)?;
             let raw = word(args);
-            if raw.is_empty() || !args.is_empty() {
+            if raw.is_empty() {
                 return Err(UNKNOWN);
             }
             let test = if let Some(tag) = raw.strip_prefix('#') {
@@ -436,7 +545,7 @@ fn condition(
             };
             let slots = super::item::Slots::parse(word(args))?;
             let raw = word(args);
-            if raw.is_empty() || !args.is_empty() || raw.contains('[') {
+            if raw.is_empty() || raw.contains('[') {
                 return Err(UNKNOWN);
             }
             Condition::Items(ItemsTest {
@@ -493,6 +602,7 @@ pub(super) fn context_prefix(
     registry: &super::RegistrySnapshot,
 ) -> Result<Context, CommandError> {
     Ok(match word(args) {
+        "store" => Context::Store(store(args)?),
         "as" => Context::As(target(args, true)?),
         "at" => Context::At(target(args, true)?),
         "in" => Context::In(stopwatch_id(word(args)).ok_or(UNKNOWN)?),
@@ -671,6 +781,8 @@ impl Execute {
         self.contexts.iter().any(|ctx| match ctx {
             Context::As(s) | Context::At(s) | Context::PositionedAs(s) | Context::RotatedAs(s)
             | Context::Facing(Facing::Entity(s, _)) | Context::Check { condition: Condition::Entity(s), .. } => s.starts_with('@'),
+            Context::Store(Store { target: StoreTarget::Score(score), .. }) => score.holder.starts_with('@'),
+            Context::Store(Store { target: StoreTarget::Data { accessor: super::data::Accessor::Entity(selector), .. }, .. }) => matches!(selector, Selector::SelfPlayer | Selector::Search(_)),
             Context::Check { condition: Condition::Score(left, right), .. } => {
                 left.holder.starts_with('@') || matches!(right, ScoreCheck::Compare(_, score) if score.holder.starts_with('@'))
             }

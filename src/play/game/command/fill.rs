@@ -131,12 +131,14 @@ pub(super) fn feedback(result: Result<usize, FillError>, clone: bool) -> Reply {
             "commands.clone.success",
             "Successfully cloned %s block(s)",
             [count(n)],
-        ),
+        )
+        .with_value(n as i32),
         Ok(n) => translated(
             "commands.fill.success",
             "Successfully filled %s block(s)",
             [count(n)],
-        ),
+        )
+        .with_value(n as i32),
         Err(FillError::Bounds) => argument_error(
             "argument.pos.outofworld",
             vec![],

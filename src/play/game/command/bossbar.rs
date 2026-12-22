@@ -130,22 +130,26 @@ fn apply(
                     "get.value",
                     "Custom bossbar %s has a value of %s",
                     [label(&bar), number(bar.value)],
-                ),
+                )
+                .with_value(bar.value),
                 Query::Max => success(
                     "get.max",
                     "Custom bossbar %s has a maximum of %s",
                     [label(&bar), number(bar.max)],
-                ),
+                )
+                .with_value(bar.max),
                 Query::Visible if bar.visible => success(
                     "get.visible.visible",
                     "Custom bossbar %s is currently visible",
                     [label(&bar)],
-                ),
+                )
+                .with_value(1),
                 Query::Visible => success(
                     "get.visible.hidden",
                     "Custom bossbar %s is currently hidden",
                     [label(&bar)],
-                ),
+                )
+                .with_value(0),
                 Query::Players => players(time, online, &bar, false),
             }
         }
@@ -187,12 +191,14 @@ fn apply(
                     "set.value.success",
                     "Custom bossbar %s has changed value to %s",
                     [label(&bar), number(bar.value)],
-                ),
+                )
+                .with_value(bar.value),
                 Edit::Max(_) => success(
                     "set.max.success",
                     "Custom bossbar %s has changed maximum to %s",
                     [label(&bar), number(bar.max)],
-                ),
+                )
+                .with_value(bar.max),
                 Edit::Visible(true) => success(
                     "set.visible.success.visible",
                     "Custom bossbar %s is now visible",
@@ -246,6 +252,7 @@ impl Session<'_> {
             command,
             |target| source.select(self, target, true),
         )?;
+        self.command_result = (!reply.failed).then_some(reply.value);
         self.sync_bosses()?;
         if reply.failed || self.level_time.rules().send_command_feedback {
             self.system_message(reply.component)?;

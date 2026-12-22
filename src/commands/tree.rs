@@ -950,6 +950,30 @@ fn execute_branch(nodes: &mut Vec<Node<'_>>, root: usize) {
     for &(name, _) in super::execute::RELATIONS {
         redirect(nodes, on, name, None, 0);
     }
+    let store = add(nodes, root, "store", 0, None);
+    for mode in ["result", "success"] {
+        let mode = add(nodes, store, mode, 0, None);
+        let score = add(nodes, mode, "score", 0, None);
+        let holder = add(nodes, score, "targets", CUSTOM, Some(31));
+        redirect(nodes, holder, "objective", Some(24), 0);
+        let bossbar = add(nodes, mode, "bossbar", 0, None);
+        let id = add(nodes, bossbar, "id", CUSTOM, Some(36));
+        redirect(nodes, id, "value", None, 0);
+        redirect(nodes, id, "max", None, 0);
+        for (name, argument, parser, flags) in [
+            ("block", "targetPos", 8, 0),
+            ("entity", "target", 6, 0),
+            ("storage", "target", 36, CUSTOM),
+        ] {
+            let destination = add(nodes, mode, name, 0, None);
+            let target = add(nodes, destination, argument, flags, Some(parser));
+            let path = add(nodes, target, "path", 0, Some(23));
+            for &number in super::execute::StoreNumber::NAMES {
+                let number = add(nodes, path, number, 0, None);
+                redirect(nodes, number, "scale", Some(2), 0);
+            }
+        }
+    }
     for name in ["if", "unless"] {
         let condition = add(nodes, root, name, 0, None);
         let block = add(nodes, condition, "block", 0, None);
@@ -1475,6 +1499,9 @@ impl CommandSet {
                             for verb in ["rate", "sprint", "walk", "pause", "play"] {
                                 add(&mut nodes, index, verb, 0, None);
                             }
+                            for verb in ["query", "freeze", "unsuspend", "step"] {
+                                add(&mut nodes, index, verb, EXEC, None);
+                            }
                         }
                         "rate" if matches!(parent, "tick" | "canvas:tick") => {
                             add(&mut nodes, index, "rate", EXEC, Some(1));
@@ -1482,7 +1509,13 @@ impl CommandSet {
                         "sprint" => {
                             add(&mut nodes, index, "ticks", 0, Some(4));
                         }
-                        "ticks" | "walk" | "pause" | "play" => {
+                        "step" => {
+                            let ticks = add(&mut nodes, index, "stepTicks", EXEC, Some(3));
+                            nodes[ticks].bounds = Some((1, 100_000));
+                            add(&mut nodes, index, "stop", EXEC, None);
+                        }
+                        "ticks" | "stepTicks" | "stop" | "walk" | "pause" | "play"
+                        | "query" | "freeze" | "unsuspend" => {
                             add(&mut nodes, index, "handle", EXEC | CUSTOM, Some(5));
                         }
                         "mobcaps" | "canvas:mobcaps" => {
@@ -1692,7 +1725,7 @@ impl CommandSet {
                         add(&mut nodes, index, "block", EXEC, Some(12));
                     }
                     name @ ("block" | "filter") => {
-                        for mode in ["outline", "hollow", "strict"] {
+                        for mode in ["outline", "hollow", "strict", "destroy"] {
                             add(&mut nodes, index, mode, EXEC, None);
                         }
                         if name == "block" {
@@ -2019,6 +2052,7 @@ impl CommandSet {
                     6 if matches!(nodes[node.root].name, "effect" | "enchant" | "item") => {
                         bytes.push(0)
                     } // entities()
+                    6 if nodes[node.root].name == "execute" && node.name == "target" => bytes.push(1),
                     6 if matches!(nodes[node.root].name, "execute" | "spreadplayers") => {
                         bytes.push(0)
                     }
@@ -2045,7 +2079,7 @@ impl CommandSet {
                     6 if matches!(nodes[node.root].name, "data" | "attribute") => bytes.push(1), // entity()
                     6 if nodes[node.parent].name == "query" => bytes.push(3), // player()
                     6 => bytes.push(2), // EntityArgument.players()
-                    31 if nodes[node.root].name == "execute" => bytes.push(0),
+                    31 if nodes[node.root].name == "execute" => bytes.push(u8::from(node.name == "targets")),
                     31 => bytes.push(u8::from(node.name != "target")), // multiple holders
                     43 => bytes.extend(node.bounds.map_or(0, |(min, _)| min).to_be_bytes()),
                     44 if node.name == "poi" => put_string(&mut bytes, super::locate::POI),
@@ -2167,6 +2201,40 @@ mod tests {
             full.windows(25)
                 .any(|word| word == b"\x30\x17minecraft:test_instance")
         );
+    }
+
+    #[test]
+    fn execute_store_destinations_redirect_to_execute() {
+        let mut nodes = vec![Node::default()];
+        let execute = add(&mut nodes, 0, "execute", RESTRICTED, None);
+        execute_branch(&mut nodes, execute);
+        let find = |parent: usize, name: &str| {
+            *nodes[parent].children.iter().find(|&&id| nodes[id].name == name).unwrap()
+        };
+        let store = find(execute, "store");
+        for mode in ["result", "success"] {
+            let mode = find(store, mode);
+            let target = find(find(mode, "score"), "targets");
+            let objective = &nodes[find(target, "objective")];
+            assert_eq!((objective.parser, objective.redirect), (Some(24), Some(execute)));
+            let bar = find(find(mode, "bossbar"), "id");
+            for field in ["value", "max"] {
+                assert_eq!(nodes[find(bar, field)].redirect, Some(execute));
+            }
+            for (name, argument, parser) in [
+                ("block", "targetPos", 8),
+                ("entity", "target", 6),
+                ("storage", "target", 36),
+            ] {
+                let target = find(find(mode, name), argument);
+                assert_eq!(nodes[target].parser, Some(parser));
+                let path = find(target, "path");
+                for number in ["byte", "short", "int", "long", "float", "double"] {
+                    let scale = &nodes[find(find(path, number), "scale")];
+                    assert_eq!((scale.parser, scale.redirect), (Some(2), Some(execute)));
+                }
+            }
+        }
     }
 
     #[test]

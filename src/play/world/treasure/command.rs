@@ -164,6 +164,17 @@ impl World {
 
     pub(in crate::play) fn roll_block_loot(
         &self,
+        pos: [i32; 3],
+        tool: Option<&Item>,
+        player: bool,
+    ) -> io::Result<(String, Vec<Item>)> {
+        let chunk = self.loot_snapshot(pos)?;
+        self.block_loot_from_snapshot(&chunk, pos, tool, player)
+    }
+
+    pub(in crate::play::world) fn block_loot_from_snapshot(
+        &self,
+        chunk: &ChunkData,
         pos @ [x, y, z]: [i32; 3],
         tool: Option<&Item>,
         player: bool,
@@ -172,7 +183,6 @@ impl World {
             .registry
             .as_deref()
             .ok_or_else(|| invalid("Missing item registry"))?;
-        let chunk = self.loot_snapshot(pos)?;
         let state = chunk
             .block(x, y, z)
             .ok_or_else(|| invalid("That position is not loaded"))?;
@@ -223,7 +233,7 @@ impl World {
         };
         if items.len() == 1 && items[0].id == name {
             let label = if let Some(grid) = StorageGrid::for_block(state, self.barrel_rows) {
-                grid.menu_name(&chunk, pos)?
+                grid.menu_name(chunk, pos)?
             } else if ChunkData::nameable_machine(&name) {
                 chunk.machine_name(pos)?
             } else {

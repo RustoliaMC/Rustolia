@@ -118,6 +118,8 @@ pub enum Action {
     Play,
     Walk,
     Sprint(i64),
+    Step(u32),
+    StopStepping,
 }
 
 #[derive(Clone, Debug)]
@@ -195,6 +197,8 @@ pub struct TickState {
     last_end_ns: i64,
     api_paused: bool,
     console_paused: bool,
+    step_ticks: u32,
+    stepping: bool,
 }
 
 impl Default for TickState {
@@ -212,6 +216,8 @@ impl Default for TickState {
             last_end_ns: UNSET,
             api_paused: false,
             console_paused: false,
+            step_ticks: 0,
+            stepping: false,
         }
     }
 }
@@ -226,7 +232,7 @@ impl TickState {
     }
 
     pub fn runs_game_elements(&self) -> bool {
-        !self.api_paused && !self.console_paused
+        !self.api_paused && (!self.console_paused || self.stepping)
     }
 
     pub fn is_entity_frozen(&self, is_player: bool, player_passengers: i32) -> bool {
@@ -245,13 +251,20 @@ impl TickState {
         rate: TickRate,
         overloaded_log_millis: i64,
     ) -> TickStart {
+        let was_running = self.runs_game_elements();
         let mut broadcast = false;
         let was_sprinting = self.is_sprinting();
         for (action, origin) in self.actions.try_iter() {
             match (action, origin) {
                 // Resuming the console must preserve a separate API pause.
-                (Action::Pause, Origin::Console) => self.console_paused = true,
-                (Action::Play, Origin::Console) => self.console_paused = false,
+                (Action::Pause, Origin::Console) => {
+                    self.console_paused = true;
+                    self.step_ticks = 0;
+                }
+                (Action::Play, Origin::Console) => {
+                    self.console_paused = false;
+                    self.step_ticks = 0;
+                }
                 (Action::Pause, Origin::Api) => self.api_paused = true,
                 (Action::Play, Origin::Api) => self.api_paused = false,
                 (Action::Walk, _) => self.sprint_target = UNSET,
@@ -259,9 +272,21 @@ impl TickState {
                     self.sprint_target = current_tick.wrapping_add(ticks);
                 }
                 (Action::Sprint(_), _) => {}
+                (Action::Step(ticks), Origin::Console) if self.console_paused => {
+                    self.step_ticks = ticks;
+                }
+                (Action::Step(_), _) => {}
+                (Action::StopStepping, Origin::Console) => self.step_ticks = 0,
+                (Action::StopStepping, Origin::Api) => {}
             }
             broadcast = true;
         }
+
+        self.stepping = self.console_paused && !self.api_paused && self.step_ticks > 0;
+        if self.stepping {
+            self.step_ticks -= 1;
+        }
+        broadcast |= was_running != self.runs_game_elements();
 
         // Canvas checks overload against the normal period, even in sprint.
         let expected = self.last_end_ns.wrapping_add(rate.interval_ns);
@@ -403,6 +428,41 @@ mod tests {
         let sender = state.sender();
         drop(state);
         assert!(sender.post(Action::Pause).is_err());
+    }
+
+    #[test]
+    fn console_steps_exactly_then_refreezes_and_preserves_an_api_pause() {
+        let mut state = TickState::default();
+        let control = state.sender();
+        control.post_console(Action::Pause).unwrap();
+        start(&mut state, 0);
+        assert!(control.is_frozen());
+
+        control.post_console(Action::Step(2)).unwrap();
+        assert!(start(&mut state, 1).broadcast);
+        assert!(state.runs_game_elements());
+        start(&mut state, 2);
+        assert!(state.runs_game_elements());
+        assert!(start(&mut state, 3).broadcast);
+        assert!(control.is_frozen());
+
+        control.post_console(Action::Step(10)).unwrap();
+        start(&mut state, 4);
+        assert!(state.runs_game_elements());
+        control.post_console(Action::StopStepping).unwrap();
+        start(&mut state, 5);
+        assert!(control.is_frozen());
+
+        control.post(Action::Pause).unwrap();
+        control.post_console(Action::Step(1)).unwrap();
+        start(&mut state, 6);
+        assert!(control.is_frozen());
+        control.post_console(Action::Play).unwrap();
+        start(&mut state, 7);
+        assert!(control.is_frozen());
+        control.post(Action::Play).unwrap();
+        start(&mut state, 8);
+        assert!(!control.is_frozen());
     }
 
     #[test]

@@ -519,6 +519,8 @@ def run(work, root, java_home):
     drop_bundle(work, sandbox)
     sandbox_console = [
         ("datapack list", r"Enabled data packs \(2\): vanilla, file/acceptance\.zip"),
+        ("data get storage demo:state", r"contents: \{\}"),
+        ("function demo:load", r"Executed 1 function command"),
         ("data get storage demo:state loaded", r"1b"),
         ("function demo:ping", r"Executed 1 function command"),
         ("data get storage demo:state ping", r"42"),

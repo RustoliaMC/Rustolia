@@ -253,7 +253,8 @@ fn execute(
                     "players.get.success",
                     "%s has %s %s",
                     [holder(), number(value), label(&obj)],
-                )]);
+                )
+                .with_value(value)]);
             }
             Enable(_, name) => {
                 let obj = objective(&board, name, false)?;
@@ -284,7 +285,8 @@ fn execute(
                         "players.set.success.single",
                         "Set %s for %s to %s",
                         [label(&obj), holder(), number(*value)],
-                    ),
+                    )
+                    .with_value(*value),
                 )
             }
             AddScore(_, name, amount) | RemoveScore(_, name, amount) => {
@@ -311,7 +313,8 @@ fn execute(
                         key,
                         pattern,
                         [number(*amount), label(&obj), holder(), number(total)],
-                    ),
+                    )
+                    .with_value(total),
                 )
             }
             Operation(_, name, op, _, key) => {
@@ -335,7 +338,8 @@ fn execute(
                                 "players.operation.success.single",
                                 "Set %s for %s to %s",
                                 [label(&obj), holder(), number(total)],
-                            ),
+                            )
+                            .with_value(total),
                             None => failure("Cannot divide by zero"),
                         }
                     }
@@ -463,14 +467,30 @@ fn run(
     }
 }
 
-pub(in crate::play) fn console(
+#[cfg(test)]
+fn console(
     time: &Time,
     world: &World,
     online: &[(String, BoardMember)],
     command: Command,
     function: bool,
 ) -> io::Result<String> {
+    console_result(time, world, online, command, function, &mut None)
+}
+
+pub(in crate::play) fn console_result(
+    time: &Time,
+    world: &World,
+    online: &[(String, BoardMember)],
+    command: Command,
+    function: bool,
+    result: &mut Option<i32>,
+) -> io::Result<String> {
     let replies = run(time, world, None, online, command, function)?;
+    *result = replies
+        .first()
+        .filter(|reply| !reply.failed)
+        .map(|reply| reply.value);
     let lines = replies
         .into_iter()
         .map(Reply::console)
@@ -561,6 +581,10 @@ impl Session<'_> {
             command,
             function,
         )?;
+        self.command_result = replies
+            .first()
+            .filter(|reply| !reply.failed)
+            .map(|reply| reply.value);
         self.sync_scoreboard()?;
         let send = self.level_time.rules().send_command_feedback;
         for reply in replies {

@@ -104,10 +104,6 @@ impl Library {
         }
     }
 
-    pub(in crate::play) fn worker(&self) -> Option<&Arc<super::vanilla::Runtime>> {
-        self.worker.as_ref()
-    }
-
     // The server function worker uses the same console source for tags and
     // scheduled functions. Present a single function as a one-entry tag.
     pub(in crate::play) fn single_as_tag(&self, id: ResourceId) -> Self {
@@ -226,7 +222,7 @@ fn command_line(script: &Script, index: usize) -> io::Result<Arc<str>> {
 fn storage_path(mut value: Compound, path: &str) -> io::Result<Compound> {
     use crate::commands::data::{Feedback, parse};
     let request = parse(&format!("get storage minecraft:arguments {path}"))?;
-    if let Feedback::Pretty(text) = request.apply(&mut value, Compound::new())? {
+    if let Feedback::Pretty(text, _) = request.apply(&mut value, Compound::new())? {
         return crate::nbt::snbt::compound(&text);
     }
     Err(io::Error::other(
@@ -403,6 +399,7 @@ fn limit() -> io::Error {
 pub(in crate::play) enum Work<S> {
     Command(Arc<str>, S),
     FunctionDone(usize),
+    Store(Vec<super::execute::BoundStore>),
 }
 
 /// Continuations retain the next line or branch. Each child executes before
@@ -416,6 +413,7 @@ enum Step<S> {
     Command(Arc<str>, S),
     Function(FunctionFrame<S>),
     Branch(BranchFrame<S>),
+    Store(Vec<super::execute::BoundStore>),
     Return,
 }
 
@@ -458,6 +456,14 @@ impl<S: Clone> Queue<S> {
 
     pub(crate) fn command(&mut self, input: Arc<str>, source: S) {
         self.steps.push(Step::Command(input, source));
+    }
+
+    pub(crate) fn store_result(&mut self, stores: Vec<super::execute::BoundStore>) -> bool {
+        if stores.is_empty() {
+            return false;
+        }
+        self.steps.push(Step::Store(stores));
+        true
     }
 
     pub(crate) fn returning(&mut self, action: Return, source: S, run: &mut Run) {
@@ -520,6 +526,7 @@ impl<S: Clone> Queue<S> {
                     return Ok(Some(Work::Command(input, source)));
                 }
                 Step::Return => self.returning = true,
+                Step::Store(stores) => return Ok(Some(Work::Store(stores))),
                 Step::Branch(mut frame) => {
                     if self.returning {
                         continue;
@@ -754,7 +761,7 @@ fn queued_returns_unwind_only_the_current_function() -> io::Result<()> {
                 assert_eq!(count, 4);
                 break;
             }
-            None => panic!("missing function completion"),
+            Some(Work::Store(_)) | None => panic!("missing function completion"),
         }
     }
     assert_eq!(

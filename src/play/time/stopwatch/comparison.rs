@@ -48,7 +48,7 @@ fn stopwatch_commands_elapsed_and_checkpoints_match_canvas() -> io::Result<()> {
                     "remove" => StopwatchCommand::Remove(id.into()),
                     _ => panic!("{row}"),
                 };
-                let (reply, result) = execute(&mut watches, now, &action);
+                let reply = execute(&mut watches, now, &action);
                 let status = match reply.outcome {
                     Outcome::Exists => "exists",
                     Outcome::Missing => "missing",
@@ -62,7 +62,7 @@ fn stopwatch_commands_elapsed_and_checkpoints_match_canvas() -> io::Result<()> {
                     fields[7].parse().ok(),
                     "{row}"
                 );
-                assert_eq!(result, fields[8].parse().ok(), "{row}");
+                assert_eq!(reply.result, fields[8].parse().ok(), "{row}");
                 assert_eq!(fields[9], "1", "{row}");
                 assert_eq!(
                     watches.snapshot(now).is_some(),

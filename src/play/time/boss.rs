@@ -60,7 +60,7 @@ fn label(tag: &Tag) -> io::Result<Tag> {
 
 impl BossBar {
     pub fn progress(&self) -> f32 {
-        (self.value as f32 / self.max as f32).clamp(0., 1.)
+        (self.value as f32 / self.max as f32).max(0.).min(1.)
     }
 
     fn view(&self, player: Uuid) -> Option<Bar> {
@@ -183,6 +183,19 @@ impl BossEvents {
 
     /// None means unchanged. A missing bar is a distinct error.
     pub fn set(&self, id: &str, change: Change) -> io::Result<Option<BossBar>> {
+        self.change(id, change, false)
+    }
+
+    pub(in crate::play) fn store(&self, id: &str, change: Change) -> io::Result<Option<BossBar>> {
+        self.change(id, change, true)
+    }
+
+    fn change(
+        &self,
+        id: &str,
+        change: Change,
+        from_command_result: bool,
+    ) -> io::Result<Option<BossBar>> {
         let id = identifier(id).ok_or_else(|| invalid("invalid boss bar id"))?;
         let mut state = self.state.lock().unwrap();
         let old = state
@@ -193,8 +206,8 @@ impl BossEvents {
         match change {
             Change::Name(name) => bar.name = label(&name)?,
             Change::Visible(visible) => bar.visible = visible,
-            Change::Value(value) if value >= 0 => bar.value = value,
-            Change::Max(max) if max >= 1 => bar.max = max,
+            Change::Value(value) if value >= 0 || from_command_result => bar.value = value,
+            Change::Max(max) if max >= 1 || from_command_result => bar.max = max,
             Change::Value(_) | Change::Max(_) => return Err(invalid("invalid boss bar range")),
             Change::Color(color) => bar.color = color,
             Change::Overlay(overlay) => bar.overlay = overlay,

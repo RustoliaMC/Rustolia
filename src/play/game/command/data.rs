@@ -188,6 +188,7 @@ pub(in crate::play) fn console(
     coordinates: crate::command_args::coordinates::CoordinateSource,
     request: Request,
     select: impl Fn(&Selector) -> Vec<targets::Target>,
+    result: &mut Option<i32>,
 ) -> io::Result<String> {
     let context = Context {
         worlds,
@@ -196,7 +197,7 @@ pub(in crate::play) fn console(
         select: &select,
     };
     match context.run(request)? {
-        Answer::Direct(reply) => reply.console(),
+        Answer::Direct(reply) => reply.console_result(result),
         Answer::Target(name, action) => mailbox::console(world, roster, &name, action),
     }
 }
@@ -268,11 +269,12 @@ fn block_answer(pos: [i32; 3], feedback: Feedback) -> Reply {
             "Modified block data of %s, %s, %s",
             [x, y, z],
         ),
-        Feedback::Pretty(value) => translated(
+        Feedback::Pretty(value, result) => translated(
             "commands.data.block.query",
             "%s, %s, %s has the following block data: %s",
             [x, y, z, text(value)],
-        ),
+        )
+        .with_value(result),
         Feedback::Scaled {
             path,
             factor,
@@ -288,7 +290,8 @@ fn block_answer(pos: [i32; 3], feedback: Feedback) -> Reply {
                 text(factor),
                 Arg(Tag::Int(result), result.to_string()),
             ],
-        ),
+        )
+        .with_value(result),
     }
 }
 
@@ -326,16 +329,18 @@ fn answer(name: Arg, entity: bool, feedback: Feedback) -> Reply {
             "Modified storage %s",
             [name],
         ),
-        Feedback::Pretty(value) if entity => translated(
+        Feedback::Pretty(value, result) if entity => translated(
             "commands.data.entity.query",
             "%s has the following entity data: %s",
             [name, text(value)],
-        ),
-        Feedback::Pretty(value) => translated(
+        )
+        .with_value(result),
+        Feedback::Pretty(value, result) => translated(
             "commands.data.storage.query",
             "Storage %s has the following contents: %s",
             [name, text(value)],
-        ),
+        )
+        .with_value(result),
         Feedback::Scaled {
             path,
             factor,
@@ -362,6 +367,7 @@ fn answer(name: Arg, entity: bool, feedback: Feedback) -> Reply {
                     Arg(Tag::Int(result), result.to_string()),
                 ],
             )
+            .with_value(result)
         }
     }
 }

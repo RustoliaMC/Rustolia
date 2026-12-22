@@ -41,7 +41,7 @@ fn unpack(id: &str, tag: &Tag, uuid: Uuid) -> Option<BossBar> {
             ("Name", _) => {}
             ("Visible", Tag::Byte(b @ (0 | 1))) => bar.visible = *b != 0,
             ("Value", Tag::Int(n)) => bar.value = *n,
-            ("Max", Tag::Int(n)) if *n > 0 => bar.max = *n,
+            ("Max", Tag::Int(n)) => bar.max = *n,
             ("Color", Tag::String(color)) => {
                 bar.color = Color::from_name(&color.to_string_lossy())?
             }

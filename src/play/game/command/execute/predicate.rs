@@ -823,15 +823,15 @@ fn execute_predicates_follow_live_datapack_reload() -> std::io::Result<()> {
             };
             let mut run = functions::Run::default();
             run.initialize(session.level_time.rules());
-            !sources(
+            let (sources, _) = sources(
                 (&session).into(),
                 source.clone(),
                 &command.contexts,
                 &mut run,
                 true,
             )
-            .unwrap_or_else(|reply| panic!("{:?}", reply.console()))
-            .is_empty()
+            .unwrap_or_else(|reply| panic!("{:?}", reply.console()));
+            !sources.is_empty()
         };
         assert!(test("execute if predicate example:check"));
         assert!(!test("execute unless predicate example:check"));

@@ -34,6 +34,16 @@ impl Reply {
         }
     }
 
+    pub(super) fn with_value(mut self, value: i32) -> Self {
+        self.value = value;
+        self
+    }
+
+    pub(in crate::play) fn console_result(self, result: &mut Option<i32>) -> io::Result<String> {
+        *result = (!self.failed).then_some(self.value);
+        self.console()
+    }
+
     pub(in crate::play) fn console(self) -> io::Result<String> {
         if self.failed {
             Err(io::Error::new(io::ErrorKind::InvalidInput, self.text))

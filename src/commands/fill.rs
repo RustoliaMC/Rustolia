@@ -10,6 +10,7 @@ pub use clone::{CloneBlocks, CloneMode};
 pub enum FillMode {
     Replace,
     Keep,
+    Destroy,
     Outline,
     Hollow,
     Strict,
@@ -173,6 +174,7 @@ pub(super) fn parse(
         "" => FillMode::Replace,
         "replace" if filter.is_none() => FillMode::Replace,
         "keep" if filter.is_none() => FillMode::Keep,
+        "destroy" => FillMode::Destroy,
         "outline" => FillMode::Outline,
         "hollow" => FillMode::Hollow,
         "strict" => FillMode::Strict,
@@ -203,4 +205,13 @@ fn fill_reads_block_entity_data_before_the_mode() {
         fill.data.unwrap().get("CustomName"),
         Some(&crate::nbt::Tag::String("Supply Chest".into()))
     );
+}
+
+#[test]
+fn fill_destroy_parses_and_is_advertised() {
+    let registry = crate::registry::terrain_registry(&["minecraft:stone"]);
+    let fill = parse("0 64 0 1 64 0 air destroy", &registry).unwrap();
+    assert_eq!(fill.mode, FillMode::Destroy);
+    let tree = super::CommandSet::only(&[super::CommandKind::Fill]).tree();
+    assert!(tree.windows(7).any(|bytes| bytes == b"destroy"));
 }
