@@ -60,7 +60,7 @@ impl Merchant {
 
 impl Menu {
     pub(crate) fn merchant(id: u8, merchant: Merchant) -> io::Result<Self> {
-        if id == 0 || merchant.offers.is_empty() || merchant.stock.len() != merchant.offers.len() {
+        if id == 0 || (merchant.entity != 0 && merchant.offers.is_empty()) || merchant.stock.len() != merchant.offers.len() {
             return Err(invalid("invalid merchant menu"));
         }
         Ok(Self {

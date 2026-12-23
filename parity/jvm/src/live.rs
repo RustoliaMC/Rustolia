@@ -163,7 +163,7 @@ mod teleports;
 pub(crate) mod tnt;
 mod trial;
 pub(super) mod viewer;
-mod villagers;
+pub(crate) mod villagers;
 mod visibility;
 mod warden;
 mod witch;

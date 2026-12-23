@@ -872,8 +872,11 @@ impl Player {
     fn commit_inventory_batch(
         &mut self,
         session: &mut Session<'_>,
-        batch: crate::play::roster::InventoryBatch,
+        mut batch: crate::play::roster::InventoryBatch,
     ) -> io::Result<()> {
+        if let Some((token, slots)) = batch.menu_slots.take() {
+            return self.edit_native_menu_slots(session, token, slots);
+        }
         self.apply_inventory_batch(&batch);
         if let Some(selected) = batch.selected {
             self.select_hotbar(session, selected)?;

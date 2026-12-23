@@ -118,20 +118,24 @@ final class TradeSelection {
     private static String encoded(MerchantRecipe recipe) {
         var output = Unpooled.buffer(128, PluginMenus.LIMIT);
         try {
-            var ingredients = recipe.getIngredients();
-            if (ingredients.isEmpty() || ingredients.size() > 2) throw new IllegalArgumentException("Invalid merchant recipe");
-            output.writeInt(recipe.getUses()).writeInt(recipe.getMaxUses())
-                .writeInt(recipe.getVillagerExperience()).writeInt(recipe.getDemand())
-                .writeInt(recipe.getSpecialPrice()).writeFloat(recipe.getPriceMultiplier())
-                .writeByte((recipe.hasExperienceReward() ? 1 : 0) | (recipe.shouldIgnoreDiscounts() ? 2 : 0));
-            output.writeBytes(PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(ingredients.get(0))));
-            output.writeBytes(PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(
-                ingredients.size() == 2 ? ingredients.get(1) : null)));
-            output.writeBytes(PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(recipe.getResult())));
+            writeOffer(output, recipe);
             return ByteBufUtil.hexDump(output);
         } finally {
             output.release();
         }
+    }
+
+    static void writeOffer(io.netty.buffer.ByteBuf output, MerchantRecipe recipe) {
+        var ingredients = recipe.getIngredients();
+        if (ingredients.isEmpty() || ingredients.size() > 2) throw new IllegalArgumentException("Invalid merchant recipe");
+        output.writeInt(recipe.getUses()).writeInt(recipe.getMaxUses())
+            .writeInt(recipe.getVillagerExperience()).writeInt(recipe.getDemand())
+            .writeInt(recipe.getSpecialPrice()).writeFloat(recipe.getPriceMultiplier())
+            .writeByte((recipe.hasExperienceReward() ? 1 : 0) | (recipe.shouldIgnoreDiscounts() ? 2 : 0));
+        output.writeBytes(PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(ingredients.get(0))));
+        output.writeBytes(PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(
+            ingredients.size() == 2 ? ingredients.get(1) : null)));
+        output.writeBytes(PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(recipe.getResult())));
     }
 
     static String call(LiveHost host, Player player, AbstractVillager trader, RegistryFriendlyByteBuf input) {

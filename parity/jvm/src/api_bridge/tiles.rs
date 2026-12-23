@@ -36,8 +36,8 @@ pub(crate) fn write(
     length: i32,
     read: Option<ReadWord>,
 ) -> Option<i32> {
-    // -1 edits live PDC or wax. Update bits 0 and 1 encode force and suppressed physics.
-    if !(-1..=3).contains(&update)
+    // -1 edits live PDC or wax. Update bits encode force, suppressed physics and full tile NBT.
+    if !(-1..=7).contains(&update)
         || !(2..=persistent_data::LIMIT as i32).contains(&length)
         || read.is_none()
     {
@@ -56,6 +56,9 @@ pub(crate) fn write(
         return None;
     }
     let mut fields = persistent_data::payload(length, read)?;
+    if update & 4 != 0 && update >= 0 {
+        return tile_result(world.plugin_update_tile_snapshot(pos, state_id, fields, update & 1 != 0, update & 2 == 0));
+    }
     let data = match fields.remove(PDC) {
         Some(Tag::Compound(data)) => Some(data),
         None => None,
@@ -86,6 +89,10 @@ pub(crate) fn write(
         let items = menu::read_plugin_stacks(&bytes, size, &live.registry).ok()?;
         world.plugin_update_tile_inventory(pos, state_id, update & 1 != 0, items, data?)
     };
+    tile_result(result)
+}
+
+fn tile_result(result: Result<bool, PluginBlockError>) -> Option<i32> {
     match result {
         Ok(ok) => Some(i32::from(ok)),
         Err(PluginBlockError::WrongOwner) => Some(-2),

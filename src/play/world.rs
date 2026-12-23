@@ -447,6 +447,7 @@ struct DataPacks {
     overlay: Arc<DataPackOverlay>,
     summary: String,
     selection: PackSelection,
+    save_initial_selection: bool,
     client: Option<Arc<PackConfiguration>>,
 }
 
@@ -517,6 +518,7 @@ impl DataPacks {
             })),
             summary: load.summary(),
             overlay: Arc::new(load.overlay),
+            save_initial_selection: false,
             selection: PackSelection {
                 enabled: load.enabled,
                 available: load.available,
@@ -830,7 +832,9 @@ impl WorldAccess {
         }
         let chunk = self.owned_chunk(key).ok_or(Unavailable)?;
         let state = chunk.block(x, y, z).ok_or(Unavailable)?;
-        let grid = self.plugin_storage_grid(state).ok_or(Unavailable)?;
+        let grid = self.plugin_storage_grid(state).or_else(|| {
+            crate::chunk::ChestPair::from_half(pos, state).map(|pair| pair.grid(true))
+        }).ok_or(Unavailable)?;
         if *state.name() != material {
             return Err(Unavailable);
         }
@@ -2725,7 +2729,11 @@ impl World {
         } else {
             crate::level::saved::LevelSummary::read_datapacks(save.root(), metadata_root)?
         };
-        let (enabled, disabled) = summary.datapacks();
+        let initial = (!save.is_copy() && save.java.is_none()
+            && save.dimension() == crate::level::BuiltinDimension::Overworld)
+            .then_some(settings.initial_datapacks.as_ref())
+            .flatten();
+        let (enabled, disabled, first_selection) = summary.initial_datapacks(initial);
         let datapacks = DataPackOverlay::discover(pack_root, enabled, disabled)?;
         let redstone_experiments =
             circuit::features::redstone_experiments(metadata_root, pack_root, &datapacks.enabled);
@@ -3170,11 +3178,13 @@ impl World {
             |_, _| {},
         )?;
         let live = executor.handle();
-        let datapacks = Arc::new(RwLock::new(DataPacks::new(
+        let mut packs = DataPacks::new(
             datapacks,
             disabled.iter().map(|id| crate::datapack::pack_id(id)).collect(),
             None,
-        )));
+        );
+        packs.save_initial_selection = first_selection;
+        let datapacks = Arc::new(RwLock::new(packs));
         if let Some(events) = &settings.paper_events.loot_generate {
             treasure.install_loot_event(&live, &datapacks, events.clone());
         }
@@ -3641,6 +3651,12 @@ impl World {
         settings.stonecutters = packs.tables.recipes.stonecutting.clone();
         settings.advancements = packs.tables.advancements.clone();
         packs.functions = Arc::new(Library::from_datapacks(&packs.overlay, registry.clone()));
+        if packs.save_initial_selection {
+            crate::level::saved::LevelSummary::write_datapacks(
+                self.save.root(), &packs.selection.enabled, &packs.selection.disabled, || {},
+            )?;
+            packs.save_initial_selection = false;
+        }
         packs.client = Some(configuration);
         let _ = self.datapack_runtime.set(runtime);
         Ok(registry)
@@ -6595,6 +6611,41 @@ fn runtime_recipe_generations_change_an_existing_crafting_book() -> io::Result<(
     assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Clear)? > 0);
     assert!(book.resolve(&exact_grid, &registry)?.is_none());
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn configured_initial_datapacks_set_priority_disable_packs_and_survive_restart() -> io::Result<()> {
+    use crate::datapack::tests::write_pack;
+    use crate::properties::ServerProperties;
+
+    let root = tempfile::tempdir()?;
+    let directory = root.path().join("world");
+    for id in ["alpha", "disabled", "zeta"] {
+        write_pack(&directory, id, None, &[])?;
+    }
+    let first = ServerProperties::from_bytes(
+        b"online-mode=false\nserver-port=0\nserver-ip=127.0.0.1\ninitial-enabled-packs=zeta,vanilla,alpha,disabled\ninitial-disabled-packs=file/disabled\n",
+    )?;
+    let later = ServerProperties::from_bytes(
+        b"online-mode=false\nserver-port=0\nserver-ip=127.0.0.1\ninitial-enabled-packs=vanilla,disabled\ninitial-disabled-packs=zeta\n",
+    )?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    for properties in [&first, &later] {
+        let world = crate::play::DedicatedWorld {
+            root: root.path(),
+            properties,
+            directory: directory.clone(),
+            seed: None,
+            java: false,
+        };
+        let server = crate::play::LocalServer::with_properties(world, registry.clone(), PlaySettings::default())?;
+        assert_eq!(server.world.enabled_datapacks(), ["file/zeta", "vanilla", "file/alpha"]);
+        let selection = server.world.pack_selection()?;
+        assert_eq!(selection.available, ["file/disabled"]);
+        assert_eq!(selection.disabled, ["file/disabled"]);
+        server.shutdown()?;
+    }
     Ok(())
 }
 

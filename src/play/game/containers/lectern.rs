@@ -141,6 +141,41 @@ impl Player {
         Ok(())
     }
 
+    pub(super) fn edit_native_lectern_book(
+        &mut self,
+        session: &mut Session<'_>,
+        book: Option<Item>,
+    ) -> io::Result<()> {
+        use crate::chunk_wire::ChunkIds;
+
+        let screen = self.menus.lectern.as_ref().expect("open lectern");
+        let pos @ [x, y, z] = screen.pos;
+        let expected = self.menus.active.container()[0].clone();
+        let mut lectern = Lectern::default();
+        if lectern.set_book(book, session.registry).is_err() {
+            return Ok(());
+        }
+        let fields = lectern.to_nbt(pos, session.registry)?;
+        let Some(registry) = session.world.registry.clone() else {
+            return Ok(());
+        };
+        let world = session.world.access();
+        session.slot.on_owner(&session.world.live, move || {
+            let key = ChunkPos::new(x >> 4, z >> 4);
+            let chunk = world.owned_chunk(key)?;
+            let state = chunk.block(x, y, z)?;
+            if chunk.lectern(x, y, z, &registry).ok()?.book != expected {
+                return None;
+            }
+            let state = state.clone()
+                .with_property("powered", "false")
+                .with_property("has_book", if lectern.has_book() { "true" } else { "false" });
+            let id = registry.block_id(&state)?;
+            world.plugin_update_tile_snapshot(pos, id, fields, false, true).ok()
+        })?;
+        self.poll_lectern(session)
+    }
+
     pub(super) fn lectern_button(
         &mut self,
         session: &mut Session<'_>,

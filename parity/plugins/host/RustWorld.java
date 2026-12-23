@@ -3174,6 +3174,13 @@ final class RustWorld {
         return LivePersistentData.decode(api.tileData(dimension, pos.getX(), pos.getY(), pos.getZ(), id));
     }
 
+    boolean writeTileSnapshot(BlockPos pos, int stateId, boolean force, boolean physics,
+            net.minecraft.nbt.CompoundTag fields) {
+        int mode = 4 | (force ? 1 : 0) | (physics ? 0 : 2);
+        return api.writeTile(dimension, pos.getX(), pos.getY(), pos.getZ(), stateId, mode,
+            LivePersistentData.encode(fields));
+    }
+
     private org.bukkit.block.BlockState blockState(Block target, BlockState state, Object[] args) throws Throwable {
         boolean tile = state.hasBlockEntity() || state.getBlock() instanceof net.minecraft.world.level.block.BedBlock;
         boolean detached = tile && (!live || useSnapshot(args));

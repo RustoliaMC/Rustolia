@@ -13,6 +13,7 @@ const SERVER_DATA: &str = "rustolia.global";
 
 #[derive(Default)]
 pub(crate) struct LevelSummary {
+    has_pack_selection: bool,
     enabled_packs: Vec<String>,
     disabled_packs: Vec<String>,
 }
@@ -27,6 +28,12 @@ impl LevelSummary {
     }
 
     pub(crate) fn read_datapacks(overlay_root: &Path, metadata_root: &Path) -> io::Result<Self> {
+        // Generator setup can request the selection before a new save directory exists.
+        match overlay_root.symlink_metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Self::read(metadata_root),
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
         if let Some(document) = read_saved_in(overlay_root, SERVER_DATA, PACK_SELECTION)? {
             return Ok(Self::from_packs(data(&document)?));
         }
@@ -87,9 +94,20 @@ impl LevelSummary {
             _ => Vec::new(),
         };
         Self {
+            has_pack_selection: true,
             enabled_packs: strings("Enabled"),
             disabled_packs: strings("Disabled"),
         }
+    }
+
+    pub(crate) fn initial_datapacks<'a>(
+        &'a self,
+        initial: Option<&'a (Vec<String>, Vec<String>)>,
+    ) -> (&'a [String], &'a [String], bool) {
+        if !self.has_pack_selection && let Some((enabled, disabled)) = initial {
+            return (enabled, disabled, true);
+        }
+        (&self.enabled_packs, &self.disabled_packs, false)
     }
 
     pub(crate) fn datapacks(&self) -> (&[String], &[String]) {

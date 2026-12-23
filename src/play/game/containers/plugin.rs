@@ -37,6 +37,28 @@ impl Screen {
 }
 
 impl Player {
+    pub(in crate::play::game) fn edit_native_menu_slots(
+        &mut self,
+        session: &mut Session<'_>,
+        token: i32,
+        slots: Vec<(usize, Option<Item>)>,
+    ) -> io::Result<()> {
+        if self.menus.token != token || self.menus.plugin.is_some() {
+            return Ok(());
+        }
+        self.poll_menu(session)?;
+        if self.menus.token != token {
+            return Ok(());
+        }
+        if self.menus.lectern.is_some() {
+            if let [(0, book)] = slots.as_slice() {
+                self.edit_native_lectern_book(session, book.clone())?;
+            }
+            return Ok(());
+        }
+        self.apply_bundle_menu_edits(session, menu::EventMenuEdits { slots, ..Default::default() })
+    }
+
     pub(in crate::play::game) fn open_plugin_menu(
         &mut self,
         session: &mut Session<'_>,
@@ -222,4 +244,61 @@ impl Player {
         })?;
         Ok(reply.as_deref() == Some(&[1]))
     }
+}
+
+
+#[test]
+fn native_chest_menu_slot_edits_write_through_and_retire_with_the_token() -> io::Result<()> {
+    use crate::nbt::Tag;
+
+    const AT: [i32; 3] = [42, 64, 40];
+    let players = Arc::new(std::sync::OnceLock::<PlayerEntities>::new());
+    let lookup = players.clone();
+    let item = Some(Item::new("diamond", 4)?);
+    let expected = item.clone();
+    let settings = PlaySettings {
+        player_details: true,
+        container_events: Some(Arc::new(move |event| {
+            if event.action == ContainerAction::Open {
+                let players = lookup.get().unwrap();
+                let login = event.player.unwrap();
+                let menu = players.plugin_menu_snapshot(login, true).unwrap();
+                assert_eq!(event.pos, AT);
+                assert_eq!(players.plugin_menu_slots(login, menu.token, vec![(4, expected.clone())]), Some(true));
+            }
+            true
+        })),
+        ..Default::default()
+    };
+    super::with_menu_fixture(
+        &settings,
+        |world, _, path| {
+            let fields = [
+                ("id", Tag::String("minecraft:chest".into())),
+                ("x", Tag::Int(AT[0])),
+                ("y", Tag::Int(AT[1])),
+                ("z", Tag::Int(AT[2])),
+                ("Items", Tag::List(vec![])),
+            ].into_iter().collect();
+            let block = crate::chunk::BlockState::new("minecraft:chest")
+                .with_property("facing", "north").with_property("type", "single")
+                .with_property("waterlogged", "false");
+            super::save_menu_fixture(world, path, AT, block, fields)
+        },
+        |player, session| {
+            let players = players.get_or_init(|| session.slot.roster.entities());
+            player.abilities.mode = GameMode::Survival;
+            assert!(player.open_chest(session, AT)?);
+            let login = session.slot.id;
+            let menu = players.plugin_menu_snapshot(login, false).unwrap();
+            assert_eq!(menu.top[4], item);
+            player.poll_commands(session)?;
+            assert_eq!(player.menus.active.container()[4], item);
+            let chunk = session.view.chunk(session.view.center).unwrap();
+            assert_eq!(StorageGrid::SINGLE_CHEST.read(&chunk, AT, session.registry)?[4], item);
+            player.close_screen(session, true)?;
+            assert_eq!(players.plugin_menu_slots(login, menu.token, vec![(4, None)]), Some(false));
+            Ok(())
+        },
+    )
 }

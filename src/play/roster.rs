@@ -641,6 +641,8 @@ pub struct MenuSnapshot {
     pub top: Arc<[Option<crate::player_data::Item>]>,
     pub cursor: Option<crate::player_data::Item>,
     pub plugin_closed: bool,
+    pub trade: Option<(i32, i32, Arc<[crate::trading::Offer]>)>,
+    pub holder_entity: Option<i32>,
     pub disconnect_personal: Option<bool>,
     closing: bool,
 }
@@ -665,6 +667,7 @@ impl MenuSnapshot {
         if self.cursor.as_ref() != menu.cursor() {
             self.cursor = menu.cursor().cloned();
         }
+        self.trade = menu.trader().map(|shop| (shop.entity, menu.trade_hint(), shop.offers.clone()));
         let size = match menu.id() {
             0 => 5,
             _ if menu.is_lectern() => 1,
@@ -683,6 +686,8 @@ impl MenuSnapshot {
 struct MenuState {
     current: MenuSnapshot,
     opening: Option<MenuSnapshot>,
+    holder_entity: Option<(i32, i32)>,
+    next_holder: Option<i32>,
 }
 
 impl Slot {
@@ -690,19 +695,33 @@ impl Slot {
         if let Some(staged) = self.staged.lock().unwrap().as_mut() {
             let menu = &mut staged.menu.current;
             update(menu);
+            menu.holder_entity = staged.menu.holder_entity
+                .filter(|(token, _)| *token == menu.token)
+                .map(|(_, holder)| holder);
             for batch in &staged.inventory_batches {
                 if let Some((token, cursor)) = &batch.cursor
                     && menu.token == *token
                 {
                     menu.cursor.clone_from(cursor);
                 }
+                batch.project_menu_slots(menu);
             }
         }
     }
 
     pub(super) fn opening_menu(&self, opening: Option<MenuSnapshot>) {
         if let Some(staged) = self.staged.lock().unwrap().as_mut() {
-            staged.menu.opening = opening;
+            staged.menu.opening = opening.map(|mut menu| {
+                menu.holder_entity = staged.menu.next_holder.take();
+                staged.menu.holder_entity = menu.holder_entity.map(|holder| (menu.token, holder));
+                menu
+            });
+        }
+    }
+
+    pub(super) fn describe_menu_holder(&self, holder: Option<i32>) {
+        if let Some(staged) = self.staged.lock().unwrap().as_mut() {
+            staged.menu.next_holder = holder;
         }
     }
 
@@ -1275,6 +1294,37 @@ impl PlayerEntities {
         Some(true)
     }
 
+    pub fn plugin_menu_slots(
+        &self,
+        id: i32,
+        token: i32,
+        slots: Vec<(usize, Option<crate::player_data::Item>)>,
+    ) -> Option<bool> {
+        let staged = self.staged(id)?;
+        let mut staged = staged.lock().ok()?;
+        let current = staged.as_mut()?;
+        current.in_view(self)?;
+        let matching = |menu: &&MenuSnapshot| {
+            token < 0 && menu.token == token && !menu.plugin_closed && !menu.closing
+        };
+        let Some(menu) = [Some(&current.menu.current), current.menu.opening.as_ref()]
+            .into_iter().flatten().find(matching) else {
+            return Some(false);
+        };
+        if slots.iter().any(|(slot, _)| *slot >= menu.top.len())
+            || !self.plugin_command(id, mailbox::Request::PluginInventory)?
+        {
+            return Some(false);
+        }
+        let batch = InventoryBatch { menu_slots: Some((token, slots)), ..Default::default() };
+        batch.project_menu_slots(&mut current.menu.current);
+        if let Some(opening) = &mut current.menu.opening {
+            batch.project_menu_slots(opening);
+        }
+        current.inventory_batches.push_back(batch);
+        Some(true)
+    }
+
     pub fn plugin_menu_cursor(
         &self,
         id: i32,
@@ -1286,7 +1336,10 @@ impl PlayerEntities {
         let current = staged.as_mut()?;
         current.in_view(self)?;
         let menu = &mut current.menu.current;
-        if token == 0 || token < 0 && menu.token != token || menu.token == token && menu.closing {
+        let opening = current.menu.opening.as_mut().filter(|opening| opening.token == token);
+        if token == 0 || token < 0 && menu.token != token && opening.is_none()
+            || menu.token == token && menu.closing
+        {
             return Some(false);
         }
         if !self.plugin_command(id, mailbox::Request::PluginInventory)? {
@@ -1294,6 +1347,9 @@ impl PlayerEntities {
         }
         if menu.token == token {
             menu.cursor.clone_from(&cursor);
+        }
+        if let Some(opening) = opening {
+            opening.cursor.clone_from(&cursor);
         }
         current.inventory_batches.push_back(InventoryBatch {
             cursor: Some((token, cursor)),
@@ -2728,11 +2784,14 @@ impl Roster {
     }
 }
 
+pub(super) type MenuSlotWrites = (i32, Vec<(usize, Option<crate::player_data::Item>)>);
+
 #[derive(Default)]
 pub(super) struct InventoryBatch {
     pub writes: Vec<(usize, Option<crate::player_data::Item>, bool)>,
     pub selected: Option<usize>,
     pub cursor: Option<(i32, Option<crate::player_data::Item>)>,
+    pub menu_slots: Option<MenuSlotWrites>,
 }
 
 impl PlayerDetails {
@@ -2742,6 +2801,17 @@ impl PlayerDetails {
 }
 
 impl InventoryBatch {
+    fn project_menu_slots(&self, menu: &mut MenuSnapshot) {
+        if let Some((token, slots)) = &self.menu_slots && *token == menu.token {
+            let top = Arc::make_mut(&mut menu.top);
+            for (slot, item) in slots {
+                if let Some(value) = top.get_mut(*slot) {
+                    value.clone_from(item);
+                }
+            }
+        }
+    }
+
     fn project(
         &self,
         details: &mut PlayerDetails,

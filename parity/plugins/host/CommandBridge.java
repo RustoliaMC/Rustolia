@@ -846,9 +846,13 @@ final class CommandBridge {
                 long header = (long) read.invokeExact(0);
                 int sub = (int) (header >>> 56);
                 if (sub == 0) {
-                    if (!InventoryExtraEvents.listening(sub)) return writeBinaryReply(new byte[]{1});
                     var player = onlinePlayer(id);
-                    return writeBinaryReply(player == null ? new byte[]{0} : menus.openNative(player));
+                    var level = host.worlds.level((int) (header >>> 48) & 255);
+                    if (player == null || level == null) return writeBinaryReply(new byte[]{0});
+                    var data = java.nio.ByteBuffer.wrap(rawInput(length));
+                    data.position(2);
+                    var location = new org.bukkit.Location(level.world, data.getInt(), data.getInt(), data.getInt());
+                    return writeBinaryReply(menus.openNative(player, location, InventoryExtraEvents.listening(sub)));
                 }
                 if (sub == 9 || sub == 10) {
                     if (!InventoryExtraEvents.listening(sub)) return writeBinaryReply(new byte[]{1});
@@ -865,7 +869,7 @@ final class CommandBridge {
                     if (level == null || InventoryExtraEvents.needsPlayer(sub) && player == null) return 0;
                     return writeBinaryReply(InventoryExtraEvents.machine(host.manager, level.world, player, rawInput(length)));
                 }
-                if (!InventoryExtraEvents.listening(sub)) {
+                if (sub != 1 && !InventoryExtraEvents.listening(sub)) {
                     line("allow");
                     return 1;
                 }
@@ -876,7 +880,7 @@ final class CommandBridge {
                 } else if (sub == 1) {
                     var payload = rawInput(length);
                     line(menus.closeNative(player, () ->
-                        InventoryExtraEvents.dispatch(host.manager, level.world, player, payload, length)));
+                        !InventoryExtraEvents.listening(sub) ? "allow" : InventoryExtraEvents.dispatch(host.manager, level.world, player, payload, length)));
                 } else {
                     line(InventoryExtraEvents.dispatch(host.manager, level.world, player, rawInput(length), length));
                 }

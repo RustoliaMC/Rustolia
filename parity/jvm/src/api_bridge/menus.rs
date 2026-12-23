@@ -7,6 +7,9 @@ use rustolia::{menu, nbt};
 use std::sync::Arc;
 
 pub(crate) const LIMIT: usize = 256 * 1024;
+const OPEN_VILLAGER: i32 = -9;
+const OPEN_CUSTOM_MERCHANT: i32 = -10;
+const UPDATE_OFFERS: i32 = -11;
 pub(crate) type ReadWord = extern "C" fn(i32) -> i64;
 
 pub(crate) fn decode_kind(kind: i32, size: usize) -> Option<menu::PluginMenuKind> {
@@ -33,6 +36,9 @@ pub(crate) fn open(
     dispatch: Option<Dispatch>,
 ) -> i32 {
     ffi(|| {
+        if kind < 0 {
+            return open_native(id, token, kind, size, length, read, dispatch);
+        }
         let size = usize::try_from(size).ok()?;
         let kind = decode_kind(kind, size)?;
         let length = usize::try_from(length).ok()?;
@@ -54,6 +60,94 @@ pub(crate) fn open(
     })
 }
 
+// Negative kinds request a vanilla workstation or resident merchant.
+fn open_native(
+    id: i32,
+    token: i32,
+    kind: i32,
+    force: i32,
+    length: i32,
+    read: Option<ReadWord>,
+    dispatch: Option<Dispatch>,
+) -> Option<i32> {
+    if id <= 0 || token > 0 || !matches!(force, 0 | 1) {
+        return None;
+    }
+    let live = live_access()?;
+    if !live.players.owns_entity(id) {
+        return Some(-2);
+    }
+    let read = read?;
+    if matches!(kind, OPEN_CUSTOM_MERCHANT | UPDATE_OFFERS) {
+        let length = usize::try_from(length).ok()?;
+        if !(1..=LIMIT).contains(&length) {
+            return None;
+        }
+        let payload = read_payload(length, read);
+        if kind == UPDATE_OFFERS && token < 0 {
+            return Some(i32::from(live.players.plugin_update_merchant_offers(
+                id, token, offers(&payload, &live.registry)?,
+            ).is_ok()));
+        }
+        if kind != OPEN_CUSTOM_MERCHANT || token != 0 {
+            return None;
+        }
+        let (title, offset) = nbt::read_network_prefix(&payload, nbt::Limits::default()).ok()?;
+        let offers = offers(&payload[offset..], &live.registry)?;
+        let dispatch = dispatch?;
+        let callback = Arc::new(move |action, input| menu_exchange(dispatch, id, action, input));
+        let token = live.players.plugin_request_custom_merchant(id, title, offers, callback).ok()?;
+        return Some(token.saturating_neg());
+    }
+    let dispatch = dispatch?;
+    if token != 0 {
+        return None;
+    }
+    let (station, merchant) = if kind == OPEN_VILLAGER && length == 20 {
+        let payload = read_payload(20, read);
+        let entity = i32::from_be_bytes(payload[..4].try_into().ok()?);
+        (None, Some((entity, payload[4..].try_into().ok()?)))
+    } else if length == 12 {
+        let block = match kind {
+            -1 => "minecraft:crafting_table",
+            -2 => "minecraft:anvil",
+            -3 => "minecraft:enchanting_table",
+            -4 => "minecraft:grindstone",
+            -5 => "minecraft:loom",
+            -6 => "minecraft:cartography_table",
+            -7 => "minecraft:smithing_table",
+            -8 => "minecraft:stonecutter",
+            _ => return None,
+        };
+        let payload = read_payload(12, read);
+        let pos = std::array::from_fn(|i| i32::from_be_bytes(payload[4 * i..4 * i + 4].try_into().unwrap()));
+        (Some((pos, block)), None)
+    } else {
+        return None;
+    };
+    let callback = Arc::new(move |action, input| menu_exchange(dispatch, id, action, input));
+    match live.players.plugin_request_java_menu(id, station, merchant, force == 1, callback) {
+        Ok(token) => Some(token.saturating_neg()),
+        Err(_) => None,
+    }
+}
+
+fn offers(
+    payload: &[u8],
+    registry: &rustolia::registry::RegistrySnapshot,
+) -> Option<Vec<rustolia::trading::Offer>> {
+    let (&count, mut data) = payload.split_first()?;
+    let mut offers = Vec::with_capacity(count.into());
+    for _ in 0..count {
+        let (size, rest) = data.split_at_checked(4)?;
+        let length = u32::from_be_bytes(size.try_into().ok()?) as usize;
+        let (offer, rest) = rest.split_at_checked(length)?;
+        offers.push(crate::live::villagers::decode_offer(offer, registry)?);
+        data = rest;
+    }
+    data.is_empty().then_some(offers)
+}
+
 pub(crate) fn close(id: i32, token: i32) -> i32 {
     ffi(|| {
         if id <= 0 || token == 0 {
@@ -67,9 +161,31 @@ pub(crate) fn close(id: i32, token: i32) -> i32 {
     })
 }
 
+// A negative length selects native slot edits. The existing cursor request
+// uses a positive length and is unchanged.
+fn slots(
+    live: &crate::live::LiveAccess,
+    id: i32,
+    token: i32,
+    payload: &[u8],
+) -> Option<i32> {
+    let (&size, payload) = payload.split_first()?;
+    let (indices, stacks) = payload.split_at_checked(usize::from(size))?;
+    let mut seen = [false; 54];
+    for &slot in indices {
+        if std::mem::replace(seen.get_mut(usize::from(slot))?, true) {
+            return None;
+        }
+    }
+    let items = menu::read_plugin_stacks(stacks, indices.len(), &live.registry).ok()?;
+    let slots = indices.iter().copied().map(usize::from).zip(items).collect();
+    live.players.plugin_menu_slots(id, token, slots).map(i32::from)
+}
+
 pub(crate) fn cursor(id: i32, token: i32, length: i32, read: Option<ReadWord>) -> i32 {
     ffi(|| {
-        let length = usize::try_from(length).ok()?;
+        let editing_slots = length < 0;
+        let length = length.unsigned_abs() as usize;
         if id <= 0 || token == 0 || !(2..=LIMIT).contains(&length) {
             return None;
         }
@@ -79,6 +195,12 @@ pub(crate) fn cursor(id: i32, token: i32, length: i32, read: Option<ReadWord>) -
             return Some(-2);
         }
         let payload = read_payload(length, read);
+        if editing_slots {
+            if token >= 0 {
+                return None;
+            }
+            return slots(&live, id, token, &payload);
+        }
         let cursor = menu::read_plugin_stacks(&payload, 1, &live.registry)
             .ok()?
             .pop()?;
@@ -268,7 +390,85 @@ class MenuSmoke {
             input.release();
         }
     }
-    static void run() throws Exception {
+    static void nativeChestAndWorkstation(PluginMenus menus, RustApiBridge api, Player player) throws Exception {
+        var world = mock(org.bukkit.World.class);
+        var block = mock(org.bukkit.block.Block.class);
+        var holder = mock(org.bukkit.block.Chest.class);
+        var at = new org.bukkit.Location(world, 4, 60, 8);
+        when(player.getWorld()).thenReturn(world);
+        when(player.getLocation()).thenReturn(at);
+        when(world.getBlockAt(any(org.bukkit.Location.class))).thenReturn(block);
+        when(block.getState()).thenReturn(holder);
+        when(block.getState(false)).thenReturn(holder);
+        when(api.menuSnapshot(42, true)).thenReturn(snapshot(7, "CHEST", 27));
+        when(api.menuSnapshot(42, false)).thenReturn(snapshot(7, "CHEST", 27));
+        check(menus.openNative(player, at, false)[0] == 1);
+        var chest = player.getOpenInventory().getTopInventory();
+        check(chest.getHolder() == holder && chest.getHolder(false) == holder);
+        check(chest.getLocation().equals(at));
+        when(api.setMenuSlots(eq(42), eq(-8), any())).thenAnswer(call -> {
+            byte[] payload = call.getArgument(2);
+            check(payload[0] == 1 && payload[1] == 5);
+            return 1;
+        });
+        chest.setItem(5, ItemStack.of(org.bukkit.Material.DIAMOND));
+        verify(api).setMenuSlots(eq(42), eq(-8), any());
+
+        when(api.menuSnapshot(42, false)).thenReturn(snapshot(0, "CRAFTING", 5));
+        when(block.getType()).thenReturn(org.bukkit.Material.STONE);
+        check(player.openWorkbench(at, false) == null);
+        when(api.openMenu(eq(42), eq(0), eq(-1), eq(1), any(), any())).thenAnswer(call -> {
+            var position = java.nio.ByteBuffer.wrap(call.<byte[]>getArgument(4));
+            check(position.getInt() == 4 && position.getInt() == 60 && position.getInt() == 8);
+            return 9;
+        });
+        var workbench = player.openWorkbench(at, true);
+        check(workbench != null && workbench.getType() == InventoryType.WORKBENCH);
+        when(api.menuSnapshot(42, true)).thenReturn(snapshot(8, "WORKBENCH", 10));
+        check(menus.openNative(player, at, true)[0] == 1);
+        when(api.menuSnapshot(42, false)).thenReturn(snapshot(8, "WORKBENCH", 10));
+        menus.dispatch(player, 3008, java.nio.ByteBuffer.allocate(4).putInt(-9).array(), 4);
+        check(player.getOpenInventory() == workbench && workbench.getTopInventory().getLocation().equals(at));
+        when(api.closeMenu(42, -9)).thenReturn(1);
+        workbench.close();
+        verify(api).closeMenu(42, -9);
+    }
+
+    static void spawnerSnapshotUpdate() throws Throwable {
+        var world = mock(org.bukkit.World.class);
+        var block = mock(org.bukkit.block.Block.class);
+        var level = mock(RustWorld.class);
+        var location = new org.bukkit.Location(world, 4, 60, 8);
+        when(block.getWorld()).thenReturn(world);
+        when(block.getLocation()).thenReturn(location);
+        when(block.getType()).thenReturn(org.bukkit.Material.SPAWNER);
+        var liveLevels = RustWorld.class.getDeclaredField("LIVE_LEVELS");
+        liveLevels.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var levels = (java.util.Map<org.bukkit.World, java.lang.ref.WeakReference<RustWorld>>) liveLevels.get(null);
+        levels.put(world, new java.lang.ref.WeakReference<>(level));
+        try {
+            var store = new java.util.concurrent.atomic.AtomicReference<>(new net.minecraft.nbt.CompoundTag());
+            when(level.writeTileSnapshot(any(), anyInt(), eq(false), eq(false), any())).thenAnswer(call -> {
+                store.set(call.<net.minecraft.nbt.CompoundTag>getArgument(4).copy());
+                return true;
+            });
+            var states = new BlockTileStates();
+            var vanilla = net.minecraft.world.level.block.Blocks.SPAWNER.defaultBlockState();
+            var snapshot = (org.bukkit.block.CreatureSpawner) states.create(block, vanilla, true, true,
+                null, null, null, () -> store.get().copy(), ignored -> {});
+            snapshot.setSpawnedType(org.bukkit.entity.EntityType.COW);
+            check(store.get().isEmpty());
+            check(snapshot.update(false, false));
+            var reread = (org.bukkit.block.CreatureSpawner) states.create(block, vanilla, true, true,
+                null, null, null, () -> store.get().copy(), ignored -> {});
+            check(reread.getSpawnedType() == org.bukkit.entity.EntityType.COW);
+        } finally {
+            levels.remove(world);
+        }
+    }
+
+    static void run() throws Throwable {
         var constructor = PluginProbe.class.getDeclaredConstructor();
         constructor.setAccessible(true);
         var probe = constructor.newInstance();
@@ -303,6 +503,8 @@ class MenuSmoke {
             return null;
         }).when(manager).callEvent(any(InventoryInteractEvent.class));
         eventMenuViews(host, p, manager);
+        nativeChestAndWorkstation(menus, api, p);
+        spawnerSnapshotUpdate();
         when(api.menuSnapshot(42, false)).thenReturn(snapshot(7, "CHEST", 9));
         for (int slot : new int[]{0, -999}) {
             var data = java.nio.ByteBuffer.allocate(16).putLong(7).putInt(slot).array();
@@ -360,6 +562,7 @@ class MenuSmoke {
                 && c.size() == (int) call.getArgument(3)));
             return 1;
         });
+        when(api.closeMenu(eq(42), intThat(token -> token > 0))).thenReturn(1);
         for (var c : cases) {
             var inventory = new CraftInventoryCustom(null, c.type());
             check(PluginMenus.layout(inventory).kind() == c.kind());
@@ -380,7 +583,7 @@ class MenuSmoke {
             PluginMenus.layout(malformed);
             throw new AssertionError("Invalid furnace size accepted");
         } catch (IllegalArgumentException expected) {}
-        Bootstrap.realStdoutPrintln("PASS native click, outside, drag, creative and 24 custom inventory layouts");
+        Bootstrap.realStdoutPrintln("PASS native holder, slot edit, workstation request, tile update, and inventory layouts");
     }
     public static void main(String[] args) throws Exception {
         CraftAliases.install();

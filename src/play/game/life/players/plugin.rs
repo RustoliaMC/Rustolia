@@ -20,7 +20,16 @@ enum Edit {
         station: Option<([i32; 3], &'static str)>,
         merchant: Option<(i32, [u8; 16])>,
         force: bool,
+        complete: Option<crate::play::roster::PluginMenuCallback>,
     },
+    OpenCustomMerchant {
+        dimension: BuiltinDimension,
+        token: i32,
+        title: crate::nbt::Tag,
+        offers: Vec<crate::trading::Offer>,
+        complete: crate::play::roster::PluginMenuCallback,
+    },
+    MerchantOffers(i32, Vec<crate::trading::Offer>),
     Save,
     Load,
     Health(f32),
@@ -126,14 +135,65 @@ impl PlayerEntities {
         merchant: Option<(i32, [u8; 16])>,
         force: bool,
     ) -> Result<u64, PluginBlockError> {
+        self.request_menu(id, station, merchant, force, None)
+    }
+
+    pub fn plugin_request_java_menu(
+        &self,
+        id: i32,
+        station: Option<([i32; 3], &'static str)>,
+        merchant: Option<(i32, [u8; 16])>,
+        force: bool,
+        complete: crate::play::roster::PluginMenuCallback,
+    ) -> Result<i32, PluginBlockError> {
+        self.request_menu(id, station, merchant, force, Some(complete)).map(|handle| handle as i32)
+    }
+
+    fn request_menu(
+        &self,
+        id: i32,
+        station: Option<([i32; 3], &'static str)>,
+        merchant: Option<(i32, [u8; 16])>,
+        force: bool,
+        complete: Option<crate::play::roster::PluginMenuCallback>,
+    ) -> Result<u64, PluginBlockError> {
         self.check_plugin_owner(id)?;
         let token = Self::reserve_menu_token();
         let dimension = self.dimension(id).ok_or(Unavailable)?;
         let inbox = self.living_inbox(id, true).ok_or(Unavailable)?;
         inbox.lock().map_err(|_| Unavailable)?.push(Edit::Open {
-            dimension, token, station, merchant, force,
+            dimension, token, station, merchant, force, complete,
         })?;
         Ok(((id as u64) << 32) | u64::from(token as u32))
+    }
+
+    pub fn plugin_request_custom_merchant(
+        &self,
+        id: i32,
+        title: crate::nbt::Tag,
+        offers: Vec<crate::trading::Offer>,
+        complete: crate::play::roster::PluginMenuCallback,
+    ) -> Result<i32, PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        let dimension = self.dimension(id).ok_or(Unavailable)?;
+        let token = Self::reserve_menu_token();
+        let inbox = self.living_inbox(id, true).ok_or(Unavailable)?;
+        inbox.lock().map_err(|_| Unavailable)?.push(Edit::OpenCustomMerchant {
+            dimension, token, title, offers, complete,
+        })?;
+        Ok(token)
+    }
+
+    pub fn plugin_update_merchant_offers(
+        &self,
+        id: i32,
+        token: i32,
+        offers: Vec<crate::trading::Offer>,
+    ) -> Result<(), PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        let inbox = self.living_inbox(id, true).ok_or(Unavailable)?;
+        let mut state = inbox.lock().map_err(|_| Unavailable)?;
+        state.push(Edit::MerchantOffers(token, offers))
     }
 
     pub fn plugin_living_properties(&self, id: i32) -> Option<[i32; 6]> {
@@ -455,10 +515,29 @@ impl Player {
                         session.refresh_plugin_chunk(pos);
                     }
                 }
-                Edit::Open { dimension, token, station, merchant, force } => {
+                Edit::Open { dimension, token, station, merchant, force, complete } => {
                     if dimension == session.world.dimension() {
+                        if complete.is_some() && merchant.is_some() {
+                            self.close_plugin_menu(session, 0)?;
+                        }
                         self.open_requested_menu(session, token, station, merchant, force)?;
                     }
+                    if let Some(complete) = complete {
+                        session.slot.on_owner(&session.world.live, move || {
+                            complete(3008, token.to_be_bytes().to_vec())
+                        })?;
+                    }
+                }
+                Edit::OpenCustomMerchant { dimension, token, title, offers, complete } => {
+                    if dimension == session.world.dimension() {
+                        self.open_custom_merchant(session, token, title, offers)?;
+                    }
+                    session.slot.on_owner(&session.world.live, move || {
+                        complete(3008, token.to_be_bytes().to_vec())
+                    })?;
+                }
+                Edit::MerchantOffers(token, offers) => {
+                    self.update_custom_merchant(session, token, offers)?;
                 }
                 Edit::Save | Edit::Load => {
                     if let Err(error) = self.plugin_profile(session, matches!(edit, Edit::Save)) {

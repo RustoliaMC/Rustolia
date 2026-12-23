@@ -218,7 +218,9 @@ pub extern "C" fn rustolia_live_menu(id: i32, opening: i32) -> i32 {
         let mut bytes = menu.token.to_be_bytes().to_vec();
         bytes.push(menu.window);
         bytes.push(
-            u8::from(menu.plugin_closed) | (u8::from(menu.disconnect_personal == Some(false)) << 1),
+            u8::from(menu.plugin_closed)
+                | (u8::from(menu.disconnect_personal == Some(false)) << 1)
+                | (u8::from(menu.holder_entity.is_some()) << 2),
         );
         for text in [menu.kind, menu.title.as_str()] {
             bytes.extend(u16::try_from(text.len()).ok()?.to_be_bytes());
@@ -227,6 +229,29 @@ pub extern "C" fn rustolia_live_menu(id: i32, opening: i32) -> i32 {
         bytes.push(u8::try_from(menu.top.len()).ok()?);
         for item in std::iter::once(&menu.cursor).chain(menu.top.iter()) {
             rustolia::menu::write_stack(&mut bytes, &live.registry, item.as_ref()).ok()?;
+            if bytes.len() > LIMIT {
+                return None;
+            }
+        }
+        if let Some(holder) = menu.holder_entity {
+            bytes.extend(holder.to_be_bytes());
+        }
+        if let Some((entity, hint, offers)) = menu.trade {
+            bytes.extend(entity.to_be_bytes());
+            bytes.extend(hint.to_be_bytes());
+            let result = menu.top.get(2).and_then(Option::as_ref);
+            let selected = offers.get(hint as usize).filter(|offer| Some(&offer.sell) == result)
+                .or_else(|| offers.iter().find(|offer| Some(&offer.sell) == result));
+            bytes.push(u8::from(selected.is_some()));
+            if let Some(offer) = selected {
+                super::villagers::write_offer(&mut bytes, &live.registry, offer)?;
+            }
+            if entity == 0 {
+                bytes.push(u8::try_from(offers.len()).ok()?);
+                for offer in offers.iter() {
+                    bytes.extend(offer.uses.to_be_bytes());
+                }
+            }
             if bytes.len() > LIMIT {
                 return None;
             }

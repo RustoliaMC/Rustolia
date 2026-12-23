@@ -107,10 +107,73 @@ impl Player {
         Ok(())
     }
 
+    pub(in crate::play::game) fn open_custom_merchant(
+        &mut self,
+        session: &mut Session<'_>,
+        token: i32,
+        title: crate::nbt::Tag,
+        offers: Vec<crate::trading::Offer>,
+    ) -> io::Result<()> {
+        if self.dead() || self.waiting || self.abilities.mode == GameMode::Spectator
+            || offers.iter().any(|offer| offer.validate(session.registry).is_err())
+        {
+            return Ok(());
+        }
+        let offers: Arc<[_]> = offers.into();
+        let shop = menu::Merchant {
+            entity: 0,
+            uuid: [0; 16],
+            customer: Arc::new(crate::trading::Customer { player: session.slot.id }),
+            wandering: true,
+            profession: "minecraft:none",
+            reputation: 0,
+            level: 0,
+            xp: 0,
+            stock: offers.clone(),
+            offers,
+        };
+        let screen = Menu::merchant(self.menus.next_id, shop)?;
+        let open = screen.open_with_title(title, session.registry)?;
+        let offers = screen.trade_packet(session.registry)?;
+        let pos = self.pose.pos.map(|v| v.floor() as i32);
+        self.menus.requested_token = Some((token, false));
+        let ready = self.prepare_inventory_open(session, &screen, pos, "Merchant", "MERCHANT");
+        self.menus.requested_token = None;
+        if ready? {
+            self.send_open_screen(session, open)?;
+            self.menus.active = screen;
+            self.sync_contents(session)?;
+            session.conn.send(menu::MERCHANT_OFFERS, &offers)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::play::game) fn update_custom_merchant(
+        &mut self,
+        session: &mut Session<'_>,
+        token: i32,
+        offers: Vec<crate::trading::Offer>,
+    ) -> io::Result<()> {
+        if token != self.menus.token || offers.iter().any(|offer| offer.validate(session.registry).is_err()) {
+            return Ok(());
+        }
+        let Some(mut shop) = self.menus.active.trader().filter(|shop| shop.entity == 0).cloned() else {
+            return Ok(());
+        };
+        shop.offers = offers.into();
+        shop.stock = shop.offers.clone();
+        self.menus.active.update_merchant(shop, session.registry)?;
+        self.sync_contents(session)?;
+        self.send_trades(session)
+    }
+
     pub(super) fn poll_merchant(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         let Some(shop) = self.menus.active.trader() else {
             return Ok(());
         };
+        if shop.entity == 0 {
+            return if self.waiting || self.dead() { self.close_screen(session, true) } else { Ok(()) };
+        }
         let mut eye = self.pose.pos;
         eye[1] += self.geometry().eye();
         let range = if self.abilities.mode == GameMode::Creative {
@@ -199,6 +262,7 @@ impl Player {
     pub(super) fn trade_feedback(&self, session: &Session<'_>) -> io::Result<()> {
         let screen = &self.menus.active;
         if let Some(merchant) = screen.trader()
+            && merchant.entity != 0
             && screen.container()[..2].iter().any(Option::is_some)
         {
             let action = TradeAction::Feedback {
@@ -245,10 +309,12 @@ impl Player {
             }),
             hero,
         };
-        let TradeOutcome::Selection(merchant, approved, edits) = session
-            .world
-            .trade_villager(&session.view, session.slot, action)?
-        else {
+        let decision = if merchant.entity == 0 {
+            TradeOutcome::Selection(Box::new(merchant.clone()), true, Default::default())
+        } else {
+            session.world.trade_villager(&session.view, session.slot, action)?
+        };
+        let TradeOutcome::Selection(merchant, approved, edits) = decision else {
             self.sync_contents(session)?;
             return self.send_trades(session);
         };
@@ -323,6 +389,12 @@ impl Player {
         let Some(shop) = self.menus.active.trader() else {
             return Ok(false);
         };
+        if shop.entity == 0 {
+            let mut updated = active.trader().expect("custom trader").clone();
+            updated.stock = updated.offers.clone();
+            active.update_merchant(updated, session.registry)?;
+            return Ok(true);
+        }
         let replay = |count| {
             let mut prefix = self.menus.active.clone();
             let mut items = self.inventory.clone();
@@ -371,4 +443,68 @@ impl Player {
         changes.resync |= before != active.container()[2];
         Ok(true)
     }
+}
+
+
+#[test]
+fn plugin_workstation_and_custom_merchant_publish_native_windows_and_packets() -> io::Result<()> {
+    let registry = crate::registry::RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let settings = PlaySettings {
+        player_details: true,
+        smithing: Some(Arc::new(crate::smithing::Smithing::load(
+            crate::smithing::VANILLA_SMITHING, &registry,
+        )?)),
+        ..Default::default()
+    };
+    super::with_menu_fixture(&settings, |world, registry, _| {
+        world.configure_datapacks(Arc::new(registry.clone()), &mut settings.clone())?;
+        Ok(())
+    }, |player, session| {
+        player.abilities.mode = GameMode::Survival;
+        let players = session.slot.roster.entities();
+        let login = session.slot.id;
+        let station = Some(([40, 67, 40], "minecraft:smithing_table"));
+        let token = PlayerEntities::reserve_menu_token();
+        player.open_requested_menu(session, token, station, None, false)?;
+        assert_eq!(player.menus.active.id(), 0);
+        player.open_requested_menu(session, token, station, None, true)?;
+        assert_eq!(players.plugin_menu_snapshot(login, false).unwrap().token, token);
+        assert!(player.menus.active.is_smithing());
+
+        let token = PlayerEntities::reserve_menu_token();
+        let offer = crate::trading::Offer {
+            buy: Item::new("emerald", 1)?,
+            buy_b: None,
+            sell: Item::new("apple", 1)?,
+            uses: 0,
+            max_uses: 2,
+            xp: 0,
+            multiplier: 0.,
+            demand: 0,
+            special: 0,
+            reward_exp: false,
+            ignore_discounts: false,
+        };
+        player.open_custom_merchant(session, token, crate::nbt::Tag::String("Shop".into()), vec![offer])?;
+        let active = players.plugin_menu_snapshot(login, false).unwrap();
+        assert_eq!((active.token, active.kind), (token, "MERCHANT"));
+        assert_ne!(active.window, 0);
+        assert_eq!(active.trade.unwrap().2.len(), 1);
+        player.edit_native_menu_slots(session, token, vec![(0, Some(Item::new("emerald", 1)?))])?;
+        assert_eq!(player.menus.active.container()[2], Some(Item::new("apple", 1)?));
+        player.handle_click(session, &[active.window, 0, 0, 2, 0, 0, 0, 0])?;
+        assert_eq!(player.menus.cursor(), Some(&Item::new("apple", 1)?));
+        assert_eq!(player.menus.active.trader().unwrap().offers[0].uses, 1);
+        session.conn.flush_packets()?;
+        let transport::Transport::Memory(stream) = session.conn.stream() else { unreachable!() };
+        let mut client = Connection::new(std::io::Cursor::new(stream.get_ref().clone()));
+        let mut packets = Vec::new();
+        while client.stream().position() < stream.get_ref().len() as u64 {
+            packets.push(client.receive()?.id);
+        }
+        assert_eq!(packets.iter().filter(|&&id| id == menu::OPEN_SCREEN).count(), 2);
+        let opened = packets.iter().rposition(|&id| id == menu::OPEN_SCREEN).unwrap();
+        assert_eq!(&packets[opened + 1..opened + 3], &[menu::SET_CONTENT, menu::MERCHANT_OFFERS]);
+        Ok(())
+    })
 }

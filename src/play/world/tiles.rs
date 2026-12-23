@@ -94,6 +94,57 @@ impl WorldAccess {
         )
     }
 
+    pub fn plugin_update_tile_snapshot(
+        &self,
+        pos @ [x, y, z]: [i32; 3],
+        state_id: u32,
+        fields: Compound,
+        force: bool,
+        physics: bool,
+    ) -> Result<bool, PluginBlockError> {
+        let key = self.plugin_tile_owner(pos)?;
+        if !self.live.owns_full_columns(std::iter::once(key)) {
+            return Err(Unavailable);
+        }
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        let store = self.chunk_stores.lock().unwrap().get(&owner)
+            .and_then(Weak::upgrade).ok_or(Unavailable)?;
+        let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
+        let loaded = chunks.get_mut(&key)
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .ok_or(Unavailable)?;
+        let current = loaded.chunk.read().unwrap().clone();
+        let old = current.block(x, y, z).ok_or(Unavailable)?;
+        let registry = loaded.registry.as_ref().ok_or(Unavailable)?;
+        let state = registry.block_state(state_id).ok_or(Unavailable)?;
+        if *old.name() != state.name.as_str() && !force {
+            return Ok(false);
+        }
+        if !registry.block_metadata(state_id).is_some_and(|m| m.has_block_entity)
+            || entity_kind(&state.name).is_some()
+        {
+            return Err(Unavailable);
+        }
+        let new = state.pairs().fold(BlockState::new(state.name.as_str()), |block, (k, v)| {
+            block.with_property(k, v)
+        });
+        let old_id = registry.block_id(old).ok_or(Unavailable)?;
+        let edited = stage_tile_snapshot(&current, pos, &new, fields).map_err(|_| Unavailable)?;
+        let dirty = self.dirty.upgrade().ok_or(Unavailable)?;
+        let _publication = dirty.publication();
+        let revision = edited.block_revision();
+        loaded.replace(Arc::new(edited));
+        dirty.mark(key, loaded);
+        loaded.container_changed(pos);
+        if physics && old != &new {
+            loaded.publish(pos, old, &new);
+            self.plugin_physics(&mut chunks, pos, old_id, &new).map_err(|_| Unavailable)?;
+        } else {
+            watchers::Publication::known_shape(1).push(loaded, pos, old, &new, false, revision);
+        }
+        Ok(true)
+    }
+
     /// Merge live PDC or apply a sign state and its optional captured PDC.
     /// A forced sign update closes on a different material.
     pub fn plugin_write_tile(
@@ -193,6 +244,36 @@ impl WorldAccess {
     }
 }
 
+fn stage_tile_snapshot(
+    current: &ChunkData,
+    pos @ [x, y, z]: [i32; 3],
+    state: &BlockState,
+    mut fields: Compound,
+) -> io::Result<ChunkData> {
+    let kind = crate::chunk::command_entity_type(state);
+    if !matches!(fields.get("id"), Some(Tag::String(id)) if *id == kind.as_str())
+        || fields.get(PUBLIC_BUKKIT_VALUES).is_some_and(|data| !matches!(data, Tag::Compound(_)))
+    {
+        return Err(invalid("Tile data does not match the target block"));
+    }
+    for (name, value) in ["x", "y", "z"].into_iter().zip(pos) {
+        fields.insert(name, Tag::Int(value));
+    }
+    fields.remove("keepPacked");
+    let mut edited = current.clone();
+    edited.set_block(x, y, z, state.clone()).map_err(io::Error::other)?;
+    let mut records = current.block_entities().map_err(io::Error::other)?.to_vec();
+    records.retain(|record| !matches!(record, Tag::Compound(record) if
+        ["x", "y", "z"].into_iter().zip(pos).all(|(name, value)| record.get(name) == Some(&Tag::Int(value)))));
+    records.push(Tag::Compound(fields));
+    edited.set_command_entities(records);
+    if kind == "minecraft:mob_spawner" {
+        edited.spawner(pos)?;
+    }
+    edited.mark_command_entity_change();
+    Ok(edited)
+}
+
 #[test]
 fn plugin_tile_reads_the_current_spawner_record_without_aliasing() -> io::Result<()> {
     let mut chunk = crate::storage::flat_chunk(ChunkPos::new(2, 2));
@@ -230,5 +311,29 @@ fn plugin_tile_snapshot_includes_the_chest_inventory() -> io::Result<()> {
     assert!(matches!(items, Some(Tag::List(entries)) if entries.len() == 1));
     assert_eq!(snapshot.get("Items"), items);
     assert!(snapshot.get(PUBLIC_BUKKIT_VALUES).is_some());
+    Ok(())
+}
+
+#[test]
+fn tile_update_persists_spawner_nbt_and_rejects_a_mismatched_tile_id() -> io::Result<()> {
+    let mut chunk = crate::storage::flat_chunk(ChunkPos::new(2, 2));
+    let pos = [40, 72, 40];
+    let state = BlockState::new("minecraft:spawner");
+    chunk.set_block(40, 72, 40, state.clone()).unwrap();
+    chunk.place_spawner(pos, &Default::default())?;
+    chunk.set_spawner_entity(pos, "minecraft:cow")?;
+    let mut source = chunk.clone();
+    source.set_spawner_entity(pos, "minecraft:pig")?;
+    let mut fields = tile_snapshot(&source, pos, &state).unwrap();
+    fields.insert("Delay", Tag::Short(2_000));
+    let next = stage_tile_snapshot(&chunk, pos, &state, fields.clone())?;
+    assert_eq!(chunk.spawner(pos)?.entity, "minecraft:cow");
+    let spawner = next.spawner(pos)?;
+    assert_eq!(spawner.entity, "minecraft:pig");
+    assert_eq!(spawner.delay, 2_000);
+    let reopened = ChunkData::from_nbt(next.into_nbt()).map_err(io::Error::other)?;
+    assert_eq!(reopened.spawner(pos)?.entity, "minecraft:pig");
+    fields.insert("id", Tag::String("minecraft:jukebox".into()));
+    assert!(stage_tile_snapshot(&chunk, pos, &state, fields).is_err());
     Ok(())
 }

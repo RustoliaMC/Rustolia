@@ -37,6 +37,11 @@ macro_rules! fields {
 }
 
 impl ServerValues {
+    pub(crate) fn initial_datapacks(&self) -> (Vec<String>, Vec<String>) {
+        let nonempty = |packs: &[String]| packs.iter().filter(|name| !name.is_empty()).cloned().collect();
+        (nonempty(&self.initial_enabled_packs), nonempty(&self.initial_disabled_packs))
+    }
+
     pub const DEFAULT_VIEW_DISTANCE: i32 = 10;
     pub const DEFAULT_SIMULATION_DISTANCE: i32 = 10;
 }

@@ -563,8 +563,16 @@ impl Generator {
 
     /// Bind the primary generator before spawn selection for a generated save.
     pub fn with_world_datapacks(self, root: &std::path::Path) -> io::Result<Self> {
-        let summary = crate::level::saved::LevelSummary::read(root)?;
-        let (enabled, disabled) = summary.datapacks();
+        self.with_initial_world_datapacks(root, None)
+    }
+
+    pub(crate) fn with_initial_world_datapacks(
+        self,
+        root: &std::path::Path,
+        initial: Option<&(Vec<String>, Vec<String>)>,
+    ) -> io::Result<Self> {
+        let summary = crate::level::saved::LevelSummary::read_datapacks(root, root)?;
+        let (enabled, disabled, _) = summary.initial_datapacks(initial);
         let overlay = DataPackOverlay::discover(root, enabled, disabled)?.overlay;
         let pack = Arc::new(DataPackWorldgen::from_overlay(&overlay, &self.registry)?);
         self.with_datapack_overrides(&pack)

@@ -171,6 +171,7 @@ final class BlockTileStates {
         private final BlockSigns sign;
         private final Supplier<? extends TileState> eventView;
         private Initialize refresh;
+        private boolean edited;
 
         View(Block block, Location location, CraftBlockState state, Material original, boolean snapshot,
                 boolean writable, BlockContainers container, BlockSigns sign, Supplier<? extends TileState> eventView,
@@ -242,13 +243,13 @@ final class BlockTileStates {
                 }
                 case "setExitLocation" -> {
                     var exit = (Location) args[0];
-                    if (exit == null) yield call(state, method, args);
+                    if (exit == null) yield property(proxy, method, args);
                     if (!Objects.equals(exit.getWorld(), location.getWorld())) {
                         throw new IllegalArgumentException("Cannot set exit location to different world");
                     }
                     exit = exit.clone();
                     exit.setWorld(state.isPlaced() ? state.getWorld() : null);
-                    yield call(state, method, new Object[] {exit});
+                    yield property(proxy, method, new Object[] {exit});
                 }
                 default -> property(proxy, method, args);
             };
@@ -272,7 +273,7 @@ final class BlockTileStates {
         }
 
         private void refreshRecord() throws Throwable {
-            if (source == null) return;
+            if (source == null || edited) return;
             var latest = source.get();
             if (latest.equals(record)) return;
             var next = createState(state.getHandle(), state.getPosition(), location.getWorld());
@@ -285,7 +286,9 @@ final class BlockTileStates {
         private Object property(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
             if (sign != null && method.isDefault()) return InvocationHandler.invokeDefault(proxy, method, args);
-            if (name.startsWith("get") || name.startsWith("is") || name.startsWith("has")) refreshRecord();
+            boolean mutation = name.startsWith("set") || name.startsWith("add") || name.startsWith("remove")
+                || name.startsWith("reset") || name.startsWith("clear");
+            if (mutation || name.startsWith("get") || name.startsWith("is") || name.startsWith("has")) refreshRecord();
             if (refresh != null) {
                 switch (name) {
                     case "getTier", "getPrimaryEffect", "getSecondaryEffect", "getEffectRange", "getBrewingTime",
@@ -320,7 +323,9 @@ final class BlockTileStates {
             if (name.equals("getInventory") && state instanceof io.papermc.paper.block.TileStateInventoryHolder holder) {
                 return holder.getSnapshotInventory();
             }
-            return call(state, method, args);
+            var result = call(state, method, args);
+            if (source != null && mutation) edited = true;
+            return result;
         }
 
         private PersistentDataContainer persistentData() {
@@ -370,13 +375,14 @@ final class BlockTileStates {
             return new View(null, at, copied, original, true, false, null, null, null, null).proxy();
         }
 
-        private boolean update(Object[] args) {
+        private boolean update(Object[] args) throws Throwable {
             if (block == null) return true;
             if (!writable) return false;
             boolean force = args != null && (boolean) args[0];
             boolean physics = args == null || args.length < 2 || (boolean) args[1];
             var present = block.getType();
             if (present != original && (!force || sign != null)) return false;
+            if (present == original) refreshRecord();
             var pos = state.getPosition();
             boolean sameType = state.getType() == original;
             var fields = state instanceof TileState && sameType ? fields(state) : null;
@@ -385,6 +391,21 @@ final class BlockTileStates {
                 if (!container.update(force, targetState)) return false;
             } else if (sameType && sign != null) {
                 if (!sign.update(force, physics, targetState)) return false;
+            } else if (sameType && state instanceof CraftBlockEntityState<?>) {
+                var level = RustWorld.liveLevel(location.getWorld());
+                if (level == null) return false;
+                if (!snapshot) {
+                    var current = saved.get(pos);
+                    if (current != null && current.type() == original && Objects.equals(current.source(), record)) {
+                        fields.put(PDC, current.fields().getCompoundOrEmpty(PDC).copy());
+                    } else if (present == original && source != null) {
+                        fields.put(PDC, source.get().getCompoundOrEmpty(PDC));
+                    }
+                }
+                if (!level.writeTileSnapshot(pos, targetState, force, physics, fields)) return false;
+                invalidate(pos);
+                edited = false;
+                return true;
             } else {
                 BlockData data = state.getBlockData();
                 if (!data.equals(block.getBlockData())) block.setBlockData(data, false);

@@ -245,6 +245,7 @@ pub type DragonFireballEvents = Arc<dyn Fn(DragonFireballLaunch) -> bool + Send 
 #[derive(Clone)]
 pub struct PlaySettings {
     pub function_permission_level: u8,
+    pub initial_datapacks: Option<(Vec<String>, Vec<String>)>,
     pub verifier: Option<Arc<dyn SessionVerifier + Send + Sync>>,
     pub profile_key_verifier: Option<Arc<dyn SessionVerifier + Send + Sync>>,
     pub effective_online_mode: bool,
@@ -559,6 +560,7 @@ impl Default for PlaySettings {
     fn default() -> Self {
         Self {
             function_permission_level: 2,
+            initial_datapacks: None,
             verifier: None,
             profile_key_verifier: None,
             effective_online_mode: false,
@@ -1826,6 +1828,7 @@ impl LocalServer {
         java: bool,
     ) -> io::Result<Self> {
         let dedicated = admission.is_some();
+        settings.initial_datapacks = dedicated.then(|| properties.initial_datapacks());
         let max_players = usize::try_from(properties.max_players)
             .map_err(|_| invalid("max-players must be nonnegative"))?;
         if registry.protocol_version() != VERSION
@@ -1867,7 +1870,7 @@ impl LocalServer {
                     },
                     seed,
                 )?
-                .with_world_datapacks(directory.as_ref())?;
+                .with_initial_world_datapacks(directory.as_ref(), settings.initial_datapacks.as_ref())?;
                 if dedicated {
                     let generator = if superflat {
                         generator.request_superflat(&properties.generator_settings)

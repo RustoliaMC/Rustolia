@@ -68,7 +68,7 @@ pub(super) fn career(callback: Dispatch) -> rustolia::play::CareerEvents {
     })
 }
 
-fn write_offer(
+pub(crate) fn write_offer(
     data: &mut Vec<u8>,
     registry: &rustolia::registry::RegistrySnapshot,
     offer: &rustolia::trading::Offer,
@@ -89,6 +89,13 @@ fn read_offer(
     registry: &rustolia::registry::RegistrySnapshot,
 ) -> Option<rustolia::trading::Offer> {
     let data = crate::commands::decode_hex_bounded(word, MAX_TRADE_BYTES)?;
+    decode_offer(&data, registry)
+}
+
+pub(crate) fn decode_offer(
+    data: &[u8],
+    registry: &rustolia::registry::RegistrySnapshot,
+) -> Option<rustolia::trading::Offer> {
     let (header, stacks) = data.split_at_checked(25)?;
     let mut fields = header[..24].chunks_exact(4);
     let mut next = || Some(i32::from_be_bytes(fields.next()?.try_into().ok()?));

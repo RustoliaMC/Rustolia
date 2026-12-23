@@ -415,9 +415,17 @@ final class RustApiBridge {
     }
 
     int setMenuCursor(int id, int token, byte[] payload) {
+        return editMenu(id, token, payload, payload.length);
+    }
+
+    int setMenuSlots(int id, int token, byte[] payload) {
+        return editMenu(id, token, payload, -payload.length);
+    }
+
+    private int editMenu(int id, int token, byte[] payload, int length) {
         try (var arena = Arena.ofConfined()) {
             var read = linker.upcallStub(menuWord.bindTo(payload), MENU_WORD, arena);
-            return (int) menuCursor.invokeExact(id, token, payload.length, read);
+            return (int) menuCursor.invokeExact(id, token, length, read);
         } catch (Throwable failure) {
             throw new IllegalStateException("Live cursor edit failed", failure);
         }

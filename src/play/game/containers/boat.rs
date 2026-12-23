@@ -147,13 +147,16 @@ impl Player {
         };
         let packet = menu.open_with_title(title(&boat), session.registry)?;
         let pos = boat.pose.pos.map(|v| v.floor() as i32);
-        if !self.prepare_inventory_open(
+        session.slot.describe_menu_holder(Some(boat.id));
+        let ready = self.prepare_inventory_open(
             session,
             &menu,
             pos,
             boat.name.as_deref().unwrap_or(boat.kind),
             if menu.is_hopper() { "HOPPER" } else { "CHEST" },
-        )? {
+        );
+        session.slot.describe_menu_holder(None);
+        if !ready? {
             return Ok(true);
         }
         self.send_open_screen(session, packet)?;
