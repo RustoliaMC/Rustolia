@@ -1456,8 +1456,7 @@ impl Player {
             }
             Command::Difficulty(requested) => {
                 let level_time = world.time.as_ref().unwrap_or(session.level_time);
-                let reply =
-                    level_time.difficulty_command(world, Some(session.slot.id), requested)?;
+                let reply = level_time.difficulty_command(world, source.id(), requested)?;
                 if reply.changed() && std::ptr::eq(world, session.world) {
                     session.level_time.poll_difficulty(&mut session.cursor);
                     session.send_difficulty_changes()?;
@@ -1645,17 +1644,40 @@ impl Player {
                 session.command_reply(reply)
             }
             Command::Random(request) => {
-                let name = &session.slot.name;
-                let source = team::member(name, true, session.time.teams().by_member(name));
-                let reply =
-                    random::execute(session.world, &session.slot.roster, Some(source), request);
+                let sender = source.actor.as_ref().map(|actor| {
+                    actor.player.as_deref().map_or_else(
+                        || {
+                            let label = actor.label();
+                            session
+                                .resolve_world(actor.dimension.id())
+                                .and_then(|level| level.selector_mob(actor.actor))
+                                .and_then(|mob| {
+                                    let name = mob.custom_name?;
+                                    Some(team::Arg(
+                                        mob.custom_name_component
+                                            .filter(|(original, _)| *original == name)
+                                            .map_or_else(|| team::string(&name), |(_, tag)| tag),
+                                        name,
+                                    ))
+                                })
+                                .unwrap_or(label)
+                        },
+                        |name| team::member(name, true, session.time.teams().by_member(name)),
+                    )
+                });
+                use crate::commands::random::RandomCommand;
+                let service = match &request {
+                    RandomCommand::Draw { sequence: None, .. } => world,
+                    _ => session.worlds.map_or(world, |worlds| worlds.primary()),
+                };
+                let reply = random::execute(service, &session.slot.roster, sender, request);
                 session.command_reply(reply)
             }
             Command::WorldBorder(request) => {
                 let reply = border::execute(
-                    session.world,
-                    session.level_time,
-                    session.resolve_world(OVERWORLD).unwrap_or(session.world),
+                    world,
+                    world.time.as_ref().unwrap_or(session.level_time),
+                    world,
                     request,
                 );
                 session.command_reply(reply)
@@ -1677,9 +1699,9 @@ impl Player {
             Command::Harm(request) => mailbox::harm::player(self, session, source, *request),
             Command::View(request) => mailbox::view::player(self, session, source, *request),
             Command::WaypointList => session.command_reply(mailbox::view::list_waypoints(
-                session.world,
+                world,
                 &session.slot.roster,
-                Some(session.slot.id),
+                source.id(),
             )),
             Command::Say(text) => {
                 message::broadcast(session, source, "minecraft:say_command", &text)
@@ -1769,14 +1791,13 @@ impl Player {
                 }
             }
             Command::Weather(weather, duration) => {
-                if let Err(error) = session.level_time.set_weather(
-                    session.resolve_world(OVERWORLD).unwrap_or(session.world),
-                    weather,
-                    duration,
-                ) {
+                let level_time = world.time.as_ref().unwrap_or(session.level_time);
+                if let Err(error) = level_time.set_weather(world, weather, duration) {
                     return session.message(&error.to_string());
                 }
-                session.sync_time()?;
+                if std::ptr::eq(world, session.world) {
+                    session.sync_time()?;
+                }
                 let mut component = crate::nbt::Compound::new();
                 component.insert(
                     "translate",
@@ -2573,4 +2594,197 @@ fn trusted_sign_source_resolves_from_the_sign_and_keeps_the_clicking_player() ->
             Ok(())
         },
     )
+}
+
+#[test]
+fn execute_in_uses_target_level_services_and_execute_as_attributes_random_roll() -> io::Result<()> {
+    use crate::level::MountedJava;
+    use crate::play::dimensions::{Mounted, Worlds};
+    use crate::properties::Difficulty;
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir()?;
+    let java = tempfile::tempdir()?;
+    crate::play::world::tests::java_world(java.path());
+    let directory = java.path().join("DIM-1");
+    let region = directory.join("region");
+    std::fs::create_dir_all(&region)?;
+    let key = ChunkPos::new(0, 0);
+    let chunk = crate::chunk::ChunkData::new_flat(
+        key,
+        0,
+        BuiltinDimension::Nether.sections(),
+        &[],
+        "minecraft:nether_wastes",
+    )
+    .map_err(io::Error::other)?;
+    crate::storage::write_new_chunks(
+        &region,
+        key.into(),
+        &[chunk],
+        crate::storage::Compression::Gzip,
+        124,
+    )?;
+
+    let settings = PlaySettings::default();
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let mut roster = Roster::default();
+    roster.configure_limit(
+        8,
+        Some(root.path()),
+        (
+            crate::config::DEFAULT_SPAWN_CAPS,
+            crate::config::DEFAULT_SPAWN_TICKS,
+        ),
+    );
+    let (mut home, executor) = World::configured(root.path(), &settings)?;
+    let time = time::Time::start(root.path(), &registry, &home, None)?;
+    home.time = Some(time.clone());
+    home.difficulty = Some(Arc::new(crate::difficulty::SavedDifficulty::open_level(
+        root.path(),
+        BuiltinDimension::Overworld,
+        (Difficulty::Normal, false),
+        false,
+    )?));
+    let mut worlds = Worlds::open(
+        (home, executor),
+        root.path(),
+        root.path(),
+        &registry,
+        &settings,
+        &roster,
+        None,
+    )?;
+    let mount = MountedJava::primary(java.path())?
+        .dimension(BuiltinDimension::Nether)?
+        .unwrap();
+    let (mut nether, nether_executor) = World::open_java(mount, &settings)?;
+    nether.difficulty = Some(Arc::new(crate::difficulty::SavedDifficulty::open_level(
+        &directory,
+        BuiltinDimension::Nether,
+        (Difficulty::Normal, false),
+        false,
+    )?));
+    let nether_time = time.mount(&directory, &registry, &nether, &settings)?;
+    nether.time = Some(nether_time.clone());
+    nether.share_random_sequences(worlds.primary());
+    Arc::get_mut(&mut worlds).unwrap().levels.push(Mounted {
+        world: Arc::new(nether),
+        settings: settings.clone(),
+        directory,
+    });
+    let home = worlds.primary();
+    let nether = &worlds.get(BuiltinDimension::Nether).unwrap().world;
+    let (view, _) = home.watch(home.spawn().chunk())?;
+    let (_nether_view, _) = nether.watch(nether.spawn().chunk())?;
+
+    let login = |world: &World, name: &str, id| -> io::Result<_> {
+        let slot = roster
+            .reserve(
+                world,
+                &Profile {
+                    name: name.into(),
+                    id: [id; 16],
+                    properties: vec![],
+                },
+            )?
+            .unwrap();
+        slot.stage(
+            world.spawn(),
+            Default::default(),
+            GameMode::Survival,
+            Default::default(),
+        );
+        let mut icon = crate::protocol::waypoint::Icon::default();
+        icon.revision = 1;
+        slot.remember_waypoint(&icon);
+        Ok(slot)
+    };
+    let sender = login(home, "Sender", 1)?;
+    let alex = login(home, "Alex", 2)?;
+    let nether_player = login(nether, "NetherPlayer", 3)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while roster.snapshots().len() < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(roster.snapshots().len(), 3);
+
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, home, &sender, &time, &settings, view);
+    session.worlds = Some(&worlds);
+    let mut player = Player {
+        pose: home.spawn(),
+        ..Default::default()
+    };
+    let home_border = home.border_at(time.game_time()).size;
+    dispatch_test_command(
+        &mut player,
+        &mut session,
+        "execute in the_nether run worldborder set 250",
+    )?;
+    dispatch_test_command(
+        &mut player,
+        &mut session,
+        "execute in the_nether run difficulty hard",
+    )?;
+    dispatch_test_command(
+        &mut player,
+        &mut session,
+        "execute in the_nether run weather rain 200",
+    )?;
+    assert_eq!(nether.border_at(nether_time.game_time()).size, 250.);
+    assert_eq!(home.border_at(time.game_time()).size, home_border);
+    assert_eq!(nether.difficulty(Difficulty::Normal).0, Difficulty::Hard);
+    assert_eq!(home.difficulty(Difficulty::Normal).0, Difficulty::Normal);
+    assert!(nether_time.access(nether).weather().unwrap().raining);
+    assert!(!time.access(home).weather().unwrap().raining);
+
+    dispatch_test_command(&mut player, &mut session, "waypoint list")?;
+    assert_eq!(session.command_result, Some(2));
+    dispatch_test_command(
+        &mut player,
+        &mut session,
+        "execute in the_nether run waypoint list",
+    )?;
+    assert_eq!(session.command_result, Some(1));
+
+    dispatch_test_command(
+        &mut player,
+        &mut session,
+        "execute in the_nether run random reset demo:shared",
+    )?;
+    assert!(home.sequence_names().iter().any(|id| id == "demo:shared"));
+    while sender.announcements.try_recv().is_ok() {}
+    dispatch_test_command(
+        &mut player,
+        &mut session,
+        "execute as Alex in the_nether run random roll 1..5",
+    )?;
+    let packet = sender
+        .announcements
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .map_err(io::Error::other)?;
+    let crate::nbt::Tag::Compound(message) =
+        crate::nbt::read_network(&packet[..packet.len() - 1], Default::default())
+            .map_err(io::Error::other)?
+    else {
+        panic!("expected a random roll announcement");
+    };
+    assert_eq!(
+        message.get("translate"),
+        Some(&team::string("commands.random.roll"))
+    );
+    let Some(crate::nbt::Tag::List(args)) = message.get("with") else {
+        panic!("missing roll arguments");
+    };
+    assert_eq!(args[0], team::member("Alex", true, None).0);
+
+    drop(session);
+    drop((sender, alex, nether_player));
+    worlds.stop_transfers()?;
+    for mut executor in worlds.executors() {
+        executor.take().unwrap().shutdown().unwrap();
+    }
+    nether_executor.shutdown().unwrap();
+    Ok(())
 }

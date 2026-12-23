@@ -2,7 +2,7 @@
 //! Dropping it frees the seat even on a failed write or transfer.
 use super::*;
 use crate::auxiliary::EntityPose;
-use crate::mobs::{Kind, Mount, Seat};
+use crate::mobs::{Kind, Mount, Seat, VehicleMoveOutcome};
 use std::sync::Arc;
 
 mod command;
@@ -24,7 +24,6 @@ pub(super) struct Ride {
     pub(super) submerged: bool,
     floating: motion::Floating,
     gravity: f64,
-    last_client_pose: Option<EntityPose>,
 }
 
 enum Vehicle {
@@ -49,13 +48,24 @@ impl Ride {
         }
     }
 
+    fn follow_conversion(&mut self, now: i64) -> bool {
+        let conversion = self.seat.conversion.lock().unwrap().take();
+        let Some((seat, kind)) = conversion else {
+            return false;
+        };
+        self.seat = seat;
+        self.vehicle = Vehicle::Animal(kind);
+        self.tick = now.wrapping_sub(1);
+        self.reset_floating();
+        true
+    }
+
     pub(super) fn reset_floating(&mut self) {
-        self.last_client_pose = None;
         self.floating = Default::default();
+        *self.seat.vehicle_move.lock().unwrap() = Default::default();
     }
 
     pub(super) fn tick_floating(&mut self, exempt: bool, elapsed: i64) -> bool {
-        self.last_client_pose = None;
         let check = !exempt
             && self.controls()
             && !self.pose.grounded
@@ -68,22 +78,12 @@ impl Ride {
         view: &View,
         registry: &RegistrySnapshot,
         allow_flight: bool,
-        requested: [f64; 3],
-        grounded: bool,
+        from: EntityPose,
+        to: EntityPose,
     ) {
-        // The owner still simulates the vehicle. Keep accepted client prediction
-        // separate so a claimed ground bit cannot create server-side support.
-        let last = self
-            .last_client_pose
-            .replace(EntityPose {
-                pos: requested,
-                grounded,
-                ..self.pose
-            })
-            .unwrap_or(self.pose);
-        let delta = std::array::from_fn(|i| requested[i] - self.pose.pos[i]);
-        self.floating.active = requested[1] - last.pos[1] >= -0.03125
-            && !self.pose.grounded
+        let delta = std::array::from_fn(|i| to.pos[i] - self.pose.pos[i]);
+        self.floating.active = to.pos[1] - from.pos[1] >= -0.03125
+            && !to.grounded
             && !allow_flight
             && self.gravity != 0.
             && !matches!(self.vehicle, Vehicle::Animal(Kind::HappyGhast))
@@ -313,7 +313,6 @@ impl Player {
             submerged: false,
             floating: Default::default(),
             gravity: 0.04,
-            last_client_pose: None,
         });
         if let Some(ride) = &mut self.ride
             && matches!(ride.vehicle, Vehicle::Animal(_))
@@ -656,9 +655,10 @@ impl Player {
     /// Follow the live owner's publication at most once per simulation tick.
     /// Return true when dismount needs a correction after SetPassengers.
     pub(super) fn poll_ride(&mut self, session: &mut Session<'_>) -> io::Result<bool> {
-        let Some(ride) = &self.ride else {
+        let Some(ride) = &mut self.ride else {
             return Ok(false);
         };
+        ride.follow_conversion(session.slot.tick());
         let landing = ride.seat.landing.lock().unwrap().take();
         if let Some(mut landing) = landing
             && self.vulnerable()
@@ -707,6 +707,7 @@ impl Player {
             Vehicle::Boat(boat) => Some((boat.bubble_event.0, boat.activations)),
             _ => None,
         };
+        let outcome = ride.seat.vehicle_move.lock().unwrap().outcome.take();
         let live = if matches!(ride.vehicle, Vehicle::Player) {
             session.slot.player_mount_pose(ride.seat.entity).is_some_and(|pose| {
                 ride.pose.pos = pose.pos;
@@ -714,8 +715,40 @@ impl Player {
                 true
             })
         } else {
-            ride.refresh(session.world, session.view.center, session.level_time.game_time())
+            let now = session.level_time.game_time();
+            let moved = match &outcome {
+                Some(VehicleMoveOutcome::Accepted { to, .. }) => {
+                    ride.refresh(session.world, to.chunk(), now)
+                }
+                _ => false,
+            };
+            moved
+                || ride.refresh(session.world, session.view.center, now)
+                || ride.follow_conversion(session.slot.tick())
+                    && ride.refresh(session.world, session.view.center, now)
         };
+        if live && ride.controls() {
+            match outcome {
+                Some(VehicleMoveOutcome::Accepted { from, to }) => ride.accept_movement(
+                    &session.view,
+                    session.registry,
+                    session.allow_flight,
+                    from,
+                    to,
+                ),
+                Some(VehicleMoveOutcome::Rejected) => {
+                    let mut body = Vec::with_capacity(32);
+                    for value in ride.pose.pos {
+                        body.extend(value.to_be_bytes());
+                    }
+                    for value in ride.pose.rotation {
+                        body.extend(value.to_be_bytes());
+                    }
+                    session.conn.send(58, &body)?;
+                }
+                None => {}
+            }
+        }
         let eject = matches!(&ride.vehicle,Vehicle::Boat(boat) if boat.must_eject()
             || previous.is_some_and(|(bubble,activations)| activations != boat.activations || (bubble!=boat.bubble_event.0 && boat.bubble_event.1==71)));
         if (dismount || eject || !live)
@@ -773,11 +806,10 @@ impl Player {
         Ok(())
     }
 
-    /// ServerboundMoveVehicle. Keep owner collision and loaded-chunk limits
-    /// authoritative. Only orientation arrives through the rider's own look.
+    /// The owner uses the latest prediction as this tick's movement proposal.
     pub(super) fn vehicle_packet(
         &mut self,
-        session: &mut Session<'_>,
+        _session: &Session<'_>,
         mut data: &[u8],
     ) -> io::Result<()> {
         let mut requested = [0.; 3];
@@ -787,8 +819,10 @@ impl Player {
                 return Err(invalid("invalid vehicle position"));
             }
         }
-        for _ in 0..2 {
-            if !f32::from_be_bytes(read(&mut data)?).is_finite() {
+        let mut rotation = [0.; 2];
+        for angle in &mut rotation {
+            *angle = f32::from_be_bytes(read(&mut data)?);
+            if !angle.is_finite() {
                 return Err(invalid("invalid vehicle angle"));
             }
         }
@@ -803,33 +837,13 @@ impl Player {
         if !ride.controls() {
             return Ok(());
         }
-        let distance_squared = ride
-            .pose
-            .pos
-            .into_iter()
-            .zip(requested)
-            .map(|(a, b)| (a - b).powi(2))
-            .sum::<f64>();
-        self.motion.vehicle_move(distance_squared > 0.);
-        // Allow 1.5 blocks of drift while client prediction and owner ticks catch up.
-        if distance_squared > 2.25 {
-            let mut body = Vec::with_capacity(32);
-            for value in ride.pose.pos {
-                body.extend(value.to_be_bytes());
-            }
-            for value in ride.pose.rotation {
-                body.extend(value.to_be_bytes());
-            }
-            session.conn.send(58, &body)?;
-            return Ok(());
-        }
-        ride.accept_movement(
-            &session.view,
-            session.registry,
-            session.allow_flight,
-            requested,
-            grounded != 0,
-        );
+        self.motion.vehicle_move(requested != ride.pose.pos);
+        ride.seat.vehicle_move.lock().unwrap().requested = Some(EntityPose {
+            pos: requested,
+            rotation: rotation.map(|angle| (angle % 360. + 180.).rem_euclid(360.) - 180.),
+            grounded: grounded != 0,
+            ..Default::default()
+        });
         Ok(())
     }
 }
@@ -864,23 +878,31 @@ mod floating_tests {
             submerged: false,
             gravity: 0.08,
             floating: Default::default(),
-            last_client_pose: None,
         };
-        ride.accept_movement(&view, &registry, false, pos, true);
-        assert!(ride.last_client_pose.unwrap().grounded);
+        let from = ride.pose;
+        ride.accept_movement(&view, &registry, false, from, from);
         assert!(!ride.tick_floating(false, 80));
         assert!(ride.tick_floating(false, 1));
         ride.saddled = false;
         assert!(!ride.tick_floating(false, 1));
         ride.saddled = true;
-        ride.accept_movement(&view, &registry, false, pos, false);
+        ride.accept_movement(&view, &registry, false, from, from);
         assert!(!ride.tick_floating(false, 80));
-        ride.accept_movement(&view, &registry, false, [40.5, 199.96, 40.5], false);
+        ride.accept_movement(
+            &view,
+            &registry,
+            false,
+            from,
+            EntityPose {
+                pos: [40.5, 199.96, 40.5],
+                ..from
+            },
+        );
         assert!(!ride.tick_floating(false, 1));
-        ride.accept_movement(&view, &registry, true, pos, false);
+        ride.accept_movement(&view, &registry, true, from, from);
         assert!(!ride.tick_floating(false, 81));
         ride.gravity = 0.;
-        ride.accept_movement(&view, &registry, false, pos, false);
+        ride.accept_movement(&view, &registry, false, from, from);
         assert!(!ride.floating.active);
         ride.gravity = 0.08;
         world.edit(
@@ -888,7 +910,7 @@ mod floating_tests {
             [40, 199, 40],
             Some(BlockState::new("minecraft:water")),
         )?;
-        ride.accept_movement(&view, &registry, false, pos, false);
+        ride.accept_movement(&view, &registry, false, from, from);
         assert!(!ride.tick_floating(false, 81));
         drop(view);
         executor.shutdown().unwrap();
@@ -913,6 +935,78 @@ fn minecart_seat_delivers_one_fall_hit_to_the_player() -> io::Result<()> {
         player.poll_ride(session)?;
         assert!(seat.landing.lock().unwrap().is_none());
         assert_eq!(player.life.state.health, 16.);
+        Ok(())
+    })
+}
+
+#[test]
+fn controlled_vehicle_packet_commits_once_through_owner_collision_travel() -> io::Result<()> {
+    use crate::mobs::Mob;
+
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        let pose = EntityPose {
+            pos: [40.5, 200., 40.5],
+            motion: [0.3, 0., 0.],
+            grounded: true,
+            ..Default::default()
+        };
+        let mut horse = Mob::new(123, Kind::Horse, pose, true)?;
+        let seat = Ride::seat(session, horse.id);
+        horse.brain.rider = Arc::downgrade(&seat);
+        horse.saddle = Some(crate::player_data::Item::new("minecraft:saddle", 1)?);
+        player.attach(session, seat.clone(), Vehicle::Animal(Kind::Horse), pose);
+        let packet = |pos: [f64; 3]| {
+            let mut packet = Vec::new();
+            for n in pos {
+                packet.extend(n.to_be_bytes());
+            }
+            packet.extend(45_f32.to_be_bytes());
+            packet.extend((-20_f32).to_be_bytes());
+            packet.push(1);
+            packet
+        };
+        let target = [42.5, 200., 40.5];
+        player.vehicle_packet(session, &packet(target))?;
+        assert!(seat.vehicle_move.lock().unwrap().requested.is_none());
+        player.ride.as_mut().unwrap().saddled = true;
+        player.vehicle_packet(session, &packet(target))?;
+
+        let air = session
+            .registry
+            .default_block_state("minecraft:air")
+            .unwrap();
+        let stone = session
+            .registry
+            .default_block_state("minecraft:stone")
+            .unwrap();
+        let terrain = |x, y, _| Some(if y < 200 || x == 44 { stone } else { air });
+        horse.travel(session.registry, None, &terrain, [0.; 2], false)?;
+        assert_eq!(horse.pose.pos, target);
+        assert_eq!(horse.pose.rotation, [45., -20.]);
+        assert!(horse.pose.grounded);
+        assert!(matches!(
+            seat.vehicle_move.lock().unwrap().outcome.take(),
+            Some(VehicleMoveOutcome::Accepted { .. })
+        ));
+        assert!(seat.vehicle_move.lock().unwrap().requested.is_none());
+
+        for rejected in [[45.5, 200., 40.5], [62.5, 200., 40.5]] {
+            player.vehicle_packet(session, &packet(rejected))?;
+            horse.travel(session.registry, None, &terrain, [0.; 2], false)?;
+            assert!(horse.pose.pos[0] < 44.);
+            assert!(matches!(
+                seat.vehicle_move.lock().unwrap().outcome.take(),
+                Some(VehicleMoveOutcome::Rejected)
+            ));
+        }
+        horse.travel(session.registry, None, &terrain, [0.; 2], false)?;
+        assert!(seat.vehicle_move.lock().unwrap().outcome.is_none());
+
+        let airborne = [42.5, 201., 40.5];
+        player.vehicle_packet(session, &packet(airborne))?;
+        horse.travel(session.registry, None, &terrain, [0.; 2], false)?;
+        assert_eq!(horse.pose.pos, airborne);
+        assert!(!horse.pose.grounded);
         Ok(())
     })
 }

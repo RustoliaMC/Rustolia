@@ -56,7 +56,7 @@ mod pillager;
 pub(crate) use pillager::Pillager;
 mod motion;
 mod push;
-pub(crate) use motion::{cramming_candidate, push_groups};
+pub(crate) use motion::{border_obstacles, cramming_candidate, push_groups};
 pub(crate) use push::{
     PlayerContact, cramming_limit, player_pushable_mob, push_players, teams_allow,
 };
@@ -65,7 +65,7 @@ mod warden;
 pub(crate) use ravager::{Ravager, roar_area};
 pub(crate) use warden::Warden;
 mod riding;
-pub(crate) use riding::{Mount, Seat};
+pub(crate) use riding::{Mount, Seat, VehicleMoveOutcome};
 mod village_ai;
 pub(crate) use village_ai::VillagerAi;
 mod cat;

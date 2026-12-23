@@ -1,8 +1,9 @@
 //! A passenger belongs to one connection. A retained mob snapshot, a
 //! checkpoint and a recycled entity id must never keep the seat occupied.
-use super::{Kind, Mob};
+use super::{EntityPose, Kind, Mob};
 use crate::random::RandomSource;
-use std::sync::Mutex;
+use crate::registry::CollisionBox;
+use std::sync::{Arc, Mutex};
 mod command;
 
 #[derive(Debug)]
@@ -14,6 +15,8 @@ pub(crate) struct Seat {
     pub input: std::sync::atomic::AtomicU8,
     pub paddles: std::sync::atomic::AtomicU8,
     pub landing: Mutex<Option<Landing>>,
+    pub vehicle_move: Mutex<VehicleMove>,
+    pub conversion: Mutex<Option<(Arc<Seat>, Kind)>>,
 }
 
 impl Seat {
@@ -26,8 +29,88 @@ impl Seat {
             input: Default::default(),
             paddles: Default::default(),
             landing: Default::default(),
+            vehicle_move: Default::default(),
+            conversion: Default::default(),
         }
     }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct VehicleMove {
+    pub requested: Option<EntityPose>,
+    pub outcome: Option<VehicleMoveOutcome>,
+}
+
+#[derive(Debug)]
+pub(crate) enum VehicleMoveOutcome {
+    Accepted { from: EntityPose, to: EntityPose },
+    Rejected,
+}
+
+impl VehicleMove {
+    pub fn apply(
+        &mut self,
+        pose: &mut EntityPose,
+        body: CollisionBox,
+        shapes: impl FnOnce(CollisionBox) -> std::io::Result<Option<Vec<CollisionBox>>>,
+    ) -> std::io::Result<bool> {
+        let Some(request) = self.requested.take() else {
+            return Ok(false);
+        };
+        let from = *pose;
+        let result = validate_vehicle_move(from, request, body, shapes)?;
+        self.outcome = Some(match result {
+            Some(to) => {
+                *pose = to;
+                VehicleMoveOutcome::Accepted { from, to }
+            }
+            None => VehicleMoveOutcome::Rejected,
+        });
+        Ok(result.is_some())
+    }
+}
+
+fn validate_vehicle_move(
+    from: EntityPose,
+    request: EntityPose,
+    body: CollisionBox,
+    shapes: impl FnOnce(CollisionBox) -> std::io::Result<Option<Vec<CollisionBox>>>,
+) -> std::io::Result<Option<EntityPose>> {
+    let delta = std::array::from_fn(|i| request.pos[i] - from.pos[i]);
+    let length = |v: [f64; 3]| v.into_iter().map(|n| n * n).sum::<f64>();
+    let expected = length(from.motion.map(|n| n.clamp(-10., 10.)));
+    if request.validate().is_err()
+        || request.pos[0].abs().max(request.pos[2].abs()) >= 29_999_984.
+        || length(delta) - expected > 100.
+    {
+        return Ok(None);
+    }
+    let mut sweep = body.swept(delta);
+    let support_probe = [0., -1.0e-5, 0.];
+    sweep.min[1] += support_probe[1];
+    let Some(shapes) = shapes(sweep)? else {
+        return Ok(None);
+    };
+    let actual = crate::physics::collide(body, delta, &shapes);
+    let target = body.translated(delta);
+    if length(std::array::from_fn(|i| actual[i] - delta[i])) > 1.0e-10
+        || shapes
+            .iter()
+            .any(|shape| shape.intersects(&target) && !shape.intersects(&body))
+    {
+        return Ok(None);
+    }
+    let supported = crate::physics::collide(target, support_probe, &shapes) != support_probe;
+    let grounded = supported && (request.grounded || delta[1] <= 0.);
+    let mut motion = from.motion;
+    if grounded && motion[1] < 0. {
+        motion[1] = 0.;
+    }
+    Ok(Some(EntityPose {
+        grounded,
+        motion,
+        ..request
+    }))
 }
 
 #[derive(Clone, Copy, Debug)]

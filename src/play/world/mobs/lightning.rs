@@ -37,6 +37,64 @@ impl Drop for StrikeScope {
     }
 }
 
+fn transfer_lightning_conversion(from: &Mob, to: &mut Mob) {
+    let piglin = to.kind == Kind::ZombifiedPiglin;
+    from.transfer_single_conversion(to, false, piglin);
+    to.pose = from.pose;
+    to.persistent = true;
+    to.invisible_tag = from.invisible_tag;
+    to.brain.unaware = from.brain.unaware;
+    to.brain.head_yaw = from.brain.head_yaw;
+    to.leash = from.leash;
+    if piglin {
+        to.baby_zombie = from.baby();
+    }
+}
+
+type Replacement = Option<(i32, [u8; 16])>;
+
+fn rebind_lightning_links(mob: &mut Mob, replacements: &HashMap<i32, Replacement>) {
+    let replace = |id: Option<i32>| {
+        id.and_then(|id| {
+            replacements
+                .get(&id)
+                .map_or(Some(id), |entry| entry.map(|(id, _)| id))
+        })
+    };
+    let mount = replace(mob.brain.mob_mount);
+    if mount != mob.brain.mob_mount {
+        mob.brain.mob_mount = mount;
+        mob.brain.boarding_cooldown = if mount.is_some() { 0 } else { 60 };
+    }
+    let front = mob.mob_passenger();
+    let rear = mob.camel.rear_mob;
+    if front.is_some_and(|id| replacements.contains_key(&id))
+        || rear.is_some_and(|id| replacements.contains_key(&id))
+    {
+        let front = replace(front);
+        let rear = replace(rear);
+        mob.set_mob_passenger(front.or(rear));
+        mob.camel.rear_mob = rear.filter(|_| front.is_some());
+    }
+    rebind_lightning_leash(&mut mob.leash, replacements);
+}
+
+fn rebind_lightning_leash(
+    leash: &mut Option<crate::mobs::Leash>,
+    replacements: &HashMap<i32, Replacement>,
+) {
+    if let Some(link) = leash
+        && let Some(replacement) = link.holder.and_then(|id| replacements.get(&id))
+    {
+        if let Some((id, uuid)) = replacement {
+            *link = crate::mobs::Leash::new(*uuid, Some(*id));
+        } else {
+            // Keep the old UUID so normal leash handling retires the link.
+            link.holder = None;
+        }
+    }
+}
+
 impl WorldAccess {
     fn plugin_bolt(&self, id: i32, hash: i32) -> Option<(Bolt, bool)> {
         let pending = PENDING.with_borrow(|draft| {
@@ -442,11 +500,7 @@ impl Simulation {
             }
             if mob.kind == Kind::Pig && self.difficulty() != Difficulty::Peaceful {
                 let mut piglin = self.spawn_at(Kind::ZombifiedPiglin, mob.pose, true)?;
-                piglin.fall_distance = mob.fall_distance;
-                piglin.baby_zombie = mob.baby();
-                piglin.hurt_ticks = mob.hurt_ticks;
-                piglin.brain.body_yaw = mob.brain.body_yaw;
-                piglin.effects = mob.effects.clone();
+                transfer_lightning_conversion(&mob, &mut piglin);
                 let action = LightningAction::PigZap {
                     pig_id: mob.id,
                     pig: hit(&mob),
@@ -460,29 +514,19 @@ impl Simulation {
                         });
                     // A spawn veto suppresses the piglin. The pig still
                     // retires once the preceding PigZapEvent was accepted.
-                    conversions.push((pos, mob.id, spawn.then_some(piglin)));
+                    conversions.push((pos, (mob.id, mob.uuid), spawn.then_some(piglin)));
                 }
                 continue;
             }
             if mob.kind == Kind::Villager && self.difficulty() != Difficulty::Peaceful {
-                // Villager.thunderHit swaps the villager for a persistent
-                // witch that keeps its place, facing and name.
-                let mut pose = mob.pose;
-                pose.motion = [0.; 3];
-                let mut witch = self.spawn_at(Kind::Witch, pose, true)?;
-                witch.custom_name.clone_from(&mob.custom_name);
-                witch
-                    .custom_name_component
-                    .clone_from(&mob.custom_name_component);
-                witch.name_visible = mob.name_visible;
-                witch.no_ai = mob.no_ai;
-                witch.brain.body_yaw = mob.brain.body_yaw;
+                let mut witch = self.spawn_at(Kind::Witch, mob.pose, true)?;
+                transfer_lightning_conversion(&mob, &mut witch);
                 let spawn = self.approve_creature(&witch, CreatureSpawnReason::Lightning, || {
                     loaded.chunk.read().unwrap().clone()
                 });
                 // A spawn veto leaves the villager untouched.
                 if spawn {
-                    conversions.push((pos, mob.id, Some(witch)));
+                    conversions.push((pos, (mob.id, mob.uuid), Some(witch)));
                 }
                 continue;
             }
@@ -512,27 +556,233 @@ impl Simulation {
         }
         // The owner retains these cells through both event stages. Publish
         // indexed hits before removals, which could shift a later victim.
-        let _guard = self.rewards.read().unwrap();
-        self.publish_area_impacts(chunks, ground, impacts)?;
+        {
+            let _guard = self.rewards.read().unwrap();
+            self.publish_area_impacts(chunks, ground, impacts)?;
+        }
         if !conversions.is_empty() {
-            let mut state = self.state.lock().unwrap();
-            for (key, id, piglin) in conversions {
-                let Some(group) = state.by_chunk.get_mut(&key) else {
-                    continue;
-                };
-                let Some(index) = group.iter().position(|m| m.id == id) else {
-                    continue;
-                };
-                if let Some(piglin) = piglin {
-                    Arc::make_mut(group)[index] = piglin;
-                } else {
-                    Arc::make_mut(group).remove(index);
-                    if group.is_empty() {
-                        state.by_chunk.remove(&key);
-                    }
-                }
-            }
+            self.publish_lightning_conversions(chunks, &live, conversions);
         }
         Ok(())
     }
+
+    fn publish_lightning_conversions(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        mut conversions: Vec<(ChunkPos, (i32, [u8; 16]), Option<Mob>)>,
+    ) {
+        let _publication = self.rewards.write().unwrap();
+        let mut converted = HashMap::<ChunkPos, Vec<Mob>>::new();
+        let mut replacements = HashMap::new();
+        let mut player_seats = Vec::new();
+        {
+            let state = self.state.lock().unwrap();
+            conversions.retain_mut(|(key, identity, replacement)| {
+                let Some(current) = state.by_chunk.get(key).and_then(|group| {
+                    group
+                        .iter()
+                        .find(|mob| (mob.id, mob.uuid) == *identity && mob.health > 0.)
+                }) else {
+                    return false;
+                };
+                replacements.insert(
+                    identity.0,
+                    replacement.as_ref().map(|mob| (mob.id, mob.uuid)),
+                );
+                if let Some(mut mob) = replacement.take() {
+                    transfer_lightning_conversion(current, &mut mob);
+                    if let Some(rider) = current
+                        .front_rider()
+                        .filter(|_| current.mob_passenger().is_none())
+                    {
+                        let seat =
+                            Arc::new(crate::mobs::Seat::new(mob.id, rider.player, rider.uuid));
+                        mob.brain.rider = Arc::downgrade(&seat);
+                        player_seats.push((rider, seat, mob.kind));
+                    }
+                    mob.brain.previous_rider_id = None;
+                    converted.entry(*key).or_default().push(mob);
+                }
+                true
+            });
+        }
+        self.rebind_conversion_vehicles(&mut converted);
+        {
+            let mut boats = self.boats.lock().unwrap();
+            for (_, group) in boats
+                .iter_mut()
+                .filter(|(key, _)| chunks.contains_key(*key) && live.owns(**key))
+            {
+                for boat in group {
+                    let seats = {
+                        let mut riders = boat.mob_seats().map(|(id, _)| *id);
+                        [riders.next(), riders.next()]
+                    };
+                    for id in seats.into_iter().flatten() {
+                        if replacements.get(&id) == Some(&None) {
+                            boat.remove_mob_seat(id);
+                        }
+                    }
+                    rebind_lightning_leash(&mut boat.leash, &replacements);
+                }
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        for (key, (original, _), _) in conversions {
+            let group = Arc::make_mut(state.by_chunk.get_mut(&key).unwrap());
+            let index = group.iter().position(|mob| mob.id == original).unwrap();
+            let replacement = replacements[&original].and_then(|(id, _)| {
+                let entries = converted.get_mut(&key)?;
+                let index = entries.iter().position(|mob| mob.id == id)?;
+                Some(entries.swap_remove(index))
+            });
+            if let Some(mob) = replacement {
+                group[index] = mob;
+            } else {
+                group.remove(index);
+            }
+            if group.is_empty() {
+                state.by_chunk.remove(&key);
+            }
+        }
+        for (key, group) in &mut state.by_chunk {
+            if chunks.contains_key(key)
+                && live.owns(*key)
+                && group.iter().any(|mob| {
+                    [
+                        mob.brain.mob_mount,
+                        mob.mob_passenger(),
+                        mob.camel.rear_mob,
+                        mob.leash_holder(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|id| replacements.contains_key(&id))
+                })
+            {
+                for mob in Arc::make_mut(group) {
+                    rebind_lightning_links(mob, &replacements);
+                }
+            }
+        }
+        for (rider, seat, kind) in player_seats {
+            *rider.conversion.lock().unwrap() = Some((seat, kind));
+        }
+    }
+}
+
+#[test]
+fn lightning_converts_motion_effects_and_both_sides_of_passenger_links() -> io::Result<()> {
+    use crate::effects::{Details, Kind as Effect};
+    use crate::play::CENTER;
+
+    let root = tempfile::tempdir()?;
+    let (world, executor, _) =
+        super::live_loot_tests::world(root.path(), &[], PlaySettings::default())?;
+    let (_view, _) = world.watch(CENTER)?;
+    let residents = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        let pose = EntityPose {
+            pos: [40.5, 94., 40.5],
+            rotation: [30., -20.],
+            motion: [0.125, -0.25, 0.5],
+            grounded: true,
+        };
+        let key = pose.chunk();
+        let mut pig = sim.spawn_at(Kind::Pig, pose, false)?;
+        let mut villager = sim.spawn_at(Kind::Villager, pose, false)?;
+        let pig_id = pig.id;
+        let villager_id = villager.id;
+        let mut ridden_pig = sim.spawn_at(Kind::Pig, pose, false)?;
+        let player = Arc::new(crate::mobs::Seat::new(ridden_pig.id, 123, [5; 16]));
+        ridden_pig.brain.rider = Arc::downgrade(&player);
+        let mut boat = Boat::new(sim.allocate()?, [3; 16], "minecraft:oak_boat", pose);
+        boat.link_java_rider(&mut pig, 0);
+        let boat_id = boat.id;
+        pig.link_java_rider(&mut villager, 0);
+        villager.leash = Some(crate::mobs::Leash::new(pig.uuid, Some(pig_id)));
+        pig.age = -100;
+        pig.saddle = Some(crate::player_data::Item::new("minecraft:saddle", 1)?);
+        pig.can_pick_up = true;
+        villager.can_pick_up = true;
+        for mob in [&mut pig, &mut villager] {
+            mob.effects.give(
+                Effect::Speed,
+                Details {
+                    duration: 97,
+                    amplifier: 0,
+                    ambient: false,
+                    visible: true,
+                    icon: true,
+                },
+            )?;
+            mob.effects.restore_absorption(3.)?;
+            mob.custom_name = Some("Storm".into());
+            mob.name_visible = true;
+            mob.no_ai = true;
+            mob.brain.unaware = true;
+            mob.invisible_tag = true;
+            mob.fall_distance = 3.5;
+            mob.hurt_ticks = 4;
+        }
+        {
+            let mut state = sim.state.lock().unwrap();
+            state.insert(pig);
+            state.insert(villager);
+            state.insert(ridden_pig);
+            sim.boats.lock().unwrap().entry(key).or_default().push(boat);
+        }
+        sim.lightning_contacts(
+            chunks,
+            ground.get().unwrap(),
+            (sim.allocate()?, [4; 16], pose),
+        )?;
+
+        let state = sim.state.lock().unwrap();
+        let group = &state.by_chunk[&key];
+        assert_eq!(group.len(), 3);
+        let successor = player.conversion.lock().unwrap();
+        let (seat, kind) = successor.as_ref().unwrap();
+        let ridden = group.iter().find(|mob| mob.id == seat.entity).unwrap();
+        assert_eq!(*kind, Kind::ZombifiedPiglin);
+        assert!(ridden.carries_player(seat));
+        assert_eq!(seat.player, player.player);
+        let piglin = group
+            .iter()
+            .find(|mob| mob.brain.cart == Some(boat_id))
+            .unwrap();
+        let witch = group.iter().find(|mob| mob.kind == Kind::Witch).unwrap();
+        assert_ne!(piglin.id, pig_id);
+        assert_ne!(witch.id, villager_id);
+        assert_eq!(piglin.brain.cart, Some(boat_id));
+        assert_eq!(piglin.mob_passenger(), Some(witch.id));
+        assert_eq!(witch.brain.mob_mount, Some(piglin.id));
+        assert_eq!(witch.leash.unwrap().uuid, piglin.uuid);
+        assert_eq!(witch.leash_holder(), Some(piglin.id));
+        let boats = sim.boats.lock().unwrap();
+        assert_eq!(boats[&key][0].mob_seats().next().unwrap().0, piglin.id);
+        assert!(piglin.baby() && piglin.saddle.is_none() && piglin.can_pick_up);
+        assert!(!witch.can_pick_up);
+        assert_eq!(piglin.main_hand().unwrap().id, "minecraft:golden_sword");
+        for mob in [piglin, witch] {
+            assert_eq!(mob.pose, pose);
+            assert_eq!(mob.effects.level(Effect::Speed), 1);
+            assert_eq!(mob.effects.absorption(), 3.);
+            assert_eq!(mob.custom_name.as_deref(), Some("Storm"));
+            assert_eq!((mob.fall_distance, mob.hurt_ticks), (3.5, 4));
+            assert!(
+                mob.persistent
+                    && mob.no_ai
+                    && mob.brain.unaware
+                    && mob.name_visible
+                    && mob.invisible_tag
+            );
+        }
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

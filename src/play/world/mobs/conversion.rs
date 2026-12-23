@@ -81,7 +81,12 @@ fn no_ai_preserves_environmental_conversion_progress() -> io::Result<()> {
 }
 
 impl Mob {
-    fn transfer_single_conversion(&self, converted: &mut Mob) {
+    pub(super) fn transfer_single_conversion(
+        &self,
+        converted: &mut Mob,
+        keep_equipment: bool,
+        preserve_pickup: bool,
+    ) {
         converted.fall_distance = self.fall_distance;
         converted.hurt_ticks = self.hurt_ticks;
         converted.damage_cooldown = self.damage_cooldown;
@@ -106,20 +111,14 @@ impl Mob {
             .map(Arc::new);
         converted.leash = self.leash.filter(|link| link.holder.is_some());
         converted.gear.left = self.gear.left;
-        if !matches!(
-            converted.kind,
-            Kind::Frog | Kind::Villager | Kind::ZombieVillager
-        ) {
+        if keep_equipment {
             converted.gear = self.gear;
             converted.plugin_equipment = self.plugin_equipment.clone();
             converted.drop_chances = self.drop_chances.clone();
             converted.protectors = self.protectors.clone();
             converted.baby_zombie = self.baby_zombie;
         }
-        if matches!(
-            converted.kind,
-            Kind::Stray | Kind::Drowned | Kind::Zombie | Kind::ZombifiedPiglin
-        ) {
+        if preserve_pickup {
             converted.can_pick_up = self.can_pick_up;
         }
         if converted.kind == Kind::Stray {
@@ -266,7 +265,14 @@ impl Simulation {
             _ => return Ok(false),
         };
         let mut converted = self.spawn_at(kind, mob.pose, mob.persistent)?;
-        mob.transfer_single_conversion(&mut converted);
+        mob.transfer_single_conversion(
+            &mut converted,
+            !matches!(kind, Kind::Frog | Kind::Villager | Kind::ZombieVillager),
+            matches!(
+                kind,
+                Kind::Stray | Kind::Drowned | Kind::Zombie | Kind::ZombifiedPiglin
+            ),
+        );
         if kind == Kind::ZombifiedPiglin {
             converted.baby_zombie = mob.baby();
             converted.brain.piglin.spear = mob

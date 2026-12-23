@@ -445,7 +445,7 @@ impl Simulation {
         Ok(Some((mob, uuid)))
     }
 
-    fn java_summon_record(
+    fn summon_tree_record(
         &self,
         name: &str,
         at: EntityPose,
@@ -454,7 +454,7 @@ impl Simulation {
         seen: &mut HashSet<[u8; 16]>,
     ) -> io::Result<Compound> {
         if depth >= 30 || seen.len() >= 16_384 || !JavaTree::supports(name) {
-            return Err(invalid("unsupported mounted Java summon tree"));
+            return Err(invalid("unsupported summon tree"));
         }
         let uuid = identity::take(&mut data)?.map_or_else(identity::fresh, Ok)?;
         if !seen.insert(uuid) {
@@ -464,6 +464,8 @@ impl Simulation {
         gear(&mut data, &self.registry)?;
         let mut record = if let Some(kind) = Kind::from_id(name) {
             self.summon_mob(kind, at, &data, Some(uuid))?.save()
+        } else if let Some(vehicle) = objects::vehicle(name).filter(|_| !self.in_place_java) {
+            objects::boat(self, vehicle, at, uuid, data)?.saved_vehicle()?
         } else {
             match name {
                 "minecraft:falling_block" if data.get("BlockState").is_none() => {
@@ -511,7 +513,7 @@ impl Simulation {
                 let rider_pose = pose(at.pos, &mut rider)?;
                 let name = crate::commands::stopwatch_id(&name.to_string_lossy())
                     .ok_or_else(|| invalid("invalid passenger type"))?;
-                let fields = self.java_summon_record(&name, rider_pose, rider, depth + 1, seen)?;
+                let fields = self.summon_tree_record(&name, rider_pose, rider, depth + 1, seen)?;
                 riders.push(Tag::Compound(fields));
             }
             record.insert("Passengers", Tag::List(riders));
@@ -535,7 +537,7 @@ impl Simulation {
                 .activate_java_entities(self)?;
         }
         let mut uuids = HashSet::new();
-        let fields = self.java_summon_record(name, pose, fields, 0, &mut uuids)?;
+        let fields = self.summon_tree_record(name, pose, fields, 0, &mut uuids)?;
         let mut tree = JavaTree::load(
             &fields,
             &self.registry,
@@ -569,7 +571,7 @@ impl Simulation {
                     .is_some_and(Option::is_some)
             })
         {
-            return Err(invalid("duplicate mounted Java entity"));
+            return Err(invalid("duplicate mounted entity"));
         }
         tree.publish_assigned(self);
         Ok(id)
@@ -721,7 +723,8 @@ impl Simulation {
                 | "minecraft:glow_item_frame"
                 | "minecraft:falling_block"
                 | tnt::ID
-        ) || displays::DisplayKind::from_id(name).is_some() && fields.get("Passengers").is_some()
+        ) || (objects::vehicle(name).is_some() || displays::DisplayKind::from_id(name).is_some())
+            && fields.get("Passengers").is_some()
         {
             return self
                 .summon_tree(chunks, ground, name, pose, fields)
@@ -820,10 +823,8 @@ impl Simulation {
                 Ok(SummonOutcome::Spawned(id))
             });
         }
-        let mut passenger = self.passenger(pose.pos, &mut fields)?;
-        let explicit = passenger.as_ref().and_then(|(_, id)| *id);
         if let Some(vehicle) = objects::vehicle(name) {
-            let mut boat = objects::boat(
+            let boat = objects::boat(
                 self,
                 vehicle,
                 pose,
@@ -831,31 +832,13 @@ impl Simulation {
                 fields,
             )?;
             let id = boat.id;
-            if let Some((rider, _)) = passenger.as_mut() {
-                if vehicle != Boat::CART || rider.kind == Kind::Shulker {
-                    return Err(invalid("unsupported vehicle passenger"));
-                }
-                rider.pose.pos[1] += 0.1875;
-                rider.pose.motion = [0.; 3];
-                rider.pose.grounded = false;
-                rider.brain.cart = Some(id);
-                boat.set_occupant(rider);
-                if !self.approve_slime(rider, SlimeSpawnReason::Command, || {
-                    chunks[&key].chunk.read().unwrap().clone()
-                }) {
-                    return Err(invalid("passenger spawn cancelled"));
-                }
-            }
-            return self.publish_summon(ground, uuid, explicit, || {
-                mounts::publish_vehicle(
-                    &self.boats,
-                    || self.state.lock().unwrap(),
-                    boat,
-                    passenger.map(|(rider, _)| rider),
-                );
+            return self.publish_summon(ground, uuid, None, || {
+                mounts::publish_vehicle(&self.boats, || self.state.lock().unwrap(), boat, None);
                 Ok(SummonOutcome::Spawned(id))
             });
         }
+        let mut passenger = self.passenger(pose.pos, &mut fields)?;
+        let explicit = passenger.as_ref().and_then(|(_, id)| *id);
         let kind = Kind::from_id(name)
             .ok_or_else(|| invalid("unsupported summon data for this entity"))?;
         gear(&mut fields, &self.registry)?;
@@ -1386,7 +1369,7 @@ impl Simulation {
                         .collect(),
                 ),
             );
-            let record = self.java_summon_record(name, pose, fields, 0, &mut HashSet::new())?;
+            let record = self.summon_tree_record(name, pose, fields, 0, &mut HashSet::new())?;
             let mut tree = JavaTree::load(
                 &record,
                 &self.registry,
@@ -1729,7 +1712,7 @@ impl Simulation {
         let mut at = pose(pos, &mut fields)?;
         at.rotation = [yaw, 0.];
         let mut uuids = HashSet::new();
-        let record = self.java_summon_record(name, at, fields, 0, &mut uuids)?;
+        let record = self.summon_tree_record(name, at, fields, 0, &mut uuids)?;
         let mut tree = JavaTree::load(
             &record,
             &self.registry,
@@ -2337,4 +2320,72 @@ fn spawner_cart_loads_non_mobs_and_equips_and_approves_entire_mounted_mob_trees(
     })?;
     executor.shutdown().unwrap();
     result
+}
+
+#[test]
+fn native_vehicle_command_publishes_ordered_nested_passengers_and_rejects_entire_invalid_tree()
+-> io::Result<()> {
+    use crate::commands::{Command, CommandSet};
+    use crate::play::CENTER;
+
+    let root = tempfile::tempdir()?;
+    let (world, executor, _) =
+        super::live_loot_tests::world(root.path(), &[], PlaySettings::default())?;
+    assert!(!world.in_place_java());
+    let (view, _) = world.watch(CENTER)?;
+    let sim = world.mobs.get().unwrap();
+    let pos = [40.5, 94., 40.5];
+    let summon = |input| {
+        let Command::Summon { entity, pos } = CommandSet::all()
+            .parse(input, pos, &sim.registry)
+            .map_err(io::Error::other)?
+        else {
+            panic!("expected summon command");
+        };
+        world.summon_command(&view, &entity, pos)
+    };
+
+    let boat = summon(
+        r#"summon oak_boat ~ ~ ~ {Passengers:[{id:"cow",Passengers:[{id:"chicken"}]},{id:"pig"}]}"#,
+    )?;
+    let key = EntityPose {
+        pos,
+        ..Default::default()
+    }
+    .chunk();
+    let assert_tree = || {
+        // Match both sides while holding the collections in publication order.
+        let state = sim.state.lock().unwrap();
+        let boats = sim.boats.lock().unwrap();
+        let vessel = boats[&key].iter().find(|entry| entry.id == boat).unwrap();
+        let riders: Vec<_> = vessel
+            .mob_seats()
+            .map(|(id, rider)| (*id, rider.kind))
+            .collect();
+        assert_eq!(
+            riders.iter().map(|(_, kind)| *kind).collect::<Vec<_>>(),
+            ["minecraft:cow", "minecraft:pig"]
+        );
+        let group = &state.by_chunk[&key];
+        let cow = group.iter().find(|mob| mob.id == riders[0].0).unwrap();
+        let pig = group.iter().find(|mob| mob.id == riders[1].0).unwrap();
+        let chicken = group.iter().find(|mob| mob.kind == Kind::Chicken).unwrap();
+        assert_eq!(cow.brain.cart, Some(boat));
+        assert_eq!(pig.brain.cart, Some(boat));
+        assert_eq!(cow.mob_passenger(), Some(chicken.id));
+        assert_eq!(chicken.brain.mob_mount, Some(cow.id));
+    };
+    assert_tree();
+
+    let duplicate = r#"summon oak_boat ~ ~ ~ {Passengers:[{id:"cow",UUID:"00000000-0000-4000-8000-000000000001"},{id:"pig",UUID:"00000000-0000-4000-8000-000000000001"}]}"#;
+    assert!(summon(duplicate).is_err());
+    assert!(summon(r#"summon oak_chest_boat ~ ~ ~ {Passengers:[{id:"cow"},{id:"pig"}]}"#).is_err());
+    let occupied = r#"summon oak_chest_boat ~ ~ ~ {Passengers:[{id:"cow",UUID:"00000000-0000-4000-8000-000000000001"}]}"#;
+    assert!(summon(occupied).is_ok());
+    assert!(summon(occupied).is_err());
+    assert_eq!(sim.boats.lock().unwrap()[&key].len(), 2);
+    assert_tree();
+
+    executor.shutdown().unwrap();
+    Ok(())
 }

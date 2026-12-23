@@ -238,10 +238,63 @@ impl Boat {
             let current = blocks.contact(fluids, body, body.max[1])?;
             self.pose.motion = current.push(self.pose.motion, false, fluids.fast_lava());
         }
-        if self.status == Some(Status::Air)
+        let water_entry = if self.status == Some(Status::Air)
             && matches!(status, Status::Surface(_) | Status::Under | Status::Flowing)
         {
             let y = water.above(body, self.last_y)? - HEIGHT + 0.101;
+            self.status = Some(Status::Surface(y));
+            Some(y)
+        } else {
+            self.float(status);
+            self.status = Some(status);
+            None
+        };
+        let driver = self.driver_seats().next();
+        if let Some(seat) = &driver {
+            self.row(seat.input.load(Ordering::Relaxed));
+            let bits = seat.paddles.load(Ordering::Relaxed);
+            self.paddles = [bits & 1 != 0, bits & 2 != 0];
+        } else {
+            self.paddles = [false; 2];
+        }
+        self.pose.motion = crate::drops::motion::bounded_motion(self.pose.motion);
+        if move_guard::reset(sim.guard_velocity(), &mut self.pose, |min, max| {
+            live.owns_area(min, max)
+        }) {
+            return Ok(());
+        }
+        if let Some(driver) = driver {
+            let mut pose = self.pose;
+            let pose_origin = pose.pos;
+            if driver
+                .vehicle_move
+                .lock()
+                .unwrap()
+                .apply(&mut pose, body, |sweep| {
+                    let [x0, _, z0] = sweep.min.map(|n| n.floor() as i32 >> 4);
+                    let [x1, _, z1] = sweep.max.map(|n| (n.ceil() as i32 - 1) >> 4);
+                    if !loaded(terrain, sweep)
+                        || !live.owns_area(ChunkPos::new(x0, z0), ChunkPos::new(x1, z1))
+                    {
+                        return Ok(None);
+                    }
+                    let mut obstacles = blocks.obstacles(sweep)?;
+                    hulls.extend(self, sweep, &mut obstacles);
+                    let border = sim.border.at(sim.clock.game_time()).edges(sim.border.limit);
+                    obstacles.extend(crate::mobs::border_obstacles(
+                        Some(border),
+                        pose_origin,
+                        sweep,
+                    ));
+                    Ok(Some(obstacles))
+                })?
+            {
+                self.last_y = pose.motion[1];
+                self.pose = pose;
+                return Ok(());
+            }
+        }
+        if let Some(y) = water_entry {
             let change = [0., y - self.pose.pos[1], 0.];
             let moved = body.translated(change);
             let sweep = body.swept(change);
@@ -253,26 +306,9 @@ impl Boat {
                 self.pose.motion[1] = 0.;
                 self.last_y = 0.;
             }
-            self.status = Some(Status::Surface(y));
-        } else {
-            self.float(status);
-            self.status = Some(status);
-        }
-        if let Some(seat) = self.seats.first().and_then(|seat| seat.upgrade()) {
-            self.row(seat.input.load(Ordering::Relaxed));
-            let bits = seat.paddles.load(Ordering::Relaxed);
-            self.paddles = [bits & 1 != 0, bits & 2 != 0];
-        } else {
-            self.paddles = [false; 2];
         }
         let body = self.body();
-        self.pose.motion = crate::drops::motion::bounded_motion(self.pose.motion);
         let movement = self.pose.motion;
-        if move_guard::reset(sim.guard_velocity(), &mut self.pose, |min, max| {
-            live.owns_area(min, max)
-        }) {
-            return Ok(());
-        }
         let sweep = body.swept(movement);
         if !loaded(terrain, sweep) {
             // Do not sail into a region this tick cannot inspect.
@@ -293,4 +329,66 @@ impl Boat {
         self.pose.validate()?;
         Ok(())
     }
+}
+
+#[test]
+fn boat_owner_applies_driver_prediction_once_and_rejects_unloaded_sweep() -> io::Result<()> {
+    use crate::mobs::{Seat, VehicleMoveOutcome};
+    use crate::play::CENTER;
+
+    let root = tempfile::tempdir()?;
+    let (world, executor, _) =
+        super::super::live_loot_tests::world(root.path(), &[], PlaySettings::default())?;
+    let (_view, _) = world.watch(CENTER)?;
+    let residents = world.mobs.clone();
+    let live = world.live.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        let mut terrain = terrain(sim, chunks, &live);
+        terrain.retain(|key, _| *key == CENTER);
+        let hulls = moving::Hulls {
+            groups: &HashMap::new(),
+            shapes: &[],
+        };
+        let start = EntityPose {
+            pos: [40.5, 200., 40.5],
+            ..Default::default()
+        };
+        let mut boat = Boat::new(sim.allocate()?, [1; 16], "minecraft:oak_boat", start);
+        let seat = Arc::new(Seat::new(boat.id, 123, [2; 16]));
+        boat.attach_saved(&seat);
+        let request = EntityPose {
+            pos: [42.5, 200., 40.5],
+            rotation: [50., -10.],
+            grounded: true,
+            ..Default::default()
+        };
+        seat.vehicle_move.lock().unwrap().requested = Some(request);
+        boat.step(sim, &live, &terrain, &hulls)?;
+        assert_eq!(boat.pose.pos, request.pos);
+        assert_eq!(boat.pose.rotation, request.rotation);
+        assert!(!boat.pose.grounded);
+        assert!(matches!(
+            seat.vehicle_move.lock().unwrap().outcome.take(),
+            Some(VehicleMoveOutcome::Accepted { .. })
+        ));
+
+        seat.vehicle_move.lock().unwrap().requested = Some(EntityPose {
+            pos: [48.5, 200., 40.5],
+            ..request
+        });
+        boat.step(sim, &live, &terrain, &hulls)?;
+        assert_eq!(boat.pose.pos[0], 42.5);
+        assert!(matches!(
+            seat.vehicle_move.lock().unwrap().outcome.take(),
+            Some(VehicleMoveOutcome::Rejected)
+        ));
+        let before = boat.pose;
+        boat.step(sim, &live, &terrain, &hulls)?;
+        assert!(boat.pose.pos[1] < before.pos[1]);
+        assert!(seat.vehicle_move.lock().unwrap().outcome.is_none());
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

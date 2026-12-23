@@ -1544,6 +1544,15 @@ impl Simulation {
         let destination = approved.unwrap_or(from);
         mob.pose.pos = destination.pos;
         mob.pose.rotation = destination.rotation;
+        if destination != to
+            && let Some(seat) = mob.front_rider()
+        {
+            use crate::mobs::VehicleMoveOutcome;
+            let mut movement = seat.vehicle_move.lock().unwrap();
+            if matches!(movement.outcome, Some(VehicleMoveOutcome::Accepted { .. })) {
+                movement.outcome = Some(VehicleMoveOutcome::Rejected);
+            }
+        }
         let changed = destination.pos != to.pos;
         if changed {
             mob.pose.grounded = destination.pos == from.pos && previous.grounded;
@@ -1554,6 +1563,7 @@ impl Simulation {
     fn travel_resident(
         &self,
         mob: &mut Mob,
+        live: Option<&TickWorld>,
         fluids: Option<&Fluids>,
         block: &dyn Fn(i32, i32, i32) -> Option<u32>,
         input: [f32; 2],
@@ -1591,6 +1601,7 @@ impl Simulation {
             jump,
             lids,
             Some(border),
+            live,
         );
         mob.no_ai = no_ai;
         result
@@ -2651,6 +2662,7 @@ impl Simulation {
                             }) {
                                 bounce = self.travel_resident(
                                     &mut mob,
+                                    Some(live),
                                     fluids,
                                     &block,
                                     input,
@@ -2772,6 +2784,7 @@ impl Simulation {
                             }) {
                                 bounce = self.travel_resident(
                                     &mut mob,
+                                    Some(live),
                                     fluids,
                                     &block,
                                     input,
@@ -4962,31 +4975,31 @@ fn resident_ground_jump_event_veto_clears_goal_and_powder_snow_requests() -> io:
     // A downward collision with the floor keeps the rabbit grounded for the next request.
     vetoed.pose.motion[1] = -0.08;
     vetoed.brain.jump_delay = 1;
-    sim.travel_resident(&mut vetoed, None, &block, [0.; 2], true, &[])?;
+    sim.travel_resident(&mut vetoed, None, None, &block, [0.; 2], true, &[])?;
     assert_eq!(vetoed.pose.pos[1], 64.);
     assert!(vetoed.pose.grounded);
     assert_eq!(vetoed.brain.jump_delay, 0);
     assert_eq!(vetoed.rabbit.jumps, 0);
 
     vetoed.brain.in_powder_snow = true;
-    sim.travel_resident(&mut vetoed, None, &block, [0.; 2], false, &[])?;
+    sim.travel_resident(&mut vetoed, None, None, &block, [0.; 2], false, &[])?;
     assert_eq!(vetoed.pose.pos[1], 64.);
     assert_eq!(vetoed.brain.jump_delay, 0);
     assert_eq!(vetoed.rabbit.jumps, 0);
     assert!(!vetoed.no_ai);
 
     let mut allowed = Mob::new(2, Kind::Rabbit, pose, false)?;
-    sim.travel_resident(&mut allowed, None, &block, [0.; 2], true, &[])?;
+    sim.travel_resident(&mut allowed, None, None, &block, [0.; 2], true, &[])?;
     assert!(allowed.pose.pos[1] > 64.);
     assert_eq!(allowed.brain.jump_delay, 10);
     assert_eq!(allowed.rabbit.jumps, 1);
-    sim.travel_resident(&mut allowed, None, &block, [0.; 2], true, &[])?;
+    sim.travel_resident(&mut allowed, None, None, &block, [0.; 2], true, &[])?;
     assert_eq!(allowed.rabbit.jumps, 1);
 
     let water = sim.registry.default_block_state("minecraft:water").unwrap();
     let pool = |_, y, _| Some(if y < 64 { stone } else { water });
     let mut swimming = Mob::new(3, Kind::Rabbit, pose, false)?;
-    sim.travel_resident(&mut swimming, None, &pool, [0.; 2], true, &[])?;
+    sim.travel_resident(&mut swimming, None, None, &pool, [0.; 2], true, &[])?;
     assert_eq!(swimming.rabbit.jumps, 0);
     assert!(swimming.pose.pos[1] > 64.);
 
@@ -5305,7 +5318,7 @@ fn resident_travel_uses_current_border_for_short_and_segmented_moves() -> io::Re
             ..Default::default()
         };
         let mut mob = Mob::new(1, Kind::Cow, pose, false)?;
-        sim.travel_resident(&mut mob, None, &block, [0.; 2], false, &[])?;
+        sim.travel_resident(&mut mob, None, None, &block, [0.; 2], false, &[])?;
         if expected_edge {
             assert!((mob.body(mob.pose.pos).max[0] - 16.).abs() < 1e-8);
             assert_eq!(mob.pose.motion[0], 0.);

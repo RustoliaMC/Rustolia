@@ -501,6 +501,19 @@ impl JavaTree {
     }
 
     pub(in crate::play::world::mobs) fn publish_assigned(self, sim: &Simulation) {
+        if let Entity::Boat(boat) = self.entity {
+            let mut state = sim.state.lock().unwrap();
+            let mut boats = sim.boats.lock().unwrap();
+            let mut mobs = Vec::new();
+            for rider in self.passengers {
+                rider.publish_nodes(sim, &mut mobs);
+            }
+            for mob in mobs {
+                state.insert(mob);
+            }
+            boats.entry(boat.pose.chunk()).or_default().push(boat);
+            return;
+        }
         let mut mobs = Vec::new();
         self.publish_nodes(sim, &mut mobs);
         if !mobs.is_empty() {
@@ -519,7 +532,7 @@ impl JavaTree {
                 actor.pending.take().unwrap().publish(sim, &HashMap::new());
             }
             Entity::Mob(mob) => mobs.push(*mob),
-            Entity::Boat(boat) => sim.boats.lock().unwrap().entry(key).or_default().push(boat),
+            Entity::Boat(_) => unreachable!("boats publish their rider tree together"),
             Entity::Display(display) => sim.insert_display(display),
             Entity::Stand(stand) => sim
                 .stands

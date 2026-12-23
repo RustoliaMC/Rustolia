@@ -330,7 +330,7 @@ fn above_lava(feet: f64, block_y: i32) -> bool {
     feet > f64::from(block_y) + 0.5 - f64::from(1.0e-5f32)
 }
 
-fn border_obstacles(
+pub(crate) fn border_obstacles(
     edges: Option<[[f64; 2]; 2]>,
     origin: [f64; 3],
     sweep: CollisionBox,
@@ -826,7 +826,7 @@ impl Mob {
         input: [f32; 2],
         jump: bool,
     ) -> io::Result<()> {
-        self.travel_among_lids(registry, fluids, block, input, jump, &[], None)
+        self.travel_among_lids(registry, fluids, block, input, jump, &[], None, None)
             .map(|_| ())
     }
 
@@ -902,6 +902,7 @@ impl Mob {
         jump: bool,
         lids: &[CollisionBox],
         border: Option<[[f64; 2]; 2]>,
+        owner: Option<&crate::scheduler::TickWorld>,
     ) -> io::Result<Option<[i32; 3]>> {
         let mut pose = self.pose;
         pose.validate()?;
@@ -1155,8 +1156,50 @@ impl Mob {
         };
         let before_motion = pose.motion;
         let before = gravity.at(before_motion[1]);
-        let (horizontal, bounce) =
-            move_with_lids(&mut view, bounds, &mut pose, before, self, lids, border)?;
+        // Resolve the rider request in the same movement slot as travel.
+        // Forces above and drag below still run once on the owner.
+        let mut client_moved = false;
+        if let Some(seat) = self.front_rider().filter(|_| {
+            self.health > 0.
+                && self.mob_passenger().is_none()
+                && self.brain.cart.is_none()
+                && self.brain.mob_mount.is_none()
+                && if self.kind == Kind::HappyGhast {
+                    self.horse.armor.is_some() && self.brain.ghast.still == 0
+                } else if self.kind.equine() || self.kind.nautilus() {
+                    self.saddle.is_some()
+                } else {
+                    self.brain.controlled && self.saddle.is_some()
+                }
+        }) {
+            client_moved = seat
+                .vehicle_move
+                .lock()
+                .unwrap()
+                .apply(&mut pose, bounds, |sweep| {
+                    let [x0, _, z0] = sweep.min.map(|n| n.floor() as i32 >> 4);
+                    let [x1, _, z1] = sweep.max.map(|n| (n.ceil() as i32 - 1) >> 4);
+                    let y = (bounds.min[1].floor() as i32).clamp(-64, 319);
+                    if owner.is_some_and(|live| {
+                        !live.owns_area(ChunkPos::new(x0, z0), ChunkPos::new(x1, z1))
+                    }) || !(x0..=x1)
+                        .all(|x| (z0..=z1).all(|z| block(x << 4, y, z << 4).is_some()))
+                    {
+                        return Ok(None);
+                    }
+                    let mut shapes = obstacles(&mut view, bounds, sweep, self, lids)?;
+                    shapes.extend(border_obstacles(border, self.pose.pos, sweep));
+                    Ok(Some(shapes))
+                })?;
+            if client_moved {
+                self.brain.head_yaw = pose.rotation[0];
+            }
+        }
+        let (horizontal, bounce) = if client_moved {
+            (false, None)
+        } else {
+            move_with_lids(&mut view, bounds, &mut pose, before, self, lids, border)?
+        };
         self.brain.powder_drag = false;
         if let Some(phantom) = &mut self.phantom {
             // Phantom.travel uses LivingEntity.travelFlying with no
