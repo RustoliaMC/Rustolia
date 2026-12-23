@@ -55,12 +55,115 @@ fn boat_space(boat: &Boat) -> bool {
     (!boat.is_cart() || boat.kind == Boat::CART) && boat.passengers().len() < capacity
 }
 
+impl WorldAccess {
+    // Vehicle first, then the real seat order (including non-player riders).
+    pub fn plugin_mounts(&self, id: i32) -> Option<Vec<i32>> {
+        let mobs = self.mobs.upgrade()?;
+        let sim = mobs.get()?;
+        {
+            let state = sim.state.try_lock().ok()?;
+            if let Some(mob) = state.by_chunk.values().flat_map(|group| group.iter())
+                .find(|mob| mob.id == id && mob.health > 0.)
+            {
+                let mut links = vec![mob.brain.mob_mount.or(mob.brain.cart).unwrap_or(0)];
+                links.extend(mob.rider_ids().into_iter().flatten());
+                return Some(links);
+            }
+        }
+        let boats = sim.boats.try_lock().ok()?;
+        let boat = boats.values().flat_map(|group| group.iter()).find(|boat| boat.id == id)?;
+        let mut links = vec![0];
+        links.extend(boat.passengers());
+        Some(links)
+    }
+
+    pub fn plugin_player_riders(&self, id: i32) -> Option<Vec<i32>> {
+        let mobs = self.mobs.upgrade()?;
+        let state = mobs.get()?.state.try_lock().ok()?;
+        let mut riders: Vec<_> = state.by_chunk.values().flat_map(|group| group.iter())
+            .filter(|mob| mob.health > 0. && mob.brain.mob_mount == Some(id))
+            .map(|mob| mob.id).collect();
+        riders.sort_unstable();
+        Some(riders)
+    }
+
+    pub fn plugin_ride_player(&self, id: i32, player: i32, mount: bool) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        sim.players.check_plugin_owner(player)?;
+        let Some(target) = sim.players.mob_targets().into_iter().find(|target| target.id == player)
+            else { return Ok(false) };
+        let key = EntityPose { pos: target.pos, ..Default::default() }.chunk();
+        let mut state = sim.state.try_lock().map_err(|_| Unavailable)?;
+        let Some((source, mut mob)) = state.by_chunk.iter().find_map(|(&key, group)| {
+            group.iter().find(|mob| mob.id == id && mob.health > 0.).map(|mob| (key, mob.clone()))
+        }) else { return Ok(false) };
+        if !self.live.owns(source) || !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        if mount {
+            if mob.brain.mob_mount.is_some() || mob.brain.cart.is_some() {
+                return Ok(false);
+            }
+            mob.brain.mob_mount = Some(player);
+            mob.pose.pos = target.pos;
+            mob.pose.pos[1] = target.body.max[1];
+            mob.pose.motion = [0.; 3];
+            mob.pose.grounded = false;
+            mob.fall_distance = 0.;
+        } else if mob.brain.mob_mount == Some(player) {
+            release(&mut mob, target.body.max[1]);
+        } else {
+            return Ok(false);
+        }
+        Ok(replace(&mut state, source, mob))
+    }
+
+    pub fn plugin_ride_mob(&self, id: i32, mount: i32) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        let world = self.world.upgrade().ok_or(Unavailable)?;
+        let rider = world.ride_candidate(id).ok_or(Unavailable)?;
+        let vehicle = if mount == 0 {
+            None
+        } else {
+            let target = world.ride_candidate(mount).ok_or(Unavailable)?;
+            self.check_plugin_entity_owner(target.chunk(), mount)?;
+            Some(target)
+        };
+        let apply = world.ride_mob_action(rider, vehicle);
+        self.with_plugin_entity_column(rider.chunk(), id, |chunks| {
+            Ok(matches!(apply(chunks), Status::Mounted | Status::Dismounted(_)))
+        })
+    }
+}
+
 impl World {
+    pub(in crate::play) fn ride_candidate(&self, id: i32) -> Option<Candidate> {
+        let sim = self.mobs.get()?;
+        let mut target = None;
+        let selector = crate::commands::data::Selector::all_entities();
+        {
+            let state = sim.state.try_lock().ok()?;
+            if let Some(mob) = state.by_chunk.values().flat_map(|group| group.iter())
+                .find(|mob| mob.id == id && mob.health > 0.)
+            {
+                selector.consider(&mut target, [0.; 3], mob.pose.pos, id, mob.uuid, mob.kind.id(), None);
+                return target;
+            }
+        }
+        let boats = sim.boats.try_lock().ok()?;
+        let boat = boats.values().flat_map(|group| group.iter()).find(|boat| boat.id == id)?;
+        selector.consider(&mut target, [0.; 3], boat.pose.pos, id, boat.uuid, boat.kind, None);
+        target
+    }
+
     pub(in crate::play) fn command_board(
         &self,
         center: ChunkPos,
         seat: &Arc<Seat>,
         target: Candidate,
+        fire_events: bool,
     ) -> io::Result<Result<Parked, Status>> {
         if self.staged_copy() {
             return Ok(Err(Status::Failed));
@@ -68,7 +171,7 @@ impl World {
         let simulation = self.mobs.clone();
         let owner = self.live.clone();
         let seat = seat.clone();
-        let events = Hook::new(self, &seat);
+        let events = if fire_events { Hook::new(self, &seat) } else { None };
         self.dispatch(center, RequestMode::Resident, move |chunks| {
             let key = target.chunk();
             if !owner.owns(key) {
@@ -87,8 +190,7 @@ impl World {
                 vehicle.promote_rider();
                 let rear = vehicle.front_rider().is_some();
                 if (rear && (!vehicle.kind.camel() || vehicle.camel.rear.strong_count() > 0))
-                    || vehicle.brain.cart.is_some()
-                    || vehicle.brain.mob_mount.is_some()
+                    || fire_events && (vehicle.brain.cart.is_some() || vehicle.brain.mob_mount.is_some())
                     || vehicle.mob_passenger().is_some()
                     || events.is_some_and(|h| !h.fire(chunks, &vehicle, true, true))
                 {
@@ -149,9 +251,19 @@ impl World {
         {
             return Ok(Status::Missing);
         }
+        let apply = self.ride_mob_action(target, vehicle);
+        self.dispatch(center, RequestMode::Resident, move |chunks| apply(chunks))
+    }
+
+    fn ride_mob_action(
+        &self,
+        target: Candidate,
+        vehicle: Option<Candidate>,
+    ) -> impl FnOnce(&mut Chunks) -> Status + Send + 'static + use<> {
+        let center = target.chunk();
         let simulation = self.mobs.clone();
         let owner = self.live.clone();
-        self.dispatch(center, RequestMode::Resident, move |chunks| {
+        move |chunks| {
             if !resident(chunks, &owner, center) {
                 return Status::Missing;
             }
@@ -229,7 +341,7 @@ impl World {
                 }
                 Err(reason) => reason,
             }
-        })
+        }
     }
 }
 

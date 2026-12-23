@@ -20,7 +20,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.logging.Logger;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.SharedConstants;
@@ -74,7 +73,6 @@ public final class PluginLauncher extends LiveHost {
     private final CountDownLatch stop = new CountDownLatch(1);
     private final CountDownLatch finished = new CountDownLatch(1);
     // The native global scheduler requires an owner even for host work.
-    private final Plugin consoleOwner = mock(Plugin.class, withSettings().stubOnly());
     // Native entity views share the non-operator defaults like CraftEntity.
     private final PermissibleBase entityPermissions = new PermissibleBase(null);
     private final PluginSet plugins;
@@ -118,11 +116,8 @@ public final class PluginLauncher extends LiveHost {
         regions.bind(org.bukkit.Bukkit.getServer());
         doReturn(async).when(Bukkit.getServer()).getAsyncScheduler();
         doAnswer(c -> stop.getCount() == 0).when(Bukkit.getServer()).isStopping();
-        doReturn(true).when(consoleOwner).isEnabled();
-        doReturn("Rustolia").when(consoleOwner).getName();
         doReturn(new PluginDescriptionFile("Rustolia", "1", PluginLauncher.class.getName()))
             .when(consoleOwner).getDescription();
-        doReturn(Logger.getLogger("Rustolia")).when(consoleOwner).getLogger();
         doReturn(new LiveTickManager(Bukkit.getServer(), consoleOwner)).when(Bukkit.getServer()).getServerTickManager();
         profiler = new ProfilerCommand(this::liveHealthJson, (sender, report) -> {
             if (stop.getCount() == 0) return;
@@ -666,14 +661,19 @@ public final class PluginLauncher extends LiveHost {
         try {
             var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             for (String line; stop.getCount() != 0 && (line = input.readLine()) != null;) {
-                String command = line.strip();
-                String label = command.startsWith("/") ? command.substring(1).strip() : command;
-                if (label.isEmpty()) continue;
+                String inputLine = line;
                 var completed = new CountDownLatch(1);
                 var fallback = new AtomicReference<Runnable>();
                 scheduler.execute(consoleOwner, () -> {
                     try {
-                        if (stop.getCount() != 0) fallback.set(runConsoleCommand(command));
+                        if (stop.getCount() == 0) return;
+                        var sender = Bukkit.getConsoleSender();
+                        if (sender.isConversing()) {
+                            sender.acceptConversationInput(inputLine);
+                            return;
+                        }
+                        String command = inputLine.strip();
+                        if (!command.isEmpty() && !command.equals("/")) fallback.set(runConsoleCommand(command));
                     } catch (RuntimeException error) {
                         Bootstrap.realStdoutPrintln("Command failed: " + error);
                     } catch (Error error) {

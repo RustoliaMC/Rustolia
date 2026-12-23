@@ -1622,7 +1622,7 @@ impl WorldAccess {
         &self,
         key: ChunkPos,
         entity_id: i32,
-        apply: impl FnOnce(&Chunks) -> Result<T, PluginBlockError>,
+        apply: impl FnOnce(&mut Chunks) -> Result<T, PluginBlockError>,
     ) -> Result<T, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
 
@@ -1649,12 +1649,12 @@ impl WorldAccess {
             .get(&owner)
             .and_then(Weak::upgrade)
             .ok_or(Unavailable)?;
-        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
         chunks
             .get(&key)
             .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
             .ok_or(Unavailable)?;
-        apply(&chunks)
+        apply(&mut chunks)
     }
 }
 

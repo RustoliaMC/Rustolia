@@ -110,6 +110,22 @@ pub(crate) fn set_respawn(
 ) -> Option<i32> {
     let live = crate::plugins::live_access()?;
     result(live.players.check_plugin_owner(id), |()| {
+        // -3 checks rest prevention on the player's current world before the enter event.
+        if dimension == -3 {
+            let world = live.dimension(forced)?;
+            if live.players.dimension(id)? != world.dimension() {
+                return None;
+            }
+            let player = live.players.plugin_player_uuid(id)?;
+            return Some(1 + i32::from(world.plugin_bed_threat(pos, player)?));
+        }
+        // -2 sends a bed head to the live session. Only the actual bed
+        // transition may change the saved spawn point.
+        if dimension == -2 && matches!(forced, 0 | 1) {
+            return result(live.players.plugin_sleep(id, pos, forced == 1), |accepted| {
+                Some(i32::from(accepted))
+            });
+        }
         let point = if dimension == -1 {
             None
         } else {

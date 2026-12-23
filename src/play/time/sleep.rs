@@ -17,6 +17,7 @@ pub(super) enum NightSkip {
 
 struct Member {
     spectator: bool,
+    ignored: bool,
     // Preserve the counter if PlayerBedLeaveEvent vetoes a natural wake.
     wake: Option<i32>,
     check_deep: bool,
@@ -59,8 +60,12 @@ impl Sleep {
     // one player is still asleep. Spectators receive the overlay too.
     fn changed(&mut self, percentage: i32) {
         self.revision = self.revision.wrapping_add(1);
-        self.announcement = (!self.timers.is_empty() && percentage <= 100)
-            .then(|| (self.timers.len() as i32, self.needed(percentage)));
+        self.announcement = (!self.timers.is_empty() && percentage <= 100).then(|| {
+            let votes = self.players.iter().filter(|(id, member)| {
+                !member.spectator && (member.ignored || self.timers.contains_key(*id))
+            }).count();
+            (votes as i32, self.needed(percentage))
+        });
     }
 
     fn wake_all(&mut self) {
@@ -94,14 +99,20 @@ impl State {
             return None;
         }
         let rules = self.rules.values;
-        let mut deep = 0;
+        // Faux sleepers contribute a vote, but cannot advance the night by themselves.
+        let mut any_deep = false;
+        let mut deep = self.sleep.players.values().filter(|m| !m.spectator && m.ignored).count() as i32;
         for (id, ticks) in &mut self.sleep.timers {
             *ticks = (*ticks + 1).min(100);
             // The clock never waits for an owner. A pending decision cannot
             // count as deep sleep even if the connection is slow to poll.
-            deep += i32::from(*ticks == 100 && !self.sleep.players[id].check_deep);
+            let member = &self.sleep.players[id];
+            if *ticks == 100 && !member.check_deep {
+                any_deep = true;
+                deep += i32::from(!member.ignored);
+            }
         }
-        if deep < self.sleep.needed(rules.players_sleeping_percentage) {
+        if !any_deep || deep < self.sleep.needed(rules.players_sleeping_percentage) {
             return None;
         }
         // ServerLevel.tickSleep resolves the next occurrence, even if the
@@ -192,6 +203,7 @@ impl Time {
         let sleep = &mut state.sleep;
         let member = sleep.players.entry(id).or_insert(Member {
             spectator: true,
+            ignored: false,
             wake: None,
             check_deep: false,
             seen: sleep.revision,
@@ -209,6 +221,17 @@ impl Time {
             sleep.active += 1;
         }
         sleep.changed(percentage);
+    }
+
+    pub(in crate::play) fn sleep_ignored(&self, id: i32, ignored: bool) {
+        let mut state = self.0.lock().unwrap();
+        let percentage = state.rules.values.players_sleeping_percentage;
+        if let Some(member) = state.sleep.players.get_mut(&id)
+            && member.ignored != ignored
+        {
+            member.ignored = ignored;
+            state.sleep.changed(percentage);
+        }
     }
 
     pub(in crate::play) fn sleep_leave(&self, id: i32) {
@@ -293,6 +316,28 @@ impl Time {
         };
         (member.wake.take().is_some(), notice)
     }
+}
+
+#[test]
+fn ignored_players_vote_once_and_spectators_do_not_vote() {
+    let mut sleep = Sleep { active: 2, ..Default::default() };
+    for id in 1..=3 {
+        sleep.players.insert(id, Member {
+            spectator: id == 3,
+            ignored: id != 1,
+            wake: None,
+            check_deep: false,
+            seen: 0,
+        });
+    }
+    sleep.changed(100);
+    assert_eq!(sleep.announcement, None);
+    sleep.timers.insert(1, 1);
+    sleep.changed(100);
+    assert_eq!(sleep.announcement, Some((2, 2)));
+    sleep.timers.insert(2, 1);
+    sleep.changed(100);
+    assert_eq!(sleep.announcement, Some((2, 2)));
 }
 
 #[test]

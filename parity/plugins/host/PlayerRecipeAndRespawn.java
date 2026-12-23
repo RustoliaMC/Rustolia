@@ -2,6 +2,13 @@ import com.destroystokyo.paper.event.player.PlayerSetSpawnEvent;
 import com.google.common.base.Preconditions;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.storage.LevelData;
+import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.entity.Player;
 import java.util.stream.Collectors;
 import net.minecraft.util.Mth;
 import org.bukkit.Location;
@@ -69,6 +76,70 @@ final class PlayerRecipeAndRespawn {
         var level = point == null ? null : host.worlds.level(point.dimension());
         return level == null ? null : new Location(level.world,
             point.x(), point.y(), point.z(), point.yaw(), point.pitch());
+    }
+
+    static CompletableFuture<Optional<Location>> lookup(LiveHost host, Player player, boolean validate) {
+        if (!host.ownsEntity(player)) {
+            var result = new CompletableFuture<Optional<Location>>();
+            Runnable retired = () -> result.complete(Optional.empty());
+            if (!player.getScheduler().execute(host.consoleOwner, () -> {
+                try {
+                    lookupOwned(host, player, validate).whenComplete((location, error) -> {
+                        if (error != null) result.completeExceptionally(error);
+                        else result.complete(location);
+                    });
+                } catch (Throwable error) {
+                    result.completeExceptionally(error);
+                }
+            }, retired, 1L)) retired.run();
+            return result;
+        }
+        return lookupOwned(host, player, validate);
+    }
+
+    private static CompletableFuture<Optional<Location>> lookupOwned(LiveHost host, Player player, boolean validate) {
+        var point = host.api.playerRespawn(player.getEntityId());
+        var level = point == null ? null : host.worlds.level(point.dimension());
+        if (level == null) return CompletableFuture.completedFuture(Optional.empty());
+        var world = (CraftWorld) level.world;
+        var data = LevelData.RespawnData.of(world.getHandle().dimension(),
+            new BlockPos(point.x(), point.y(), point.z()), point.yaw(), point.pitch());
+        return lookup(host, world, new ServerPlayer.RespawnConfig(data, point.forced()), validate);
+    }
+
+    static CompletableFuture<Optional<Location>> lookup(LiveHost host, CraftWorld world,
+                                                        ServerPlayer.RespawnConfig config, boolean validate) {
+        var data = config.respawnData();
+        var pos = data.pos();
+        if (!validate) return CompletableFuture.completedFuture(Optional.of(
+            new Location(world, pos.getX(), pos.getY(), pos.getZ(), data.yaw(), data.pitch())));
+        int x = pos.getX() >> 4, z = pos.getZ() >> 4;
+        var result = new CompletableFuture<Optional<Location>>();
+        Runnable resolve = () -> {
+            try {
+                if (!host.owns(world, x, z) || !world.isChunkLoaded(x, z)) {
+                    result.complete(Optional.empty());
+                    return;
+                }
+                result.complete(ServerPlayer.findRespawnAndUseSpawnBlock(world.getHandle(), config, false)
+                    .map(found -> new Location(world, found.position().x, found.position().y,
+                        found.position().z, found.yaw(), found.pitch())));
+            } catch (Throwable error) {
+                result.completeExceptionally(error);
+            }
+        };
+        try {
+            if (!world.isChunkLoaded(x, z)) {
+                host.worlds.chunkAsync(host.worlds.index(world), x, z, true, false, loaded -> {
+                    if (loaded) resolve.run();
+                    else result.complete(Optional.empty());
+                });
+            } else if (host.owns(world, x, z)) resolve.run();
+            else host.scheduler.execute(host.consoleOwner, world, x, z, resolve);
+        } catch (Throwable error) {
+            result.completeExceptionally(error);
+        }
+        return result;
     }
 
     private static RustApiBridge.RespawnPoint point(LiveHost host, Location location, boolean forced) {

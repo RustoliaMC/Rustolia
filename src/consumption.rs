@@ -409,6 +409,11 @@ impl ActiveUse {
     pub fn hand(&self) -> Hand {
         self.hand
     }
+    pub(crate) fn set_remaining(&mut self, ticks: i32) {
+        self.remaining = ticks.clamp(0, self.entry.ticks);
+        self.initial_ticks = self.remaining;
+    }
+
     pub fn remaining(&self) -> i32 {
         self.remaining
     }

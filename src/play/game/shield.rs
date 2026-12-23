@@ -2,11 +2,11 @@
 //! target, region, game rules and reach have been checked by the attack path.
 use super::*;
 use crate::consumption::UseTick;
+use crate::play::roster::player_state::SHIELD_DELAY as RAISE_TICKS;
 use crate::protocol::sound;
 use crate::random::RandomSource;
 
 const SHIELD: &str = "minecraft:shield";
-const RAISE_TICKS: u32 = 5; // BlocksAttacks.blockDelayTicks(0.25s)
 const DURATION: u32 = 72_000;
 const DISABLE_TICKS: i32 = 100; // Weapon.AXE_DISABLES_BLOCKING_FOR_SECONDS
 const DURABILITY: u32 = 336;

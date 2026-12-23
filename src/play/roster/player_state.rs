@@ -8,6 +8,7 @@ use crate::player_data::Vitals;
 pub(in crate::play) const INVISIBLE: u8 = 0x20;
 pub(in crate::play) const GLOWING: u8 = 0x40;
 const MAX_FREEZE_TICKS: i32 = 140;
+pub(in crate::play) const SHIELD_DELAY: u32 = 5; // BlocksAttacks.blockDelayTicks(0.25s)
 
 #[derive(Clone, Copy)]
 pub(in crate::play) struct Controls {
@@ -17,6 +18,7 @@ pub(in crate::play) struct Controls {
     pub visual_fire: Option<bool>,
     pub flying_fall_damage: Option<bool>,
     pub food_rates: [i32; 3],
+    pub sleeping_ignored: bool,
 }
 
 impl Default for Controls {
@@ -28,12 +30,31 @@ impl Default for Controls {
             visual_fire: None,
             flying_fall_damage: None,
             food_rates: Vitals::DEFAULT_RATES,
+            sleeping_ignored: false,
         }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::play) struct ItemUse {
+    pub offhand: bool,
+    pub duration: i32,
+    pub remaining: i32,
+    pub block_delay: Option<i32>,
+}
+
+impl ItemUse {
+    fn blocking(self) -> bool {
+        self.block_delay.is_some_and(|delay| self.duration - self.remaining >= delay)
     }
 }
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::play) struct State {
+    pub active: Option<ItemUse>,
+    pub bed: Option<[i32; 3]>,
+    pub sleep_ticks: i32,
+    pub vehicle: Option<i32>,
     pub controls: Controls,
     pub vitals: Vitals,
     pub portal_cooldown: i32,
@@ -159,6 +180,13 @@ pub(in crate::play) enum Edit {
     Food(i32),
     Saturation(u32),
     Exhaustion(u32),
+    StartUse(ItemUse),
+    Remaining(i32),
+    EndUse { complete: bool },
+    Sleep([i32; 3], bool),
+    Wake(bool),
+    SleepingIgnored(bool),
+    Vehicle(Option<i32>),
 }
 
 impl Edit {
@@ -188,12 +216,47 @@ impl Edit {
             (43, _) => Self::Food(value),
             (44, _) if f32::from_bits(bits).is_finite() => Self::Saturation(bits),
             (45, _) if f32::from_bits(bits).is_finite() => Self::Exhaustion(bits),
+            (52..=55, 0..) => Self::StartUse(ItemUse {
+                offhand: field % 2 != 0,
+                duration: value,
+                remaining: value,
+                block_delay: (field >= 54).then_some(SHIELD_DELAY as i32),
+            }),
+            (56, 0..) => Self::Remaining(value),
+            (57, 0 | 1) => Self::EndUse { complete: value == 1 },
+            (61, 0 | 1) => Self::SleepingIgnored(value == 1),
+            (62, 0 | 1) => Self::Wake(value == 1),
+            (67, 0..) => Self::Vehicle((value != 0).then_some(value)),
             _ => return None,
         })
     }
 
     pub(in crate::play) fn apply(self, state: &mut State, effects: &ActiveEffects) -> bool {
         match self {
+            Self::StartUse(active) => {
+                if state.active.is_none() {
+                    state.active = Some(active);
+                }
+            }
+            Self::Remaining(ticks) => match &mut state.active {
+                Some(active) if ticks <= active.duration => active.remaining = ticks,
+                None if ticks == 0 => (),
+                _ => return false,
+            },
+            Self::EndUse { .. } => state.active = None,
+            Self::Sleep(head, _) => {
+                if state.bed.is_some() {
+                    return false;
+                }
+                state.bed = Some(head);
+                state.sleep_ticks = 0;
+            }
+            Self::Wake(_) => {
+                state.bed = None;
+                state.sleep_ticks = 0;
+            }
+            Self::SleepingIgnored(value) => state.controls.sleeping_ignored = value,
+            Self::Vehicle(vehicle) => state.vehicle = vehicle,
             Self::FallDistance(bits) => state.vitals.fall_distance = f64::from(f32::from_bits(bits)),
             Self::Gravity(enabled) => state.controls.no_gravity = !enabled,
             Self::Silent(value) => state.controls.silent = value,
@@ -428,11 +491,25 @@ impl PlayerEntities {
             43 => state.vitals.food,
             44 => state.vitals.saturation.to_bits() as i32,
             45 => state.vitals.exhaustion.to_bits() as i32,
+            56 => state.active.map_or(0, |a| a.remaining),
+            58 => state.active.map_or(0, |a| 1 + i32::from(a.offhand)),
+            59 => state.active.map_or(0, |a| a.duration - a.remaining),
+            60 => i32::from(state.active.is_some_and(ItemUse::blocking)),
+            61 => i32::from(state.controls.sleeping_ignored),
+            63 => i32::from(state.bed.is_some()),
+            64..=66 => state.bed?[(field - 64) as usize],
+            67 => state.vehicle.unwrap_or(0),
+            68 => state.sleep_ticks,
             _ => return None,
         })
     }
 
-    /// False means that flight was requested without permission.
+    /// Queue a complete head position in one edit, never three independently visible axes.
+    pub fn plugin_sleep(&self, id: i32, head: [i32; 3], force: bool) -> Result<bool, PluginBlockError> {
+        self.edit_plugin_state(id, Edit::Sleep(head, force))
+    }
+
+    /// False means the requested transition is invalid for the projected state.
     pub fn plugin_edit_player_state(
         &self,
         id: i32,
@@ -544,6 +621,30 @@ impl PlayerEntities {
 }
 
 impl Slot {
+    pub(in crate::play) fn current_vehicle(&self) -> Option<i32> {
+        self.staged.lock().ok()?.as_ref()?.metadata.vehicle
+    }
+
+    // Recheck the published chain on attachment and each follow tick. A
+    // disconnect, dimension change or concurrent cycle invalidates the seat.
+    pub(in crate::play) fn player_mount_pose(&self, id: i32) -> Option<super::Pose> {
+        let peers = self.roster.peers.lock().ok()?;
+        let mut current = id;
+        let pose = peers.get(&id)?.pose?.0;
+        for _ in 0..=peers.len() {
+            if current == self.id {
+                return None;
+            }
+            let Some(peer) = peers.get(&current) else { return Some(pose) };
+            if peer.dimension != self.dimension() || peer.metadata.dead {
+                return None;
+            }
+            let Some(parent) = peer.metadata.vehicle else { return Some(pose) };
+            current = parent;
+        }
+        None
+    }
+
     pub(in crate::play) fn take_plugin_combat(&self) -> VecDeque<Damage> {
         self.staged
             .lock()
@@ -585,6 +686,36 @@ impl Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projected_use_rejects_invalid_timers_and_clears_blocking() {
+        let mut state = State::default();
+        let effects = ActiveEffects::default();
+        assert!(!Edit::Remaining(1).apply(&mut state, &effects));
+        assert!(Edit::decode(55, 72_000).unwrap().apply(&mut state, &effects));
+        assert!(!state.active.unwrap().blocking());
+        assert!(Edit::Remaining(71_995).apply(&mut state, &effects));
+        assert!(!Edit::Remaining(72_001).apply(&mut state, &effects));
+        assert!(state.active.unwrap().blocking());
+        assert!(Edit::EndUse { complete: false }.apply(&mut state, &effects));
+        assert!(state.active.is_none());
+    }
+
+    #[test]
+    fn projected_sleep_and_mount_edits_preserve_identity() {
+        let mut state = State::default();
+        let effects = ActiveEffects::default();
+        assert!(Edit::SleepingIgnored(true).apply(&mut state, &effects));
+        assert!(Edit::Sleep([-32, 78, 11], true).apply(&mut state, &effects));
+        assert!(!Edit::Sleep([0; 3], true).apply(&mut state, &effects));
+        assert_eq!(state.bed, Some([-32, 78, 11]));
+        assert!(Edit::Wake(false).apply(&mut state, &effects));
+        assert!(state.bed.is_none() && state.controls.sleeping_ignored);
+        for (id, expected) in [(45, Some(45)), (0, None)] {
+            assert!(Edit::decode(67, id).unwrap().apply(&mut state, &effects));
+            assert_eq!(state.vehicle, expected);
+        }
+    }
 
     #[test]
     fn physics_projection_resets_the_landing_accumulator_and_preserves_overrides() {

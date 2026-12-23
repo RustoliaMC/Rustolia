@@ -22,6 +22,10 @@ impl Player {
 
     pub(in crate::play::game) fn plugin_state(&self, flags: u8) -> State {
         State {
+            active: self.plugin_item_use(),
+            bed: self.sleeping_pos(),
+            sleep_ticks: self.life.sleep_ticks,
+            vehicle: self.ride.as_ref().map(|ride| ride.vehicle_id()),
             controls: self.life.controls,
             vitals: self.life.state,
             portal_cooldown: self.life.portal_cooldown,
@@ -174,6 +178,17 @@ impl Player {
         let applied = edit.apply(&mut state, &self.life.effects);
         if applied {
             match edit {
+                Edit::StartUse(active) => self.plugin_start_use(session, active)?,
+                Edit::Remaining(ticks) => self.plugin_remaining(ticks),
+                Edit::EndUse { complete: true } => self.advance_use(session, true)?,
+                Edit::EndUse { complete: false } => self.cancel_use(session)?,
+                Edit::SleepingIgnored(ignored) => {
+                    self.life.controls.sleeping_ignored = ignored;
+                    session.level_time.sleep_ignored(session.slot.id, ignored);
+                }
+                Edit::Sleep(head, force) => self.plugin_sleep(session, head, force)?,
+                Edit::Wake(set_spawn) => self.plugin_wake(session, set_spawn)?,
+                Edit::Vehicle(target) => self.plugin_ride(session, target)?,
                 Edit::FallDistance(_) | Edit::Food(_) | Edit::Saturation(_) | Edit::Exhaustion(_) => {
                     self.life.state = state.vitals;
                 }
@@ -248,7 +263,14 @@ impl Player {
                 self.life.sent = None;
                 self.sync_health(session)
             }
-            Edit::FallDistance(_)
+            Edit::StartUse(_)
+            | Edit::Remaining(_)
+            | Edit::EndUse { .. }
+            | Edit::SleepingIgnored(_)
+            | Edit::Sleep(..)
+            | Edit::Wake(_)
+            | Edit::Vehicle(_)
+            | Edit::FallDistance(_)
             | Edit::NoPhysics(_)
             | Edit::PortalCooldown(_)
             | Edit::FreezeLocked(_)

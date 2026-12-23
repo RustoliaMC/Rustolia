@@ -344,7 +344,7 @@ final class EntityAdapterDefaults {
             case "isAlliedTo": return args.length > 0 && alliedTo(entity, (Entity) args[0]);
             case "collidesAt": return args.length > 0 && collidesAt(entity, (Location) args[0]);
             case "wouldCollideUsing": return args.length > 0 && collides(entity, (BoundingBox) args[0]);
-            case "addScoreboardTag", "removeScoreboardTag", "addPassenger", "removePassenger", "eject", "leaveVehicle":
+            case "addScoreboardTag", "removeScoreboardTag":
                 return false;
             case "broadcastHurtAnimation":
                 if (args.length > 0) {
@@ -384,9 +384,8 @@ final class EntityAdapterDefaults {
                 case "isInWaterOrBubbleColumn" -> entity.isInWater() || entity.isInBubbleColumn();
                 case "isInWaterOrRainOrBubbleColumn" -> entity.isInWaterOrRain() || entity.isInBubbleColumn();
                 case "hasGravity", "isPersistent", "isVisibleByDefault" -> true;
-                case "getCustomName", "customName", "getVehicle", "getOrigin", "getLastDamageCause",
+                case "getCustomName", "customName", "getOrigin", "getLastDamageCause",
                     "getSource", "getShooter", "getRemoveEventCause", "getRemovalReason" -> null;
-                case "isInsideVehicle" -> entity.getVehicle() != null;
                 case "getOwnerUniqueId" -> entity instanceof Projectile projectile
                     && projectile.getShooter() instanceof Entity shooter ? shooter.getUniqueId() : null;
                 case "getName" -> {
@@ -399,9 +398,6 @@ final class EntityAdapterDefaults {
                 }
                 case "getScoreboardEntryName" -> entity.getUniqueId().toString();
                 case "getScoreboardTags", "getTrackedBy", "getTrackedPlayers" -> Set.of();
-                case "getPassengers" -> List.of();
-                case "getPassenger" -> entity.getPassengers().stream().findFirst().orElse(null);
-                case "isEmpty" -> entity.getPassengers().isEmpty();
                 case "getChunk" -> entity.getLocation().getChunk();
                 case "getServer" -> Bukkit.getServer();
                 case "getFacing" -> CraftBlock.notchToBlockFace(Direction.fromYRot(entity.getYaw()));
@@ -430,6 +426,119 @@ final class EntityAdapterDefaults {
             };
         }
         throw new UnsupportedOperationException(method.toString());
+    }
+
+    private static int vehicleId(LiveHost host, Entity rider) {
+        int id = rider.getEntityId();
+        if (rider instanceof Player) return host.api.playerState(id, RustApiBridge.PlayerState.VEHICLE);
+        var links = host.api.livingView(host.worlds.index(rider.getWorld()), id, RustApiBridge.MOUNTS);
+        return links == null ? 0 : links.getInt();
+    }
+
+    private static Entity vehicle(Entity entity) {
+        var level = RustWorld.liveLevel(entity.getWorld());
+        if (level == null || level.host() == null) return null;
+        return level.liveEntity(vehicleId(level.host(), entity));
+    }
+
+    private static List<Entity> passengers(Entity entity) {
+        var riders = new ArrayList<Entity>();
+        var level = RustWorld.liveLevel(entity.getWorld());
+        if (level == null || level.host() == null) return riders;
+        var host = level.host();
+        int id = entity.getEntityId();
+        var links = host.api.livingView(host.worlds.index(entity.getWorld()), id,
+            entity instanceof Player ? RustApiBridge.PLAYER_RIDERS : RustApiBridge.MOUNTS);
+        if (links != null) {
+            if (!(entity instanceof Player)) links.getInt();
+            while (links.hasRemaining()) {
+                var rider = level.liveEntity(links.getInt());
+                if (rider != null && (!(rider instanceof Player) || vehicleId(host, rider) == id)) riders.add(rider);
+            }
+        }
+        // Pending player edits are visible immediately, before the session installs its seat.
+        for (var player : entity.getWorld().getPlayers()) {
+            if (player != entity && player.isOnline() && vehicleId(host, player) == id && !riders.contains(player))
+                riders.add(player);
+        }
+        return riders;
+    }
+
+    private static void requireMountOwner(LiveHost host, RustWorld level, Entity entity) {
+        if (entity instanceof Player) {
+            if (!host.ownsEntity(entity)) throw new IllegalStateException("Not on player owner");
+        } else {
+            int dimension = host.worlds.index(entity.getWorld());
+            RustWorld.checkEntityWrite(host.api.checkEntityOwner(dimension, entity.getEntityId()));
+            var current = level.liveEntity(entity.getEntityId());
+            if (current == null || !current.getUniqueId().equals(entity.getUniqueId()))
+                throw new IllegalStateException("Stale mount handle");
+        }
+    }
+
+    private static boolean passenger(Entity mount, Entity rider, String operation) {
+        boolean remove = operation.equals("removePassenger");
+        boolean replace = operation.equals("setPassenger");
+        if (rider == null && replace) return false;
+        if (rider == null || !remove && mount.equals(rider))
+            throw new IllegalArgumentException("A distinct passenger is required");
+        var level = RustWorld.liveLevel(mount.getWorld());
+        if (level == null || level.host() == null || mount.getWorld() != rider.getWorld()) return false;
+        var host = level.host();
+        requireMountOwner(host, level, mount);
+        requireMountOwner(host, level, rider);
+        if (!(rider instanceof LivingEntity living) || !(rider instanceof Player || rider instanceof Mob)
+            || !(mount instanceof Player || mount instanceof Mob || mount instanceof org.bukkit.entity.Vehicle))
+            return false;
+        int id = mount.getEntityId();
+        if (remove) {
+            if (vehicleId(host, rider) != id) return false;
+        } else {
+            var seen = new java.util.HashSet<Integer>();
+            for (Entity parent = mount; parent != null; parent = parent.getVehicle()) {
+                if (parent.getEntityId() == rider.getEntityId() || !seen.add(parent.getEntityId())) return false;
+            }
+            if (rider.isDead() || mount.isDead()) return false;
+            if (rider instanceof Player player && (player.isSleeping()
+                || player.getGameMode() == org.bukkit.GameMode.SPECTATOR)) return false;
+            if (replace) mount.eject();
+            if (rider instanceof Player && !(mount instanceof Player)) {
+                var passengers = mount.getPassengers();
+                boolean boat = mount instanceof org.bukkit.entity.Boat;
+                boolean twoSeats = mount instanceof org.bukkit.entity.Camel
+                    || boat && !(mount instanceof org.bukkit.entity.ChestBoat);
+                if (passengers.size() >= (twoSeats ? 2 : 1)
+                    || mount instanceof Mob && passengers.stream().anyMatch(e -> !(e instanceof Player))
+                    || mount instanceof org.bukkit.entity.Minecart
+                        && !(mount instanceof org.bukkit.entity.minecart.RideableMinecart)) return false;
+            }
+            var current = rider.getVehicle();
+            if (current != null && (current.getEntityId() == id || !rider.leaveVehicle())) return false;
+            if (rider.isInsideVehicle()) return false;
+        }
+        // Native mob-to-mob and mob-to-boat edits already fire the ride hooks.
+        if (rider instanceof Player || mount instanceof Player) {
+            if (mount instanceof org.bukkit.entity.Vehicle vehicle
+                && !AnimalEvents.vehicle(host, living, vehicle, remove ? 2 : 0, true).equals("allow")) return false;
+            org.bukkit.event.Event event = remove
+                ? new org.bukkit.event.entity.EntityDismountEvent(rider, mount, true)
+                : new org.bukkit.event.entity.EntityMountEvent(rider, mount);
+            host.manager.callEvent(event);
+            if (((org.bukkit.event.Cancellable) event).isCancelled()
+                || vehicleId(host, rider) != (remove ? id : 0)) return false;
+            requireMountOwner(host, level, mount);
+            requireMountOwner(host, level, rider);
+        }
+        if (rider instanceof Player) {
+            host.api.editPlayerState(rider.getEntityId(), RustApiBridge.PlayerState.VEHICLE, remove ? 0 : id);
+            return true;
+        }
+        int field = mount instanceof Player
+            ? (remove ? RustApiBridge.LEAVE_PLAYER : RustApiBridge.RIDE_PLAYER) : RustApiBridge.RIDE_MOB;
+        int status = host.api.editEntity(host.worlds.index(mount.getWorld()), rider.getEntityId(), field,
+            remove && !(mount instanceof Player) ? 0 : id, null);
+        if (status < 0) RustWorld.checkEntityWrite(status);
+        return status == 1 && vehicleId(host, rider) == (remove ? 0 : id);
     }
 
     static Object entity(Entity entity, String method, Object... args) {
@@ -479,7 +588,22 @@ final class EntityAdapterDefaults {
             case "setInvulnerableTime" -> { state(entity).invulnerableTime = (int) args[0]; yield null; }
             case "hasNoPhysics" -> state(entity).noPhysics;
             case "setNoPhysics" -> { state(entity).noPhysics = (boolean) args[0]; yield null; }
-            case "setPassenger" -> args[0] != null && entity.addPassenger((Entity) args[0]);
+            case "getVehicle" -> vehicle(entity);
+            case "isInsideVehicle" -> entity.getVehicle() != null;
+            case "getPassengers" -> passengers(entity);
+            case "getPassenger" -> entity.getPassengers().stream().findFirst().orElse(null);
+            case "isEmpty" -> entity.getPassengers().isEmpty();
+            case "setPassenger", "addPassenger", "removePassenger" ->
+                passenger(entity, (Entity) args[0], method);
+            case "leaveVehicle" -> {
+                var current = entity.getVehicle();
+                yield current != null && current.removePassenger(entity);
+            }
+            case "eject" -> {
+                var riders = entity.getPassengers();
+                for (var rider : riders.reversed()) entity.removePassenger(rider);
+                yield !riders.isEmpty();
+            }
             case "getPortalCooldown" -> state(entity).portalCooldown;
             case "setPortalCooldown" -> { state(entity).portalCooldown = (int) args[0]; yield null; }
             case "isSneaking" -> state(entity).sneaking;

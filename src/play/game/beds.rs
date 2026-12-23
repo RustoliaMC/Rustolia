@@ -35,6 +35,7 @@ use announce::announce;
 pub(super) enum Wake {
     Normal,
     Forced,
+    Plugin,
     Teleport,
     Disconnect,
 }
@@ -62,7 +63,7 @@ impl Player {
         {
             return Ok(false);
         }
-        self.try_sleep(session, bed)?;
+        self.try_sleep(session, bed, None)?;
         // AbstractBedBlock returns SUCCESS_SERVER for a valid pair,
         // including when a listener or the sleep rules deny entry.
         Ok(true)
@@ -81,7 +82,43 @@ impl Player {
         Ok(())
     }
 
-    fn try_sleep(&mut self, session: &mut Session<'_>, bed: Bed) -> io::Result<()> {
+    pub(super) fn plugin_sleep(&mut self, session: &mut Session<'_>, head: [i32; 3], force: bool) -> io::Result<()> {
+        if self.dead() || self.life.sleeping.is_some() || self.abilities.mode == GameMode::Spectator {
+            return Ok(());
+        }
+        let Some(bed) = session.view.block(head).and_then(|b| Bed::from_half(head, &b)) else {
+            return Ok(());
+        };
+        if bed.head != head || bed.occupied
+            || !session.view.block(bed.foot).is_some_and(|b| bed.matches(bed.foot, &b))
+        {
+            return Ok(());
+        }
+        if self.ride.is_some() {
+            self.stop_ride_for_teleport(session, false)?;
+            if self.ride.is_some() {
+                return Ok(());
+            }
+        }
+        self.try_sleep(session, bed, Some(force))
+    }
+
+    pub(super) fn plugin_wake(&mut self, session: &mut Session<'_>, set_spawn: bool) -> io::Result<()> {
+        if set_spawn && let Some(bed) = self.life.sleeping
+            && !bed.straw() && session.world.dimension() == BuiltinDimension::Overworld
+        {
+            session.slot.receive_spawnpoint(&mut self.life.respawn, false);
+            session.set_spawn(&mut self.life.respawn, Some(RespawnConfig {
+                dimension: OVERWORLD.into(),
+                pos: bed.head,
+                rotation: self.pose.rotation,
+                forced: false,
+            }))?;
+        }
+        self.leave_bed(session, Wake::Plugin)
+    }
+
+    fn try_sleep(&mut self, session: &mut Session<'_>, bed: Bed, plugin: Option<bool>) -> io::Result<()> {
         let destructive = session.world.dimension() != crate::level::BuiltinDimension::Overworld;
         if bed.occupied {
             // The occupied branch precedes both bed-entry callbacks.
@@ -149,11 +186,15 @@ impl Player {
                 BedEnterResult::Ok
             }
         };
-        let reply = session.control(PlayerControl::BedEnter {
-            pos: bed.head,
-            result,
-            dark,
-        })?;
+        // Bukkit already dispatched the enter event synchronously on the region owner.
+        let reply = if let Some(force) = plugin {
+            if !force && result != BedEnterResult::Ok {
+                return Ok(());
+            }
+            ControlReply { allow_bed: force, ..Default::default() }
+        } else {
+            session.control(PlayerControl::BedEnter { pos: bed.head, result, dark })?
+        };
         if reply.cancelled || (!reply.allow_bed && result != BedEnterResult::Ok) {
             let result = if reply.cancelled {
                 BedEnterResult::OtherProblem
@@ -245,7 +286,11 @@ impl Player {
             return Ok(());
         };
         let send = cause != Wake::Disconnect;
-        let decision = self.life_event(session, PlayerControl::BedLeave { pos: bed.head });
+        let decision = if cause == Wake::Plugin {
+            Ok(ControlReply::default())
+        } else {
+            self.life_event(session, PlayerControl::BedLeave { pos: bed.head })
+        };
         if cause == Wake::Normal && decision.as_ref().is_ok_and(|reply| reply.cancelled) {
             // A natural wake has consumed the vote. Preserve the player
             // and let the next tick reevaluate the bed rule after a veto.
@@ -322,6 +367,7 @@ impl Player {
         let spectator = self.abilities.mode == GameMode::Spectator;
         if session.cursor.spectator != Some(spectator) {
             session.level_time.sleep_join(id, spectator);
+            session.level_time.sleep_ignored(id, self.life.controls.sleeping_ignored);
             session.cursor.spectator = Some(spectator);
         }
         if !std::mem::take(&mut session.cursor.sleep_changed) && self.life.sleeping.is_none() {

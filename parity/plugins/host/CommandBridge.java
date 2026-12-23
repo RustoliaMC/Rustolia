@@ -81,7 +81,7 @@ final class CommandBridge {
     final PluginAdmission admission;
     final PlayerChannels channels;
     final PlayerResourcePacks packs;
-    private final MethodHandle read, write, playerState, sleepTicks, living;
+    private final MethodHandle read, write, playerState, living;
     final MemorySegment callback;
 
     CommandBridge(LiveHost host, SimpleCommandMap map, SymbolLookup symbols, Arena arena)
@@ -109,8 +109,6 @@ final class CommandBridge {
         read = linker.downcallHandle(symbols.findOrThrow("rustolia_command_read"),
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
         playerState = linker.downcallHandle(symbols.findOrThrow("rustolia_live_player_state"),
-            FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
-        sleepTicks = linker.downcallHandle(symbols.findOrThrow("rustolia_live_sleep_ticks"),
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
         write = linker.downcallHandle(symbols.findOrThrow("rustolia_command_write"),
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT));
@@ -451,23 +449,8 @@ final class CommandBridge {
         doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.GLOWING,
             call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setGlowing(anyBoolean());
         doAnswer(call -> (living(id, 0) & 4) != 0).when(player).isRiptiding();
-        doAnswer(call -> (living(id, 0) & 256) != 0).when(player).isInsideVehicle();
         doAnswer(call -> living(id, 1)).when(player).getArrowsInBody();
         doAnswer(call -> living(id, 2)).when(player).getBeeStingersInBody();
-        doAnswer(call -> (living(id, 0) & 1) != 0).when(player).hasActiveItem();
-        doAnswer(call -> (living(id, 0) & 2) != 0
-            ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND).when(player).getActiveItemHand();
-        doCallRealMethod().when(player).isHandRaised();
-        doCallRealMethod().when(player).getHandRaised();
-        doAnswer(call -> {
-            int flags = living(id, 0);
-            if ((flags & 1) == 0) return org.bukkit.inventory.ItemStack.empty();
-            var held = (flags & 2) == 0 ? player.getInventory().getItemInMainHand()
-                : player.getInventory().getItemInOffHand();
-            return held == null ? org.bukkit.inventory.ItemStack.empty() : held.clone();
-        }).when(player).getActiveItem();
-        doAnswer(call -> ((state(id) >>> 24) & 255) == 2).when(player).isSleeping();
-        doAnswer(call -> Math.toIntExact((long) sleepTicks.invokeExact(id))).when(player).getSleepTicks();
         doAnswer(call -> movement((int) (state(id) >>> 16) & 127)).when(player).getCurrentInput();
         doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1).when(player).getAllowFlight();
         doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FLYING) == 1).when(player).isFlying();
@@ -514,8 +497,9 @@ final class CommandBridge {
             return new org.bukkit.util.BoundingBox(at.getX() - radius, at.getY(), at.getZ() - radius,
                 at.getX() + radius, at.getY() + height, at.getZ() + radius);
         }).when(player).getBoundingBox();
+        var conversations = CraftHandles.conversations(player);
         org.mockito.stubbing.Answer<Void> messages = call -> {
-            if (!player.isOnline()
+            if (!player.isOnline() || conversations.isConversingModaly()
                 || player.getClientOption(ClientOption.CHAT_VISIBILITY) == ClientOption.ChatVisibility.HIDDEN) return null;
             var arguments = call.getRawArguments();
             var content = arguments[arguments.length - 1];
@@ -680,6 +664,13 @@ final class CommandBridge {
     }
 
     List<ChatEvents.Delivery> chat(Player player, String text) {
+        if (player.isConversing()) {
+            // Connection workers must never run plugin prompts or issue packets.
+            player.getScheduler().execute(host.consoleOwner, () -> {
+                if (player.isOnline()) player.acceptConversationInput(text);
+            }, null, 1L);
+            return List.of();
+        }
         return ChatEvents.dispatch(host, player, text);
     }
 

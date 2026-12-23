@@ -199,6 +199,7 @@ final class LiveGame extends LiveHost {
             CommandBridge.attachSwing(this, player, entity);
             var admission = new PluginAdmission(this);
             admission.bindPlayer(player);
+            PlayerRecipeAndRespawn.attach(this, (CraftPlayer) player);
             admission.attach(player);
             attachPlayerMethods(this, player);
             doAnswer(call -> scheduler.findEntity(id) == entity).when(player).isOnline();
@@ -283,6 +284,8 @@ final class LiveGame extends LiveHost {
                 if (!event.isCancelled() && event.getMessage().startsWith("/")) {
                     Bukkit.dispatchCommand(player, event.getMessage().substring(1));
                 }
+            } else if (player.isConversing()) {
+                player.acceptConversationInput(text);
             } else {
                 CompletableFuture.runAsync(() -> {
                     for (var delivery : ChatEvents.dispatch(host, player, text)) {
@@ -364,7 +367,7 @@ final class LiveGame extends LiveHost {
 
     private static final class Presentation {
         volatile double healthScale = 20;
-        volatile boolean healthScaled, sleepingIgnored, seenWinScreen;
+        volatile boolean healthScaled, seenWinScreen;
         volatile Instant activeSince = Instant.now();
         volatile Integer attackResetTick;
     }
@@ -383,8 +386,6 @@ final class LiveGame extends LiveHost {
             return null;
         }).when(player).setHealthScale(anyDouble());
         doAnswer(call -> { state.healthScaled = call.getArgument(0); return null; }).when(player).setHealthScaled(anyBoolean());
-        doAnswer(call -> state.sleepingIgnored).when(player).isSleepingIgnored();
-        doAnswer(call -> { state.sleepingIgnored = call.getArgument(0); return null; }).when(player).setSleepingIgnored(anyBoolean());
         doAnswer(call -> Duration.between(state.activeSince, Instant.now())).when(player).getIdleDuration();
         doAnswer(call -> { state.activeSince = Instant.now(); return null; }).when(player).resetIdleDuration();
         doAnswer(call -> state.seenWinScreen).when(player).hasSeenWinScreen();
@@ -575,6 +576,125 @@ final class LiveGame extends LiveHost {
         }
     }
 
+    private static void attachItemUse(RustApiBridge api, Player player) {
+        int id = player.getEntityId();
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.USE_HAND) != 0).when(player).hasActiveItem();
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.USE_HAND) == 2
+            ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND).when(player).getActiveItemHand();
+        doAnswer(call -> {
+            int hand = api.playerState(id, RustApiBridge.PlayerState.USE_HAND);
+            if (hand == 0) return org.bukkit.inventory.ItemStack.empty();
+            var item = hand == 2 ? player.getInventory().getItemInOffHand() : player.getInventory().getItemInMainHand();
+            return item == null ? org.bukkit.inventory.ItemStack.empty() : item.clone();
+        }).when(player).getActiveItem();
+        doAnswer(call -> {
+            EquipmentSlot slot = call.getArgument(0);
+            if (slot != EquipmentSlot.HAND && slot != EquipmentSlot.OFF_HAND)
+                throw new IllegalArgumentException("A hand slot is required");
+            api.checkPlayerOwner(id);
+            if (player.hasActiveItem() || player.isDead() || player.getGameMode() == org.bukkit.GameMode.SPECTATOR)
+                return null;
+            boolean off = slot == EquipmentSlot.OFF_HAND;
+            var held = off ? player.getInventory().getItemInOffHand() : player.getInventory().getItemInMainHand();
+            if (held == null || held.isEmpty() || player.hasCooldown(held)) return null;
+            var field = held.getType() == Material.SHIELD
+                ? (off ? RustApiBridge.PlayerState.SHIELD_OFF : RustApiBridge.PlayerState.SHIELD_MAIN)
+                : (off ? RustApiBridge.PlayerState.USE_OFF : RustApiBridge.PlayerState.USE_MAIN);
+            return api.editPlayerState(id, field, held.getMaxItemUseDuration(player));
+        }).when(player).startUsingItem(nullable(EquipmentSlot.class));
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.END_USE, 0)).when(player).clearActiveItem();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.END_USE, 1)).when(player).completeUsingActiveItem();
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.USE_REMAINING)).when(player).getActiveItemRemainingTime();
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.USE_ELAPSED)).when(player).getActiveItemUsedTime();
+        doAnswer(call -> {
+            int ticks = call.getArgument(0);
+            if (ticks < 0) throw new IllegalArgumentException("Ticks must be non-negative");
+            return api.editPlayerState(id, RustApiBridge.PlayerState.USE_REMAINING, ticks);
+        }).when(player).setActiveItemRemainingTime(anyInt());
+        doAnswer(call -> player.getActiveItemRemainingTime()).when(player).getItemInUseTicks();
+        doAnswer(call -> { player.setActiveItemRemainingTime(call.getArgument(0)); return null; })
+            .when(player).setItemInUseTicks(anyInt());
+        doCallRealMethod().when(player).isHandRaised();
+        doCallRealMethod().when(player).getHandRaised();
+        doCallRealMethod().when(player).getHandRaisedTime();
+        doCallRealMethod().when(player).getItemUseRemainingTime();
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.BLOCKING) != 0).when(player).isBlocking();
+    }
+
+    private static void attachSleep(LiveHost host, Player player) {
+        int id = player.getEntityId();
+        var api = host.api;
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.SLEEPING) != 0).when(player).isSleeping();
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.SLEEP_TICKS)).when(player).getSleepTicks();
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.SLEEP_IGNORED) != 0).when(player).isSleepingIgnored();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.SLEEP_IGNORED,
+            call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setSleepingIgnored(anyBoolean());
+        doAnswer(call -> {
+            if (!player.isSleeping()) throw new IllegalStateException("Not sleeping");
+            return new Location(player.getWorld(), api.playerState(id, RustApiBridge.PlayerState.BED_X),
+                api.playerState(id, RustApiBridge.PlayerState.BED_Y), api.playerState(id, RustApiBridge.PlayerState.BED_Z));
+        }).when(player).getBedLocation();
+        doAnswer(call -> {
+            api.checkPlayerOwner(id);
+            if (!player.isSleeping()) throw new IllegalStateException("Cannot wakeup if not sleeping");
+            var leave = new org.bukkit.event.player.PlayerBedLeaveEvent(player,
+                player.getBedLocation().getBlock(), call.getArgument(0));
+            host.manager.callEvent(leave);
+            if (leave.isCancelled() || !player.isSleeping()) return null;
+            return api.editPlayerState(id, RustApiBridge.PlayerState.WAKE, leave.shouldSetSpawnLocation() ? 1 : 0);
+        }).when(player).wakeup(anyBoolean());
+        doAnswer(call -> {
+            Location at = call.getArgument(0);
+            if (at == null || at.getWorld() == null || at.getWorld() != player.getWorld())
+                throw new IllegalArgumentException("Sleep location must be in the player's world");
+            at.checkFinite();
+            api.checkPlayerOwner(id);
+            boolean force = call.getArgument(1);
+            var world = at.getWorld();
+            if (!host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4))
+                throw new IllegalStateException("Bed belongs to a different region");
+            if (player.isDead() || player.isSleeping() || player.getGameMode() == org.bukkit.GameMode.SPECTATOR)
+                return false;
+            var block = at.getBlock();
+            if (!(block.getBlockData() instanceof org.bukkit.block.data.type.Bed bed) || bed.isOccupied()) return false;
+            var head = bed.getPart() == org.bukkit.block.data.type.Bed.Part.HEAD ? block : block.getRelative(bed.getFacing());
+            var foot = head.getRelative(bed.getFacing().getOppositeFace());
+            if (!host.owns(world, head.getX() >> 4, head.getZ() >> 4)
+                || !host.owns(world, foot.getX() >> 4, foot.getZ() >> 4))
+                throw new IllegalStateException("Bed belongs to a different region");
+            if (head.getType() != foot.getType() || !(head.getBlockData() instanceof org.bukkit.block.data.type.Bed top)
+                || top.isOccupied() || top.getPart() != org.bukkit.block.data.type.Bed.Part.HEAD
+                || !(foot.getBlockData() instanceof org.bukkit.block.data.type.Bed bottom)
+                || bottom.getPart() != org.bukkit.block.data.type.Bed.Part.FOOT || top.getFacing() != bottom.getFacing())
+                return false;
+            // Expose cancellation before returning from sleep(), while the player is still awake.
+            boolean dark = force || !world.isDayTime() || world.isThundering();
+            int problem = 0;
+            if (!force) {
+                if (world.getEnvironment() != org.bukkit.World.Environment.NORMAL) problem = 11;
+                else if (!nearBed(player.getLocation(), head) && !nearBed(player.getLocation(), foot)) problem = 1;
+                else if (head.getRelative(0, 1, 0).getType().isOccluding()
+                    || foot.getRelative(0, 1, 0).getType().isOccluding()) problem = 2;
+                else if (!dark) problem = 3;
+                else if (player.getGameMode() != org.bukkit.GameMode.CREATIVE
+                    && api.bedThreat(id, host.worlds.index(world), head.getX(), head.getY(), head.getZ())) problem = 4;
+            }
+            var input = java.nio.ByteBuffer.allocate(BedEvents.LENGTH)
+                .putInt(head.getX()).putInt(head.getY()).putInt(head.getZ())
+                .put((byte) problem).put((byte) (dark ? 1 : 0));
+            String decision = BedEvents.dispatch(host, player, input.array(), BedEvents.LENGTH);
+            boolean allow = decision.equals("allow");
+            if (decision.equals("cancel") || problem != 0 && !allow || player.isSleeping()
+                || !head.getBlockData().equals(top) || !foot.getBlockData().equals(bottom)) return false;
+            return api.sleep(id, head.getX(), head.getY(), head.getZ(), force || allow);
+        }).when(player).sleep(nullable(Location.class), anyBoolean());
+    }
+
+    private static boolean nearBed(Location player, org.bukkit.block.Block block) {
+        return Math.abs(player.getX() - block.getX() - 0.5) <= 3 && Math.abs(player.getY() - block.getY()) <= 2
+            && Math.abs(player.getZ() - block.getZ() - 0.5) <= 3;
+    }
+
     private static void attachHumanMethods(LiveHost host, Player player) {
         var leftShoulder = new AtomicReference<Entity>();
         var rightShoulder = new AtomicReference<Entity>();
@@ -599,7 +719,7 @@ final class LiveGame extends LiveHost {
             && !player.isClimbing() && !player.isInsideVehicle()).when(player).canCriticalAttack(nullable(Entity.class));
         doAnswer(call -> null).when(player).fireworkBoost(nullable(org.bukkit.inventory.ItemStack.class));
         doAnswer(call -> player.getCooledAttackStrength(0F)).when(player).getAttackCooldown();
-        doAnswer(call -> player.getRespawnLocation()).when(player).getBedLocation();
+        attachSleep(host, player);
         doAnswer(call -> player.getRespawnLocation()).when(player).getPotentialBedLocation();
         doAnswer(call -> {
             var hook = FishingEvents.current.get();
@@ -611,8 +731,7 @@ final class LiveGame extends LiveHost {
             }
             return null;
         }).when(player).getFishHook();
-        doAnswer(call -> player.isHandRaised() && player.getActiveItem() != null
-            && player.getActiveItem().getType() == Material.SHIELD).when(player).isBlocking();
+        attachItemUse(host.api, player);
         doAnswer(call -> player.isSleeping() && player.getSleepTicks() >= 100).when(player).isDeeplySleeping();
         doReturn(false).when(player).setWindowProperty(nullable(InventoryView.Property.class), anyInt());
         var riptide = new AtomicReference<RiptideAttack>();
@@ -662,7 +781,16 @@ final class LiveGame extends LiveHost {
         doAnswer(shared).when(player).createSnapshot();
         doAnswer(shared).when(player).getInvulnerableTime();
         doAnswer(shared).when(player).setInvulnerableTime(anyInt());
+        doAnswer(shared).when(player).getVehicle();
+        doAnswer(shared).when(player).isInsideVehicle();
+        doAnswer(shared).when(player).getPassengers();
+        doAnswer(shared).when(player).getPassenger();
+        doAnswer(shared).when(player).isEmpty();
         doAnswer(shared).when(player).setPassenger(nullable(Entity.class));
+        doAnswer(shared).when(player).addPassenger(nullable(Entity.class));
+        doAnswer(shared).when(player).removePassenger(nullable(Entity.class));
+        doAnswer(shared).when(player).leaveVehicle();
+        doAnswer(shared).when(player).eject();
         doAnswer(shared).when(player).spawnAt(nullable(Location.class), nullable(SpawnReason.class));
         doAnswer(shared).when(player).spawnAt(nullable(Location.class));
         var sneaking = new AtomicReference<Boolean>();

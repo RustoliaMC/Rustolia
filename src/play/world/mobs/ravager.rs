@@ -318,7 +318,25 @@ impl World {
 
 /// Reconcile against the live groups, never a copy of the rider kept by
 /// the vehicle. Dead or absent partners release their seat this tick.
+pub(super) fn position_riders_with_players(
+    next: &mut HashMap<ChunkPos, Vec<Mob>>,
+    players: &[crate::mobs::Target],
+    owner: &TickWorld,
+) {
+    position_riders_at(next, |id| players.iter().find(|player| player.id == id).filter(|player| {
+        owner.owns(EntityPose { pos: player.pos, ..Default::default() }.chunk())
+    }));
+}
+
+#[cfg(test)]
 pub(super) fn position_riders(next: &mut HashMap<ChunkPos, Vec<Mob>>) {
+    position_riders_at(next, |_| None);
+}
+
+fn position_riders_at<'a>(
+    next: &mut HashMap<ChunkPos, Vec<Mob>>,
+    player: impl Fn(i32) -> Option<&'a crate::mobs::Target>,
+) {
     let mut riders = std::collections::BTreeMap::new();
     for group in next.values_mut() {
         for mut rider in group.extract_if(.., |m| m.brain.mob_mount.is_some()) {
@@ -342,14 +360,41 @@ pub(super) fn position_riders(next: &mut HashMap<ChunkPos, Vec<Mob>>) {
         .or_else(|| riders.first_key_value())
     {
         let mut rider = riders.remove(&id).unwrap();
-        rider.brain.mob_mount = None;
-        rider.brain.boarding_cooldown = 60;
+        if let Some(target) = rider.brain.mob_mount.and_then(&player) {
+            rider.pose.pos = target.pos;
+            rider.pose.pos[1] = target.body.max[1];
+            rider.pose.motion = [0.; 3];
+            rider.pose.grounded = false;
+            rider.fall_distance = 0.;
+        } else {
+            rider.brain.mob_mount = None;
+            rider.brain.boarding_cooldown = 60;
+        }
         place_riders(&mut rider, &mut riders, &mut positioned);
         positioned.push(rider);
     }
     for rider in positioned {
         next.entry(rider.pose.chunk()).or_default().push(rider);
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn plugin_rider_follows_player_and_detaches_when_player_leaves() -> io::Result<()> {
+    alerts::ground_test(true, |sim, live, _, key, _| {
+        let players = sim.players.mob_targets();
+        let player = &players[0];
+        let mut rider = sim.spawn(Kind::Cow, [40.5, 64., 40.5], false)?;
+        rider.brain.mob_mount = Some(player.id);
+        let mut next = HashMap::from([(key, vec![rider])]);
+        position_riders_with_players(&mut next, &players, live);
+        let rider = &next[&key][0];
+        assert_eq!(rider.brain.mob_mount, Some(player.id));
+        assert_eq!(rider.pose.pos, [player.pos[0], player.body.max[1], player.pos[2]]);
+        position_riders_with_players(&mut next, &[], live);
+        assert_eq!(next[&key][0].brain.mob_mount, None);
+        Ok(())
+    })
 }
 
 fn place_riders(

@@ -424,6 +424,7 @@ pub(super) struct Tracker {
     tab_roster: Option<Arc<TabRoster>>,
     tab_peers: BTreeMap<i32, TrackedTab>,
     peers: BTreeMap<i32, Tracked>,
+    own_vehicle: Option<i32>,
     pub(super) boosts: boosts::Tracker,
     hide_players: bool,
     legacy_attack: bool,
@@ -502,6 +503,13 @@ impl Tracker {
         self.peers.get(&id).is_some_and(|peer| peer.shown.is_some())
     }
 
+    pub(super) fn player_riders(&self, me: i32) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.peers.iter()
+            .filter(|(_, peer)| peer.shown.is_some())
+            .filter_map(|(&id, peer)| Some((id, peer.metadata.vehicle?)))
+            .chain(self.own_vehicle.map(|vehicle| (me, vehicle)))
+    }
+
     pub(super) fn changed_world(&mut self, world: &World) {
         self.hide_players = world
             .visual_settings()
@@ -511,6 +519,7 @@ impl Tracker {
         self.mob_waypoints.clear();
         self.boosts = Default::default();
         self.peers.clear();
+        self.own_vehicle = None;
     }
 
     pub(super) fn new(visuals: &Visuals, legacy_attack: bool) -> Self {
@@ -789,6 +798,7 @@ impl Tracker {
                 }
             }
         }
+        self.own_vehicle = slot.current_vehicle();
         for (source, packet, data, knockback) in events {
             let Some(movement) = self
                 .peers

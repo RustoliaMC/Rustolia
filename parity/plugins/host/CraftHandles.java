@@ -90,9 +90,13 @@ import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.conversations.Conversable;
+import org.bukkit.conversations.Conversation;
+import org.bukkit.conversations.ConversationAbandonedEvent;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBlock;
+import org.bukkit.craftbukkit.conversations.ConversationTracker;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftHumanEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
@@ -143,8 +147,26 @@ final class CraftHandles {
         }).when(handle).setPermanentlyInvulnerable(anyBoolean());
     }
 
+    static void conversations(Conversable sender, Class<?> owner) {
+        bindField(owner, sender, "conversationTracker", new ConversationTracker());
+        doCallRealMethod().when(sender).beginConversation(any(Conversation.class));
+        doCallRealMethod().when(sender).isConversing();
+        doCallRealMethod().when(sender).acceptConversationInput(anyString());
+        doCallRealMethod().when(sender).abandonConversation(any(Conversation.class));
+        doCallRealMethod().when(sender).abandonConversation(any(Conversation.class), any(ConversationAbandonedEvent.class));
+    }
+
+    static ConversationTracker conversations(CraftPlayer player) {
+        try {
+            return (ConversationTracker) field(CraftPlayer.class, "conversationTracker").get(player);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Missing player conversation tracker", error);
+        }
+    }
+
     static CraftPlayer player(int id, GameProfile profile) {
         var player = mock(CraftPlayer.class, EntityAdapterDefaults.mockSettings());
+        conversations(player, CraftPlayer.class);
         var handle = mock(ServerPlayer.class, withSettings().stubOnly());
         var server = Bukkit.getServer();
         if (server instanceof CraftServer craftServer) {
@@ -367,12 +389,17 @@ final class CraftHandles {
         }));
         // Inline interception includes final Canvas methods. Only the queries
         // below can run, and no method executes against a real NMS level.
+        var attributes = net.minecraft.world.attribute.EnvironmentAttributeSystem.builder();
+        if (dimensionType != null) attributes.addConstantLayer(dimensionType.value().attributes());
+        var environment = attributes.build();
         var handle = mock(ServerLevel.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getWorld" -> world;
             case "getCraftServer" -> craftServer;
             case "getLevel" -> call.getMock();
             case "getServer" -> server;
             case "getGameRules" -> gameRules;
+            case "environmentAttributes" -> environment;
+            case "getBlockFloorHeight", "getBlockCollisions", "getBlockCollisionsFromContext" -> call.callRealMethod();
             case "getScoreboard" -> {
                 var manager = craftServer == null ? null : craftServer.getScoreboardManager();
                 var main = manager == null ? null : manager.getMainScoreboard();

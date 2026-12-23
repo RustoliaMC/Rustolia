@@ -111,6 +111,8 @@ abstract class LiveHost {
     final RustWorld blocks;
     final MountedWorlds worlds;
     final CommandBridge commands;
+    final org.bukkit.plugin.Plugin consoleOwner = org.mockito.Mockito.mock(org.bukkit.plugin.Plugin.class,
+        org.mockito.Mockito.withSettings().stubOnly());
     private final MemorySegment commandEvents;
     private final MethodHandle baseCommand, commandRead, commandWrite;
     private final ConcurrentHashMap<Integer, World> respawnOrigins = new ConcurrentHashMap<>();
@@ -118,6 +120,9 @@ abstract class LiveHost {
     LiveHost(Arena arena, Path library, PaperPluginManagerImpl manager, org.bukkit.command.SimpleCommandMap map)
             throws ReflectiveOperationException {
         this.manager = manager;
+        org.mockito.Mockito.doReturn(true).when(consoleOwner).isEnabled();
+        org.mockito.Mockito.doReturn("Rustolia").when(consoleOwner).getName();
+        org.mockito.Mockito.doReturn(java.util.logging.Logger.getLogger("Rustolia")).when(consoleOwner).getLogger();
         var linker = Linker.nativeLinker();
         symbols = SymbolLookup.libraryLookup(library, arena);
         setEventMask = symbols.find("rustolia_live_set_event_mask")
@@ -339,8 +344,14 @@ abstract class LiveHost {
         switch (event) {
             case JOIN -> manager.callEvent(new PlayerJoinEvent(player, (Component) null));
             case QUIT -> {
-                if (commands != null) commands.disconnects.quit(player);
-                else manager.callEvent(new PlayerQuitEvent(player, (Component) null, PlayerQuitEvent.QuitReason.DISCONNECTED));
+                try {
+                    if (commands != null) commands.disconnects.quit(player);
+                    else manager.callEvent(new PlayerQuitEvent(player, (Component) null, PlayerQuitEvent.QuitReason.DISCONNECTED));
+                } finally {
+                    if (player instanceof org.bukkit.craftbukkit.entity.CraftPlayer craft && craft.isConversing()) {
+                        CraftHandles.conversations(craft).abandonAllConversations();
+                    }
+                }
             }
             case LOADED, LOAD_TIMEOUT -> manager.callEvent(new PlayerClientLoadedWorldEvent(player, event == Lifecycle.LOAD_TIMEOUT));
         }

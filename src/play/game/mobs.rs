@@ -50,6 +50,7 @@ pub(super) struct Tracker {
     withers: crate::protocol::boss::Tracker,
     knots: BTreeMap<i32, [u8; 16]>,
     known: HashMap<i32, Observed>,
+    player_passengers: BTreeMap<i32, Vec<i32>>,
     spawns: SpawnBudget,
     filter_velocity: bool,
     was_dead: bool,
@@ -60,6 +61,7 @@ struct Observed {
     uuid: [u8; 16],
     base: EntityPose,
     in_cart: bool,
+    mount: Option<i32>,
     head_yaw: u8,
     metadata: Metadata,
     mannequin: Option<Arc<crate::mobs::Mannequin>>,
@@ -158,6 +160,27 @@ impl Tracker {
         peers: &tracking::Tracker,
         boats: &tracking::boats::Tracker,
     ) -> io::Result<()> {
+        // A player can carry both players and mobs. Send a single complete
+        // list only after both pairing passes, including on retracking.
+        let mut passengers = BTreeMap::<i32, Vec<i32>>::new();
+        let riders = self.known.iter().filter_map(|(&id, mob)| Some((id, mob.mount?)));
+        for (rider, vehicle) in peers.player_riders(me).chain(riders) {
+            if vehicle == me || peers.shown(vehicle) {
+                passengers.entry(vehicle).or_default().push(rider);
+            }
+        }
+        for &vehicle in self.player_passengers.keys() {
+            if !passengers.contains_key(&vehicle) && (vehicle == me || peers.shown(vehicle)) {
+                tracking::boats::passengers(conn, vehicle, &[])?;
+            }
+        }
+        for (&vehicle, riders) in &mut passengers {
+            riders.sort_unstable();
+            if self.player_passengers.get(&vehicle) != Some(&*riders) {
+                tracking::boats::passengers(conn, vehicle, riders)?;
+            }
+        }
+        self.player_passengers = passengers;
         // Holder and follower can arrive in either order in the pairing pass.
         let holders: std::collections::BTreeSet<_> = self
             .known
@@ -1624,6 +1647,7 @@ impl Observed {
             uuid: mob.uuid,
             kind: mob.kind,
             base: mob.pose,
+            mount: mob.brain.mob_mount,
             in_cart: mob.brain.cart.is_some() || mob.brain.mob_mount.is_some(),
             head_yaw,
             metadata,
@@ -1906,6 +1930,7 @@ impl Observed {
             self.clock / interval - previous / interval
         };
         self.passengers.current = mob.rider_ids();
+        self.mount = mob.brain.mob_mount;
         self.leash = mob.leash_holder();
         let pushed = self.impulse_revision != mob.brain.impulse_revision;
         self.impulse_revision = mob.brain.impulse_revision;

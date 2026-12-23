@@ -28,6 +28,7 @@ pub(super) struct Ride {
 }
 
 enum Vehicle {
+    Player,
     Animal(Kind),
     Boat(Box<world::Boat>),
     Cushion,
@@ -37,7 +38,7 @@ impl Ride {
     fn controls(&self) -> bool {
         match &self.vehicle {
             Vehicle::Boat(boat) => !boat.is_cart() && boat.driver(&self.seat),
-            Vehicle::Cushion => false,
+            Vehicle::Cushion | Vehicle::Player => false,
             Vehicle::Animal(kind) if kind.equine() || kind.nautilus() => self.saddled,
             Vehicle::Animal(_) => self
                 .seat
@@ -120,6 +121,7 @@ impl Ride {
 
     fn refresh(&mut self, world: &World, center: ChunkPos, now: i64) -> bool {
         match &mut self.vehicle {
+            Vehicle::Player => false, // Resolved from the login roster in poll_ride.
             Vehicle::Cushion => world
                 .cushion(center, self.seat.entity)
                 .is_some_and(|c| c.carries(&self.seat)),
@@ -163,6 +165,7 @@ impl Ride {
 
     fn leave(&self, world: &World, center: ChunkPos, cancellable: bool) -> io::Result<bool> {
         match &self.vehicle {
+            Vehicle::Player => Ok(true),
             Vehicle::Cushion => world.leave_cushion(center, &self.seat, cancellable),
             Vehicle::Boat(boat) => world.leave_boat(center, &self.seat, boat, cancellable),
             Vehicle::Animal(_) => world.leave_animal(center, &self.seat, cancellable),
@@ -171,6 +174,13 @@ impl Ride {
 
     fn body(&self) -> crate::registry::CollisionBox {
         match &self.vehicle {
+            Vehicle::Player => {
+                let [x, y, z] = self.pose.pos;
+                crate::registry::CollisionBox {
+                    min: [x - 0.3, y, z - 0.3],
+                    max: [x + 0.3, y + 1.8, z + 0.3],
+                }
+            }
             Vehicle::Cushion => {
                 let [x, y, z] = self.pose.pos;
                 crate::registry::CollisionBox {
@@ -481,6 +491,10 @@ impl Player {
         let Some(ride) = &self.ride else { return };
         let offset = 0.6 * f64::from(self.scale());
         match &ride.vehicle {
+            Vehicle::Player => {
+                self.pose.pos = ride.pose.pos;
+                self.pose.pos[1] += 1.8 - offset;
+            }
             Vehicle::Cushion => {
                 self.pose.pos = ride.pose.pos;
                 self.pose.pos[1] += 0.25 - offset;
@@ -581,6 +595,7 @@ impl Player {
             return Ok(());
         };
         let (pos, stance) = match &ride.vehicle {
+            Vehicle::Player => (ride.pose.pos, crate::play::roster::Stance::Standing),
             Vehicle::Cushion => {
                 let [x, y, z] = ride.pose.pos;
                 ([x, y + 0.25, z], crate::play::roster::Stance::Standing)
@@ -680,11 +695,15 @@ impl Player {
             Vehicle::Boat(boat) => Some((boat.bubble_event.0, boat.activations)),
             _ => None,
         };
-        let live = ride.refresh(
-            session.world,
-            session.view.center,
-            session.level_time.game_time(),
-        );
+        let live = if matches!(ride.vehicle, Vehicle::Player) {
+            session.slot.player_mount_pose(ride.seat.entity).is_some_and(|pose| {
+                ride.pose.pos = pose.pos;
+                ride.pose.rotation = pose.rotation;
+                true
+            })
+        } else {
+            ride.refresh(session.world, session.view.center, session.level_time.game_time())
+        };
         let eject = matches!(&ride.vehicle,Vehicle::Boat(boat) if boat.must_eject()
             || previous.is_some_and(|(bubble,activations)| activations != boat.activations || (bubble!=boat.bubble_event.0 && boat.bubble_event.1==71)));
         if (dismount || eject || !live)
@@ -698,7 +717,7 @@ impl Player {
             return Ok(true);
         }
         let statistic = match &ride.vehicle {
-            Vehicle::Cushion => {
+            Vehicle::Cushion | Vehicle::Player => {
                 self.sit();
                 return Ok(false);
             }

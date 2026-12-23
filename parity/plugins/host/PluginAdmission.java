@@ -187,8 +187,7 @@ final class PluginAdmission {
         doReturn(joined).when(player).getLastLogin();
         doAnswer(call -> lastSeen.getOrDefault(id, joined)).when(player).getLastSeen();
         doAnswer(call -> deathLocation(id)).when(player).getLastDeathLocation();
-        doAnswer(call -> CompletableFuture.completedFuture(
-            Optional.ofNullable(player.getRespawnLocation(call.getArgument(0)))))
+        doAnswer(call -> PlayerRecipeAndRespawn.lookup(host, player, call.getArgument(0)))
             .when(player).getRespawnLocationAsync(anyBoolean());
         doAnswer(call -> player.ban(call.getArgument(0), call.<Date>getArgument(1), call.getArgument(2), false))
             .when(player).ban(nullable(String.class), nullable(Date.class), nullable(String.class));
@@ -519,8 +518,20 @@ final class PluginAdmission {
                 case "getLastLogin" -> timestamp(target.uuid(), "Paper", "LastLogin", lastPlayed(target.uuid(), false));
                 case "getLastDeathLocation" -> deathLocation(target.uuid());
                 case "getRespawnLocation" -> respawnLocation(target.uuid(), args != null && (boolean) args[0]);
-                case "getRespawnLocationAsync" -> CompletableFuture.supplyAsync(() ->
-                    Optional.ofNullable(respawnLocation(target.uuid(), (boolean) args[0])));
+                case "getRespawnLocationAsync" -> {
+                    var active = online(target.uuid());
+                    boolean validate = (boolean) args[0];
+                    if (active != null) yield active.getRespawnLocationAsync(validate);
+                    yield CompletableFuture.supplyAsync(() -> savedData(target.uuid()).read("respawn",
+                        net.minecraft.server.level.ServerPlayer.RespawnConfig.CODEC).orElse(null)).thenCompose(config -> {
+                            if (config == null) return CompletableFuture.completedFuture(Optional.<Location>empty());
+                            var key = config.respawnData().dimension().identifier();
+                            var world = org.bukkit.Bukkit.getWorld(NamespacedKey.fromString(key.toString()));
+                            return world instanceof org.bukkit.craftbukkit.CraftWorld craft
+                                ? PlayerRecipeAndRespawn.lookup(host, craft, config, validate)
+                                : CompletableFuture.completedFuture(Optional.<Location>empty());
+                        });
+                }
                 case "ban" -> profileBan(current(target), args);
                 case "isWhitelisted" -> whitelisted(target);
                 case "setWhitelisted" -> {

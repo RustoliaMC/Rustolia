@@ -3,6 +3,7 @@
 use super::*;
 use crate::consumption::{Hand, UseTick, flags_packet};
 use crate::play::EffectCause;
+use crate::play::roster::player_state::{ItemUse, SHIELD_DELAY};
 
 mod boat;
 mod bow;
@@ -23,6 +24,13 @@ pub(super) use interact::ClickedItem;
 // hand swaps, held slot changes, and interruptions by block interaction.
 pub(super) enum Active {
     Consume(Box<crate::consumption::ActiveUse>),
+    // LivingEntity.startUsingItem also accepts stacks with no right-click action.
+    Forced {
+        hand: Hand,
+        id: String,
+        duration: i32,
+        elapsed: i32,
+    },
     Spyglass {
         hand: Hand,
         elapsed: u16,
@@ -62,6 +70,32 @@ pub(super) enum Active {
 }
 
 impl Active {
+    fn duration(&self) -> i32 {
+        match self {
+            Self::Consume(used) => used.consumable().ticks,
+            Self::Horn { duration, .. } | Self::Forced { duration, .. } => *duration,
+            Self::Brush { .. } | Self::Bundle { .. } => 200,
+            Self::Spyglass { .. } => 1200,
+            _ => 72_000,
+        }
+    }
+
+    fn set_remaining(&mut self, ticks: i32) {
+        let elapsed = (self.duration() - ticks).max(0);
+        match self {
+            Self::Consume(used) => used.set_remaining(ticks),
+            Self::Spear(charge) => charge.charge_ticks = elapsed,
+            Self::Horn { elapsed: used, .. } | Self::Forced { elapsed: used, .. } => *used = elapsed,
+            Self::Spyglass { elapsed: used, .. }
+            | Self::Brush { elapsed: used, .. }
+            | Self::Bundle { elapsed: used, .. } => *used = elapsed as u16,
+            Self::Bow { elapsed: used, .. }
+            | Self::Crossbow { elapsed: used, .. }
+            | Self::Trident { elapsed: used, .. }
+            | Self::Block { elapsed: used, .. } => *used = elapsed as u32,
+        }
+    }
+
     fn sword(&self) -> bool {
         matches!(
             self,
@@ -77,6 +111,7 @@ impl Active {
             Self::Consume(active) => active.hand(),
             Self::Spear(charge) => charge.hand,
             Self::Block { hand, .. }
+            | Self::Forced { hand, .. }
             | Self::Spyglass { hand, .. }
             | Self::Horn { hand, .. }
             | Self::Brush { hand, .. }
@@ -92,6 +127,7 @@ impl Active {
     fn elapsed_for(&self, item: &Item) -> Option<i32> {
         match self {
             Self::Consume(active) => active.elapsed_for(item),
+            Self::Forced { id, elapsed, .. } if item.id == *id => Some(*elapsed),
             Self::Spear(charge) if charge.matches(item) => Some(charge.charge_ticks),
             Self::Block { guard, elapsed, .. } if guard.equipped(Some(item)) => {
                 Some(*elapsed as i32)
@@ -144,6 +180,78 @@ fn request(mut data: &[u8]) -> io::Result<(Hand, i32, [f32; 2])> {
 }
 
 impl Player {
+    pub(super) fn plugin_item_use(&self) -> Option<ItemUse> {
+        let (active, _) = self.life.active.as_ref()?;
+        let hand = active.hand();
+        let held = self.inventory[self.hand_slot(hand)].as_ref()?;
+        let duration = active.duration();
+        let elapsed = active.elapsed_for(held)?;
+        Some(ItemUse {
+            offhand: hand == Hand::Off,
+            duration,
+            remaining: duration.saturating_sub(elapsed),
+            block_delay: match active {
+                Active::Block { .. } if !self.has_transient_items() => {
+                    Some(if active.sword() { 0 } else { SHIELD_DELAY as i32 })
+                }
+                _ => None,
+            },
+        })
+    }
+
+    // startUsingItem bypasses right-click actions and their hunger/ammunition gates.
+    // Release, cancellation and completion still operate on the ordinary active hand.
+    pub(super) fn plugin_start_use(
+        &mut self,
+        session: &mut Session<'_>,
+        request: ItemUse,
+    ) -> io::Result<()> {
+        if self.life.active.is_some() || self.dead() || self.has_transient_items()
+            || self.abilities.mode == GameMode::Spectator
+        {
+            return Ok(());
+        }
+        let hand = if request.offhand { Hand::Off } else { Hand::Main };
+        let slot = self.hand_slot(hand);
+        let Some(stack) = self.inventory[slot].as_ref() else { return Ok(()) };
+        if self.on_item_cooldown(stack) {
+            return self.correct_item_cooldown(session, stack);
+        }
+        let active = match stack.id.as_str() {
+            instruments::SPYGLASS | Item::HORN => return self.begin_instrument(session, hand, slot),
+            "minecraft:bow" => Active::Bow { hand, elapsed: 0 },
+            "minecraft:crossbow" => Active::Crossbow { hand, elapsed: 0 },
+            "minecraft:trident" => Active::Trident { hand, elapsed: 0 },
+            "minecraft:brush" => Active::Brush { hand, elapsed: 0 },
+            _ if stack.is_bundle() => Active::Bundle { hand, elapsed: 0, id: stack.id.clone() },
+            _ if let Some(charge) = spear::Charge::start(hand, stack) => Active::Spear(charge),
+            _ if let Some(used) = session.consumables.and_then(|table| {
+                table.start_with_brewing(hand, stack, 0, false, session.world.brewing().map(Arc::as_ref))
+            }) => Active::Consume(Box::new(used)),
+            _ if let Some(guard) = shield::Guard::for_item(
+                &stack.id, session.world.combat_settings().imitate_sword_blocking,
+            ) => Active::Block { hand, elapsed: 0, guard },
+            _ => Active::Forced {
+                hand,
+                id: stack.id.clone(),
+                duration: request.duration,
+                elapsed: 0,
+            },
+        };
+        if active.sword() {
+            self.sync_inventory_hand(session, slot, true)?;
+        }
+        self.life.active = Some((active, Instant::now()));
+        self.use_flags(session, hand, true)
+    }
+
+    pub(super) fn plugin_remaining(&mut self, ticks: i32) {
+        if let Some((active, started)) = &mut self.life.active {
+            active.set_remaining(ticks);
+            *started = Instant::now();
+        }
+    }
+
     pub(super) fn hand_slot(&self, hand: Hand) -> usize {
         match hand {
             Hand::Main => self.selected,
@@ -429,7 +537,11 @@ impl Player {
 
     pub(super) fn tick_use(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         self.tick_nearby_contacts(session)?;
-        if self.dead() || self.waiting {
+        self.advance_use(session, false)
+    }
+
+    pub(super) fn advance_use(&mut self, session: &mut Session<'_>, complete: bool) -> io::Result<()> {
+        if self.dead() || (self.waiting && !complete) {
             return self.cancel_use(session);
         }
         let Some((mut active, start)) = self.life.active.take() else {
@@ -450,7 +562,8 @@ impl Player {
             .as_ref()
             .filter(|_| self.abilities.mode != GameMode::Spectator && !self.has_transient_items());
         let drawing_trident = matches!(active, Active::Trident { .. });
-        let instant = matches!(&active, Active::Consume(used) if used.remaining() == 0);
+        let instant = !complete && matches!(&active, Active::Consume(used)
+            if used.remaining() == 0 && used.consumable().ticks == 0);
         if let Some(item) = current {
             if let Active::Consume(used) = &mut active
                 && let Some(table) = session.consumables
@@ -466,6 +579,30 @@ impl Player {
             _ => 0,
         };
         let state = match &mut active {
+            used if complete || current.and_then(|item| used.elapsed_for(item))
+                .is_some_and(|elapsed| elapsed >= used.duration()) =>
+            {
+                if current.is_none_or(|item| used.elapsed_for(item).is_none()) {
+                    return self.finish_use(session, used);
+                }
+                used.set_remaining(0);
+                match used {
+                    Active::Consume(food) => food.tick(current),
+                    _ => UseTick::Complete,
+                }
+            }
+            Active::Forced { id, elapsed, duration, .. } => {
+                if current.is_none_or(|item| item.id != *id) {
+                    UseTick::Cancelled
+                } else {
+                    *elapsed += 1;
+                    if *elapsed >= *duration {
+                        UseTick::Complete
+                    } else {
+                        UseTick::Using { emit: false }
+                    }
+                }
+            }
             Active::Spear(charge) => {
                 if current.is_none_or(|item| !charge.matches(item)) || self.waiting || self.dead() {
                     UseTick::Cancelled
@@ -803,6 +940,26 @@ mod stew_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plugin_remaining_changes_native_guard_and_bow_charge() {
+        let mut player = Player::default();
+        player.inventory[40] = Some(Item::new("minecraft:shield", 1).unwrap());
+        player.life.active = Some((
+            Active::Block { hand: Hand::Off, guard: shield::Guard::Shield, elapsed: 0 },
+            Instant::now(),
+        ));
+        for (ticks, blocks) in [(71_996, false), (71_995, true), (72_000, false)] {
+            player.plugin_remaining(ticks);
+            assert_eq!(player.plugin_item_use().unwrap().remaining, ticks);
+            assert_eq!(player.blocking_item(player.pose.pos, None).is_some(), blocks);
+        }
+        player.inventory[40] = Some(Item::new("minecraft:bow", 1).unwrap());
+        assert!(player.plugin_item_use().is_none());
+        player.life.active = Some((Active::Bow { hand: Hand::Off, elapsed: 0 }, Instant::now()));
+        player.plugin_remaining(71_980);
+        assert!(matches!(player.life.active, Some((Active::Bow { elapsed: 20, .. }, _))));
+    }
+
     #[test]
     fn use_item_decodes_signed_sequences_and_requires_known_hand_and_finite_angles() {
         let mut data = vec![1, 0x80, 1];

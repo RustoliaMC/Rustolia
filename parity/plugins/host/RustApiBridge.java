@@ -735,6 +735,30 @@ final class RustApiBridge {
             input.getFloat(), input.getFloat(), input.get() != 0);
     }
 
+    boolean bedThreat(int id, int dimension, int x, int y, int z) {
+        int status;
+        try {
+            status = (int) playerSetRespawn.invokeExact(id, -3, x, y, z, 0F, 0F, dimension);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust bed safety check failed", error);
+        }
+        if (status == 2) return true;
+        requirePlayerAction(status, "Bed safety check is unavailable");
+        return false;
+    }
+
+    boolean sleep(int id, int x, int y, int z, boolean force) {
+        int status;
+        try {
+            status = (int) playerSetRespawn.invokeExact(id, -2, x, y, z, 0F, 0F, force ? 1 : 0);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust bed entry failed", error);
+        }
+        if (status == 0) return false;
+        requirePlayerAction(status, "Player bed entry is unavailable");
+        return true;
+    }
+
     void setPlayerRespawn(int id, RespawnPoint point) {
         int status;
         try {
@@ -1195,6 +1219,8 @@ final class RustApiBridge {
         PICKUP = 9, DESPAWN = 10, IMMUNITY = 11, MAX_IMMUNITY = 12, LAST_DAMAGE = 13,
         ABSORPTION = 14, MOTION = 15, ROTATION = 16, ATTRIBUTE = 17, DAMAGE = 18, SAVE = 19, LOAD = 20, HEALTH = 21,
         FRESH_HIT = 22, STRONGER_HIT = 23, TARGET = 24, AWARE = 25, AGGRESSIVE = 26;
+    static final int RIDE_MOB = 27, RIDE_PLAYER = 28, LEAVE_PLAYER = 29;
+    static final int PLAYER_RIDERS = 0x7ffc, MOUNTS = 0x7ffd;
     static final int PROJECTILE_PROPERTIES = 0x7ffe, MOB_AI = 0x7fff;
 
     ByteBuffer livingView(int target, int id, int selector) {
@@ -1590,7 +1616,10 @@ final class RustApiBridge {
         FREEZE_LOCK(37), VISUAL_FIRE(38), FLYING_FALL_DAMAGE(39),
         SATURATED_REGEN(40), UNSATURATED_REGEN(41), STARVATION(42),
         FOOD(43), SATURATION(44), EXHAUSTION(45),
-        MAIN_NONE(46), MAIN_WHACK(47), MAIN_STAB(48), OFF_NONE(49), OFF_WHACK(50), OFF_STAB(51);
+        MAIN_NONE(46), MAIN_WHACK(47), MAIN_STAB(48), OFF_NONE(49), OFF_WHACK(50), OFF_STAB(51),
+        USE_MAIN(52), USE_OFF(53), SHIELD_MAIN(54), SHIELD_OFF(55), USE_REMAINING(56),
+        END_USE(57), USE_HAND(58), USE_ELAPSED(59), BLOCKING(60), SLEEP_IGNORED(61),
+        WAKE(62), SLEEPING(63), BED_X(64), BED_Y(65), BED_Z(66), VEHICLE(67), SLEEP_TICKS(68);
 
         private final int field;
         PlayerState(int field) { this.field = field; }
@@ -1633,7 +1662,9 @@ final class RustApiBridge {
         switch (status) {
             case 1: return null;
             case -2: throw new IllegalStateException("Not on player owner");
-            case -3: throw new IllegalArgumentException("Player is not allowed to fly (check #getAllowFlight())");
+            case -3: throw new IllegalArgumentException(field == PlayerState.USE_REMAINING
+                ? "Ticks must be within the active item use duration"
+                : "Player is not allowed to fly (check #getAllowFlight())");
             default: throw new IllegalStateException("Player state edit is unavailable");
         }
     }

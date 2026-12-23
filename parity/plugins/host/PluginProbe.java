@@ -592,6 +592,7 @@ public final class PluginProbe {
         }).when(server).createWorld(nullable(WorldCreator.class));
         doCallRealMethod().when(server).createChunkData(nullable(World.class));
         var console = mock(CraftConsoleCommandSender.class, withSettings().stubOnly());
+        CraftHandles.conversations(console, CraftConsoleCommandSender.class);
         doReturn("CONSOLE").when(console).getName();
         doReturn(true).when(console).isOp();
         doReturn(server).when(console).getServer();

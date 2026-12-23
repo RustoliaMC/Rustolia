@@ -2920,7 +2920,7 @@ impl Simulation {
         }
         if riding {
             conversion::rebind_passengers(&mut next);
-            ravager::position_riders(&mut next);
+            ravager::position_riders_with_players(&mut next, &players, live);
         }
         let max_cramming = self.clock.rules().max_entity_cramming;
         let contacts =
@@ -3561,6 +3561,18 @@ impl Simulation {
 }
 
 impl WorldAccess {
+    /// Use the same rest prevention rules as ordinary bed interaction.
+    pub fn plugin_bed_threat(&self, head: [i32; 3], player: [u8; 16]) -> Option<bool> {
+        let world = self.world.upgrade()?;
+        let time = world.time.as_ref()?;
+        if time.sleep_settings().sleep_ignores_nearby_mobs {
+            return Some(false);
+        }
+        // A nested callback holding the simulation lock cannot inspect its own snapshot.
+        drop(world.mobs.get()?.state.try_lock().ok()?);
+        Some(world.monsters_near_bed(head, player))
+    }
+
     /// Install the host's synchronous temperature veto for this dimension.
     pub fn set_strider_temperature_events(
         &self,

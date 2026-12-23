@@ -158,7 +158,7 @@ impl Vehicle {
     }
 }
 
-pub(super) fn passengers(conn: &mut Socket, id: i32, seats: &[i32]) -> io::Result<()> {
+pub(in crate::play::game) fn passengers(conn: &mut Socket, id: i32, seats: &[i32]) -> io::Result<()> {
     let mut data = wire::header(id);
     put_varint(&mut data, seats.len());
     for &rider in seats {

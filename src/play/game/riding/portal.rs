@@ -47,7 +47,7 @@ impl Player {
         let offer = match &ride.vehicle {
             Vehicle::Boat(boat) => session.world.claim_vehicle(boat.uuid, &ride.seat),
             Vehicle::Animal(_) => session.world.claim_animal(&ride.seat),
-            Vehicle::Cushion => None,
+            Vehicle::Cushion | Vehicle::Player => None,
         };
         let Some(trip) = offer else {
             return Ok(false);

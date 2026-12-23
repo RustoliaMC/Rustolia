@@ -144,7 +144,15 @@ fn living_view(
 ) -> Option<i32> {
     let live = crate::plugins::live_access()?;
     let mut bytes = Vec::new();
-    if selector == 0x7ffe {
+    if selector == 0x7ffc {
+        for value in live.dimension(target)?.plugin_player_riders(id)? {
+            bytes.extend(value.to_be_bytes());
+        }
+    } else if selector == 0x7ffd {
+        for value in live.dimension(target)?.plugin_mounts(id)? {
+            bytes.extend(value.to_be_bytes());
+        }
+    } else if selector == 0x7ffe {
         use rustolia::play::LaunchProperties;
         match live.dimension(target)?.plugin_projectile_properties(id)? {
             LaunchProperties::Arrow {
@@ -547,6 +555,14 @@ pub(crate) fn edit_entity(
 ) -> Option<i32> {
     if id <= 0 {
         return None;
+    }
+    if (28..=29).contains(&field) && value > 0 && read.is_none() {
+        let live = crate::plugins::live_access()?;
+        return entity_status(live.dimension(dimension)?.plugin_ride_player(id, value, field == 28));
+    }
+    if field == 27 && value >= 0 && read.is_none() {
+        let live = crate::plugins::live_access()?;
+        return entity_status(live.dimension(dimension)?.plugin_ride_mob(id, value));
     }
     if (24..=26).contains(&field) && read.is_none() {
         let live = crate::plugins::live_access()?;
