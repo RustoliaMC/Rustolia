@@ -21,6 +21,7 @@ import java.util.BitSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,6 +31,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.network.chat.LastSeenMessages;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundCommandsPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
@@ -37,9 +39,11 @@ import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ServerboundChatPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.level.ClientInformation;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Bukkit;
+import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
@@ -56,7 +60,8 @@ import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.java.JavaPlugin;
 import static org.mockito.Mockito.*;
 
-/** Run with the JVM library, a fresh flat laboratory server directory and RUSTOLIA_DATAPACK_MANAGEMENT=true. */
+/** Run with the JVM library and a fresh flat laboratory server directory.
+ * Pass --profile-only to run the live profile check independently. */
 public final class Wave110LaneCProbe implements Listener {
     private static final String PLAYER = "ProfileProbe";
     private static final String CHAT = "lifecycle probe chat";
@@ -64,6 +69,7 @@ public final class Wave110LaneCProbe implements Listener {
     private static final int CHUNK_Z = 65;
     private static final ProfileProperty ADMITTED = new ProfileProperty("probe", "login", "login-signature");
     private static final ProfileProperty UPDATED = new ProfileProperty("probe", "play", "play-signature");
+    private final boolean profileOnly;
     private final JavaPlugin plugin = mock(JavaPlugin.class);
     private final CompletableFuture<Void> done = new CompletableFuture<>();
     private final CompletableFuture<Void> reloaded = new CompletableFuture<>();
@@ -73,6 +79,10 @@ public final class Wave110LaneCProbe implements Listener {
     private final AtomicInteger syncPreLogin = new AtomicInteger();
     private final AtomicInteger syncChat = new AtomicInteger();
     private final AtomicInteger population = new AtomicInteger();
+
+    private Wave110LaneCProbe(boolean profileOnly) {
+        this.profileOnly = profileOnly;
+    }
 
     private static void check(boolean result, String detail) {
         if (!result) throw new AssertionError(detail);
@@ -106,61 +116,84 @@ public final class Wave110LaneCProbe implements Listener {
         return root.getChildren().stream().map(node -> node.getName()).collect(Collectors.toSet());
     }
 
+    private static <T extends Packet<?>> T awaitPacket(LocalClient client, Class<T> expected) throws Exception {
+        while (true) {
+            var packet = client.receivePlayPacket();
+            if (expected.isInstance(packet)) return expected.cast(packet);
+        }
+    }
+
     private void exercise(int port, PipedOutputStream console) {
         try (var socket = new Socket()) {
-            var client = new LocalClient(socket, port, PLAYER, null);
+            var client = new LocalClient(socket, port, PLAYER, null, ClientInformation.createDefault(),
+                CraftRegistry.getMinecraftRegistry());
             client.accept(client.join(new Vec3(40.5, 64, 40.5)));
-            var initial = labels(client.next(ClientboundCommandsPacket.class));
-            check(initial.containsAll(List.of("startprobe", "startalias")), "Initial commands and alias");
             var player = joined.get(5, TimeUnit.SECONDS);
-            var world = Bukkit.getWorlds().getFirst();
-            check(!world.isChunkGenerated(CHUNK_X, CHUNK_Z), "Population target must start ungenerated");
-            world.getChunkAtAsync(CHUNK_X, CHUNK_Z, true).get(15, TimeUnit.SECONDS);
-            populated.get(5, TimeUnit.SECONDS);
-            world.getChunkAtAsync(CHUNK_X, CHUNK_Z, false).get(5, TimeUnit.SECONDS);
-            check(population.get() == 1, "Population fires once for a newly generated chunk");
-
-            var seen = new LastSeenMessages.Update(0, new BitSet(), LastSeenMessages.EMPTY.computeChecksum());
-            client.send(client.server, new ServerboundChatPacket(CHAT, Instant.now(), 42, Optional.empty(), seen));
-            chatted.get(5, TimeUnit.SECONDS);
-            client.message("<" + PLAYER + "> " + CHAT);
-            check(syncChat.get() == 0, "Synchronous chat listeners fired");
-
-            console.write("reload\n".getBytes(StandardCharsets.UTF_8));
-            console.flush();
-            reloaded.get(10, TimeUnit.SECONDS);
-            var refreshed = labels(client.next(ClientboundCommandsPacket.class));
-            check(refreshed.containsAll(List.of("reloadprobe", "reloadalias"))
-                && !refreshed.contains("startprobe") && !refreshed.contains("startalias"), "Refreshed command packet");
-
-            var edited = new CompletableFuture<Void>();
-            player.getScheduler().run(plugin, task -> {
-                try {
-                    var profile = player.getPlayerProfile();
-                    profile.setProperty(UPDATED);
-                    player.setPlayerProfile(profile);
-                    profile.removeProperty("probe");
-                    check(player.getPlayerProfile().getProperties().contains(UPDATED), "Profile replacement takes a copy");
-                    check(player.getProfile().properties().get("probe").stream().anyMatch(p -> p.value().equals("play")),
-                        "Updated native Java profile");
-                    edited.complete(null);
-                } catch (Throwable error) {
-                    edited.completeExceptionally(error);
-                }
-            }, () -> edited.completeExceptionally(new IllegalStateException("Player retired")));
-            edited.get(5, TimeUnit.SECONDS);
-            ClientboundPlayerInfoUpdatePacket info;
-            do {
-                info = client.next(ClientboundPlayerInfoUpdatePacket.class);
-            } while (info.entries().stream().noneMatch(entry -> entry.profile() != null
-                && entry.profile().properties().get("probe").stream()
-                    .anyMatch(property -> property.value().equals("play") && "play-signature".equals(property.signature()))));
-            client.next(ClientboundRespawnPacket.class);
-            client.acceptOnly(client.next(ClientboundPlayerPositionPacket.class));
+            if (!profileOnly) exerciseLifecycle(client, console);
+            exerciseProfile(client, player);
             done.complete(null);
         } catch (Throwable error) {
             done.completeExceptionally(error);
         }
+    }
+
+    private void exerciseLifecycle(LocalClient client, PipedOutputStream console) throws Exception {
+        var initial = labels(awaitPacket(client, ClientboundCommandsPacket.class));
+        check(initial.containsAll(List.of("startprobe", "startalias")), "Initial commands and alias");
+        var world = Bukkit.getWorlds().getFirst();
+        check(!world.isChunkGenerated(CHUNK_X, CHUNK_Z), "Population target must start ungenerated");
+        world.getChunkAtAsync(CHUNK_X, CHUNK_Z, true).get(15, TimeUnit.SECONDS);
+        populated.get(5, TimeUnit.SECONDS);
+        world.getChunkAtAsync(CHUNK_X, CHUNK_Z, false).get(5, TimeUnit.SECONDS);
+        check(population.get() == 1, "Population fires once for a newly generated chunk");
+
+        var seen = new LastSeenMessages.Update(0, new BitSet(), LastSeenMessages.EMPTY.computeChecksum());
+        client.send(client.server, new ServerboundChatPacket(CHAT, Instant.now(), 42, Optional.empty(), seen));
+        chatted.get(5, TimeUnit.SECONDS);
+        client.message("<" + PLAYER + "> " + CHAT);
+        check(syncChat.get() == 0, "Synchronous chat listeners fired");
+
+        console.write("reload\n".getBytes(StandardCharsets.UTF_8));
+        console.flush();
+        reloaded.get(10, TimeUnit.SECONDS);
+        var refreshed = labels(awaitPacket(client, ClientboundCommandsPacket.class));
+        check(refreshed.containsAll(List.of("reloadprobe", "reloadalias"))
+            && !refreshed.contains("startprobe") && !refreshed.contains("startalias"), "Refreshed command packet");
+    }
+
+    @SuppressWarnings("removal")
+    private void exerciseProfile(LocalClient client, CraftPlayer player) throws Exception {
+        var edited = new CompletableFuture<Void>();
+        player.getScheduler().run(plugin, task -> {
+            try {
+                var profile = player.getPlayerProfile();
+                UUID admittedId = player.getUniqueId();
+                profile.setId(new UUID(0, 1));
+                profile.setProperty(UPDATED);
+                player.setPlayerProfile(profile);
+                profile.removeProperty("probe");
+                check(admittedId.equals(player.getProfile().id())
+                    && admittedId.equals(player.getPlayerProfile().getId())
+                    && admittedId.equals(player.getHandle().getGameProfile().id()),
+                    "Online profile replacement keeps the admitted UUID");
+                check(player.getPlayerProfile().getProperties().contains(UPDATED), "Profile replacement takes a copy");
+                check(player.getProfile().properties().get("probe").stream().anyMatch(p -> p.value().equals("play")),
+                    "Updated native Java profile");
+                edited.complete(null);
+            } catch (Throwable error) {
+                edited.completeExceptionally(error);
+            }
+        }, () -> edited.completeExceptionally(new IllegalStateException("Player retired")));
+        edited.get(5, TimeUnit.SECONDS);
+        ClientboundPlayerInfoUpdatePacket info;
+        do {
+            info = awaitPacket(client, ClientboundPlayerInfoUpdatePacket.class);
+        } while (info.entries().stream().noneMatch(entry -> player.getUniqueId().equals(entry.profileId())
+            && entry.profile() != null
+            && entry.profile().properties().get("probe").stream()
+                .anyMatch(property -> property.value().equals("play") && "play-signature".equals(property.signature()))));
+        awaitPacket(client, ClientboundRespawnPacket.class);
+        client.acceptOnly(awaitPacket(client, ClientboundPlayerPositionPacket.class));
     }
 
     @SuppressWarnings("deprecation")
@@ -237,11 +270,16 @@ public final class Wave110LaneCProbe implements Listener {
     }
 
     public static void main(String[] args) throws Throwable {
-        check("true".equalsIgnoreCase(System.getenv("RUSTOLIA_DATAPACK_MANAGEMENT")), "Enable runtime datapack management");
+        boolean profileOnly = args.length == 2 && args[1].equals("--profile-only");
+        if (!profileOnly) {
+            check("true".equalsIgnoreCase(System.getenv("RUSTOLIA_DATAPACK_MANAGEMENT")),
+                "Enable runtime datapack management");
+        }
         CraftAliases.install();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        new Wave110LaneCProbe().run(Path.of(args[0]).toAbsolutePath());
-        Bootstrap.realStdoutPrintln("PASS chunk population, login and live profiles, async chat viewers, command and help reload");
+        new Wave110LaneCProbe(profileOnly).run(Path.of(args[0]).toAbsolutePath());
+        Bootstrap.realStdoutPrintln(profileOnly ? "PASS live player profile replacement"
+            : "PASS chunk population, login and live profiles, async chat viewers, command and help reload");
     }
 }

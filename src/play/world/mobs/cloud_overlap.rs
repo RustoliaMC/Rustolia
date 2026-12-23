@@ -19,10 +19,15 @@ impl Simulation {
         }
 
         let bounds = crate::effects::cloud::bounds(source.pos, source.radius);
-        let mut found = false;
-        self.area_targets(chunks, live, center, |_, _, mob| {
-            found |= bounds.intersects_entity(&mob.body(mob.pose.pos));
-        });
+        // The initial query can intersect bodies whose centers are outside the cloud.
+        let found = self
+            .cloud_mob_groups(chunks, live, source.pos, source.radius, 1)
+            .into_iter()
+            .any(|(_, group)| {
+                group.iter().any(|mob| {
+                    mob.health > 0. && bounds.intersects_entity(&mob.body(mob.pose.pos))
+                })
+            });
         // mob_targets excludes inactive and spectator sessions. Recheck
         // owner attachment after releasing the roster snapshot lock.
         found

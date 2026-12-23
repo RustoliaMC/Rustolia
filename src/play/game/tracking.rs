@@ -1231,3 +1231,117 @@ fn tracking_veto_suppresses_player_spawn_until_allowed() -> io::Result<()> {
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[test]
+fn live_profile_replacement_resends_player_info_and_pairs_only_visible_viewers() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+    let roster = Roster::default();
+    let login = |name: &str, id| {
+        roster
+            .reserve(
+                &world,
+                &Profile {
+                    name: name.into(),
+                    id: [id; 16],
+                    properties: vec![],
+                },
+            )
+            .map(Option::unwrap)
+    };
+    let actor = login("Actor", 1)?;
+    let viewer = login("Viewer", 2)?;
+    let hidden = login("Hidden", 3)?;
+    actor.stage(
+        world.spawn(),
+        Default::default(),
+        GameMode::Survival,
+        Default::default(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while viewer.tracked_pose(actor.id).is_none() {
+        assert!(Instant::now() < deadline, "actor did not publish its pose");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let entities = roster.entities();
+    assert!(entities.set_visibility_inverted(hidden.id, actor.id, true));
+    let settings = PlaySettings::default();
+    let mut tracker = Tracker::default();
+    let mut hidden_tracker = Tracker::default();
+    let mut chat = chat::Chat::new(&settings);
+    let mut hidden_chat = chat::Chat::new(&settings);
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    tracker.sync(&mut conn, &registry, &viewer, &mut chat, |_| true, None)?;
+    hidden_tracker.sync(
+        &mut conn,
+        &registry,
+        &hidden,
+        &mut hidden_chat,
+        |_| true,
+        None,
+    )?;
+    assert!(entities.tracks(viewer.id, actor.id, actor.profile_id));
+    assert!(!entities.tracks(hidden.id, actor.id, actor.profile_id));
+
+    let profile = Profile {
+        name: "Replacement".into(),
+        id: [4; 16],
+        properties: vec![crate::protocol::online::ProfileProperty {
+            name: "textures".into(),
+            value: "replacement-value".into(),
+            signature: Some("replacement-signature".into()),
+        }],
+    };
+    assert!(entities.set_display_profile(actor.id, profile.clone()));
+    let mut expected_profile = profile;
+    expected_profile.id = actor.profile_id;
+    assert_eq!(actor.display_profile().as_deref(), Some(&expected_profile));
+
+    let mut expected = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    tab_entry(&mut expected, &expected_profile, GameMode::Survival, true)?;
+    let transport::Transport::Memory(bytes) = expected.stream() else {
+        unreachable!()
+    };
+    let expected_info = Connection::new(io::Cursor::new(bytes.get_ref().clone())).receive()?;
+    for (slot, tracker, chat, paired) in [
+        (&viewer, &mut tracker, &mut chat, true),
+        (&hidden, &mut hidden_tracker, &mut hidden_chat, false),
+    ] {
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        tracker.sync(&mut conn, &registry, slot, chat, |_| true, None)?;
+        let transport::Transport::Memory(bytes) = conn.stream() else {
+            unreachable!()
+        };
+        let mut packets = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+        let mut entity = crate::drops::wire::header(actor.id);
+        let mut entity_removal = vec![1];
+        entity_removal.extend(&entity);
+        entity.extend(actor.profile_id);
+        let mut profile_removal = vec![1];
+        profile_removal.extend(actor.profile_id);
+        let mut events = Vec::new();
+        while let Ok(packet) = packets.receive() {
+            if (packet.id == 78 && packet.payload == entity_removal)
+                || (packet.id == 70 && packet.payload == profile_removal)
+                || (packet.id == expected_info.id && packet.payload == expected_info.payload)
+                || (packet.id == crate::drops::wire::ADD_ENTITY
+                    && packet.payload.starts_with(&entity))
+            {
+                events.push(packet.id);
+            }
+        }
+        if paired {
+            assert_eq!(
+                events,
+                [78, 70, expected_info.id, crate::drops::wire::ADD_ENTITY]
+            );
+        } else {
+            assert!(events.is_empty());
+        }
+        assert_eq!(entities.tracks(slot.id, actor.id, actor.profile_id), paired);
+    }
+    drop((viewer, hidden, actor));
+    executor.shutdown().unwrap();
+    Ok(())
+}

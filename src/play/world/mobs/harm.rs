@@ -20,6 +20,16 @@ impl World {
         for d in self.dragons().into_iter().filter(|d| d.health > 0.) {
             consider(d.pose.pos, d.id, d.uuid, "minecraft:ender_dragon");
         }
+        for bolt in sim
+            .lightning
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|bolt| bolt.cell.strong_count() > 0)
+        {
+            let (id, uuid, pose) = bolt.source;
+            consider(pose.pos, id, uuid, "minecraft:lightning_bolt");
+        }
         sim.visit_objects(consider);
     }
 }

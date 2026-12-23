@@ -31,7 +31,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import com.destroystokyo.paper.ClientOption;
+import com.destroystokyo.paper.profile.CraftPlayerProfile;
 import com.destroystokyo.paper.profile.PlayerProfile;
+import com.mojang.authlib.GameProfile;
 import io.papermc.paper.entity.LookAnchor;
 import io.papermc.paper.entity.PlayerPostEffects;
 import io.papermc.paper.math.Position;
@@ -351,22 +353,17 @@ final class LiveGame extends LiveHost {
 
     static void attachProfile(LiveHost host, Player player) {
         var handle = ((org.bukkit.craftbukkit.entity.CraftPlayer) player).getHandle();
-        var current = new AtomicReference<>(handle.getGameProfile());
-        handle.gameProfile = current.get();
-        doAnswer(call -> current.get()).when(handle).getGameProfile();
-        doAnswer(call -> handle.getGameProfile().name()).when(handle).getScoreboardName();
-        doAnswer(call -> handle.getGameProfile().name()).when(player).getName();
-        doAnswer(call -> new com.destroystokyo.paper.profile.CraftPlayerProfile(handle.getGameProfile()))
-            .when(player).getPlayerProfile();
+        doAnswer(call -> new CraftPlayerProfile(handle.getGameProfile())).when(player).getPlayerProfile();
         doAnswer(call -> {
             PlayerProfile value = Objects.requireNonNull(call.getArgument(0), "profile");
-            var profile = com.destroystokyo.paper.profile.CraftPlayerProfile.asAuthlibCopy(value);
+            var copy = CraftPlayerProfile.asAuthlibCopy(value);
+            // The live roster and the client's entity tracker use the admitted UUID.
+            var profile = new GameProfile(player.getUniqueId(), copy.name(), copy.properties());
             synchronized (player) {
                 if (!host.replacePlayerProfile(player.getEntityId(), profile)) {
                     throw new IllegalArgumentException("Invalid player profile or expired connection");
                 }
                 handle.gameProfile = profile;
-                current.set(profile);
             }
             return null;
         }).when(player).setPlayerProfile(nullable(PlayerProfile.class));

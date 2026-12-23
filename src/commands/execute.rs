@@ -26,6 +26,16 @@ pub enum Context {
     Check { unless: bool, condition: Condition },
 }
 
+pub(crate) fn summon_entity(
+    id: &str,
+    registry: &crate::registry::RegistrySnapshot,
+) -> Result<super::SummonEntity, CommandError> {
+    match summon::parse(id, [0.; 3], registry)? {
+        Command::Summon { entity, .. } => Ok(entity),
+        _ => unreachable!(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Store {
     pub(crate) result: bool,

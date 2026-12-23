@@ -193,9 +193,14 @@ final class CraftHandles {
         doReturn(player).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(profile.id()).when(handle).getUUID();
-        doReturn(profile).when(handle).getGameProfile();
+        handle.gameProfile = profile;
+        doAnswer(call -> {
+            synchronized (player) {
+                return handle.gameProfile;
+            }
+        }).when(handle).getGameProfile();
         doCallRealMethod().when(player).getProfile();
-        doReturn(profile.name()).when(handle).getScoreboardName();
+        doAnswer(call -> handle.getGameProfile().name()).when(handle).getScoreboardName();
         doAnswer(call -> player.getWorld() instanceof CraftWorld world ? world.getHandle() : null)
             .when(handle).level();
         doReturn(handle).when(player).getHandle();
@@ -219,7 +224,7 @@ final class CraftHandles {
         doAnswer(call -> handle.getItemBySlot(EquipmentSlot.OFFHAND)).when(handle).getOffhandItem();
         doReturn(server).when(player).getServer();
         doReturn(id).when(player).getEntityId();
-        doReturn(profile.name()).when(player).getName();
+        doAnswer(call -> handle.getGameProfile().name()).when(player).getName();
         doReturn(profile.id()).when(player).getUniqueId();
         doReturn(player).when(player).getPlayer();
         doReturn(EntityType.PLAYER).when(player).getType();

@@ -526,6 +526,56 @@ impl Source {
         std::mem::take(&mut self.stores)
     }
 
+    fn summon(&self, environment: Environment<'_>, id: &str) -> Result<targets::Target, Reply> {
+        let world = self
+            .world_in(environment)
+            .ok_or_else(|| invalid_dimension(self.level.id()))?;
+        if !allowed(self.pos)
+            || !world
+                .dimension()
+                .build_range()
+                .contains(&(self.pos[1].floor() as i32))
+        {
+            return Err(team::failure("Summon position outside world bounds"));
+        }
+        let entity = crate::commands::execute::summon_entity(id, environment.registry)
+            .map_err(|error| team::failure(error.to_string()))?;
+        let [x, _, z] = self.pos.map(|coord| coord.floor() as i32);
+        let key = crate::region::ChunkPos::new(x >> 4, z >> 4);
+        let temporary;
+        let view = if let Some(view) = environment
+            .view
+            .filter(|view| std::ptr::eq(world, environment.world) && view.center == key)
+        {
+            view
+        } else {
+            if environment.view.is_some() && !world.access().is_chunk_loaded(key.x, key.z) {
+                return Err(team::failure("Summon position is not loaded"));
+            }
+            temporary = world
+                .watch(key)
+                .map_err(|error| team::failure(error.to_string()))?
+                .0;
+            &temporary
+        };
+        let id = world
+            .summon_command(view, &entity, self.pos)
+            .map_err(|error| team::failure(error.to_string()))?;
+        let selector = Selector::all_entities();
+        let mut candidates = Vec::new();
+        world.data_candidates(&selector, self.pos, &mut candidates);
+        world.other_candidates(&selector, self.pos, &mut candidates);
+        let actor = candidates
+            .into_iter()
+            .find(|actor| actor.id == id)
+            .ok_or_else(|| team::failure("Summoned entity is unavailable"))?;
+        Ok(targets::Target {
+            actor,
+            player: None,
+            dimension: self.level,
+        })
+    }
+
     fn store(&mut self, environment: Environment<'_>, store: &Store) -> Result<(), Reply> {
         let target = match &store.target {
             StoreTarget::Score(score) => {
@@ -1335,11 +1385,7 @@ fn sources(
                     source.pos[1] = f64::from(top);
                     source.anchor = Anchor::Feet;
                 }
-                Context::Summon(_) => {
-                    return Err(team::failure(
-                        "Execute summon is unavailable for this source",
-                    ));
-                }
+                Context::Summon(id) => source.actor = Some(source.summon(environment, id)?),
                 Context::Facing(Facing::Position(position)) => {
                     let point = position.resolve(
                         source.pos,
@@ -1747,4 +1793,42 @@ fn fork_detection_includes_filters_and_entity_facing() {
     }));
     assert!(!is_fork(&Context::Anchored(Anchor::Eyes)));
     assert!(!is_fork(&Context::Align([true, false, true])));
+}
+
+#[test]
+fn execute_summon_redirects_to_each_new_entity_at_the_command_position() -> io::Result<()> {
+    super::with_command_players(
+        |_| Ok(()),
+        |server, player, session, _, _| {
+            let world = session.world;
+            let roster = &session.slot.roster;
+            let pos = player.pose.pos;
+            let worlds = session.worlds.unwrap();
+            let select = |selector| targets::console(worlds, world, roster, pos, selector, false);
+            server.world_command(r#"summon pig ~ ~ ~ {Tags:["original"]}"#)?;
+            let existing = select("@e[type=pig,tag=original]");
+            assert_eq!(existing.len(), 1);
+
+            super::dispatch_test_command(
+                player,
+                session,
+                "execute as @a positioned ~1 ~ ~ summon minecraft:pig run tag @s[type=pig] add created",
+            )?;
+            let created = select("@e[type=pig,tag=created]");
+            assert_eq!(created.len(), 2);
+            assert!(created.iter().all(|target| {
+                target.actor.id != existing[0].actor.id
+                    && target.actor.uuid != existing[0].actor.uuid
+                    && (target.actor.pos[0] - (pos[0] + 1.)).abs() < 0.5
+            }));
+            assert_ne!(created[0].actor.uuid, created[1].actor.uuid);
+
+            server.world_command(
+                "execute summon minecraft:armor_stand run tag @s add console_created",
+            )?;
+            assert_eq!(select("@e[type=armor_stand,tag=console_created]").len(), 1);
+            server.world_command("execute summon marker if entity @s[type=marker]")?;
+            Ok(())
+        },
+    )
 }

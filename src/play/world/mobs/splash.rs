@@ -59,6 +59,39 @@ impl Simulation {
         }
     }
 
+    // Snapshot by chunk in the same order for discovery and delivery.
+    pub(super) fn cloud_mob_groups(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        point: [f64; 3],
+        radius: f32,
+        padding: i32,
+    ) -> Vec<(ChunkPos, Arc<Vec<Mob>>)> {
+        let chunk = |pos| {
+            EntityPose {
+                pos,
+                ..Default::default()
+            }
+            .chunk()
+        };
+        let local =
+            |key| live.owns(key) && chunks.get(&key).is_some_and(|c| c.editable && !c.copied);
+        if !live.owns(chunk(point)) {
+            return Vec::new();
+        }
+        let bounds = cloud::bounds(point, radius);
+        let (min, max) = (chunk(bounds.min), chunk(bounds.max));
+        let keys: Vec<_> = (min.z - padding..=max.z + padding)
+            .flat_map(|z| (min.x - padding..=max.x + padding).map(move |x| ChunkPos::new(x, z)))
+            .filter(|&key| local(key))
+            .collect();
+        let state = self.state.lock().unwrap();
+        keys.into_iter()
+            .filter_map(|key| Some((key, state.by_chunk.get(&key)?.clone())))
+            .collect()
+    }
+
     pub(in crate::play::world) fn cloud_mobs(
         &self,
         chunks: &Chunks,
@@ -68,21 +101,15 @@ impl Simulation {
         let Some(live) = self.owner.upgrade() else {
             return Vec::new();
         };
-        let center = EntityPose {
-            pos: point,
-            ..Default::default()
-        }
-        .chunk();
         let mut targets = Vec::new();
-        if !live.owns(center) {
-            return targets;
-        }
-        self.area_targets(chunks, &live, center, |_, _, mob| {
-            let pos = mob.pose.pos;
-            if cloud.eligible(mob.id, point, mob.body(pos), pos) {
-                targets.push(mob.id);
+        for (_, group) in self.cloud_mob_groups(chunks, &live, point, cloud.radius, 0) {
+            for mob in group.iter().filter(|mob| mob.health > 0.) {
+                let pos = mob.pose.pos;
+                if cloud.eligible(mob.id, point, mob.body(pos), pos) {
+                    targets.push(mob.id);
+                }
             }
-        });
+        }
         targets
     }
 
@@ -102,35 +129,27 @@ impl Simulation {
             duration_scale,
             ..
         } = pulse.into();
-        let center = EntityPose {
-            pos: source.pos,
-            ..Default::default()
-        }
-        .chunk();
-        let Some((pos, index, mut mob)) = self.target(
-            chunks,
-            center,
-            id,
-            source.pos,
-            f64::from(source.radius) + 0.5,
-        ) else {
+        if !(FIRST_ID..END_ID).contains(&id) || !ActiveEffects::supports(effects) {
             return Ok(false);
-        };
+        }
         let Some(live) = self.owner.upgrade() else {
             return Ok(false);
         };
-        let at = mob.pose.pos;
-        if chunks[&pos].copied
-            || !live.owns(center)
-            || !live.owns(pos)
-            || !cloud::contact(source.pos, source.radius, mob.body(at), at)
-            || !ActiveEffects::supports(effects)
-            || !effects
-                .iter()
-                .any(|effect| can_affect(mob.kind, &effect.effect))
-        {
+        let target = self
+            .cloud_mob_groups(chunks, &live, source.pos, source.radius, 0)
+            .into_iter()
+            .find_map(|(pos, group)| {
+                let (index, mob) = group.iter().enumerate().find(|(_, mob)| mob.id == id)?;
+                let at = mob.pose.pos;
+                (mob.health > 0.
+                    && game::allowed(at)
+                    && cloud::contact(source.pos, source.radius, mob.body(at), at)
+                    && effects.iter().any(|effect| accepts_dose(mob.kind, effect)))
+                .then(|| (pos, index, mob.clone()))
+            });
+        let Some((pos, index, mut mob)) = target else {
             return Ok(false);
-        }
+        };
         // A resisted hit or weaker timed effect still costs one dose.
         let owner = if effects.iter().any(|e| e.instant) {
             self.players
@@ -318,6 +337,10 @@ pub(super) fn can_affect(kind: Kind, effect: &str) -> bool {
     }
 }
 
+fn accepts_dose(kind: Kind, effect: &Effect) -> bool {
+    effect.instant || can_affect(kind, &effect.effect)
+}
+
 fn apply_dose(
     registry: &RegistrySnapshot,
     mob: &mut Mob,
@@ -327,7 +350,7 @@ fn apply_dose(
     point: [f64; 3],
     owner: Option<(i32, [u8; 16])>,
 ) -> bool {
-    if mob.health <= 0. || !can_affect(mob.kind, &effect.effect) {
+    if mob.health <= 0. || !accepts_dose(mob.kind, effect) {
         return false;
     }
     if !effect.instant {
@@ -612,4 +635,136 @@ fn splash_mobs_apply_across_owner_edge_and_reward_once() -> io::Result<()> {
     drop(slot);
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn effect(name: &str, instant: bool) -> Effect {
+        Effect {
+            effect: format!("minecraft:{name}"),
+            duration: 100,
+            amplifier: 0,
+            ambient: false,
+            visible: true,
+            icon: true,
+            instant,
+        }
+    }
+
+    #[test]
+    fn large_cloud_discovers_and_doses_mobs_two_chunks_away() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (mut world, executor) = World::open(dir.path(), TickRate::new(50.).unwrap())?;
+        let roster = Roster::default();
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            dir.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+        world.install_mobs(
+            dir.path(),
+            registry,
+            roster.entities(),
+            &PlaySettings::default(),
+            false,
+        )?;
+        let (view, _) = world.watch(CENTER)?;
+        let simulation = world.mobs.clone();
+        let ground = world.ground.clone();
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let sim = simulation.get().unwrap();
+            let ground = ground.get().unwrap();
+            let _checkpoint = sim.rewards.read().unwrap();
+            let point = [47.5, 64., 40.5];
+            let mut cloud = cloud::Cloud::default();
+            for _ in 0..10 {
+                cloud.tick();
+            }
+            cloud.radius = 20.;
+            let spawn = |pos| -> io::Result<i32> {
+                let mut mob = sim.spawn(Kind::Pig, pos, false)?;
+                mob.health = 5.;
+                let id = mob.id;
+                sim.state.lock().unwrap().insert(mob);
+                Ok(id)
+            };
+            let far = spawn([65.5, 64., 40.5])?;
+            let corner = spawn([65.5, 64., 55.5])?;
+            let above = spawn([65.5, 64.5, 40.5])?;
+            let mut source = CloudSnapshot {
+                id: 77,
+                uuid: [8; 16],
+                pos: point,
+                radius: cloud.radius,
+                age: cloud.age,
+                waiting: false,
+                color: 0,
+            };
+            assert_eq!(sim.cloud_mobs(chunks, &cloud, point), [far]);
+            let dose = |source: &CloudSnapshot, id| {
+                sim.dose_cloud_mob(
+                    chunks,
+                    ground,
+                    id,
+                    source,
+                    [0; 16],
+                    &[effect("instant_health", true)],
+                )
+            };
+            assert!(!dose(&source, corner)?);
+            assert!(!dose(&source, above)?);
+            cloud.applied(far);
+            assert!(dose(&source, far)?);
+            let group = sim.state.lock().unwrap().by_chunk[&ChunkPos::new(4, 2)].clone();
+            assert_eq!(group.iter().find(|mob| mob.id == far).unwrap().health, 7.);
+            assert!(sim.cloud_mobs(chunks, &cloud, point).is_empty());
+            let live = sim.owner.upgrade().unwrap();
+            assert!(sim.cloud_overlap(chunks, &live, &source));
+            for _ in 0..20 {
+                cloud.tick();
+            }
+            assert_eq!(sim.cloud_mobs(chunks, &cloud, point), [far]);
+            source.radius = 17.;
+            assert!(!dose(&source, far)?);
+            Ok(())
+        })??;
+        drop(view);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn wither_inverts_instant_potions_and_keeps_damage_immunity() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let healing = effect("instant_health", true);
+        let harming = effect("instant_damage", true);
+        let speed = effect("speed", false);
+        for (delivery, heal, damage) in [
+            (Delivery::Splash(1., 1.), 4., 6.),
+            (Delivery::Cloud(0.25), 2., 3.),
+        ] {
+            let mut wither = Mob::new(1, Kind::Wither, EntityPose::default(), false)?;
+            wither.health = 200.;
+            let dose = |wither: &mut Mob, effect| {
+                apply_dose(&registry, wither, effect, delivery, 77, [1., 0., 0.], None)
+            };
+            assert!(!dose(&mut wither, &speed));
+            assert!(wither.effects.is_empty());
+            assert!(dose(&mut wither, &harming));
+            assert_eq!(wither.health, 200. + heal);
+            wither.wither.as_mut().unwrap().invulnerable = 10;
+            assert!(!dose(&mut wither, &healing));
+            assert_eq!(wither.health, 200. + heal);
+            wither.wither.as_mut().unwrap().invulnerable = 0;
+            assert!(dose(&mut wither, &healing));
+            assert_eq!(wither.health, 200. + heal - damage);
+        }
+        Ok(())
+    }
 }
