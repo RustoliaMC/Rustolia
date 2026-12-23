@@ -86,7 +86,7 @@ impl Player {
         self.effect_events(session, events)
     }
 
-    fn magic_heal(
+    pub(super) fn heal(
         &mut self,
         session: &mut Session<'_>,
         amount: f32,
@@ -361,12 +361,12 @@ impl Player {
                 }
                 Event::Regenerate => {
                     if self.life.state.health < self.max_health() {
-                        self.magic_heal(session, 1., "MAGIC_REGEN")?;
+                        self.heal(session, 1., "MAGIC_REGEN")?;
                     }
                     continue;
                 }
                 Event::Heal(amount) => {
-                    self.magic_heal(session, amount as f32, "MAGIC")?;
+                    self.heal(session, amount as f32, "MAGIC")?;
                     continue;
                 }
                 Event::MagicDamage(amount) => {

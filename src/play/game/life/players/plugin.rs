@@ -219,8 +219,12 @@ impl PlayerEntities {
         let inbox = self.living_inbox(id, true).ok_or(Unavailable)?;
         let mut state = inbox.lock().map_err(|_| Unavailable)?;
         let health = state.health.unwrap_or(health);
+        let creative_source = state.invulnerable
+            && self
+                .state(actors[1])
+                .is_some_and(|source| source.mode == GameMode::Creative);
         if health <= 0.
-            || ((state.invulnerable
+            || ((state.invulnerable && !creative_source
                 || !matches!(
                     self.state(id).ok_or(Unavailable)?.mode,
                     GameMode::Survival | GameMode::Adventure
@@ -426,6 +430,7 @@ impl Player {
             // Join callbacks may run before the client confirms its initial pose.
             if !self.client_load.ready() || self.confirmed.is_none() {
                 if state.edits.is_empty() {
+                    state.invulnerable = self.life.invulnerable;
                     state.attributes = self.attributes.clone();
                 }
                 return Ok(());
@@ -538,6 +543,7 @@ impl Player {
         }
         if state.edits.is_empty() {
             state.attack = attack;
+            state.invulnerable = self.life.invulnerable;
             state.cooldown = self.life.cooldown;
             state.health = None;
             state.absorption = None;
@@ -550,7 +556,7 @@ impl Player {
     }
 
     // The owner reads a projection while edits are queued. Once drained,
-    // the native timer is authoritative, including cancelled and blocked hits.
+    // the native immunity state is authoritative.
     pub(in crate::play::game) fn publish_cooldown(&self, session: &Session<'_>) {
         if !session.player_details {
             return;
@@ -559,6 +565,7 @@ impl Player {
         if let Some(inbox) = slot.roster.entities().living_inbox(slot.id, true) {
             let mut state = inbox.lock().unwrap();
             if state.edits.is_empty() && !state.applying_damage {
+                state.invulnerable = self.life.invulnerable;
                 state.cooldown = self.life.cooldown;
             }
         }
@@ -631,6 +638,7 @@ impl Player {
         slot.remember_attributes(&self.attributes);
         self.life.effects = effects;
         self.life.state = vitals;
+        self.life.invulnerable = data.permanently_invulnerable();
         self.life.exposure = exposure;
         self.life.respawn = respawn;
         self.life.previous_death = death;

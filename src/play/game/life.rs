@@ -97,6 +97,24 @@ enum Impact<'a> {
     Player(&'a roster::combat::Request, &'a attack::weapon::Weapon),
 }
 
+impl Impact<'_> {
+    fn player_source(self, victim: i32) -> Option<i32> {
+        match self {
+            Self::Command(hit) => hit.cause_player().map(|target| target.actor.id),
+            Self::Player(request, _) => Some(request.hit.player),
+            Self::Crystal(_, owner) | Self::Tnt(_, owner) => owner.map(|(id, ..)| id),
+            Self::Arrow(hit, _) if hit.player => Some(hit.owner),
+            Self::Fireball(hit) if hit.player() => Some(hit.owner),
+            Self::Wind(hit, _) if hit.shooter_mob.is_none() && hit.owner > 0 => Some(hit.owner),
+            Self::Firework(rocket, owner) => owner
+                .map(|(id, _)| id)
+                .or_else(|| rocket.attached.then_some(victim)),
+            Self::Potion(hit) => hit.shooter.as_ref().map(|player| player.id),
+            _ => None,
+        }
+    }
+}
+
 /// ServerExplosion checks lastDamageCancelled independently of the
 /// hurtServer result. Cooldown and shield blocks still permit a push.
 enum DamageResult {
@@ -270,6 +288,11 @@ impl Player {
         ) && !self.dead()
     }
 
+    fn can_take_damage(&self, bypass: bool, creative_source: bool) -> bool {
+        !self.dead()
+            && (bypass || self.vulnerable() && (!self.life.invulnerable || creative_source))
+    }
+
     pub(super) fn sync_health(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         if let Some(saturation) = self.life.food_saturation.take() {
             self.life.state.saturation = saturation;
@@ -334,6 +357,21 @@ impl Player {
             }
         }
         self.life.state.exhaust(amount);
+        Ok(())
+    }
+
+    fn tick_peaceful_regeneration(
+        &mut self,
+        session: &mut Session<'_>,
+        natural_regen: bool,
+    ) -> io::Result<()> {
+        if session.difficulty.0 == crate::properties::Difficulty::Peaceful && natural_regen {
+            let age = self.life.age;
+            if age.is_multiple_of(20) && self.life.state.health < self.max_health() {
+                self.heal(session, 1., "REGEN")?;
+            }
+            self.life.state.restore_peaceful_food(age);
+        }
         Ok(())
     }
 
@@ -621,6 +659,7 @@ impl Player {
                 if self.waiting {
                     break;
                 }
+                self.tick_peaceful_regeneration(session, regen)?;
                 if self.vulnerable() && self.tick_food(session, session.difficulty.0, regen)? {
                     self.hurt(session, "starve", 1.)?;
                     if self.dead() {
@@ -767,21 +806,15 @@ impl Player {
         &self,
         session: &Session<'a>,
         old: Pose,
-    ) -> Option<&'a crate::registry::BlockState> {
-        let block = |x, y, z| {
-            let chunk = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))?;
-            session.registry.block_id(chunk.block(x, y, z)?)
-        };
-        let [x, y, z] = self.pose.pos;
-        let [x, y, z] = crate::play::world::farming::trample::support(
-            session.registry,
-            self.geometry().body(self.pose.pos),
-            self.pose.pos,
-            old.pos,
-            &block,
-        )
-        .unwrap_or_else(|| [x, y - f64::from(0.2_f32), z].map(|v| v.floor() as i32));
-        session.registry.block_state(block(x, y, z)?)
+    ) -> ([i32; 3], Option<&'a crate::registry::BlockState>) {
+        let pos = self.supporting_pos(session, self.pose, old.pos, 0.2);
+        let [x, y, z] = pos;
+        let state = session
+            .view
+            .chunk(ChunkPos::new(x >> 4, z >> 4))
+            .and_then(|chunk| session.registry.block_id(chunk.block(x, y, z)?))
+            .and_then(|id| session.registry.block_state(id));
+        (pos, state)
     }
 
     fn rebound(&self, dy: f64, restitution: f64) -> Option<f64> {
@@ -865,6 +898,37 @@ impl Player {
             }
         }
         self.travel_exhaustion(session, old, contact)?;
+        self.smash_landing(session, old)?;
+        if self.pose.grounded && self.life.state.fall_distance > 0. {
+            self.update_boots(session, Some(old))?;
+        }
+        let proposed = self.life.state.fall_distance + f64::from((-dy).max(0.) as f32);
+        let landing = if self.pose.grounded
+            && proposed > 0.
+            && !contact.resets_fall()
+            && contact.honey_slide.is_none()
+        {
+            let (pos, block) = self.landing_support(session, old);
+            let reply = if session.controls.is_some() {
+                self.life_event(
+                    session,
+                    PlayerControl::Land {
+                        pos,
+                        distance: proposed,
+                    },
+                )?
+            } else {
+                ControlReply::default()
+            };
+            let distance = match reply.life {
+                Some(LifeChange::Landing(distance)) => distance,
+                _ => proposed,
+            };
+            (!reply.cancelled && distance.is_finite() && distance > 0.)
+                .then_some((pos, block, distance))
+        } else {
+            None
+        };
         if self.pose.grounded
             && old.pos != self.pose.pos
             && self.abilities.mode != GameMode::Spectator
@@ -884,7 +948,7 @@ impl Player {
                     .world
                     .step_shrieker(&session.view, session.slot, pos)?;
             } else {
-                let fall = self.life.state.fall_distance > 0. || (!old.grounded && old.pos[1] > py);
+                let fall = landing.is_some();
                 if (fall || !self.motion.shift)
                     && let Some(pos) = crate::play::world::farming::turtle::support(
                         session.registry,
@@ -915,10 +979,6 @@ impl Player {
         {
             self.hurt(session, "sweet_berry_bush", 1.)?;
         }
-        self.smash_landing(session, old)?;
-        if self.pose.grounded && self.life.state.fall_distance > 0. {
-            self.update_boots(session, Some(old))?;
-        }
         if contact.resets_fall() {
             return Ok(());
         }
@@ -931,22 +991,35 @@ impl Player {
             )?;
             return Ok(());
         }
-        // FarmlandBlock receives the complete descent, before jump boost
-        // reduces damage. This includes the final movement packet.
-        let distance = self.life.state.fall_distance + f64::from((-dy).max(0.) as f32);
         if !self.pose.grounded {
             self.life.state.fall_distance = if self.life.effects.level(Kind::SlowFalling) > 0 {
                 0.
             } else {
-                distance
+                proposed
             };
             return Ok(());
         }
         self.life.state.fall_distance = 0.;
-        if distance <= 0. {
+        let Some((pos, block, distance)) = landing else {
             return Ok(());
-        }
-        let block = self.landing_support(session, old);
+        };
+        let origin = self.pose.pos;
+        self.land_on(session, old, block, distance)?;
+        session
+            .world
+            .player_landing_game_event(session.slot.id, origin, pos)
+    }
+
+    fn land_on(
+        &mut self,
+        session: &mut Session<'_>,
+        old: Pose,
+        block: Option<&crate::registry::BlockState>,
+        distance: f64,
+    ) -> io::Result<()> {
+        let y = self.pose.pos[1];
+        let dy = y - old.pos[1];
+        let vulnerable = self.vulnerable();
         let farmland = self.landing_farmland(session, old, distance);
         if block.is_some_and(|state| state.name == "minecraft:powder_snow") {
             if !self.life.controls.silent
@@ -1018,7 +1091,7 @@ impl Player {
         let takes_fall_damage =
             !self.allows_flight() || self.life.controls.flying_fall_damage == Some(true);
         if vulnerable && takes_fall_damage && amount > 0 {
-            // CombatTracker sees the unmodified descent during the callback.
+            // CombatTracker sees the listener's distance before the impulse cap.
             self.life.combat.landing = Some(distance as f32);
             let cause = landing.cause.trim_start_matches("minecraft:");
             let result = self.hurt_from(session, cause, amount as f32, None);
@@ -1219,12 +1292,24 @@ impl Player {
         kill: bool,
     ) -> io::Result<DamageResult> {
         let tags = crate::armor::tags::DamageTags::new(session.registry, cause);
-        if !self.client_load.ready()
-            || self.dead()
-            || (!kill
-                && (self.life.invulnerable || !self.vulnerable())
-                && !tags.has("minecraft:bypasses_invulnerability"))
-        {
+        let bypass = kill || tags.has("minecraft:bypasses_invulnerability");
+        let creative_source = !bypass
+            && self.life.invulnerable
+            && strike
+                .and_then(|hit| hit.player_source(session.slot.id))
+                .is_some_and(|id| {
+                    if id == session.slot.id {
+                        self.abilities.mode == GameMode::Creative
+                    } else {
+                        session
+                            .slot
+                            .roster
+                            .entities()
+                            .state(id)
+                            .is_some_and(|player| player.mode == GameMode::Creative)
+                    }
+                });
+        if !self.client_load.ready() || !self.can_take_damage(bypass, creative_source) {
             return Ok(DamageResult::Ignored);
         }
         let weapon = match strike {
@@ -2067,7 +2152,9 @@ impl Player {
                 // Use the same captured origin to decide eligibility, event
                 // flags and delayed depletion, even across a chunk boundary.
                 let origin = ready.0.block(config.pos);
-                if let Some(mut pose) = bed_spawn::resolve(config, session.registry, |at| {
+                let now = level.time.as_ref().unwrap_or(session.level_time).game_time();
+                let border = level.border_at(now).edges(level.border.limit);
+                if let Some(mut pose) = bed_spawn::resolve(config, border, session.registry, |at| {
                     if at == config.pos {
                         origin.clone()
                     } else {
@@ -2698,6 +2785,157 @@ fn hardcore_login_and_death_preserve_spectator_but_credits_do_not_switch() -> io
 }
 
 #[test]
+fn peaceful_regeneration_precedes_the_food_clock() -> io::Result<()> {
+    use crate::properties::Difficulty;
+    use std::sync::Mutex;
+
+    let reasons = Arc::new(Mutex::new(Vec::new()));
+    let observed = reasons.clone();
+    let settings = PlaySettings {
+        controls: Some(Arc::new(move |_, event| {
+            if let PlayerControl::Heal {
+                amount,
+                reason,
+                fast,
+            } = event
+            {
+                observed.lock().unwrap().push((amount, reason, fast));
+                return ControlReply {
+                    life: Some(LifeChange::Heal(0.5)),
+                    ..Default::default()
+                };
+            }
+            ControlReply::default()
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        session.difficulty.0 = Difficulty::Peaceful;
+        player.life.state = Vitals {
+            health: 8.,
+            food: 2,
+            saturation: 0.,
+            ..Default::default()
+        };
+        for age in 1..20 {
+            player.life.age = age;
+            player.tick_peaceful_regeneration(session, true)?;
+            assert!(!player.tick_food(session, Difficulty::Peaceful, true)?);
+        }
+        assert_eq!(player.life.state.health, 8.);
+        assert_eq!(player.life.state.food, 3);
+        assert_eq!(player.life.state.saturation, 0.);
+        assert!(reasons.lock().unwrap().is_empty());
+
+        player.life.age = 20;
+        player.life.state.exhaustion = 5.;
+        player.tick_peaceful_regeneration(session, true)?;
+        assert_eq!(player.life.state.saturation, 1.);
+        assert!(!player.tick_food(session, Difficulty::Peaceful, true)?);
+        assert_eq!(player.life.state.health, 8.5);
+        assert_eq!(player.life.state.food, 4);
+        assert_eq!(player.life.state.saturation, 0.);
+        assert_eq!(*reasons.lock().unwrap(), [(1., "REGEN", false)]);
+
+        let before = player.life.state;
+        player.life.age = 40;
+        player.tick_peaceful_regeneration(session, false)?;
+        session.difficulty.0 = Difficulty::Normal;
+        player.tick_peaceful_regeneration(session, true)?;
+        assert_eq!(player.life.state, before);
+        Ok(())
+    })
+}
+
+#[test]
+fn permanent_invulnerability_has_damage_source_exceptions() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.life.invulnerable = true;
+        session.player_details = true;
+        session.publish(player);
+        player.publish_cooldown(session);
+        let properties = session
+            .slot
+            .roster
+            .entities()
+            .plugin_living_properties(session.slot.id)
+            .unwrap();
+        assert_eq!(properties[0] & 1, 1);
+        assert!(!player.hurt_from(session, "generic", 2., None)?);
+        assert_eq!(player.life.state.health, 20.);
+        assert!(player.can_take_damage(false, true));
+        assert!(player.hurt_from(session, "out_of_world", 2., None)?);
+        assert_eq!(player.life.state.health, 18.);
+        player.abilities = PlayerAbilities::new(GameMode::Creative);
+        assert!(!player.can_take_damage(false, true));
+        assert!(player.can_take_damage(true, false));
+        Ok(())
+    })
+}
+
+#[test]
+fn entity_land_veto_and_distance_edits_change_player_landing() -> io::Result<()> {
+    use std::sync::Mutex;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let settings = PlaySettings {
+        controls: Some(Arc::new(move |_, event| {
+            if let PlayerControl::Land { pos, distance } = event {
+                observed.lock().unwrap().push((pos, distance));
+                return ControlReply {
+                    cancelled: pos[0] == 38,
+                    life: match pos[0] {
+                        40 => Some(LifeChange::Landing(0.)),
+                        42 => Some(LifeChange::Landing(4.)),
+                        _ => None,
+                    },
+                    ..Default::default()
+                };
+            }
+            ControlReply::default()
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        for (x, health) in [(38, 20.), (40, 20.), (42, 19.), (44, 15.)] {
+            let pos = [x, 70, 40];
+            assert!(session.world.set_block(
+                &session.view,
+                pos,
+                BlockState::new("minecraft:stone")
+            )?);
+            player.pose = Pose {
+                pos: [f64::from(x) + 0.5, 71., 40.5],
+                grounded: true,
+                ..Default::default()
+            };
+            let mut old = player.pose;
+            old.pos[1] += 0.5;
+            old.grounded = false;
+            player.life.cooldown.reset();
+            player.life.state.health = 20.;
+            player.life.state.fall_distance = 7.5;
+            player.fall(session, old)?;
+            assert_eq!(player.life.state.health, health);
+            assert_eq!(player.life.state.fall_distance, 0.);
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                ([38, 70, 40], 8.),
+                ([40, 70, 40], 8.),
+                ([42, 70, 40], 8.),
+                ([44, 70, 40], 8.),
+            ]
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn partial_support_beds_honey_and_suppressed_rebound() -> io::Result<()> {
     mining::tests::with_event_session(Default::default(), |player, session, _| {
         player.abilities = PlayerAbilities::new(GameMode::Survival);
@@ -2729,7 +2967,7 @@ fn partial_support_beds_honey_and_suppressed_rebound() -> io::Result<()> {
             old.pos[1] += 0.5;
             old.grounded = false;
             assert_eq!(
-                player.landing_support(session, old).unwrap().name,
+                player.landing_support(session, old).1.unwrap().name,
                 format!("minecraft:{name}")
             );
             player.fall(session, old)?;

@@ -1491,6 +1491,7 @@ impl Player {
         settings: &PlaySettings,
     ) -> Result<(), SessionError> {
         session.slot.finish_joining();
+        self.publish_cooldown(session);
         if let Some(events) = &settings.player_events {
             session.slot.join(session.world, events)?;
         }

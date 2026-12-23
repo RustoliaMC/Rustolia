@@ -11,7 +11,7 @@ use crate::registry::{BlockMetadata, CollisionBox, RegistrySnapshot};
 use std::collections::HashMap;
 
 type Pos = [i32; 3];
-const BORDER: std::ops::Range<i32> = -29_999_984..29_999_984;
+type BorderEdges = [[f64; 2]; 2];
 
 #[derive(Clone, Copy)]
 struct Cell<'a> {
@@ -105,10 +105,8 @@ fn stand<'a>(
     [x, y, z]: Pos,
     avoid: bool,
     villager: bool,
+    border: BorderEdges,
 ) -> Option<[f64; 3]> {
-    if !BORDER.contains(&x) || !BORDER.contains(&z) {
-        return None;
-    }
     let feet = at([x, y, z])?;
     if (avoid && feet.dangerous())
         || !villager && (feet.invalid_inside() || at([x, y + 1, z])?.invalid_inside())
@@ -133,6 +131,13 @@ fn stand<'a>(
     } else {
         CollisionBox::standing(pos)
     };
+    if ![0, 2]
+        .into_iter()
+        .zip(border)
+        .all(|(axis, [min, max])| body.min[axis] >= min && body.max[axis] - f64::from(1e-5_f32) < max)
+    {
+        return None;
+    }
     // Include shapes extending beyond their own cell, e.g. a piston head.
     // A moving piston cannot be resolved from its palette entry alone.
     for by in y - 1..=body.max[1].floor() as i32 + 1 {
@@ -179,6 +184,7 @@ enum Purpose {
 
 pub(in crate::play::game) fn resolve(
     config: &RespawnConfig,
+    border: BorderEdges,
     registry: &RegistrySnapshot,
     block: impl Fn(Pos) -> Option<BlockState>,
 ) -> Option<Pose> {
@@ -196,6 +202,7 @@ pub(in crate::play::game) fn resolve(
         Purpose::Respawn {
             forced: config.forced,
         },
+        border,
         registry,
         block,
     )
@@ -206,6 +213,7 @@ pub(in crate::play::game) fn resolve(
 pub(in crate::play::game) fn wake(
     head: Pos,
     yaw: f32,
+    border: BorderEdges,
     registry: &RegistrySnapshot,
     block: impl Fn(Pos) -> Option<BlockState>,
 ) -> Option<Pose> {
@@ -214,6 +222,7 @@ pub(in crate::play::game) fn wake(
         head,
         [yaw, 0.],
         Purpose::Wake,
+        border,
         registry,
         block,
     )
@@ -224,6 +233,7 @@ pub(in crate::play::game) fn wake(
 pub(in crate::play::game) fn wake_after_straw(
     bed: Bed,
     yaw: f32,
+    border: BorderEdges,
     registry: &RegistrySnapshot,
     block: impl Fn(Pos) -> Option<BlockState>,
 ) -> Option<Pose> {
@@ -232,6 +242,7 @@ pub(in crate::play::game) fn wake_after_straw(
         bed.head,
         [yaw, 0.],
         Purpose::StrawWake(bed.facing),
+        border,
         registry,
         block,
     )
@@ -240,6 +251,7 @@ pub(in crate::play::game) fn wake_after_straw(
 pub(in crate::play) fn wake_villager(
     head: Pos,
     yaw: f32,
+    border: BorderEdges,
     registry: &RegistrySnapshot,
     block: impl Fn(Pos) -> Option<BlockState>,
 ) -> Option<Pose> {
@@ -248,6 +260,7 @@ pub(in crate::play) fn wake_villager(
         head,
         [yaw, 0.],
         Purpose::VillagerWake,
+        border,
         registry,
         block,
     )
@@ -258,14 +271,14 @@ fn landing(
     point @ [x, y, z]: Pos,
     rotation: [f32; 2],
     purpose: Purpose,
+    border: BorderEdges,
     registry: &RegistrySnapshot,
     block: impl Fn(Pos) -> Option<BlockState>,
 ) -> Option<Pose> {
     let villager = matches!(purpose, Purpose::VillagerWake);
     let height = dimension.section_range();
     if !height.contains(&(y >> 4))
-        || !BORDER.contains(&x)
-        || !BORDER.contains(&z)
+        || !super::allowed(point.map(f64::from))
         || !rotation.into_iter().all(f32::is_finite)
     {
         return None;
@@ -314,7 +327,7 @@ fn landing(
                 })
                 .chain([[x, y + 1, z]]);
             for candidate in offsets {
-                if let Some(pos) = stand(&mut at, candidate, avoid, villager) {
+                if let Some(pos) = stand(&mut at, candidate, avoid, villager, border) {
                     return Some(Pose {
                         pos,
                         rotation: [look_at(point, pos), 0.],
@@ -381,7 +394,7 @@ fn landing(
                 .map(move |(s, f)| [x + sx * s + fx * f, y - depth, z + sz * s + fz * f])
         });
         for candidate in around.chain([point, [x - fx, y, z - fz]]) {
-            if let Some(pos) = stand(&mut at, candidate, avoid, villager) {
+            if let Some(pos) = stand(&mut at, candidate, avoid, villager, border) {
                 return Some(Pose {
                     pos,
                     rotation: [look_at(point, pos), 0.],
@@ -407,6 +420,73 @@ fn landing(
 }
 
 #[test]
+fn live_border_skips_partial_bodies_in_bed_and_anchor_search_order() {
+    let mut registry = crate::registry::terrain_registry(&[
+        "minecraft:stone",
+        "minecraft:red_bed",
+        "minecraft:respawn_anchor",
+    ]);
+    let floor = CollisionBox {
+        min: [0.; 3],
+        max: [1.; 3],
+    };
+    registry.test_block_shape(0, &[]);
+    registry.test_block_shape(1, &[floor]);
+    registry.test_block_shape(
+        2,
+        &[CollisionBox {
+            max: [1., 9. / 16., 1.],
+            ..floor
+        }],
+    );
+    registry.test_block_shape(3, &[floor]);
+    registry.test_block_property(2, "facing", "north");
+    registry.test_block_property(3, "charges", "1");
+    let wide = [[-10., 10.]; 2];
+    let smaller = [[-1., 1.6]; 2];
+    let bed = |[x, y, z]: Pos| {
+        Some(match (x, y, z) {
+            (0, 64, 0 | 1) => BlockState::new("minecraft:red_bed").with_property("facing", "north"),
+            (_, 63, _) => BlockState::new("minecraft:stone"),
+            _ => BlockState::new("minecraft:air"),
+        })
+    };
+    let mut config = RespawnConfig {
+        dimension: BuiltinDimension::Overworld.id().into(),
+        pos: [0, 64, 0],
+        rotation: [0.; 2],
+        forced: false,
+    };
+    assert_eq!(
+        resolve(&config, wide, &registry, bed).unwrap().pos,
+        [1.5, 64., 0.5]
+    );
+    let expected = [-0.5, 64., 0.5];
+    assert_eq!(resolve(&config, smaller, &registry, bed).unwrap().pos, expected);
+    assert_eq!(wake(config.pos, 0., smaller, &registry, bed).unwrap().pos, expected);
+    assert_eq!(
+        wake_villager(config.pos, 0., smaller, &registry, bed).unwrap().pos,
+        expected
+    );
+
+    let anchor = |[x, y, z]: Pos| {
+        Some(match (x, y, z) {
+            (0, 64, 0) => BlockState::new("minecraft:respawn_anchor").with_property("charges", "1"),
+            (_, 63, _) => BlockState::new("minecraft:stone"),
+            _ => BlockState::new("minecraft:air"),
+        })
+    };
+    config.dimension = BuiltinDimension::Nether.id().into();
+    assert_eq!(
+        resolve(&config, wide, &registry, anchor).unwrap().pos,
+        [0.5, 64., -0.5]
+    );
+    let tighter = [[-1., 1.6], [-0.6, 1.6]];
+    assert_eq!(resolve(&config, tighter, &registry, anchor).unwrap().pos, expected);
+    assert!(resolve(&config, [[0.3, 0.7]; 2], &registry, anchor).is_none());
+}
+
+#[test]
 #[ignore = "requires the vanilla registry snapshot"]
 fn bed_wake_uses_live_yaw_and_falls_back_only_for_an_existing_bed() -> std::io::Result<()> {
     let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
@@ -426,10 +506,11 @@ fn bed_wake_uses_live_yaw_and_falls_back_only_for_an_existing_bed() -> std::io::
             _ => BlockState::new("minecraft:air"),
         })
     };
-    let exit = wake(bed.head, -90., &registry, bunk).unwrap();
+    let border = crate::level::WorldBorder::default().at(0).edges(29_999_984);
+    let exit = wake(bed.head, -90., border, &registry, bunk).unwrap();
     assert_eq!(exit.pos, [46.5, 63., 47.5]);
     assert_eq!(exit.rotation, [-90., 0.]);
-    let respawn = resolve(&forced, &registry, bunk).unwrap();
+    let respawn = resolve(&forced, border, &registry, bunk).unwrap();
     assert_eq!(respawn.pos, [48.5, 63., 47.5]);
     assert_eq!(respawn.rotation, [89.99999, 0.]);
 
@@ -442,14 +523,14 @@ fn bed_wake_uses_live_yaw_and_falls_back_only_for_an_existing_bed() -> std::io::
             BlockState::new("minecraft:stone")
         })
     };
-    assert!(resolve(&forced, &registry, blocked).is_none());
-    let fallback = wake(bed.head, 0., &registry, blocked).unwrap();
+    assert!(resolve(&forced, border, &registry, blocked).is_none());
+    let fallback = wake(bed.head, 0., border, &registry, blocked).unwrap();
     assert_eq!(fallback.pos, [47.5, 65.1, 47.5]);
     assert_eq!(fallback.rotation, [-90., 0.]);
 
     let empty = |_| Some(BlockState::new("minecraft:air"));
-    assert!(wake(bed.head, 0., &registry, empty).is_none());
-    let air = resolve(&forced, &registry, empty).unwrap();
+    assert!(wake(bed.head, 0., border, &registry, empty).is_none());
+    let air = resolve(&forced, border, &registry, empty).unwrap();
     assert_eq!(air.pos, [47.5, 64.1, 47.5]);
     assert_eq!(air.rotation, forced.rotation);
     Ok(())

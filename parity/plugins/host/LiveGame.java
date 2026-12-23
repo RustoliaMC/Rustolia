@@ -938,8 +938,12 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> api.editLiving(playerTarget, login, RustApiBridge.LOAD, 0, null)).when(player).loadData();
         doAnswer(call -> api.livingState(playerTarget, login).flag(0)).when(player).isMarkedInvulnerable();
         doAnswer(call -> player.isMarkedInvulnerable()).when(player).isInvulnerable();
-        doAnswer(call -> EntityAdapterDefaults.invulnerableTo(player, call.getArgument(0)))
-            .when(player).isInvulnerableTo(nullable(org.bukkit.damage.DamageSource.class));
+        doAnswer(call -> {
+            org.bukkit.damage.DamageSource source = call.getArgument(0);
+            return EntityAdapterDefaults.invulnerableTo(player, source)
+                && !(source.getCausingEntity() instanceof Player attacker
+                    && attacker.getGameMode() == org.bukkit.GameMode.CREATIVE);
+        }).when(player).isInvulnerableTo(nullable(org.bukkit.damage.DamageSource.class));
         if (player instanceof CraftPlayer craft) CraftHandles.bindLiving(craft);
         doAnswer(call -> api.editLiving(playerTarget, login, RustApiBridge.INVULNERABLE,
             call.<Boolean>getArgument(0) ? 1 : 0, null)).when(player).setInvulnerable(anyBoolean());

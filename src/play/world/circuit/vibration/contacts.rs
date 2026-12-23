@@ -164,7 +164,8 @@ impl Simulation {
         );
         let len = (dx * dx + dz * dz + if climb { dy * dy } else { 0. }).sqrt();
         t.moved += (len * f64::from(0.6f32)) as f32;
-        if dy < 0. && !climb {
+        // Player landings emit on the movement path after EntityLandEvent.
+        if dy < 0. && !climb && source.player.is_none() {
             t.falling = true
         }
         let water = matches!(name, "minecraft:water" | "minecraft:bubble_column");

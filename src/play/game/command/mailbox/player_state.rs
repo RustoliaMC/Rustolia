@@ -59,8 +59,17 @@ impl Player {
         // This legacy mailbox path is nonlethal, but still shares the
         // native immunity window and spends absorption before health.
         let tags = crate::armor::tags::DamageTags::new(session.registry, damage.kind);
+        let creative_source = self.life.invulnerable
+            && session
+                .slot
+                .roster
+                .entities()
+                .state(damage.source)
+                .is_some_and(|source| source.mode == crate::properties::GameMode::Creative);
         let accepted = if self.dead()
-            || (self.life.invulnerable && !tags.has("minecraft:bypasses_invulnerability"))
+            || (self.life.invulnerable
+                && !creative_source
+                && !tags.has("minecraft:bypasses_invulnerability"))
         {
             None
         } else {

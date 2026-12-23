@@ -218,6 +218,7 @@ pub struct PlayerDeath {
 pub enum LifeChange {
     /// Explicit approval of a pre-cancelled, empty-hand resurrection.
     Resurrect,
+    Landing(f64),
     /// A pre-mitigation edit from native controls.
     Damage {
         base: f32,
@@ -271,6 +272,10 @@ pub enum LifeChange {
     reason = "Preserve the public variant payloads and match patterns"
 )]
 pub enum PlayerControl {
+    Land {
+        pos: [i32; 3],
+        distance: f64,
+    },
     /// Network NBT preserves translation keys, styles and component children.
     Kick {
         reason: Vec<u8>,

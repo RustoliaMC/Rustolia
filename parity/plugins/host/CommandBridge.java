@@ -1704,6 +1704,11 @@ final class CommandBridge {
                 line(RocketEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
+            if (action == 278) {
+                if (length != 20 || !host.ownsEntity(player)) return 0;
+                line(PaperExtraEvents.entityLand(host.manager, player, rawInput(length)));
+                return 1;
+            }
             if ((action >= 16 && action <= 20) || (action >= 51 && action <= 53) || action == 66 || action == 227) {
                 var payload = rawInput(length);
                 line(action == 16 ? nativeDamage((org.bukkit.craftbukkit.entity.CraftPlayer) player, payload, length)

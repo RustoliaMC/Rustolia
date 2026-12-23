@@ -69,6 +69,15 @@ impl Vitals {
         self.saturation = (self.saturation + saturation).clamp(0., self.food as f32);
     }
 
+    pub(crate) fn restore_peaceful_food(&mut self, age: u32) {
+        if age.is_multiple_of(20) && self.saturation < 20. {
+            self.saturation += 1.;
+        }
+        if age.is_multiple_of(10) && self.food < 20 {
+            self.food += 1;
+        }
+    }
+
     /// Returns true only when the starvation branch damages this player.
     pub fn tick(&mut self, difficulty: Difficulty, natural_regen: bool) -> bool {
         if self.tick_food(difficulty, natural_regen, 20.) {
@@ -203,6 +212,22 @@ impl Vitals {
 }
 
 impl PlayerData {
+    pub(crate) fn permanently_invulnerable(&self) -> bool {
+        match self.root.get("Invulnerable") {
+            Some(Tag::Byte(value)) => *value != 0,
+            Some(Tag::Short(value)) => *value as i8 != 0,
+            Some(Tag::Int(value)) => *value as i8 != 0,
+            Some(Tag::Long(value)) => *value as i8 != 0,
+            Some(Tag::Float(value)) => f32::from_bits(*value).floor() as i32 as i8 != 0,
+            Some(Tag::Double(value)) => f64::from_bits(*value).floor() as i32 as i8 != 0,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn set_permanently_invulnerable(&mut self, value: bool) {
+        self.root.insert("Invulnerable", Tag::Byte(i8::from(value)));
+    }
+
     pub(crate) fn attributes(&self) -> io::Result<crate::attributes::Attributes> {
         crate::attributes::Attributes::load(&self.root, true)
     }

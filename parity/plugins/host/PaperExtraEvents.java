@@ -1013,11 +1013,14 @@ final class PaperExtraEvents {
         return event;
     }
 
-    static EntityLandEvent entityLand(PluginManager manager, Entity entity, Block block, double fallDistance) {
-        if (!listening(EntityLandEvent.getHandlerList())) return null;
-        var event = new EntityLandEvent(entity, block, fallDistance);
+    static String entityLand(PluginManager manager, Entity entity, byte[] payload) {
+        if (!listening(EntityLandEvent.getHandlerList())) return "allow";
+        var input = java.nio.ByteBuffer.wrap(payload);
+        int x = input.getInt(), y = input.getInt(), z = input.getInt();
+        double fallDistance = input.getDouble();
+        var event = new EntityLandEvent(entity, entity.getWorld().getBlockAt(x, y, z), fallDistance);
         manager.callEvent(event);
-        return event;
+        return event.isCancelled() ? "cancel" : "land " + event.getFallDistance();
     }
 
     static EntityLoadCrossbowEvent entityLoadCrossbow(PluginManager manager, LivingEntity entity,

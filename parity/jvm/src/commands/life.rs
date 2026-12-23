@@ -1078,6 +1078,13 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             payload.extend(reason.as_bytes());
             17
         }
+        PlayerControl::Land { pos, distance } => {
+            for axis in pos {
+                payload.extend(axis.to_be_bytes());
+            }
+            payload.extend(distance.to_be_bytes());
+            278
+        }
         PlayerControl::Exhaust { amount, reason } => {
             payload.extend(amount.to_be_bytes());
             payload.extend(reason.as_bytes());
@@ -1209,6 +1216,13 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
                 }
                 LifeChange::Heal(amount)
             }
+            278 => {
+                let distance = text.strip_prefix("land ")?.parse::<f64>().ok()?;
+                if !distance.is_finite() || distance < 0. {
+                    return None;
+                }
+                LifeChange::Landing(distance)
+            }
             18 => LifeChange::Food(text.strip_prefix("food ")?.parse().ok()?),
             20 => {
                 let amount: f32 = text.strip_prefix("exhaust ")?.parse().ok()?;
@@ -1269,6 +1283,50 @@ fn exhaustion_bridge_distinguishes_signed_edits_from_cancellation() {
     for id in [3, 4] {
         assert!(checked(dispatch, id, event()).is_none());
     }
+}
+
+#[test]
+fn landing_bridge_preserves_block_distance_and_veto() {
+    extern "C" fn dispatch(id: i32, kind: i32, length: i32) -> i32 {
+        if kind != 278 || length != 20 {
+            return 0;
+        }
+        let expected = [
+            0xff, 0xff, 0xff, 0xfc, 0, 0, 0, 70, 0, 0, 0, 40, 0x40, 0x20, 0x80, 0, 0, 0,
+            0, 0,
+        ];
+        FRAME.with_borrow_mut(|frame| {
+            let Some(frame) = frame else { return 0 };
+            if frame.input != expected {
+                return 0;
+            }
+            let decision = match id {
+                1 => "land 0.125",
+                2 => "cancel",
+                3 => "land 0.0",
+                4 => "allow",
+                _ => "land NaN",
+            };
+            frame.output.push(decision.into());
+            1
+        })
+    }
+
+    let event = || PlayerControl::Land {
+        pos: [-4, 70, 40],
+        distance: 8.25,
+    };
+    assert_eq!(
+        checked(dispatch, 1, event()).unwrap().life,
+        Some(LifeChange::Landing(0.125))
+    );
+    assert!(checked(dispatch, 2, event()).unwrap().cancelled);
+    assert_eq!(
+        checked(dispatch, 3, event()).unwrap().life,
+        Some(LifeChange::Landing(0.))
+    );
+    assert_eq!(checked(dispatch, 4, event()).unwrap(), ControlReply::default());
+    assert!(checked(dispatch, 5, event()).is_none());
 }
 
 #[test]

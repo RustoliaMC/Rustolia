@@ -317,14 +317,26 @@ impl Player {
         };
         self.life.sleeping = None;
         self.life.sleep_ticks = if cause == Wake::Normal { 100 } else { 0 };
+        let border = session
+            .world
+            .border_at(session.level_time.game_time())
+            .edges(session.world.border.limit);
         let exit = if destroyed {
-            life::bed_spawn::wake_after_straw(bed, self.pose.rotation[0], session.registry, |p| {
-                session.view.block(p)
-            })
+            life::bed_spawn::wake_after_straw(
+                bed,
+                self.pose.rotation[0],
+                border,
+                session.registry,
+                |p| session.view.block(p),
+            )
         } else {
-            life::bed_spawn::wake(bed.head, self.pose.rotation[0], session.registry, |p| {
-                session.view.block(p)
-            })
+            life::bed_spawn::wake(
+                bed.head,
+                self.pose.rotation[0],
+                border,
+                session.registry,
+                |p| session.view.block(p),
+            )
         }
         .unwrap_or(self.pose);
         if !self.dead() {

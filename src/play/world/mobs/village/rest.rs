@@ -164,14 +164,18 @@ impl Simulation {
             // LivingEntity offset adds 1/8 above it.
             pose.pos[1] += 3. / 16.;
             pose.motion = [0.; 3];
-        } else if bed.is_some()
-            && let Some(free) =
-                crate::play::game::wake_villager(head, pose.rotation[0], &self.registry, |p| {
-                    block_at(chunks, p)
-                })
-        {
-            pose.pos = free.pos;
-            pose.rotation = free.rotation;
+        } else if bed.is_some() {
+            let border = self.border.at(now).edges(self.border.limit);
+            if let Some(free) = crate::play::game::wake_villager(
+                head,
+                pose.rotation[0],
+                border,
+                &self.registry,
+                |p| block_at(chunks, p),
+            ) {
+                pose.pos = free.pos;
+                pose.rotation = free.rotation;
+            }
         }
         if !ready(pose.pos.map(|n| n.floor() as i32)) {
             return Ok(false);

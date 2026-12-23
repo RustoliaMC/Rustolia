@@ -55,6 +55,25 @@ impl World {
         origin: [f64; 3],
         event: &'static str,
     ) -> io::Result<()> {
+        self.player_game_event_on(player, origin, event, None)
+    }
+
+    pub(in crate::play) fn player_landing_game_event(
+        &self,
+        player: i32,
+        origin: [f64; 3],
+        support: Pos,
+    ) -> io::Result<()> {
+        self.player_game_event_on(player, origin, "minecraft:hit_ground", Some(support))
+    }
+
+    fn player_game_event_on(
+        &self,
+        player: i32,
+        origin: Point,
+        event: &'static str,
+        support: Option<Pos>,
+    ) -> io::Result<()> {
         if self.circuit.get().is_none() {
             return Ok(());
         }
@@ -64,7 +83,7 @@ impl World {
             if chunks.contains_key(&key)
                 && let Some(power) = circuits.get()
             {
-                power.game_event(chunks, origin, event, Some(player));
+                power.game_event_on(chunks, origin, event, Some(player), support);
             }
         })
     }
@@ -383,11 +402,22 @@ impl Simulation {
         event: &'static str,
         player: Option<i32>,
     ) {
+        self.game_event_on(chunks, origin, event, player, None);
+    }
+
+    fn game_event_on(
+        &self,
+        chunks: &mut Chunks,
+        origin: Point,
+        event: &'static str,
+        player: Option<i32>,
+        support: Option<Pos>,
+    ) {
         let (Some(mobs), Some(live)) = (self.mobs.upgrade(), self.owner.upgrade()) else {
             return;
         };
         let Some(sim) = mobs.get() else { return };
-        let source = match player {
+        let mut source = match player {
             None => Source::default(),
             Some(id) => {
                 let Some(source) = Source::player(sim, &live, id) else {
@@ -396,6 +426,16 @@ impl Simulation {
                 source
             }
         };
+        if let Some(pos) = support {
+            source.dampened = chunks.get(&chunk(pos)).is_some_and(|loaded| {
+                loaded
+                    .chunk
+                    .read()
+                    .unwrap()
+                    .block(pos[0], pos[1], pos[2])
+                    .is_some_and(dampens)
+            });
+        }
         self.emit(chunks, sim, origin, event, source)
     }
 

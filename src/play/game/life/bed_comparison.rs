@@ -97,7 +97,8 @@ fn personal_respawn_codec_and_bed_positions_match_canvas() -> io::Result<()> {
                 });
             blocks.insert([x, y, z], block);
         }
-        let pose = resolve(&config, &registry, |pos| {
+        let border = crate::level::WorldBorder::default().at(0).edges(29_999_984);
+        let pose = resolve(&config, border, &registry, |pos| {
             Some(blocks.get(&pos).cloned().unwrap_or_else(|| {
                 BlockState::new(if pos[1] == ground {
                     "minecraft:stone"

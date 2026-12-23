@@ -159,6 +159,7 @@ impl Player {
             },
             life: life::Life {
                 glowing_tag: data.glowing_tag()?,
+                invulnerable: data.permanently_invulnerable(),
                 raid_omen_position: data.raid_omen_position()?,
                 portal_cooldown: data.portal_cooldown(),
                 end_credits: life::end::Credits::new(data.seen_credits()),
@@ -260,6 +261,7 @@ impl Player {
             .health
             .min(attributes.max_health(20., &self.life.effects));
         data.set_vitals(vitals)?;
+        data.set_permanently_invulnerable(self.life.invulnerable);
         data.set_last_hurt_by_player(self.life.last_hurt_by_player)?;
         data.set_last_hurt_by_mob(self.life.last_hurt_by_mob);
         data.set_exposure(self.life.exposure)?;
@@ -790,6 +792,43 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     assert!(error.to_string().contains("DataVersion"));
     assert!(!SessionLock::is_locked(&world_path)?);
+    Ok(())
+}
+
+#[test]
+fn permanent_invulnerability_survives_profile_save_and_load() -> io::Result<()> {
+    use crate::nbt::Tag;
+
+    let registry = crate::registry::terrain_registry(&[]);
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let profile = Profile {
+        name: "Traveler".into(),
+        id: [7; 16],
+        properties: Vec::new(),
+    };
+    let settings = PlaySettings::default();
+    let mut saved = PlayerData::new_creative(&profile.name, profile.id, world.spawn().into())?;
+    saved.set_abilities(PlayerAbilities::new(GameMode::Survival))?;
+    assert!(!saved.permanently_invulnerable());
+    saved.set_permanently_invulnerable(true);
+    world.players.save(&saved)?;
+
+    let (mut player, mut saved) = Player::load(&world, &profile, &settings, &registry)?;
+    assert_eq!(player.abilities.mode, GameMode::Survival);
+    assert!(player.life.invulnerable);
+    player.confirm_pose(&world);
+    player.save(&world.players, &mut saved, &registry)?;
+    assert_eq!(
+        world.players.load(profile.id)?.unwrap().as_nbt().get("Invulnerable"),
+        Some(&Tag::Byte(1))
+    );
+    player.life.invulnerable = false;
+    player.save(&world.players, &mut saved, &registry)?;
+    let (restored, saved) = Player::load(&world, &profile, &settings, &registry)?;
+    assert!(!restored.life.invulnerable);
+    assert_eq!(saved.as_nbt().get("Invulnerable"), Some(&Tag::Byte(0)));
+    executor.shutdown().unwrap();
     Ok(())
 }
 

@@ -365,6 +365,7 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             | PlayerControl::ItemDamage { .. }
             | PlayerControl::ItemBreak { .. }
             | PlayerControl::Heal { .. }
+            | PlayerControl::Land { .. }
             | PlayerControl::Exhaust { .. }
             | PlayerControl::Consume { .. }) => return life::send(dispatch, id, event),
             event @ PlayerControl::InventoryClick { .. } => {
