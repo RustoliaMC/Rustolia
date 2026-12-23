@@ -5,6 +5,8 @@ use super::*;
 use crate::loot::treasure::{
     ChestRoll, ChestTable, buried, city_with_random, dungeon, stronghold_with_random,
 };
+use crate::play::{LootGenerate, LootGenerateEvents};
+use crate::player_data::Item;
 
 mod command;
 mod maps;
@@ -16,7 +18,13 @@ const TRIAL_EQUIPMENT: [&str; 2] = [
 ];
 const OMINOUS_ITEMS: &str = "minecraft:spawners/trial_chamber/items_to_drop_when_ominous";
 
-pub(super) struct Treasure(sequence::Sequence);
+struct LootEvent {
+    owner: Weak<TickWorld>,
+    datapacks: Weak<RwLock<DataPacks>>,
+    dispatch: LootGenerateEvents,
+}
+
+pub(super) struct Treasure(sequence::Sequence, OnceLock<LootEvent>);
 
 impl Treasure {
     pub(super) fn open(root: &Path, save: &Save) -> io::Result<Self> {
@@ -25,7 +33,20 @@ impl Treasure {
             save.seed.unwrap_or_default(),
             save.is_copy() && !save.in_place_java(),
         )
-        .map(Self)
+        .map(|sequence| Self(sequence, OnceLock::new()))
+    }
+
+    pub(super) fn install_loot_event(
+        &self,
+        owner: &Arc<TickWorld>,
+        datapacks: &Arc<RwLock<DataPacks>>,
+        dispatch: LootGenerateEvents,
+    ) {
+        let _ = self.1.set(LootEvent {
+            owner: Arc::downgrade(owner),
+            datapacks: Arc::downgrade(datapacks),
+            dispatch,
+        });
     }
 
     pub(super) fn save(&self) -> io::Result<()> {
@@ -271,6 +292,7 @@ impl Treasure {
     pub(super) fn unpack_pot(
         &self,
         pot: &mut crate::chunk::pot::Pot,
+        data: &ChunkData,
         pos: [i32; 3],
         registry: &RegistrySnapshot,
     ) -> io::Result<bool> {
@@ -278,7 +300,7 @@ impl Treasure {
             return Ok(false);
         };
         let [stack]: [Option<crate::player_data::Item>; 1] = self
-            .roll(roll, pos, registry)?
+            .roll_removal(data, pos, roll, 1, registry, None)?
             .try_into()
             .map_err(|_| invalid("unexpected decorated pot loot capacity"))?;
         pot.item = stack;
@@ -302,13 +324,23 @@ impl Treasure {
         pos: [i32; 3],
         registry: &RegistrySnapshot,
     ) -> io::Result<bool> {
+        self.unpack_for(data, pos, registry, None)
+    }
+
+    pub(super) fn unpack_for(
+        &self,
+        data: &mut ChunkData,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+        source: Option<(i32, f32)>,
+    ) -> io::Result<bool> {
         let [x, y, z] = pos;
         if data
             .block(x, y, z)
             .is_some_and(|s| *s.name() == crate::chunk::pot::ID)
         {
             let mut pot = data.pot(pos, registry)?;
-            if !self.unpack_pot(&mut pot, pos, registry)? {
+            if !self.unpack_pot(&mut pot, data, pos, registry)? {
                 return Ok(false);
             }
             data.set_pot(pos, &pot, registry)?;
@@ -325,18 +357,45 @@ impl Treasure {
         } else {
             grid
         };
-        // Evaluate pools and shuffle with one stream, using the destination's
-        // actual capacity even when the table normally fills a different block.
+        let slots = self.container_slots(data, pos, grid.capacity(), &roll, registry, source)?;
+        grid.unpack_loot(data, pos, &roll, &slots, registry)
+    }
+
+    pub(super) fn roll_removal(
+        &self,
+        data: &ChunkData,
+        pos: [i32; 3],
+        roll: ChestRoll,
+        capacity: usize,
+        registry: &RegistrySnapshot,
+        source: Option<(i32, f32)>,
+    ) -> io::Result<Vec<Option<Item>>> {
+        if self.1.get().is_none() {
+            return self.roll(roll, pos, registry);
+        }
+        let roll = ChestRoll {
+            table: roll.table.key().to_owned(),
+            seed: roll.seed,
+        };
+        self.container_slots(data, pos, capacity, &roll, registry, source)
+    }
+
+    fn container_slots(
+        &self,
+        data: &ChunkData,
+        pos: [i32; 3],
+        capacity: usize,
+        roll: &ChestRoll<String>,
+        registry: &RegistrySnapshot,
+        source: Option<(i32, f32)>,
+    ) -> io::Result<Vec<Option<Item>>> {
+        // Continue the same random stream for slot allocation after dispatch.
         let fill = |rng: &mut crate::random::XoroshiroRandomSource| {
-            self.fill_container(data, pos, grid, &roll, registry, rng)
+            self.fill_container(data, pos, capacity, roll, registry, source, rng)
         };
         if roll.seed != 0 {
             self.fill_container(
-                data,
-                pos,
-                grid,
-                &roll,
-                registry,
+                data, pos, capacity, roll, registry, source,
                 &mut crate::random::LegacyRandomSource::new(roll.seed),
             )
         } else if let Some(builtin) = roll.builtin() {
@@ -348,13 +407,14 @@ impl Treasure {
 
     fn fill_container(
         &self,
-        data: &mut ChunkData,
+        data: &ChunkData,
         pos: [i32; 3],
-        grid: StorageGrid,
+        capacity: usize,
         roll: &ChestRoll<String>,
         registry: &RegistrySnapshot,
+        source: Option<(i32, f32)>,
         rng: &mut impl crate::random::RandomSource,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Vec<Option<Item>>> {
         let items = if let Some(items) = self
             .0
             .loot
@@ -370,8 +430,48 @@ impl Treasure {
                 .ok_or_else(|| invalid("unregistered container loot table"))?;
             self.0.items(builtin.table, pos, registry, rng)?
         };
-        let slots = crate::loot::treasure::fill_datapack_slots(rng, items, grid.capacity())?;
-        grid.unpack_loot(data, pos, roll, &slots, registry)
+        self.fill_edited(data, pos, capacity, &roll.table, source, rng, items)
+    }
+
+    pub(super) fn fill_edited(
+        &self,
+        data: &ChunkData,
+        pos: [i32; 3],
+        capacity: usize,
+        table: &str,
+        source: Option<(i32, f32)>,
+        rng: &mut impl crate::random::RandomSource,
+        items: Vec<Item>,
+    ) -> io::Result<Vec<Option<Item>>> {
+        let items = if let Some(event) = self.1.get()
+            && let Some(owner) = event.owner.upgrade()
+            && let Some(datapacks) = event.datapacks.upgrade()
+        {
+            let definition = datapacks
+                .read()
+                .unwrap()
+                .overlay
+                .custom_loot_table_json(table)
+                .cloned();
+            (event.dispatch)(
+                LootGenerate {
+                    pos,
+                    table,
+                    definition,
+                    source,
+                    owner: &owner,
+                    chunk: data,
+                },
+                items,
+            )
+        } else {
+            Some(items)
+        };
+        match items {
+            Some(items) => crate::loot::treasure::fill_datapack_slots(rng, items, capacity),
+            // The pending table is still consumed, and cancellation skips the slot shuffle.
+            None => Ok(vec![None; capacity]),
+        }
     }
 }
 
@@ -489,6 +589,7 @@ impl World {
         view: &View,
         pos @ [x, y, z]: [i32; 3],
         expected: Arc<ChunkData>,
+        source: Option<(i32, f32)>,
     ) -> io::Result<Option<OpenedChest>> {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let Some(mut grid) = expected.block(x, y, z).and_then(StorageGrid::loot_grid) else {
@@ -534,7 +635,7 @@ impl World {
                 _ => return Ok(None),
             }
             let mut edited = (*current).clone();
-            match treasure.unpack(&mut edited, pos, &registry) {
+            match treasure.unpack_for(&mut edited, pos, &registry, source) {
                 Ok(true) => Ok(Some((Arc::new(edited), Some(loaded.begin_write())))),
                 Ok(false) => Ok(None),
                 Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(None),
@@ -660,5 +761,70 @@ fn registered_container_loot_uses_destination_slots_and_preserves_metadata() -> 
             assert_eq!(saved.get("TransferCooldown"), Some(&Tag::Int(6)));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn deferred_loot_edits_before_slot_allocation_and_consumes_a_cancelled_roll() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+    let root = tempfile::tempdir()?;
+    let registry = RegistrySnapshot::load(crate::assets_path::resolve(crate::registry::VANILLA_SNAPSHOT))?;
+    crate::datapack::tests::write_pack(root.path(), "loot", None, &[(
+        "demo/loot_table/supplies.json",
+        r#"{"type":"minecraft:chest","pools":[{"rolls":2,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+    )])?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let settings = crate::play::PlaySettings {
+        paper_events: crate::play::PaperEvents {
+            loot_generate: Some(Arc::new({
+                let seen = seen.clone();
+                move |event, mut items| {
+                    assert_eq!(event.table, "demo:supplies");
+                    assert!(event.definition.is_some());
+                    assert_eq!(event.source, Some((37, 1.5)));
+                    assert_eq!(event.chunk.pos(), CENTER);
+                    assert_eq!(items.len(), 2);
+                    assert!(items.iter().all(|item| item.id == "minecraft:stone"));
+                    seen.lock().unwrap().push(event.pos);
+                    if event.pos[0] == 43 {
+                        return None;
+                    }
+                    items.pop();
+                    items[0] = Item::new("barrel", 1).unwrap();
+                    items.push(Item::new("torch", 1).unwrap());
+                    Some(items)
+                }
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (world, executor) = World::configured(root.path(), &settings)?;
+    let overlay = DataPackOverlay::discover(root.path(), &[], &[])?;
+    let loot = crate::loot::LootTables::default().with_datapacks(&overlay.overlay, &registry);
+    assert!(world.treasure.0.loot.set(Arc::new(loot)).is_ok());
+    let grid = StorageGrid::barrel(3)?;
+    let mut data = crate::storage::flat_chunk(CENTER);
+    for pos @ [x, y, z] in [[42, 64, 40], [43, 64, 40]] {
+        data.set_block(x, y, z, BlockState::new("minecraft:barrel")).unwrap();
+        let fields: Compound = [
+            ("id", Tag::String(grid.entity_id().into())),
+            ("LootTable", Tag::String("demo:supplies".into())),
+            ("LootTableSeed", Tag::Long(42)),
+        ].into_iter().collect();
+        data.install_template_record(pos, fields)?;
+        assert!(world.treasure.unpack_for(&mut data, pos, &registry, Some((37, 1.5)))?);
+        assert!(!world.treasure.unpack_for(&mut data, pos, &registry, Some((37, 1.5)))?);
+        assert!(grid.pending_loot(&data, pos)?.is_none());
+        let mut items = grid.read(&data, pos, &registry)?.into_iter().flatten().collect::<Vec<_>>();
+        items.sort_by(|a, b| a.id.cmp(&b.id));
+        if x == 42 {
+            assert_eq!(items, [Item::new("barrel", 1)?, Item::new("torch", 1)?]);
+        } else {
+            assert!(items.is_empty());
+        }
+    }
+    assert_eq!(*seen.lock().unwrap(), [[42, 64, 40], [43, 64, 40]]);
+    executor.shutdown().unwrap();
     Ok(())
 }

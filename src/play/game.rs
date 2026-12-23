@@ -1043,16 +1043,7 @@ impl Player {
     }
 
     fn apply_movement(&mut self, id: u32, pose: Pose, multiplier: Option<f64>) -> io::Result<bool> {
-        if self.waiting
-            || self.life.sleeping.is_some()
-            || (id != 0 && (!self.client_load.ready() || self.camera.is_some()))
-        {
-            return Ok(false);
-        }
-        if self.ride.is_some() {
-            // A passenger may look around, but cannot independently walk.
-            self.pose.rotation = pose.rotation;
-            self.motion.passenger_look();
+        if !self.prepare_movement(id, pose) {
             return Ok(false);
         }
         if self.moved_too_quickly(pose, multiplier) {
@@ -1061,6 +1052,22 @@ impl Player {
         }
         self.pose = pose;
         Ok(false)
+    }
+
+    fn prepare_movement(&mut self, id: u32, pose: Pose) -> bool {
+        if self.waiting
+            || self.life.sleeping.is_some()
+            || (id != 0 && (!self.client_load.ready() || self.camera.is_some()))
+        {
+            return false;
+        }
+        if self.ride.is_some() {
+            // A passenger may look around, but cannot independently walk.
+            self.pose.rotation = pose.rotation;
+            self.motion.passenger_look();
+            return false;
+        }
+        true
     }
 
     fn refresh_after_profile_change(&mut self, session: &mut Session<'_>) -> io::Result<()> {

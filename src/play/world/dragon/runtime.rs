@@ -862,6 +862,68 @@ mod tests {
     use crate::play::{PlaySettings, Roster};
 
     #[test]
+    fn perched_flame_veto_keeps_proposed_cloud_out_of_world() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let settings = PlaySettings {
+            paper_events: crate::play::PaperEvents {
+                dragon_flame: Some(Arc::new({
+                    let seen = seen.clone();
+                    move |event| {
+                        assert_eq!(event.dragon_id, 100);
+                        assert_eq!(event.dragon_uuid, [1; 16]);
+                        assert_ne!(event.cloud_id, event.dragon_id);
+                        let mut calls = seen.lock().unwrap();
+                        calls.push(event.cloud_uuid);
+                        calls.len() == 2
+                    }
+                })),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (mut world, executor) = World::configured(directory.path(), &settings)?;
+        world.registry = Some(registry.clone());
+        world.time = Some(crate::play::time::Time::start(
+            directory.path(), &registry, &world, None,
+        )?);
+        world.install_ground(directory.path(), registry.clone(), settings.drop_settings, settings.orb_settings)?;
+        let roster = Roster::default();
+        world.install_mobs(directory.path(), registry.clone(), roster.entities(), &settings, false)?;
+        let world = Arc::new(world);
+        world.bind_projectile_gateways();
+
+        let key = world.spawn().chunk();
+        let (_view, _) = world.watch(key)?;
+        let pos = [f64::from(key.x) * 16. + 8., 85., f64::from(key.z) * 16. + 8.];
+        let fields = EntityRecord::create("minecraft:ender_dragon", [1; 16], EntityPose {
+            pos, ..Default::default()
+        })?;
+        let mut actor = Actor::independent(100, &fields, &registry, false)?;
+        actor.change(5);
+        actor.body.parts[0] = [pos[0] + 2., pos[1], pos[2]];
+        let dragon = actor.body;
+        for count in 1..=2 {
+            let current = world.clone();
+            world.call(key, move |chunks| {
+                current.mobs.get().unwrap().dragon_flame(chunks, &current.live, &dragon)
+            })??;
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), count);
+            let clouds = world.cloud_snapshot(key);
+            assert!(clouds.iter().all(|cloud| cloud.uuid != seen[0]));
+            assert_eq!(clouds.len(), count - 1);
+            if count == 2 {
+                assert_eq!(clouds[0].uuid, seen[1]);
+                assert_eq!(clouds[0].radius, 5.);
+            }
+        }
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn dragon_fireball_veto_prevents_publication_and_launch_sound() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);

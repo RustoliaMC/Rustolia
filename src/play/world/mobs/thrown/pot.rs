@@ -243,7 +243,7 @@ impl Simulation {
         // BlockEntity.preRemoveSideEffects runs independently of the
         // gamerule that suppresses sherd drops from Block.dropResources.
         if let Some(mut pot) = pot {
-            world.treasure.unpack_pot(&mut pot, pos, &self.registry)?;
+            world.treasure.unpack_pot(&mut pot, &snapshot, pos, &self.registry)?;
             drops.extend(ground.scatter_contents(
                 chunks,
                 pos.map(f64::from),

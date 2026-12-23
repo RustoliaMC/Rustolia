@@ -1,5 +1,6 @@
 use super::*;
 use crate::physics::{EPSILON, move_with_step};
+use crate::play::{FailMove, FailMoveDecision, FailMoveReason};
 use crate::registry::CollisionBox;
 
 mod boots;
@@ -27,6 +28,7 @@ struct MovementContext {
     descending: bool,
     leather_boots: bool,
     fall_distance: f64,
+    allow_unloaded: bool,
 }
 
 impl MovementContext {
@@ -90,6 +92,9 @@ fn block_obstacles(
     for cz in min[2] >> 4..=max[2] >> 4 {
         for cx in min[0] >> 4..=max[0] >> 4 {
             let Some(chunk) = view.chunk(ChunkPos::new(cx, cz)) else {
+                if context.is_some_and(|context| context.allow_unloaded) {
+                    continue;
+                }
                 let x = f64::from(cx) * 16.;
                 let z = f64::from(cz) * 16.;
                 let column = CollisionBox {
@@ -145,6 +150,7 @@ impl Player {
                 .as_ref()
                 .is_some_and(|item| item.id == "minecraft:leather_boots"),
             fall_distance: self.life.state.fall_distance,
+            allow_unloaded: false,
         }
     }
 
@@ -283,8 +289,42 @@ impl Player {
         Ok(!boxes.is_empty() && !boxes.iter().any(|shape| shape.intersects(&body)))
     }
 
-    /// Reject a requested pose that passes through a solid shape. Inputs
-    /// have already passed the finite coordinate and displacement checks.
+    fn fail_move_allowed(
+        &self,
+        session: &Session<'_>,
+        from: Pose,
+        to: Pose,
+        reason: FailMoveReason,
+    ) -> io::Result<bool> {
+        let log_warning = matches!(
+            reason,
+            FailMoveReason::MovedTooQuickly | FailMoveReason::MovedWrongly
+        );
+        let event = FailMove {
+            player: session.slot.actor(),
+            reason,
+            from: self.last_move.unwrap_or_else(|| from.into()),
+            to: to.into(),
+            log_warning,
+        };
+        let mut decision = FailMoveDecision {
+            allowed: false,
+            log_warning,
+        };
+        if let Some(handler) = session.world.paper_events.fail_move.clone()
+            && let Some(reply) = session.slot.on_owner(&session.world.live, move || handler(event))?
+        {
+            decision = reply;
+        }
+        if !decision.allowed && decision.log_warning {
+            eprintln!(
+                "Player {} failed movement ({reason:?}) from {:?} to {:?}",
+                event.player.id, event.from.pos, event.to.pos
+            );
+        }
+        Ok(decision.allowed)
+    }
+
     pub(super) fn checked_movement(
         &mut self,
         id: u32,
@@ -293,48 +333,68 @@ impl Player {
     ) -> io::Result<bool> {
         let (view, registry, world) = (&session.view, session.registry, session.world);
         let old = self.pose;
-        let multiplier =
-            self.speed_multiplier(session.level_time.rules(), session.movement_multiplier);
-        if self.apply_movement(id, requested, multiplier)? {
-            return Ok(true);
-        }
-        self.motion.collision_below = false;
-        if self.pose.pos == old.pos || self.abilities.mode == GameMode::Spectator {
+        if !self.prepare_movement(id, requested) {
+            self.motion.collision_below = false;
             return Ok(false);
         }
-        // Disabling the movement speed threshold never exempts movement
-        // from loaded-world boundaries or from the swept shape check.
-        if view.chunk(self.pose.chunk()).is_none() {
-            self.pose = old;
+        let spectator = self.abilities.mode == GameMode::Spectator;
+        let allow_unloaded = !spectator
+            && requested.pos != old.pos
+            && view.chunk(requested.chunk()).is_none();
+        if allow_unloaded
+            && !self.fail_move_allowed(session, old, requested, FailMoveReason::MovedIntoUnloadedChunk)?
+        {
             self.begin_teleport(old.pos);
             return Ok(true);
         }
-        if self.life.controls.no_physics {
+        let multiplier =
+            self.speed_multiplier(session.level_time.rules(), session.movement_multiplier);
+        if self.moved_too_quickly(requested, multiplier)
+            && !self.fail_move_allowed(session, old, requested, FailMoveReason::MovedTooQuickly)?
+        {
+            self.begin_teleport(old.pos);
+            return Ok(true);
+        }
+        self.motion.collision_below = false;
+        if requested.pos == old.pos || spectator || self.life.controls.no_physics {
+            self.pose = requested;
             return Ok(false);
         }
         let body = self.geometry().body(old.pos);
-        let delta = std::array::from_fn(|i| self.pose.pos[i] - old.pos[i]);
+        let delta = std::array::from_fn(|i| requested.pos[i] - old.pos[i]);
         let mut query = body.swept(delta);
         let step = self.step_height();
         query.max[1] += f64::from(step);
-        let mut shapes = self.movement_obstacles(view, registry, query, old.pos[1]);
+        let mut context = self.movement_context(old.pos[1]);
+        context.allow_unloaded = allow_unloaded;
+        let mut shapes = block_obstacles(view, registry, query, Some(context));
+        view.lid_obstacles(query, &mut shapes);
         world.hull_obstacles(view.center, query, &mut shapes);
         world.shulker_obstacles(view.center, query, &mut shapes);
         world.border_obstacles(old.pos, query, &mut shapes);
         let moved = move_with_step(body, delta, &shapes, old.grounded, step);
         self.motion.collision_below = delta[1] < 0. && moved[1] > delta[1] + EPSILON;
         let final_box = body.translated(delta);
-        if (0..3).any(|i| (moved[i] - delta[i]).abs() > EPSILON)
-            && (shapes
-                .iter()
-                .any(|b| final_box.intersects(b) && !body.intersects(b))
-                || (moved[0] - delta[0]).abs() > EPSILON
-                || (moved[2] - delta[2]).abs() > EPSILON)
+        let error = std::array::from_fn::<_, 3, _>(|i| (moved[i] - delta[i]).abs());
+        let new_collision = error.iter().any(|&axis| axis > EPSILON)
+            && shapes.iter().any(|b| final_box.intersects(b) && !body.intersects(b));
+        let swept_collision = error[0] > EPSILON || error[2] > EPSILON;
+        // Preserve the swept rejection for a path through a wall even if the
+        // destination itself is clear. Paper's moved-wrongly warning is based
+        // on horizontal displacement left over after physics clips the move.
+        let moved_wrongly = swept_collision
+            && error[0].powi(2) + error[2].powi(2) > 0.0625
+            && self.abilities.mode != GameMode::Creative
+            && !self.life.changing_dimension;
+        let wrong_allowed = moved_wrongly
+            && self.fail_move_allowed(session, old, requested, FailMoveReason::MovedWrongly)?;
+        if (new_collision || (swept_collision && !wrong_allowed))
+            && !self.fail_move_allowed(session, old, requested, FailMoveReason::ClippedIntoBlock)?
         {
-            self.pose = old;
             self.begin_teleport(old.pos);
             return Ok(true);
         }
+        self.pose = requested;
         Ok(false)
     }
 }
@@ -786,4 +846,50 @@ mod tests {
         assert!(slime_step([1., -0.1, 0.], false).is_none());
         assert!(slime_step([1., 0., 0.], true).is_none());
     }
+}
+
+
+#[test]
+fn fail_move_override_accepts_the_requested_pose_without_a_correction() -> io::Result<()> {
+    use std::sync::{Arc, Mutex};
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let settings = PlaySettings {
+        paper_events: crate::play::PaperEvents {
+            fail_move: Some(Arc::new({
+                let seen = seen.clone();
+                move |event: FailMove| {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(event);
+                    Some(FailMoveDecision { allowed: seen.len() == 2, log_warning: false })
+                }
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    super::containers::with_menu_session(&settings, |player, session| {
+        let old = Pose { pos: [42.5, 100., 42.5], ..player.pose };
+        let to = Pose { pos: [42.5, 124., 42.5], rotation: [30., 15.], ..old };
+        player.pose = old;
+        session.slot.stage(old, Default::default(), GameMode::Survival, Default::default());
+        assert!(player.checked_movement(0, to, session)?);
+        assert_eq!(player.pose.pos, old.pos);
+        assert!(player.waiting);
+        let correction = player.teleport;
+        player.confirm_teleport();
+        assert!(!player.checked_movement(0, to, session)?);
+        assert_eq!(player.pose.pos, to.pos);
+        assert_eq!(player.pose.rotation, to.rotation);
+        assert_eq!(player.teleport, correction);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        for event in seen.iter() {
+            assert_eq!(event.player.id, session.slot.id);
+            assert_eq!(event.reason, FailMoveReason::MovedTooQuickly);
+            assert!(event.log_warning);
+            assert_eq!(event.from, PlayerLocation::from(old));
+            assert_eq!(event.to, PlayerLocation::from(to));
+        }
+        Ok(())
+    })
 }

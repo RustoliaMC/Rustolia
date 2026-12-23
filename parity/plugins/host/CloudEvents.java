@@ -50,8 +50,14 @@ final class CloudEvents {
             source == null ? null : source.getUniqueId(), false, false, false, false);
     }
 
+    static AreaEffectCloud perchedFlame(int id, UUID uuid, Location pos, LivingEntity dragon) {
+        var contents = PotionContents.EMPTY.withEffectAdded(new MobEffectInstance(MobEffects.INSTANT_DAMAGE));
+        return new CloudEvents(id, uuid, pos, 0, 5F, contents, dragon,
+            dragon.getUniqueId(), true, false, false, false).cloud;
+    }
+
     private CloudEvents(int id, UUID uuid, Location pos, int age, float radius, PotionContents contents,
-                        Player source, UUID owner, boolean breath, boolean fireball, boolean creeper,
+                        LivingEntity source, UUID owner, boolean breath, boolean fireball, boolean creeper,
                         boolean partial) {
         empty = !contents.hasEffects();
         var custom = contents.customEffects().stream().map(CraftPotionUtil::toBukkit).toList();

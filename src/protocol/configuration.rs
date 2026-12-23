@@ -9,6 +9,7 @@ use session::{Barrier, Session};
 pub use tasks::ConfigurationTasks;
 
 pub(crate) enum ConfigurationRequest {
+    Conduct(Option<String>, std::rc::Rc<std::cell::OnceCell<Option<String>>>),
     Configure,
     PrepareSpawn,
     Open,
@@ -210,9 +211,7 @@ impl PreparedConfiguration {
         } else {
             let (sync, finish) = self.registries.split_at(self.finish_offset);
             session.connection.stream.write_all(sync)?;
-            if !tasks.is_empty() {
-                session.optional_tasks()?;
-            }
+            session.optional_tasks()?;
             session.notify(ConfigurationRequest::Configure)?;
             session.notify(ConfigurationRequest::PrepareSpawn)?;
             session.connection.stream.write_all(finish)?;
@@ -399,6 +398,66 @@ mod tests {
                     .wait_for(Barrier::KnownPacks)
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn conduct_edits_control_the_document_and_acceptance_barrier() {
+        let directory = tempfile::tempdir().unwrap();
+        let codes = directory.path().join("codeofconduct");
+        std::fs::create_dir(&codes).unwrap();
+        std::fs::write(codes.join("en_us.txt"), "Original").unwrap();
+        let properties = crate::properties::ServerProperties::from_bytes(
+            b"enable-code-of-conduct=true\n",
+        ).unwrap();
+        let configured = ConfigurationTasks::load(&properties, directory.path()).unwrap();
+        let empty = ConfigurationTasks::default();
+        let prepared = PreparedConfiguration::build(&[
+            ConfigPacket { id: 15, payload: vec![0] },
+            ConfigPacket { id: 14, payload: vec![0] },
+        ], "Test", None).unwrap();
+        for (tasks, original, replacement, ack) in [
+            (&configured, Some("Original"), Some("Edited\nContents"), true),
+            (&configured, Some("Original"), Some("Edited\nContents"), false),
+            (&configured, Some("Original"), None, false),
+            (&empty, None, Some("Added"), true),
+        ] {
+            let mut client = Connection::new(Cursor::new(Vec::new()));
+            client.send(7, &[0]).unwrap();
+            if ack {
+                client.send(9, &[]).unwrap();
+            }
+            client.send(3, &[]).unwrap();
+            let mut server = Connection::new(Peer {
+                input: Cursor::new(client.into_inner().into_inner()),
+                ..Default::default()
+            });
+            let mut calls = 0;
+            let mut handler = |request| {
+                if let ConfigurationRequest::Conduct(text, decision) = request {
+                    calls += 1;
+                    assert_eq!(text.as_deref(), original);
+                    decision.set(replacement.map(str::to_owned)).unwrap();
+                }
+                Ok(Vec::new())
+            };
+            assert_eq!(prepared.configure_with_handler(
+                &mut server, tasks, None, false, Some(&mut handler), None,
+            ).is_ok(), replacement.is_none() || ack);
+            assert_eq!(calls, 1);
+            let mut wire = Connection::new(Cursor::new(server.into_inner().output));
+            for id in [1, 15, 14] {
+                assert_eq!(wire.receive().unwrap().id, id);
+            }
+            if let Some(text) = replacement {
+                let packet = wire.receive().unwrap();
+                assert_eq!(packet.id, 20);
+                assert_eq!(read_string(&mut packet.payload.as_slice(), 32767).unwrap(), text);
+            }
+            if replacement.is_none() || ack {
+                assert_eq!(wire.receive().unwrap().id, 3);
+            }
+            assert_eq!(wire.stream().position() as usize, wire.stream().get_ref().len());
         }
     }
 

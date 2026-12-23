@@ -1501,13 +1501,25 @@ impl Player {
         Ok(())
     }
 
+    fn container_loot_source(&self, session: &Session<'_>) -> Option<(i32, f32)> {
+        Some((
+            session.slot.id,
+            self.attribute_value(crate::attributes::Key::Luck) as f32,
+        ))
+    }
+
     fn open_loot(
         &mut self,
         session: &mut Session<'_>,
         pos: [i32; 3],
         snapshot: Arc<ChunkData>,
     ) -> io::Result<Option<Arc<ChunkData>>> {
-        let Some(updated) = session.world.unpack_loot(&session.view, pos, snapshot)? else {
+        let Some(updated) = session.world.unpack_loot(
+            &session.view,
+            pos,
+            snapshot,
+            self.container_loot_source(session),
+        )? else {
             return Ok(None);
         };
         // Only the opener who won the race consumed a loot table.
@@ -1592,11 +1604,12 @@ impl Player {
                         self.deny_spectator_loot(session)?;
                         return Ok(true);
                     }
-                    let Some((opened, generated)) =
-                        session
-                            .world
-                            .unpack_double_chest(&session.view, pair, rolls)?
-                    else {
+                    let Some((opened, generated)) = session.world.unpack_double_chest(
+                        &session.view,
+                        pair,
+                        rolls,
+                        self.container_loot_source(session),
+                    )? else {
                         return Ok(false);
                     };
                     for roll in generated.into_iter().flatten() {

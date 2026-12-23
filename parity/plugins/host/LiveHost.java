@@ -645,6 +645,7 @@ abstract class LiveHost {
                 }
             }
             if (action >= 258 && action <= 265) return extraEvent(id, action, length);
+            if (action == 274) return paperDataEvent(id, length);
             int result = (int) baseCommand.invokeExact(id, action, length);
             if (result == 1 && action == 29 && WorldLifecycleEvents.listeningForWorldChange()) {
                 var player = eventPlayer(id);
@@ -704,14 +705,38 @@ abstract class LiveHost {
     }
 
     private void commandLine(String reply) throws Throwable {
-        byte[] bytes = reply.getBytes(StandardCharsets.UTF_8);
+        commandReply(reply.getBytes(StandardCharsets.UTF_8));
+        if ((int) commandWrite.invokeExact(0L, 0) != 0) throw new IllegalStateException("Event response rejected");
+    }
+
+    private void commandReply(byte[] bytes) throws Throwable {
         for (int offset = 0; offset < bytes.length; offset += Long.BYTES) {
             int count = Math.min(Long.BYTES, bytes.length - offset);
             long word = 0;
             for (int i = 0; i < count; i++) word |= Byte.toUnsignedLong(bytes[offset + i]) << (56 - i * 8);
             if ((int) commandWrite.invokeExact(word, count) != 0) throw new IllegalStateException("Event response too large");
         }
-        if ((int) commandWrite.invokeExact(0L, 0) != 0) throw new IllegalStateException("Event response rejected");
+    }
+
+    private int paperDataEvent(int id, int length) throws Throwable {
+        if (length < 2 || length > PluginMenus.LIMIT || !scheduler.enter()) return 0;
+        var previous = enterEvent(true);
+        try {
+            int subtype = (int) ((long) commandRead.invokeExact(0) >>> 56);
+            if (!PaperExtraEvents.listeningForData(subtype)) {
+                commandReply(new byte[]{0});
+                return 1;
+            }
+            byte[] reply = PaperExtraEvents.dispatchData(this, id, subtype, commandBytes(length));
+            if (reply == null || reply.length > PluginMenus.LIMIT) return 0;
+            commandReply(reply);
+            return 1;
+        } catch (java.nio.BufferUnderflowException invalid) {
+            return 0;
+        } finally {
+            leaveEvent(previous);
+            scheduler.leave();
+        }
     }
 
     private int extraEvent(int id, int action, int length) throws Throwable {

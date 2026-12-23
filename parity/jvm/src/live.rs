@@ -146,6 +146,7 @@ mod mob_portals;
 mod operators;
 mod packs;
 mod picking;
+mod paper_events;
 mod physics_and_dragon;
 mod pistons;
 mod plates;
@@ -862,6 +863,7 @@ fn run_live_session(
             chat_events: commands.map(crate::commands::chat_provider),
             controls: commands.map(crate::commands::controls),
             configure_events: commands.map(crate::commands::configure),
+            paper_events: commands.map(paper_events::provider).unwrap_or_default(),
             initial_spawn_events: commands.map(crate::commands::initial_spawn),
             player_details: commands.is_some(),
             bucket_events: buckets.map(buckets::provider),

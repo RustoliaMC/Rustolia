@@ -177,6 +177,20 @@ impl World {
     }
 }
 
+fn dragon_breath(proposal: CloudProposal, owner: [u8; 16], kind: Breath) -> Resident {
+    Resident {
+        id: proposal.id,
+        uuid: proposal.uuid,
+        pos: proposal.pos,
+        shooter: Some(owner),
+        // The registry potion keys the dose and plugin paths. NBT uses the
+        // dragon's actual custom effect.
+        potion: Some(kind.potion().to_owned()),
+        settings: None,
+        state: Cloud::dragon(kind),
+    }
+}
+
 impl Simulation {
     /// LivingEntity.hasLineOfSight uses COLLIDER shapes and both eye
     /// positions. A missing cell or a pending writer delays charging.
@@ -252,17 +266,7 @@ impl Simulation {
 
     fn breath(&self, pos: Point, owner: [u8; 16], kind: Breath) -> io::Result<()> {
         let proposal = self.cloud_proposal(pos)?;
-        self.add_cloud(Resident {
-            id: proposal.id,
-            uuid: proposal.uuid,
-            pos,
-            shooter: Some(owner),
-            // The registry potion is only a key for the existing dose and
-            // plugin pathways. NBT uses the dragon's actual custom effect.
-            potion: Some(kind.potion().to_owned()),
-            settings: None,
-            state: Cloud::dragon(kind),
-        })
+        self.add_cloud(dragon_breath(proposal, owner, kind))
     }
 
     pub(in crate::play::world) fn dragon_flame(
@@ -299,7 +303,24 @@ impl Simulation {
                 break;
             }
         }
-        self.breath([x, y.floor() + 1., z], dragon.uuid, Breath::Flame)
+        let proposal = self.cloud_proposal([x, y.floor() + 1., z])?;
+        if let Some(world) = self.gateway_world.get().and_then(std::sync::Weak::upgrade)
+            && let Some(event) = &world.paper_events.dragon_flame
+            && !event(crate::play::DragonFlame {
+                dragon_id: dragon.id,
+                dragon_uuid: dragon.uuid,
+                dragon_pose: dragon.pose,
+                dragon_health: dragon.health,
+                cloud_id: proposal.id,
+                cloud_uuid: proposal.uuid,
+                cloud_pos: proposal.pos,
+                owner: world.live.clone(),
+                chunk,
+            })
+        {
+            return Ok(());
+        }
+        self.add_cloud(dragon_breath(proposal, dragon.uuid, Breath::Flame))
     }
 
     pub(in crate::play::world) fn dragon_splash(

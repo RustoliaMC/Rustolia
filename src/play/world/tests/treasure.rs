@@ -67,7 +67,7 @@ fn racing_opens(table: ChestTable, seed: i64) {
     let open = |view: &mut View| {
         barrier.wait();
         world
-            .unpack_loot(view, pos, seeded.clone())
+            .unpack_loot(view, pos, seeded.clone(), None)
             .unwrap()
             .unwrap()
     };
@@ -116,7 +116,7 @@ fn racing_opens(table: ChestTable, seed: i64) {
         .unwrap()
         .unwrap();
     let reopened = world
-        .unpack_loot(&right, pos, seeded.clone())
+        .unpack_loot(&right, pos, seeded.clone(), None)
         .unwrap()
         .unwrap();
     assert_eq!(slots(&reopened), contents);
@@ -128,7 +128,7 @@ fn racing_opens(table: ChestTable, seed: i64) {
     let (world, executor) = start();
     let (viewer, _) = world.watch(CENTER).unwrap();
     assert_eq!(slots(&viewer.chunk(CENTER).unwrap()), contents);
-    let reopened = world.unpack_loot(&viewer, pos, seeded).unwrap().unwrap();
+    let reopened = world.unpack_loot(&viewer, pos, seeded, None).unwrap().unwrap();
     assert_eq!(slots(&reopened), contents);
     assert_eq!(grid.chest_roll(&reopened, pos).unwrap(), None);
     assert_eq!(slots(&viewer.chunk(CENTER).unwrap()), contents);
@@ -218,7 +218,7 @@ fn treasure_break_veto_preserves_the_first_roll_and_removal_drops_every_slot_onc
             .eq(expected.iter().flatten())
     );
     assert!(!remove());
-    assert!(world.unpack_loot(&view, POS, seeded).unwrap().is_none());
+    assert!(world.unpack_loot(&view, POS, seeded, None).unwrap().is_none());
     assert_eq!(world.drops(CENTER, 0).items, drops);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     drop(view);

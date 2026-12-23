@@ -244,7 +244,13 @@ fn take(
         let Some(treasure) = &patch.ground.treasure else {
             return Ok(None);
         };
-        out.inventory = treasure.roll(roll, pos, registry)?;
+        let capacity = if id == chunk::pot::ID {
+            1
+        } else {
+            StorageGrid::for_block(state, patch.ground.barrel_rows)
+                .map_or(chunk::CHEST_SLOTS, StorageGrid::capacity)
+        };
+        out.inventory = treasure.roll_removal(&patch.terrain[&cell(pos)], pos, roll, capacity, registry, None)?;
     }
     Ok(Some(out))
 }

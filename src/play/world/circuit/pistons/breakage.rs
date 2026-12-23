@@ -212,7 +212,11 @@ impl Broken {
                 let Some(treasure) = &ctx.ground.treasure else {
                     return Ok(None);
                 };
-                treasure.unpack_pot(&mut pot, pos, &ctx.sim.registry)?;
+                let Some(loaded) = chunks.get(&chunk(pos)) else {
+                    return Ok(None);
+                };
+                let snapshot = loaded.chunk.read().unwrap().clone();
+                treasure.unpack_pot(&mut pot, &snapshot, pos, &ctx.sim.registry)?;
             }
             self.drops
                 .extend(farming::precipitation::with_level_random(|random| {

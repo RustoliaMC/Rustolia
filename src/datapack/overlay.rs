@@ -390,6 +390,15 @@ impl DataPackOverlay {
             .or_else(|| self.below_vanilla.recipes.get(&id))
     }
 
+    pub(crate) fn custom_loot_table_json(&self, id: &str) -> Option<&Value> {
+        let id = Identifier::parse(id).ok()?;
+        self.custom.loot.get(&id).or_else(|| {
+            (self.filters_vanilla("loot_table", &id) || !VANILLA.loot.contains_key(&id))
+                .then(|| self.below_vanilla.loot.get(&id))
+                .flatten()
+        })
+    }
+
     pub fn loot_table_json(&self, id: &str) -> Option<&Value> {
         let id = Identifier::parse(id).ok()?;
         self.custom

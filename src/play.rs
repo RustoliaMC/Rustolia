@@ -2,12 +2,17 @@
 //! share one listener. Dedicated mode also loads the host's admission rules.
 mod admission;
 mod configure;
+mod paper_events;
 pub use admission::{
     Admission, AdmissionAccess, BanRecord, BanTarget, LoginDecision, LoginDenial, LoginDenialKind,
     LoginEvent, LoginEvents, LoginMessage, LoginProfileEvents, install_login_events,
     install_login_profile_events,
 };
 pub use configure::{ConfigureEvent, ConfigureEvents, InitialSpawnEvents};
+pub use paper_events::{
+    ConductEvents, DragonFlame, DragonFlameEvents, FailMove, FailMoveDecision, FailMoveEvents,
+    FailMoveReason, LootGenerate, LootGenerateEvents, PaperEvents,
+};
 pub mod assets;
 mod autosave;
 use autosave::PearlSave;
@@ -536,6 +541,7 @@ pub struct PlaySettings {
     pub border_events: Option<BorderEvents>,
     pub controls: Option<PlayerControls>,
     pub configure_events: Option<ConfigureEvents>,
+    pub paper_events: PaperEvents,
     /// Publish read-only inventory, vitals and experience snapshots.
     pub player_details: bool,
     pub chat_spam_threshold_seconds: i32,
@@ -830,6 +836,7 @@ impl Default for PlaySettings {
             border_events: None,
             controls: None,
             configure_events: None,
+            paper_events: PaperEvents::default(),
             player_details: false,
             chat_spam_threshold_seconds: 10,
             command_spam_threshold_seconds: 10,
@@ -1124,6 +1131,7 @@ impl PlaySettings {
             border_events: None,
             controls: None,
             configure_events: None,
+            paper_events: PaperEvents::default(),
             player_details: false,
             chat_spam_threshold_seconds: properties.chat_spam_threshold_seconds,
             command_spam_threshold_seconds: properties.command_spam_threshold_seconds,

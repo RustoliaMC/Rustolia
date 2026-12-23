@@ -15,6 +15,7 @@ enum Edit {
     Generate {
         expected: Rolls,
         treasure: Arc<treasure::Treasure>,
+        source: Option<(i32, f32)>,
     },
 }
 
@@ -95,6 +96,7 @@ impl DoubleChest {
         rolls: &Rolls,
         treasure: &treasure::Treasure,
         registry: &RegistrySnapshot,
+        source: Option<(i32, f32)>,
     ) -> io::Result<[bool; 2]> {
         let positions = self.pair.positions();
         for (i, pos) in positions.into_iter().enumerate() {
@@ -114,7 +116,7 @@ impl DoubleChest {
             if rolls[i].is_some() {
                 let target = if same { 0 } else { i };
                 let data = Arc::make_mut(&mut self.snapshots[target]);
-                if !treasure.unpack(data, pos, registry)? {
+                if !treasure.unpack_for(data, pos, registry, source)? {
                     return Err(invalid("missing double chest loot"));
                 }
                 changed[target] = true;
@@ -148,7 +150,7 @@ impl DoubleChest {
                 return Ok(false);
             }
         }
-        let changed = self.generate(&rolls, treasure, registry)?;
+        let changed = self.generate(&rolls, treasure, registry, None)?;
         for (i, data) in self.snapshots.iter().enumerate() {
             if changed[i] {
                 let loaded = &chunks[&data.pos()];
@@ -227,6 +229,7 @@ impl World {
         view: &View,
         pair: ChestPair,
         expected: Rolls,
+        source: Option<(i32, f32)>,
     ) -> io::Result<Option<(DoubleChest, Rolls)>> {
         if self.staged_copy() {
             return Ok(None);
@@ -237,6 +240,7 @@ impl World {
             Edit::Generate {
                 expected,
                 treasure: self.treasure.clone(),
+                source,
             },
         )
     }
@@ -267,7 +271,7 @@ impl World {
                     }
                     (now.apply(&slots, &registry)?, [None, None])
                 }
-                Edit::Generate { expected, treasure } => {
+                Edit::Generate { expected, treasure, source } => {
                     let Ok(rolls) = now.rolls() else {
                         return Ok(None);
                     };
@@ -279,7 +283,7 @@ impl World {
                             return Ok(None);
                         }
                     }
-                    let changed = match now.generate(&rolls, &treasure, &registry) {
+                    let changed = match now.generate(&rolls, &treasure, &registry, source) {
                         Ok(changed) => changed,
                         Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(None),
                         Err(e) => return Err(e),
@@ -431,7 +435,7 @@ fn missing_partner_table_leaves_both_deferred_halves_and_sequence_untouched() ->
     let original = world.double_chest(&view, pair)?.unwrap();
     let rolls = original.rolls()?;
     assert!(rolls.iter().all(Option::is_some));
-    assert!(world.unpack_double_chest(&view, pair, rolls)?.is_none());
+    assert!(world.unpack_double_chest(&view, pair, rolls, None)?.is_none());
     assert!(!original.changed(&view));
     for pos in pair.positions() {
         let saved = world.save.read_disk_chunk(key(pos))?.unwrap();

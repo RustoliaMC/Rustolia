@@ -31,6 +31,16 @@ pub(super) struct Login<'a> {
 impl Login<'_> {
     pub(super) fn handle(&self, request: ConfigurationRequest) -> io::Result<Vec<Packet>> {
         let action = match request {
+            ConfigurationRequest::Conduct(original, decision) => {
+                if let Some(event) = self.world.paper_events.conduct.clone() {
+                    let id = self.slot.id;
+                    let time = self.world.time.as_ref()
+                        .ok_or_else(|| invalid("missing level clock"))?;
+                    let edited = time.on_global(self.world, move |_| Ok(event(id, original.clone())))?;
+                    let _ = decision.set(edited);
+                }
+                return Ok(self.slot.take_configuration_packets());
+            }
             ConfigurationRequest::Configure => {
                 // This stage runs on the connection worker. Completing the callback
                 // and draining its packets gates spawn preparation and Finish Configuration.

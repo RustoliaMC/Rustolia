@@ -54,7 +54,7 @@ impl World {
             };
             let mut pitch = None;
             claim.commit(|| {
-                let opened = treasure.unpack_pot(&mut pot, pos, registry)?;
+                let opened = treasure.unpack_pot(&mut pot, &data, pos, registry)?;
                 if let Some(mut item) = item
                     && let Ok(max) = crate::drops::stack_limit(&item, registry)
                     && pot.item.as_ref().is_none_or(|other| {

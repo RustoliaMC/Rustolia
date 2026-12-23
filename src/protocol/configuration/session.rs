@@ -136,12 +136,15 @@ impl<'a, S: Read + Write> Session<'a, S> {
             .info
             .as_ref()
             .map_or("en_us", |info| info.language.as_str());
-        if let Some(text) = self.tasks.conduct(language) {
+        let original = self.tasks.conduct(language).map(str::to_owned);
+        let decision = std::rc::Rc::new(std::cell::OnceCell::new());
+        self.notify(ConfigurationRequest::Conduct(original.clone(), decision.clone()))?;
+        if let Some(text) = decision.get().cloned().unwrap_or(original) {
             if text.encode_utf16().count() > 32767 {
                 return self.disconnect("multiplayer.disconnect.configuration_error");
             }
             let mut payload = Vec::new();
-            put_string(&mut payload, text);
+            put_string(&mut payload, &text);
             self.connection.send(20, &payload)?;
             self.wait_for(Barrier::Conduct)?;
         }

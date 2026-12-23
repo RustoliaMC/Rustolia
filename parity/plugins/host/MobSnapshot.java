@@ -335,10 +335,15 @@ final class MobSnapshot {
     }
 
     static org.bukkit.entity.EnderDragon dragonLaunch(LiveHost host, int id, FriendlyByteBuf input, Location launch) {
-        var mob = read(host, id, input, 0, null, null, launch.getWorld(), null, name -> switch (name) {
-            case "getPhase" -> org.bukkit.entity.EnderDragon.Phase.STRAFING;
+        return dragonSnapshot(host, id, input, launch, org.bukkit.entity.EnderDragon.Phase.STRAFING);
+    }
+
+    static org.bukkit.entity.EnderDragon dragonSnapshot(LiveHost host, int id, FriendlyByteBuf input,
+            Location owned, org.bukkit.entity.EnderDragon.Phase phase) {
+        var mob = read(host, id, input, 0, null, null, owned.getWorld(), null, name -> switch (name) {
+            case "getPhase" -> phase;
             default -> throw new UnsupportedOperationException(name);
-        }, launch);
+        }, owned);
         return mob instanceof org.bukkit.entity.EnderDragon dragon ? dragon : null;
     }
 

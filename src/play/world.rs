@@ -2302,6 +2302,7 @@ pub(super) struct World {
     region_events: Option<Arc<RegionEvents>>,
     world_save_events: Option<WorldSaveEvents>,
     pub(super) container_events: Option<ContainerEvents>,
+    pub(super) paper_events: super::PaperEvents,
     block_from_to_events: Option<BlockFromToEvents>,
     pub fluid_level_change_events: Option<BlockLevelEvents>,
     pub moisture_change_events: Option<BlockLevelEvents>,
@@ -3012,6 +3013,14 @@ impl World {
             |_, _| {},
         )?;
         let live = executor.handle();
+        let datapacks = Arc::new(RwLock::new(DataPacks::new(
+            datapacks,
+            disabled.iter().map(|id| crate::datapack::pack_id(id)).collect(),
+            None,
+        )));
+        if let Some(events) = &settings.paper_events.loot_generate {
+            treasure.install_loot_event(&live, &datapacks, events.clone());
+        }
         live.enable_region_reports();
         let residents = Arc::downgrade(&mobs);
         let items = Arc::downgrade(&ground);
@@ -3044,14 +3053,7 @@ impl World {
                 lights: Default::default(),
                 anti_xray: None,
                 live_anti_xray: Default::default(),
-                datapacks: Arc::new(RwLock::new(DataPacks::new(
-                    datapacks,
-                    disabled
-                        .iter()
-                        .map(|id| crate::datapack::pack_id(id))
-                        .collect(),
-                    None,
-                ))),
+                datapacks,
                 redstone_experiments,
                 primary_datapacks: OnceLock::new(),
                 datapack_runtime: OnceLock::new(),
@@ -3104,6 +3106,7 @@ impl World {
                 region_events: RegionEvents::new(save.dimension(), settings),
                 world_save_events: settings.world_save_events.clone(),
                 container_events: settings.container_events.clone(),
+                paper_events: settings.paper_events.clone(),
                 block_from_to_events: settings.block_from_to_events.clone(),
                 fluid_level_change_events: settings.fluid_level_change_events.clone(),
                 moisture_change_events: settings.moisture_change_events.clone(),
@@ -5805,6 +5808,9 @@ impl World {
                     .as_deref()
                     .expect("chest removal requires a registry");
                 let table = roll.table.key();
+                let capacity = if old_pot { 1 } else {
+                    old_grid.map_or(crate::chunk::CHEST_SLOTS, StorageGrid::capacity)
+                };
                 let active_loot = datapacks.read().unwrap().tables.loot.clone();
                 let slots = match active_loot.filter(|loot| loot.contains_datapack_table(table)) {
                     Some(loot) => {
@@ -5815,14 +5821,11 @@ impl World {
                             roll.seed
                         };
                         let mut random = crate::random::LegacyRandomSource::new(seed);
-                        let capacity = if old_pot { 1 } else {
-                            old_grid.map_or(crate::chunk::CHEST_SLOTS, StorageGrid::capacity)
-                        };
                         let items = loot.roll_datapack(table, registry, &mut random)
                             .transpose()?.unwrap_or_default();
-                        crate::loot::treasure::fill_datapack_slots(&mut random, items, capacity)
+                        treasure.fill_edited(&current, here, capacity, table, None, &mut random, items)
                     }
-                    None => treasure.roll(roll, here, registry),
+                    None => treasure.roll_removal(&current, here, roll, capacity, registry, None),
                 };
                 let slots = match slots {
                     Ok(slots) => slots,

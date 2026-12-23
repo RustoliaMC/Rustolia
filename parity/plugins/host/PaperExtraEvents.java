@@ -87,11 +87,14 @@ import io.papermc.paper.math.BlockPosition;
 import io.papermc.paper.persistence.PersistentDataContainerView;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.chat.SignedMessage;
@@ -194,7 +197,11 @@ final class PaperExtraEvents {
         return switch (action) {
             case 258, 259, 260, 261, 262, 263 -> PlayerEntityExtraEvents.listening(action, subtype);
             case 264 -> InventoryExtraEvents.listeningSupplemental(subtype);
-            case 265 -> WorldLifecycleEvents.listeningSupplemental(subtype);
+            case 265 -> switch (subtype) {
+                case 7 -> listening(PlayerFailMoveEvent.getHandlerList());
+                case 8 -> listening(EnderDragonFlameEvent.getHandlerList());
+                default -> WorldLifecycleEvents.listeningSupplemental(subtype);
+            };
             default -> false;
         };
     }
@@ -230,9 +237,171 @@ final class PaperExtraEvents {
             case 258, 259, 260, 261, 262, 263 ->
                 PlayerEntityExtraEvents.dispatchSupplemental(host, level, id, action, subtype, input);
             case 264 -> InventoryExtraEvents.dispatchSupplemental(host, level, id, subtype, input);
-            case 265 -> WorldLifecycleEvents.dispatchSupplemental(host, level, id, subtype, input);
+            case 265 -> switch (subtype) {
+                case 7 -> dispatchFailMove(host, level, id, input);
+                case 8 -> dispatchDragonFlame(host, level.world, input);
+                default -> WorldLifecycleEvents.dispatchSupplemental(host, level, id, subtype, input);
+            };
             default -> null;
         };
+    }
+
+    private static String dispatchFailMove(LiveHost host, RustWorld level, int id, ByteBuffer input) {
+        if (input.remaining() != 2 + 2 * (3 * Double.BYTES + 2 * Float.BYTES)
+                || !(level.liveEntity(id) instanceof Player player) || !host.ownsEntity(player)) return null;
+        var reasons = PlayerFailMoveEvent.FailReason.values();
+        int reason = Byte.toUnsignedInt(input.get());
+        boolean warn = input.get() != 0;
+        if (reason >= reasons.length) return null;
+        var from = PlayerLocations.location(input, level.world);
+        var to = PlayerLocations.location(input, level.world);
+        var event = playerFailMove(host.manager, player, reasons[reason], false, warn, from, to);
+        if (event == null) return "allow";
+        if (event.isAllowed()) return "accept";
+        return event.getLogWarning() ? "warn" : "reject";
+    }
+
+    private static String dispatchDragonFlame(LiveHost host, World world, ByteBuffer data) {
+        if (MobSnapshot.current.get() != null || CloudEvents.current.get() != null
+                || data.remaining() != 2 * Integer.BYTES + 2 * Long.BYTES + 3 * Double.BYTES + MobSnapshot.LENGTH) {
+            return null;
+        }
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data));
+        try {
+            int dragonId = input.readInt();
+            int cloudId = input.readInt();
+            var uuid = input.readUUID();
+            var at = new Location(world, input.readDouble(), input.readDouble(), input.readDouble());
+            at.checkFinite();
+            if (cloudId <= 0 || cloudId == dragonId || !host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) {
+                return null;
+            }
+            var dragon = MobSnapshot.dragonSnapshot(host, dragonId, input, at, EnderDragon.Phase.BREATH_ATTACK);
+            if (dragon == null) return null;
+            var cloud = CloudEvents.perchedFlame(cloudId, uuid, at, dragon);
+            MobSnapshot.current.set(dragon);
+            CloudEvents.current.set(cloud);
+            var event = enderDragonFlame(host.manager, dragon, cloud);
+            return cloud.isDead() || event != null && event.isCancelled() ? "cancel" : "allow";
+        } finally {
+            CloudEvents.current.remove();
+            MobSnapshot.current.remove();
+            input.release();
+        }
+    }
+
+    static boolean listeningForData(int subtype) {
+        return switch (subtype) {
+            case 0 -> listening(PlayerCodeOfConductSendEvent.getHandlerList());
+            case 1 -> listening(LootGenerateEvent.getHandlerList());
+            default -> false;
+        };
+    }
+
+    static byte[] dispatchData(LiveHost host, int id, int subtype, byte[] bytes) {
+        return switch (subtype) {
+            case 0 -> dispatchConduct(host, id, bytes);
+            case 1 -> dispatchLoot(host, bytes);
+            default -> null;
+        };
+    }
+
+    private static byte[] dispatchConduct(LiveHost host, int id, byte[] bytes) {
+        var connection = host.commands.channels.configuration(id);
+        if (connection == null || !connection.isConnected()) return null;
+        String original = bytes[1] == 0 ? null : new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_8);
+        var event = playerCodeOfConductSend(host.manager, connection, original);
+        if (event == null || Objects.equals(original, event.getCodeOfConduct())) return new byte[]{0};
+        String edited = event.getCodeOfConduct();
+        if (edited == null) return new byte[]{1};
+        // Report oversized edits to the configuration packet's normal validation path.
+        if (edited.length() > 32767) edited = " ".repeat(32768);
+        byte[] text = edited.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(1 + text.length).put((byte) 2).put(text).array();
+    }
+
+    private static byte[] dispatchLoot(LiveHost host, byte[] bytes) {
+        var registry = org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry();
+        var input = new net.minecraft.network.RegistryFriendlyByteBuf(
+            io.netty.buffer.Unpooled.wrappedBuffer(bytes, 1, bytes.length - 1), registry);
+        try {
+            var level = host.worlds.level(input.readUnsignedByte());
+            if (level == null) return null;
+            World world = level.world;
+            int x = input.readInt(), y = input.readInt(), z = input.readInt();
+            if (!host.owns(world, x >> 4, z >> 4)
+                    || !(world.getBlockAt(x, y, z).getState(false) instanceof InventoryHolder holder)) return null;
+            int source = input.readInt();
+            float luck = input.readFloat();
+            Entity entity = source == -1 ? null : level.liveEntity(source);
+            if (source != -1 && !(entity instanceof Player)) return null;
+            var key = org.bukkit.NamespacedKey.fromString(input.readCharSequence(
+                input.readUnsignedShort(), StandardCharsets.UTF_8).toString());
+            if (key == null) return null;
+            int jsonLength = input.readInt();
+            if (jsonLength < 0 || jsonLength > input.readableBytes()) return null;
+            LootTable table;
+            if (jsonLength == 0) {
+                table = Bukkit.getLootTable(key);
+                if (table == null && key.equals(org.bukkit.NamespacedKey.minecraft("empty"))) {
+                    table = new org.bukkit.craftbukkit.CraftLootTable(key,
+                        net.minecraft.world.level.storage.loot.LootTable.EMPTY);
+                }
+            } else {
+                var json = com.google.gson.JsonParser.parseString(
+                    input.readCharSequence(jsonLength, StandardCharsets.UTF_8).toString());
+                var ops = net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, registry);
+                var handle = net.minecraft.world.level.storage.loot.LootTable.DIRECT_CODEC.parse(ops, json)
+                    .result().orElse(null);
+                if (handle == null) return null;
+                handle.craftLootTable = new org.bukkit.craftbukkit.CraftLootTable(key, handle);
+                table = handle.craftLootTable;
+            }
+            if (table == null) return null;
+            int count = input.readUnsignedShort();
+            var original = new ArrayList<net.minecraft.world.item.ItemStack>(count);
+            var items = new ArrayList<ItemStack>(count);
+            for (int i = 0; i < count; i++) {
+                var stack = net.minecraft.world.item.ItemStack.STREAM_CODEC.decode(input);
+                original.add(stack);
+                items.add(org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(stack));
+            }
+            if (input.isReadable()) return null;
+            var context = new LootContext.Builder(new Location(world, x + 0.5, y + 0.5, z + 0.5))
+                .lootedEntity(entity).luck(luck).build();
+            var event = lootGenerate(host.manager, world, entity, holder, table, context, items, false);
+            if (event == null) return new byte[]{0};
+            if (event.isCancelled()) return new byte[]{1};
+            var edited = event.getLoot();
+            if (edited.size() == count) {
+                boolean unchanged = true;
+                for (int i = 0; i < count && unchanged; i++) {
+                    unchanged = net.minecraft.world.item.ItemStack.matches(original.get(i),
+                        org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(edited.get(i)));
+                }
+                if (unchanged) return new byte[]{0};
+            }
+            if (edited.size() > 0xffff) return null;
+            var output = new net.minecraft.network.RegistryFriendlyByteBuf(
+                io.netty.buffer.Unpooled.buffer(256, PluginMenus.LIMIT), registry);
+            var scratch = new net.minecraft.network.RegistryFriendlyByteBuf(
+                io.netty.buffer.Unpooled.buffer(256, PluginMenus.LIMIT), registry);
+            try {
+                output.writeByte(2);
+                output.writeShort(edited.size());
+                for (var item : edited) PluginMenus.writeDelimitedStack(output, scratch, item);
+                var reply = new byte[output.readableBytes()];
+                output.readBytes(reply);
+                return reply;
+            } catch (IndexOutOfBoundsException oversized) {
+                return null;
+            } finally {
+                scratch.release();
+                output.release();
+            }
+        } finally {
+            input.release();
+        }
     }
 
     static String decision(Event event) {
