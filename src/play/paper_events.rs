@@ -22,6 +22,7 @@ pub type DragonPhaseEvents = Arc<dyn Fn(DragonPhaseChange) -> Option<i32> + Send
 pub type DragonFireballHitEvents = Arc<dyn Fn(DragonFireballHit<'_>) -> bool + Send + Sync>;
 pub type SheepDyeEvents = Arc<dyn Fn(SheepWool<'_>, i32, u8) -> Option<u8> + Send + Sync>;
 pub type SheepRegrowEvents = Arc<dyn Fn(SheepWool<'_>) -> bool + Send + Sync>;
+pub type SlimeGoalEvents = Arc<dyn Fn(SlimeGoalEvent) -> SlimeGoalDecision + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct PaperEvents {
@@ -40,6 +41,32 @@ pub struct PaperEvents {
     pub dragon_fireball_hit: Option<DragonFireballHitEvents>,
     pub sheep_dye: Option<SheepDyeEvents>,
     pub sheep_regrow: Option<SheepRegrowEvents>,
+    pub slime_goal: Option<SlimeGoalEvents>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SlimeGoal {
+    Target,
+    Swim,
+    Wander,
+    ChangeDirection(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SlimeGoalDecision {
+    Allow,
+    Cancel,
+    Yaw(f32),
+}
+
+pub struct SlimeGoalEvent {
+    pub goal: SlimeGoal,
+    pub id: i32,
+    pub mob: HitMob,
+    pub size: u8,
+    pub target: Option<i32>,
+    pub chunk: Arc<ChunkData>,
+    pub owner: Arc<TickWorld>,
 }
 
 pub struct AgeLock<'a> {

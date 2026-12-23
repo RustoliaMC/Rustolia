@@ -213,6 +213,10 @@ final class PaperExtraEvents {
                 case 17 -> listening(PlayerToggleEntityAgeLockEvent.getHandlerList());
                 case 18 -> listening(EnderDragonChangePhaseEvent.getHandlerList());
                 case 19 -> listening(EnderDragonFireballHitEvent.getHandlerList());
+                case 20 -> listening(SlimeTargetLivingEntityEvent.getHandlerList());
+                case 21 -> listening(SlimeSwimEvent.getHandlerList());
+                case 22 -> listening(SlimeWanderEvent.getHandlerList());
+                case 23 -> listening(SlimeChangeDirectionEvent.getHandlerList());
                 default -> WorldLifecycleEvents.listeningSupplemental(subtype);
             };
             default -> false;
@@ -259,6 +263,7 @@ final class PaperExtraEvents {
                 case 17 -> dispatchAgeLock(host, level, id, input);
                 case 18 -> dispatchDragonPhase(host, level, input);
                 case 19 -> dispatchDragonFireballHit(host, level, input);
+                case 20, 21, 22, 23 -> dispatchSlimeGoal(host, level, subtype, input);
                 default -> WorldLifecycleEvents.dispatchSupplemental(host, level, id, subtype, input);
             };
             default -> null;
@@ -1029,6 +1034,52 @@ final class PaperExtraEvents {
         var event = new PlayerNaturallySpawnCreaturesEvent(player, radius);
         manager.callEvent(event);
         return event;
+    }
+
+    private static String dispatchSlimeGoal(LiveHost host, RustWorld level, int subtype, ByteBuffer data) {
+        int expected = 1 + 2 * Integer.BYTES + MobSnapshot.LENGTH + (subtype == 23 ? Float.BYTES : 0);
+        if (data.remaining() != expected || MobSnapshot.current.get() != null) return "cancel";
+        int size = Byte.toUnsignedInt(data.get());
+        int targetId = data.getInt();
+        float yaw = subtype == 23 ? data.getFloat() : 0;
+        if (size == 0 || !Float.isFinite(yaw)) return "cancel";
+        var candidate = targetId > 0 ? level.liveEntity(targetId) : null;
+        LivingEntity target = null;
+        if (candidate instanceof LivingEntity living && living.getWorld() == level.world
+                && (!(living instanceof Player player) || host.ownsEntity(player))) {
+            var at = living.getLocation();
+            if (host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) target = living;
+        }
+        if (subtype == 20 && target == null) return "cancel";
+        final LivingEntity selected = target;
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data));
+        try {
+            var mob = MobSnapshot.animal(host, input, name -> switch (name) {
+                case "getSize" -> size;
+                case "getTarget" -> selected;
+                default -> throw new UnsupportedOperationException(name);
+            });
+            if (!(mob instanceof AbstractCubeMob cube) || mob.isDead() || mob.getWorld() != level.world
+                    || (selected != null && selected.getEntityId() == cube.getEntityId())) return "cancel";
+            MobSnapshot.current.set(mob);
+            return switch (subtype) {
+                case 20 -> decision(slimeTargetLivingEntity(host.manager, cube, selected));
+                case 21 -> decision(slimeSwim(host.manager, cube));
+                case 22 -> decision(slimeWander(host.manager, cube));
+                case 23 -> {
+                    var event = slimeChangeDirection(host.manager, cube, yaw);
+                    if (event == null) yield "allow";
+                    yield event.isCancelled() || !Float.isFinite(event.getNewYaw())
+                        ? "cancel" : "yaw " + event.getNewYaw();
+                }
+                default -> "cancel";
+            };
+        } catch (IllegalArgumentException | IllegalStateException invalid) {
+            return "cancel";
+        } finally {
+            MobSnapshot.current.remove();
+            input.release();
+        }
     }
 
     static SlimeChangeDirectionEvent slimeChangeDirection(PluginManager manager, AbstractCubeMob cubeMob, float yaw) {

@@ -2,7 +2,7 @@ use super::{Frame, ScopedFrame, live_access};
 use crate::commands::{CRITERION_REVOKE_SUBTYPE, Dispatch, exchange_bytes, menu_exchange};
 use rustolia::play::{
     AgeLock, DragonFireballHit, DragonFlame, DragonPhaseChange, FailMove, FailMoveDecision,
-    GameplayActor, LootGenerate, PaperEvents, SheepWool,
+    GameplayActor, LootGenerate, PaperEvents, SheepWool, SlimeGoal, SlimeGoalDecision, SlimeGoalEvent,
 };
 use rustolia::player_data::Item;
 use std::sync::Arc;
@@ -95,6 +95,38 @@ pub(super) fn provider(callback: Dispatch) -> PaperEvents {
         sheep_regrow: Some(Arc::new(move |sheep| {
             sheep_wool(callback, sheep, None).as_deref() == Some("allow")
         })),
+        slime_goal: Some(Arc::new(move |event| {
+            slime_goal(callback, event).unwrap_or(SlimeGoalDecision::Cancel)
+        })),
+    }
+}
+
+fn slime_goal(callback: Dispatch, event: SlimeGoalEvent) -> Option<SlimeGoalDecision> {
+    let live = live_access()?;
+    let frame = Frame::local(&live, &event.owner, event.chunk)?;
+    let subtype = match event.goal {
+        SlimeGoal::Target => 20,
+        SlimeGoal::Swim => 21,
+        SlimeGoal::Wander => 22,
+        SlimeGoal::ChangeDirection(_) => 23,
+    };
+    let mut data = vec![subtype, u8::try_from(frame.dimension()).ok()?, event.size];
+    data.extend(event.target.unwrap_or(-1).to_be_bytes());
+    if let SlimeGoal::ChangeDirection(yaw) = event.goal {
+        data.extend(yaw.to_be_bytes());
+    }
+    data.extend(event.id.to_be_bytes());
+    let mob = event.mob;
+    super::animals::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+    let reply = frame.event_reply(&live.players, callback, -1, SUPPLEMENTAL, data)?;
+    match reply.as_str() {
+        "allow" => Some(SlimeGoalDecision::Allow),
+        "cancel" => Some(SlimeGoalDecision::Cancel),
+        _ if matches!(event.goal, SlimeGoal::ChangeDirection(_)) => {
+            let yaw: f32 = reply.strip_prefix("yaw ")?.parse().ok()?;
+            yaw.is_finite().then_some(SlimeGoalDecision::Yaw(yaw))
+        }
+        _ => None,
     }
 }
 

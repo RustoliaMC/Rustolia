@@ -2286,6 +2286,7 @@ struct ResidentTick {
     simulation: Arc<OnceLock<mobs::Simulation>>,
     columns: Index,
     pathfind: Option<events::PathfindEvents>,
+    slime_goal: Option<super::SlimeGoalEvents>,
 }
 
 thread_local! {
@@ -2310,6 +2311,40 @@ impl ResidentTick {
 }
 
 impl WorldAccess {
+    pub(crate) fn slime_goal(
+        mob: &crate::mobs::Mob,
+        goal: super::SlimeGoal,
+    ) -> super::SlimeGoalDecision {
+        use super::{SlimeGoalDecision, SlimeGoalEvent};
+        let Some(tick) = RESIDENT_TICK.with_borrow(Clone::clone) else {
+            return SlimeGoalDecision::Allow;
+        };
+        let Some(handler) = &tick.slime_goal else {
+            return SlimeGoalDecision::Allow;
+        };
+        let (Some(owner), Some(chunk), Some(size)) = (
+            tick.simulation.get().and_then(|sim| sim.owner.upgrade()),
+            tick.chunk(mob.pose.chunk()),
+            mob.kind.cube_size(),
+        ) else {
+            return SlimeGoalDecision::Cancel;
+        };
+        handler(SlimeGoalEvent {
+            goal,
+            id: mob.id,
+            mob: events::HitMob {
+                uuid: mob.uuid,
+                kind: mob.kind.id(),
+                pose: mob.pose,
+                health: mob.health,
+            },
+            size,
+            target: mob.brain.prey,
+            chunk,
+            owner,
+        })
+    }
+
     pub(crate) fn wither_rose_contact(mob: &mut crate::mobs::Mob) -> io::Result<()> {
         let Some(tick) = RESIDENT_TICK.with_borrow(Clone::clone) else {
             return Ok(());
@@ -2808,6 +2843,7 @@ impl World {
             simulation: residents.clone(),
             columns: index.clone(),
             pathfind: settings.pathfind_events.clone(),
+            slime_goal: settings.paper_events.slime_goal.clone(),
         };
         let executor = Executor::start_with_tuning(
             scheduler,

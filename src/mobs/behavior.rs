@@ -10,6 +10,7 @@ mod drowned;
 pub(crate) use drowned::Drowned;
 
 use super::{Giant, Illusioner, Kind, Mannequin, Mob, Strike, Target, TargetFilter, TargetReason};
+use crate::play::{SlimeGoal, SlimeGoalDecision};
 use crate::random::{LegacyRandomSource, RandomSource};
 use crate::registry::{BlockMetadata, CollisionBox, RegistrySnapshot};
 use crate::world_subsystems::pathfinder::{AmphibiousNodeEvaluator, PathType, neighbor_hazards};
@@ -322,6 +323,7 @@ pub(super) struct Terrain<'a> {
     entity: i32,
     source: crate::play::HitMob,
     pathfind_filter: &'a PathfindFilter<'a>,
+    slime_goal: &'a dyn Fn(&Mob, SlimeGoal) -> SlimeGoalDecision,
     residents: Option<&'a ResidentQuery<'a>>,
     unseen_resident: Option<i32>,
     target_filter: Option<&'a TargetFilter<'a>>,
@@ -373,6 +375,7 @@ impl<'a> Terrain<'a> {
                 health: mob.health,
             },
             pathfind_filter: &crate::play::WorldAccess::pathfind_allowed,
+            slime_goal: &crate::play::WorldAccess::slime_goal,
             on_rail: rail(y) || rail(y - 1),
             fall_limit: mob.navigation_fall_limit(),
             step_height: f64::from(mob.effective_step_height()),
@@ -2233,9 +2236,13 @@ impl Mob {
         let target = self
             .select_prey(terrain, players, true, random)
             .and_then(|(target, visible)| visible.then_some(target));
+        // The pursuit goal can be vetoed even when the target selector keeps its prey.
+        let pursuit = target.filter(|_| {
+            (terrain.slime_goal)(self, SlimeGoal::Target) == SlimeGoalDecision::Allow
+        });
         let magma = matches!(self.kind, Kind::MagmaCube(_));
         let attacks = size > 1 || magma;
-        let strike = target.filter(|_| attacks).and_then(|player| {
+        let strike = pursuit.filter(|_| attacks).and_then(|player| {
             let hit = Strike {
                 kind: self.kind,
                 dimensions: terrain.dimensions,
@@ -2252,28 +2259,43 @@ impl Mob {
             };
             hit.in_reach(&player.body).then_some(hit)
         });
-        let brain = &mut self.brain;
-        if let Some(player) = target {
+        if let Some(player) = pursuit {
             let yaw = aim_degrees(player.pos[2] - pos[2], player.pos[0] - pos[0]) - 90.;
-            brain.head_yaw += turn_delta(brain.head_yaw, yaw, 10.);
-        } else if self.pose.grounded || wet {
-            brain.look_ticks -= 1;
-            if brain.look_ticks <= 0 {
-                brain.look_ticks = 40 + random.next_bounded(60);
-                brain.head_yaw = random.next_bounded(360) as f32;
+            self.brain.head_yaw += turn_delta(self.brain.head_yaw, yaw, 10.);
+        } else if target.is_none() && (self.pose.grounded || wet) {
+            self.brain.look_ticks -= 1;
+            if self.brain.look_ticks <= 0 {
+                self.brain.look_ticks = 40 + random.next_bounded(60);
+                let proposed = random.next_bounded(360) as f32;
+                match (terrain.slime_goal)(self, SlimeGoal::ChangeDirection(proposed)) {
+                    SlimeGoalDecision::Allow => self.brain.head_yaw = proposed,
+                    SlimeGoalDecision::Yaw(yaw) => self.brain.head_yaw = yaw,
+                    SlimeGoalDecision::Cancel => {}
+                }
             }
         }
-        self.pose.rotation[0] += turn_delta(self.pose.rotation[0], brain.head_yaw, 90.);
-        brain.body_yaw = self.pose.rotation[0];
-        let mut jump = wet && random.next_float() < 0.8;
+        self.pose.rotation[0] += turn_delta(self.pose.rotation[0], self.brain.head_yaw, 90.);
+        self.brain.body_yaw = self.pose.rotation[0];
+        let swimming =
+            wet && (terrain.slime_goal)(self, SlimeGoal::Swim) == SlimeGoalDecision::Allow;
+        // Float and keep-jumping compete for the same movement flags.
+        if !swimming
+            && (self.brain.mob_mount.is_some()
+                || self.brain.cart.is_some()
+                || (terrain.slime_goal)(self, SlimeGoal::Wander) != SlimeGoalDecision::Allow)
+        {
+            return ([0.; 2], false, strike);
+        }
+        let mut jump = swimming && random.next_float() < 0.8;
         let mut input = [0., 1.];
+        let brain = &mut self.brain;
         if self.pose.grounded {
             if brain.cooldown <= 0 {
                 brain.cooldown = random.next_bounded(20) + 10;
                 if magma {
                     brain.cooldown *= 4;
                 }
-                if attacks && target.is_some() {
+                if attacks && pursuit.is_some() {
                     brain.cooldown /= 3;
                 }
                 jump = true;
@@ -2862,6 +2884,138 @@ mod ground_tests {
 
     fn vanilla() -> std::io::Result<RegistrySnapshot> {
         RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)
+    }
+
+    #[test]
+    fn slime_target_veto_applies_on_acquisition_and_continuation() {
+        let mut registry = crate::registry::terrain_registry(&["minecraft:stone"]);
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        registry.test_block_shape(air, &[]);
+        let block = |_, y, _| Some(if y < 64 { stone } else { air });
+        for kind in [Kind::Slime(2), Kind::MagmaCube(2)] {
+            let mut mob = actor(kind, [0.5, 64., 0.5]);
+            let prey = Target {
+                id: 2,
+                pos: [0.9, 64., 0.5],
+                vulnerable: true,
+                lures: 0,
+                tempt_range: 0.,
+                eye: mob.eyes()[1],
+                body: CollisionBox {
+                    min: [0.7, 64., 0.2],
+                    max: [1.3, 65.8, 0.8],
+                },
+            };
+            let approve = std::cell::Cell::new(false);
+            let calls = std::cell::Cell::new(0);
+            let event = |mob: &Mob, goal| {
+                if goal == SlimeGoal::Target {
+                    assert_eq!(mob.brain.prey, Some(prey.id));
+                    calls.set(calls.get() + 1);
+                    if !approve.get() {
+                        return SlimeGoalDecision::Cancel;
+                    }
+                }
+                SlimeGoalDecision::Allow
+            };
+            for (tick, allowed, yaw) in [(1, false, 0.), (2, true, -10.), (3, false, -10.)] {
+                approve.set(allowed);
+                let mut terrain = Terrain::for_mob(&mob, &registry, &block);
+                terrain.slime_goal = &event;
+                let (_, _, strike) = mob.steer_ground(terrain, &[prey], None, None);
+                assert_eq!(calls.get(), tick);
+                assert_eq!(strike.map(|hit| hit.target), allowed.then_some(prey.id));
+                assert_eq!(mob.pose.rotation[0], yaw);
+            }
+        }
+    }
+
+    #[test]
+    fn slime_swim_veto_blocks_liquid_jump_and_leaves_wander_eligible() {
+        let registry = crate::registry::terrain_registry(&[]);
+        let block = |_, _, _| registry.default_block_state("minecraft:air");
+        let mut mob = actor(Kind::MagmaCube(2), [0.5, 64., 0.5]);
+        mob.pose.grounded = false;
+        mob.brain.look_ticks = 10;
+        let mut terrain = Terrain::for_mob(&mob, &registry, &block);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let event = |_: &Mob, goal| {
+            seen.borrow_mut().push(goal);
+            if goal == SlimeGoal::Swim {
+                SlimeGoalDecision::Cancel
+            } else {
+                SlimeGoalDecision::Allow
+            }
+        };
+        terrain.slime_goal = &event;
+        let (input, jump, _) = mob.hop(&terrain, &[], true, 2, &mut LegacyRandomSource::new(0));
+        assert!(!jump);
+        assert_eq!(input, [0., 1.]);
+        assert_eq!(*seen.borrow(), [SlimeGoal::Swim, SlimeGoal::Wander]);
+
+        terrain.slime_goal = &|_, goal| {
+            assert_eq!(goal, SlimeGoal::Swim);
+            SlimeGoalDecision::Allow
+        };
+        let (_, jump, _) = mob.hop(&terrain, &[], true, 2, &mut LegacyRandomSource::new(0));
+        assert!(jump);
+    }
+
+    #[test]
+    fn slime_wander_veto_blocks_forward_input_and_preserves_jump_cooldown() {
+        let registry = crate::registry::terrain_registry(&[]);
+        let block = |_, _, _| registry.default_block_state("minecraft:air");
+        let mut mob = actor(Kind::Slime(2), [0.5, 64., 0.5]);
+        mob.brain.look_ticks = 10;
+        let mut terrain = Terrain::for_mob(&mob, &registry, &block);
+        terrain.slime_goal = &|_, goal| {
+            assert_eq!(goal, SlimeGoal::Wander);
+            SlimeGoalDecision::Cancel
+        };
+        let mut random = LegacyRandomSource::new(0);
+        let (input, jump, _) = mob.hop(&terrain, &[], false, 2, &mut random);
+        assert_eq!(input, [0., 0.]);
+        assert!(!jump);
+        assert_eq!(mob.brain.cooldown, 0);
+
+        terrain.slime_goal = &|_, _| SlimeGoalDecision::Allow;
+        let (input, jump, _) = mob.hop(&terrain, &[], false, 2, &mut random);
+        assert_eq!(input, [0., 1.]);
+        assert!(jump);
+        assert!((10..30).contains(&mob.brain.cooldown));
+    }
+
+    #[test]
+    fn slime_direction_veto_keeps_heading_and_approval_applies_edited_yaw() {
+        let registry = crate::registry::terrain_registry(&[]);
+        let block = |_, _, _| registry.default_block_state("minecraft:air");
+        let mut mob = actor(Kind::Slime(2), [0.5, 64., 0.5]);
+        mob.brain.head_yaw = 15.;
+        mob.pose.rotation[0] = 15.;
+        let mut terrain = Terrain::for_mob(&mob, &registry, &block);
+        let decision = std::cell::Cell::new(SlimeGoalDecision::Cancel);
+        let event = |_: &Mob, goal| match goal {
+            SlimeGoal::ChangeDirection(yaw) => {
+                assert!((0. ..360.).contains(&yaw));
+                decision.get()
+            }
+            _ => SlimeGoalDecision::Allow,
+        };
+        terrain.slime_goal = &event;
+        let mut random = LegacyRandomSource::new(0);
+        for (reply, yaw) in [
+            (SlimeGoalDecision::Cancel, 15.),
+            (SlimeGoalDecision::Yaw(73.5), 73.5),
+        ] {
+            mob.brain.look_ticks = 0;
+            decision.set(reply);
+            mob.hop(&terrain, &[], false, 2, &mut random);
+            assert_eq!(mob.brain.head_yaw, yaw);
+            assert_eq!(mob.pose.rotation[0], yaw);
+            assert_eq!(mob.brain.body_yaw, yaw);
+            assert!((40..100).contains(&mob.brain.look_ticks));
+        }
     }
 
     #[test]

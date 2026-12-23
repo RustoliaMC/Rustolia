@@ -12,7 +12,7 @@ pub use configure::{ConfigureEvent, ConfigureEvents, InitialSpawnEvents};
 pub use paper_events::{
     AgeLock, ConductEvents, DragonFireballHit, DragonFlame, DragonFlameEvents, DragonPhaseChange,
     FailMove, FailMoveDecision, FailMoveEvents, FailMoveReason, LootGenerate, LootGenerateEvents,
-    PaperEvents, SheepWool,
+    PaperEvents, SheepWool, SlimeGoal, SlimeGoalDecision, SlimeGoalEvent, SlimeGoalEvents,
 };
 pub mod assets;
 mod autosave;
