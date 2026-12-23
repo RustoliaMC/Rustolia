@@ -176,7 +176,9 @@ impl<'a> Area<'a> {
             return Ok(true);
         };
         self.nearby(sim, spawner);
-        let mut spawned = false;
+        let mut reset_delay = false;
+        let [x, _, z] = spawner.pos;
+        let spawner_chunk = self.terrain.get(&ChunkPos::new(x >> 4, z >> 4)).cloned();
         for _ in 0..spawner.spawn_count {
             let pos = candidate(spawner, random);
             if !game::allowed(pos) {
@@ -206,6 +208,26 @@ impl<'a> Area<'a> {
                 };
                 dry
             };
+            if let Some(handler) = &sim.pre_spawner_spawn_events
+                && let Some(chunk) = &spawner_chunk
+                && let Some(owner) = sim.owner.upgrade()
+            {
+                use events::PreSpawnerSpawnDecision::{Abort, Continue, Skip};
+                match handler(events::PreSpawnerSpawnEvent {
+                    spawner: spawner.pos,
+                    pos,
+                    kind: kind.id(),
+                    chunk: chunk.clone(),
+                    owner,
+                }) {
+                    Continue => {}
+                    Skip => {
+                        reset_delay = true;
+                        continue;
+                    }
+                    Abort => return Ok(true),
+                }
+            }
             if !sim
                 .reload
                 .get(sim.spawner.disable_max_nearby_entities_check, |s| {
@@ -252,6 +274,26 @@ impl<'a> Area<'a> {
             }
             mob.from_spawner = true;
             mob.brain.spawn_animation = true;
+            reset_delay = true;
+            if let Some(handler) = &sim.spawner_spawn_events
+                && let Some(chunk) = &spawner_chunk
+                && let Some(owner) = sim.owner.upgrade()
+                && !handler(events::SpawnerSpawnEvent {
+                    spawner: spawner.pos,
+                    entity: mob.id,
+                    mob: events::HitMob {
+                        uuid: mob.uuid,
+                        kind: mob.kind.id(),
+                        pose: mob.pose,
+                        health: mob.health,
+                    },
+                    slime_size: mob.kind.cube_size().unwrap_or_default(),
+                    chunk: chunk.clone(),
+                    owner,
+                })
+            {
+                continue;
+            }
             let snapshot = || self.terrain[&pose.chunk()].clone();
             if sim.approve_slime(&mob, SlimeSpawnReason::Spawner, snapshot)
                 && sim.approve_silverfish(&mob, events::CreatureSpawnReason::Spawner, snapshot)
@@ -279,9 +321,8 @@ impl<'a> Area<'a> {
             // tryAddFreshEntityWithPassengers reports success after its
             // UUID check even if CreatureSpawnEvent vetoes the add.
             sim.spawner_success(spawner.pos);
-            spawned = true;
         }
-        Ok(spawned)
+        Ok(reset_delay)
     }
 
     fn finalize_mob(
@@ -568,4 +609,134 @@ fn ordinary_spawner_selects_and_spawns_custom_entity_from_pool() -> io::Result<(
         }
     }
     Err(invalid("weighted spawner did not spawn its custom pig"))
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    const EVENT_SPAWNER: [i32; 3] = [40, 68, 40];
+    const EVENT_CANDIDATE: [f64; 3] = [42.5, 70., 40.5];
+
+    fn attempt_event_spawns(settings: &PlaySettings) -> io::Result<(bool, Vec<Mob>)> {
+        use crate::nbt::Compound;
+
+        let root = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let center = crate::play::CENTER;
+        let [x, y, z] = EVENT_SPAWNER;
+        let mut chunk = crate::storage::flat_chunk(center);
+        chunk
+            .set_block(x, y, z, BlockState::new("minecraft:spawner"))
+            .map_err(io::Error::other)?;
+        let mut record = crate::terrain::structure::spawner_nbt(EVENT_SPAWNER, "minecraft:silverfish");
+        record.insert("SpawnCount", Tag::Short(2));
+        let mut entity = Compound::new();
+        entity.insert("id", Tag::String("minecraft:silverfish".into()));
+        entity.insert(
+            "Pos",
+            Tag::List(EVENT_CANDIDATE.map(|n| Tag::Double(n.to_bits())).into()),
+        );
+        entity.insert("Health", Tag::Float(6f32.to_bits()));
+        let mut data = Compound::new();
+        data.insert("entity", Tag::Compound(entity));
+        record.insert("SpawnData", Tag::Compound(data));
+        let mut nbt = chunk.into_nbt();
+        nbt.insert("block_entities", Tag::List(vec![Tag::Compound(record)]));
+        let chunk = Arc::new(ChunkData::from_nbt(nbt).map_err(io::Error::other)?);
+        let spawner = chunk.spawner(EVENT_SPAWNER)?;
+
+        let (mut world, executor) = World::open(root.path(), settings.rate)?;
+        world.registry = Some(registry.clone());
+        world.time = Some(crate::play::time::Time::start(root.path(), &registry, &world, None)?);
+        let roster = crate::play::Roster::default();
+        world.install_mobs(root.path(), registry, roster.entities(), settings, false)?;
+        let (_view, _) = world.watch(center)?;
+        let mobs = world.mobs.clone();
+        let result = world.call(center, move |_| -> io::Result<_> {
+            let sim = mobs.get().unwrap();
+            let mut area = Area {
+                terrain: HashMap::from([(center, chunk)]),
+                players: &[],
+                mobs: Vec::new(),
+            };
+            let mut light = checks::Light::for_level(None, sim.dimension.skylight());
+            let delay = area.attempt(sim, &spawner, &mut LegacyRandomSource::new(0), &mut light)?;
+            let state = sim.state.lock().unwrap();
+            let residents = state.by_chunk.get(&center).map(|group| group.as_ref().clone());
+            Ok((delay, residents.unwrap_or_default()))
+        })??;
+        executor.shutdown().unwrap();
+        Ok(result)
+    }
+
+    #[test]
+    fn pre_spawner_cancellation_skips_one_candidate_or_aborts_the_batch() -> io::Result<()> {
+        use events::PreSpawnerSpawnDecision::{Abort, Continue, Skip};
+
+        for (first, rest, expected_attempts, expected_spawns) in
+            [(Skip, Continue, 2, 1), (Skip, Skip, 2, 0), (Abort, Continue, 1, 0)]
+        {
+            let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let observed = attempts.clone();
+            let constructed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let constructed_events = constructed.clone();
+            let settings = PlaySettings {
+                pre_spawner_spawn_events: Some(Arc::new(move |event| {
+                    assert_eq!(event.kind, "minecraft:silverfish");
+                    assert_eq!(event.spawner, EVENT_SPAWNER);
+                    assert_eq!(event.pos, EVENT_CANDIDATE);
+                    if observed.fetch_add(1, Ordering::Relaxed) == 0 {
+                        first
+                    } else {
+                        rest
+                    }
+                })),
+                spawner_spawn_events: Some(Arc::new(move |_| {
+                    constructed_events.fetch_add(1, Ordering::Relaxed);
+                    true
+                })),
+                ..Default::default()
+            };
+            let (delay, mobs) = attempt_event_spawns(&settings)?;
+            assert!(delay);
+            assert_eq!(attempts.load(Ordering::Relaxed), expected_attempts);
+            assert_eq!(constructed.load(Ordering::Relaxed), expected_spawns);
+            assert_eq!(mobs.len(), expected_spawns);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn spawner_spawn_veto_precedes_generic_approval_and_publication() -> io::Result<()> {
+        let proposed = Arc::new(Mutex::new(Vec::new()));
+        let spawner = proposed.clone();
+        let generic = Arc::new(Mutex::new(Vec::new()));
+        let creature = generic.clone();
+        let settings = PlaySettings {
+            spawner_spawn_events: Some(Arc::new(move |event| {
+                assert_eq!(event.spawner, EVENT_SPAWNER);
+                assert_eq!(event.mob.pose.pos, EVENT_CANDIDATE);
+                assert_eq!(event.mob.health, 6.);
+                let mut candidates = spawner.lock().unwrap();
+                candidates.push(event.entity);
+                candidates.len() == 2
+            })),
+            creature_spawn_events: Some(Arc::new(move |event| {
+                assert_eq!(event.reason, events::CreatureSpawnReason::Spawner);
+                creature.lock().unwrap().push(event.id);
+                true
+            })),
+            ..Default::default()
+        };
+        let (delay, mobs) = attempt_event_spawns(&settings)?;
+        assert!(delay);
+        let proposed = proposed.lock().unwrap();
+        assert_eq!(proposed.len(), 2);
+        assert_ne!(proposed[0], proposed[1]);
+        assert_eq!(generic.lock().unwrap().as_slice(), &proposed[1..]);
+        assert_eq!(mobs.len(), 1);
+        assert_eq!(mobs[0].id, proposed[1]);
+        Ok(())
+    }
 }

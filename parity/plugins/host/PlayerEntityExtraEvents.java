@@ -2,6 +2,7 @@ import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
 import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
 import com.destroystokyo.paper.event.entity.EntityJumpEvent;
 import com.destroystokyo.paper.event.entity.PreSpawnerSpawnEvent;
+import io.netty.buffer.Unpooled;
 import io.papermc.paper.event.entity.EntityDamageItemEvent;
 import com.destroystokyo.paper.event.player.PlayerJumpEvent;
 import io.papermc.paper.event.entity.EntityMoveEvent;
@@ -19,6 +20,8 @@ import java.util.List;
 import java.util.function.IntFunction;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import net.minecraft.network.FriendlyByteBuf;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -145,13 +148,16 @@ final class PlayerEntityExtraEvents {
 
     static String dispatchSupplemental(LiveHost host, RustWorld level, int id, int action, int sub, ByteBuffer data) {
         if (action == 259) return blockChange(host, level, sub, data);
-        if (action == 263 && sub == 8) return preSpawner(host, level, data);
+        if (action == 263) {
+            if (sub == 8) return preSpawner(host, level, data);
+            if (sub == 6) return spawnerSpawn(host, level, data);
+        }
         var actor = level.liveEntity(id);
         if (actor == null) return null;
         if (!host.ownsEntity(actor)) {
             // RustWorld.liveEntity resolves a world-backed handle, distinct from
             // the legacy thread-local drop, vehicle and mob event adapters.
-            if (actor instanceof Player || !(action == 261 || action == 263 && (sub == 2 || sub == 7))) return null;
+            if (actor instanceof Player || !(action == 261 || action == 263 && (sub == 2 || sub == 5 || sub == 7))) return null;
             var at = actor.getLocation();
             if (!host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) return null;
         }
@@ -340,7 +346,26 @@ final class PlayerEntityExtraEvents {
         var type = key == null ? null : org.bukkit.Registry.ENTITY_TYPE.get(key);
         if (type == null) return null;
         var event = fire(host.manager, new PreSpawnerSpawnEvent(spawn, type, spawner.getLocation()));
-        return event.shouldAbortSpawn() ? "abort" : PaperExtraEvents.decision(event);
+        if (!event.isCancelled()) return "allow";
+        return event.shouldAbortSpawn() ? "abort" : "cancel";
+    }
+
+    private static String spawnerSpawn(LiveHost host, RustWorld level, ByteBuffer data) {
+        if (data.remaining() != 4 * Integer.BYTES + 1 + MobSnapshot.LENGTH
+                || MobSnapshot.current.get() != null) return null;
+        var block = readBlock(host, level, data);
+        if (block == null || !(block.getState() instanceof org.bukkit.block.CreatureSpawner spawner)) return null;
+        int id = data.getInt();
+        int slimeSize = Byte.toUnsignedInt(data.get());
+        var input = new FriendlyByteBuf(Unpooled.wrappedBuffer(data.slice()));
+        try {
+            var entity = MobSnapshot.readSpawner(host, id, input, slimeSize, level.world);
+            if (entity instanceof Mob mob) MobSnapshot.current.set(mob);
+            return PaperExtraEvents.decision(fire(host.manager, new SpawnerSpawnEvent(entity, spawner)));
+        } finally {
+            MobSnapshot.current.remove();
+            input.release();
+        }
     }
 
     private static String entityChange(LiveHost host, RustWorld level, Entity actor, int sub, ByteBuffer data) {
@@ -352,11 +377,6 @@ final class PlayerEntityExtraEvents {
             case 4 -> actor instanceof LivingEntity living ? new EntityJumpEvent(living) : null;
             case 5 -> actor instanceof LivingEntity living && !(living instanceof Player) ? new EntityMoveEvent(living,
                 PlayerLocations.location(data, level.world), PlayerLocations.location(data, level.world)) : null;
-            case 6 -> {
-                var block = readBlock(host, level, data);
-                yield block != null && block.getState() instanceof org.bukkit.block.CreatureSpawner spawner
-                    ? new SpawnerSpawnEvent(actor, spawner) : null;
-            }
             case 7 -> {
                 var block = readBlock(host, level, data);
                 yield block != null && actor instanceof Vehicle vehicle
@@ -381,8 +401,7 @@ final class PlayerEntityExtraEvents {
         if ("cancel".equals(PaperExtraEvents.decision(event))) return "cancel";
         return switch (event) {
             case EntityAirChangeEvent air -> "amount " + air.getAmount();
-            case EntityMoveEvent move -> move.getTo().getWorld() == level.world
-                ? PlayerLocations.destination(move.getTo()) : "cancel";
+            case EntityMoveEvent move -> moveDestination(level, move.getTo());
             case EntityPortalEvent portal -> portalReply(host, portal.getTo(), portal.getSearchRadius(),
                 portal.getCanCreatePortal(), portal.getCreationRadius());
             case EntityPortalExitEvent exit -> vectorReply(exit.getAfter());
@@ -390,6 +409,16 @@ final class PlayerEntityExtraEvents {
             case io.papermc.paper.event.entity.EntityKnockbackEvent knockback -> vectorReply(knockback.getKnockback());
             default -> "allow";
         };
+    }
+
+    private static String moveDestination(RustWorld level, Location destination) {
+        try {
+            if (destination.getWorld() != level.world) return "cancel";
+            destination.checkFinite();
+            return PlayerLocations.destination(destination);
+        } catch (IllegalArgumentException invalid) {
+            return "cancel";
+        }
     }
 
     private static Event entityPortal(LiveHost host, RustWorld level, Entity actor, int sub, ByteBuffer data) {

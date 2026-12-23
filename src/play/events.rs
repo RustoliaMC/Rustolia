@@ -1777,6 +1777,39 @@ pub struct CreatureSpawnEvent {
     pub owner: Arc<TickWorld>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreSpawnerSpawnDecision {
+    Continue,
+    Skip,
+    Abort,
+}
+
+pub type PreSpawnerSpawnEvents =
+    Arc<dyn Fn(PreSpawnerSpawnEvent) -> PreSpawnerSpawnDecision + Send + Sync>;
+
+pub struct PreSpawnerSpawnEvent {
+    pub spawner: [i32; 3],
+    pub pos: [f64; 3],
+    pub kind: &'static str,
+    pub chunk: Arc<ChunkData>,
+    pub owner: Arc<TickWorld>,
+}
+
+pub type SpawnerSpawnEvents = Arc<dyn Fn(SpawnerSpawnEvent) -> bool + Send + Sync>;
+
+pub struct SpawnerSpawnEvent {
+    pub spawner: [i32; 3],
+    pub entity: i32,
+    pub mob: HitMob,
+    pub slime_size: u8,
+    pub chunk: Arc<ChunkData>,
+    pub owner: Arc<TickWorld>,
+}
+
+/// An absent destination cancels the movement.
+pub type MobMoveEvents =
+    Arc<dyn Fn(GameplayActor, PlayerLocation, PlayerLocation) -> Option<PlayerLocation> + Send + Sync>;
+
 /// A local target can disappear before the owner starts the timer. The
 /// event then receives a null target. None vetoes anger, including pursuit.
 pub struct PigZombieAngerEvent {

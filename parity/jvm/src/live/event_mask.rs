@@ -28,6 +28,7 @@ pub(crate) const BIT_PLAYER_SWING: u64 = 1 << 21;
 pub(crate) const BIT_VEHICLE_COLLISION: u64 = 1 << 22;
 pub(crate) const BIT_FOOD_CHANGE: u64 = 1 << 23;
 pub(crate) const BIT_CHUNK_POPULATE: u64 = 1 << 24;
+pub(crate) const BIT_ENTITY_MOVE: u64 = 1 << 25;
 
 #[inline]
 pub(crate) fn enabled(bit: u64) -> bool {

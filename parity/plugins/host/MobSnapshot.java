@@ -6,6 +6,8 @@ import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.Location;
 import org.bukkit.craftbukkit.util.CraftNamespacedKey;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
 import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
@@ -349,11 +351,24 @@ final class MobSnapshot {
     private static Mob read(LiveHost host, int id, FriendlyByteBuf input, int slimeSize, SpawnReason spawning,
                             Ride ride, org.bukkit.World world, Shell shell,
                             java.util.function.Function<String, Object> details, Location launch) {
+        return read(host, id, input, slimeSize, spawning, ride, world, shell, details, launch, Mob.class);
+    }
+
+    static LivingEntity readSpawner(LiveHost host, int id, FriendlyByteBuf input,
+                                    int slimeSize, org.bukkit.World world) {
+        return read(host, id, input, slimeSize, SpawnReason.SPAWNER, null, world, null, null, null,
+            LivingEntity.class);
+    }
+
+    private static <T extends LivingEntity> T read(
+            LiveHost host, int id, FriendlyByteBuf input, int slimeSize, SpawnReason spawning,
+            Ride ride, org.bukkit.World world, Shell shell,
+            java.util.function.Function<String, Object> details, Location launch, Class<T> entityClass) {
         var uuid = input.readUUID();
         var key = BuiltInRegistries.ENTITY_TYPE.get(input.readInt())
             .orElseThrow(() -> new IllegalArgumentException("Unknown mob")).key().identifier();
         var type = org.bukkit.Registry.ENTITY_TYPE.get(CraftNamespacedKey.fromMinecraft(key));
-        if (id <= 0 || type == null || type.getEntityClass() == null || !Mob.class.isAssignableFrom(type.getEntityClass())
+        if (id <= 0 || type == null || type.getEntityClass() == null || !entityClass.isAssignableFrom(type.getEntityClass())
             || current.get() != null) throw new IllegalArgumentException("Invalid mob snapshot");
         double x = input.readDouble(), y = input.readDouble(), z = input.readDouble();
         var velocity = new Vector(input.readDouble(), input.readDouble(), input.readDouble());
@@ -365,12 +380,12 @@ final class MobSnapshot {
         if (!Float.isFinite(health) || health < 0 || !host.owns(world, owner.getBlockX() >> 4, owner.getBlockZ() >> 4)) {
             throw new IllegalArgumentException("Invalid or unowned mob");
         }
-        return RustWorld.adapter(type.getEntityClass().asSubclass(Mob.class),
+        return RustWorld.adapter(type.getEntityClass().asSubclass(entityClass),
             (proxy, method, args) -> switch (method.getName()) {
                 case "getEntityId" -> id;
                 case "getUniqueId" -> uuid;
                 case "getPersistentDataContainer", "getPersistentDataView" ->
-                    EntityAdapterDefaults.eventPersistentData(host, (Mob) proxy);
+                    EntityAdapterDefaults.eventPersistentData(host, (Entity) proxy);
                 case "getType" -> type;
                 case "getRecipe", "getRecipes", "getRecipeCount", "setRecipe", "setRecipes" ->
                     TradeSelection.recipe(proxy, method.getName(), args);
@@ -430,7 +445,8 @@ final class MobSnapshot {
                 }
                 case "isVisibleByDefault" -> !(host instanceof PluginLauncher launcher) || launcher.visibility.mobDefault(uuid);
                 case "setVisibleByDefault" -> {
-                    if (host instanceof PluginLauncher launcher) launcher.visibility.setMobDefault((Mob) proxy, (boolean) args[0]);
+                    if (host instanceof PluginLauncher launcher && proxy instanceof Mob mob)
+                        launcher.visibility.setMobDefault(mob, (boolean) args[0]);
                     yield null;
                 }
                 case "getHome", "isActive" -> {

@@ -122,6 +122,10 @@ pub use events::{PiglinBarterEvent, PiglinBarterEvents};
 pub use events::{PistonBreakEvent, PistonBreakEvents, PistonEvent, PistonEvents};
 pub use events::{RaidAction, RaidEvent, RaidEvents, RaidStatus};
 pub use events::{SculkBloomEvent, SculkBloomEvents};
+pub use events::{
+    MobMoveEvents, PreSpawnerSpawnDecision, PreSpawnerSpawnEvent, PreSpawnerSpawnEvents,
+    SpawnerSpawnEvent, SpawnerSpawnEvents,
+};
 pub use events::{ShearBlockEvent, ShearBlockEvents};
 pub use events::{ShulkerDuplicateEvent, ShulkerDuplicateEvents, ShulkerSnapshot};
 pub use events::{SkeletonTrapEvent, SkeletonTrapEvents};
@@ -496,6 +500,9 @@ pub struct PlaySettings {
     pub entity_explode_events: Option<EntityExplodeEvents>,
     pub entity_change_block_events: Option<EntityChangeBlockEvents>,
     pub creature_spawn_events: Option<CreatureSpawnEvents>,
+    pub pre_spawner_spawn_events: Option<PreSpawnerSpawnEvents>,
+    pub spawner_spawn_events: Option<SpawnerSpawnEvents>,
+    pub mob_move_events: Option<MobMoveEvents>,
     pub mob_resurrect_events: Option<MobResurrectEvents>,
     pub mob_portal_events: Option<MobPortalEvents>,
     pub spell_events: Option<SpellEvents>,
@@ -788,6 +795,9 @@ impl Default for PlaySettings {
             entity_explode_events: None,
             entity_change_block_events: None,
             creature_spawn_events: None,
+            pre_spawner_spawn_events: None,
+            spawner_spawn_events: None,
+            mob_move_events: None,
             mob_resurrect_events: None,
             mob_portal_events: None,
             spell_events: None,
@@ -1079,6 +1089,9 @@ impl PlaySettings {
             entity_explode_events: None,
             entity_change_block_events: None,
             creature_spawn_events: None,
+            pre_spawner_spawn_events: None,
+            spawner_spawn_events: None,
+            mob_move_events: None,
             mob_resurrect_events: None,
             mob_portal_events: None,
             spell_events: None,

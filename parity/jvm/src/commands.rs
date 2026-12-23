@@ -158,6 +158,7 @@ pub(super) fn configure(dispatch: Dispatch) -> rustolia::play::ConfigureEvents {
             ConfigureEvent::Cookie(key, data) => {
                 return !connection_message(dispatch, id, 237, key, data).cancelled;
             }
+            ConfigureEvent::Async(world) => (265, vec![5, crate::live::dimensions::code(world)]),
             ConfigureEvent::Close => (238, Vec::new()),
         };
         exchange_bytes(dispatch, id, action, data)
@@ -1221,6 +1222,41 @@ pub(super) mod gameplay {
         reply(dispatch, entity.id, 263, data).is_some()
     }
 
+    pub(crate) fn mob_movement(dispatch: Dispatch) -> rustolia::play::MobMoveEvents {
+        std::sync::Arc::new(move |actor, from, to| {
+            if !event_mask::enabled(BIT_ENTITY_MOVE) {
+                return Some(to);
+            }
+            entity_move(dispatch, actor, from, to)
+        })
+    }
+
+    pub(super) fn entity_move(
+        dispatch: Dispatch,
+        actor: GameplayActor,
+        from: rustolia::play::PlayerLocation,
+        to: rustolia::play::PlayerLocation,
+    ) -> Option<rustolia::play::PlayerLocation> {
+        let mut data = payload(5, actor.world);
+        location(&mut data, from);
+        location(&mut data, to);
+        let line = reply(dispatch, actor.id, 263, data)?;
+        if matches!(line.as_str(), "" | "allow") {
+            return Some(to);
+        }
+        let mut values = line.strip_prefix("to ")?.split_ascii_whitespace();
+        let pos = [
+            values.next()?.parse().ok()?,
+            values.next()?.parse().ok()?,
+            values.next()?.parse().ok()?,
+        ];
+        let rotation = [values.next()?.parse().ok()?, values.next()?.parse().ok()?];
+        (values.next().is_none()
+            && pos.into_iter().all(f64::is_finite)
+            && rotation.into_iter().all(f32::is_finite))
+        .then_some(rustolia::play::PlayerLocation { pos, rotation })
+    }
+
     pub(crate) fn knockback(dispatch: Dispatch, event: KnockbackEvent) -> Option<[f64; 3]> {
         if !event_mask::enabled(BIT_ENTITY_KNOCKBACK) {
             return Some(event.result);
@@ -2099,6 +2135,39 @@ mod gameplay_tests {
         let (_, _, data) = REQUEST.take();
         KNOCKBACK_EXCHANGES.with_borrow_mut(|exchanges| exchanges.push((sub, data)));
         rc
+    }
+
+    #[test]
+    fn async_configuration_uses_the_live_connection_and_waits_for_its_reply() {
+        let configure = configure(dispatch);
+        REPLY.set("allow");
+        assert!(configure(42, rustolia::play::ConfigureEvent::Async(End)));
+        assert_eq!(REQUEST.take(), (42, 265, vec![5, 2]));
+        REPLY.set("cancel");
+        assert!(!configure(42, rustolia::play::ConfigureEvent::Async(End)));
+    }
+
+    #[test]
+    fn entity_move_round_trips_locations_and_rejects_invalid_replies() {
+        let from = PlayerLocation { pos: [1., 64., -1.], rotation: [30., 5.] };
+        let to = PlayerLocation { pos: [1.5, 63.75, -1.], rotation: [45., 0.] };
+        let mut payload = Vec::new();
+        for location in [from, to] {
+            payload.extend(location.pos.map(f64::to_be_bytes).concat());
+            payload.extend(location.rotation.map(f32::to_be_bytes).concat());
+        }
+        REPLY.set("to 3.5 70 -4 90 -17");
+        assert_eq!(
+            entity_move(dispatch, ACTOR, from, to),
+            Some(PlayerLocation { pos: [3.5, 70., -4.], rotation: [90., -17.] }),
+        );
+        expect(42, 263, 5, &payload);
+        for response in ["cancel", "to NaN 70 0 90 0", "to 3 70 0 90 inf", "to 3 70 0 90 0 tail"] {
+            REPLY.set(response);
+            assert_eq!(entity_move(dispatch, ACTOR, from, to), None);
+        }
+        REPLY.set("allow");
+        assert_eq!(entity_move(dispatch, ACTOR, from, to), Some(to));
     }
 
     #[test]

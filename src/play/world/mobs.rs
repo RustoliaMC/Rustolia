@@ -495,6 +495,9 @@ pub(super) struct Simulation {
     pub(super) creeper_prime_events: Option<events::CreeperPrimeEvents>,
     pub(super) entity_teleport_events: Option<events::EntityTeleportEvents>,
     creature_spawn_events: Option<events::CreatureSpawnEvents>,
+    pre_spawner_spawn_events: Option<events::PreSpawnerSpawnEvents>,
+    spawner_spawn_events: Option<events::SpawnerSpawnEvents>,
+    mob_move_events: Option<events::MobMoveEvents>,
     mob_resurrect_events: Option<events::MobResurrectEvents>,
     spell_events: Option<events::SpellEvents>,
     fang_spawn_events: Option<events::FangSpawnEvents>,
@@ -1479,6 +1482,54 @@ impl Simulation {
                 Some((team.name.as_str(), team.collision))
             });
         });
+    }
+
+    /// Returns whether the callback changed position and invalidated the travel contact.
+    fn approve_mob_move(
+        &self,
+        mob: &mut Mob,
+        previous: EntityPose,
+        live: &TickWorld,
+        terrain: &HashMap<ChunkPos, Arc<ChunkData>>,
+    ) -> bool {
+        let Some(handler) = &self.mob_move_events else {
+            return false;
+        };
+        let from = crate::play::PlayerLocation {
+            pos: previous.pos,
+            rotation: previous.rotation,
+        };
+        let to = crate::play::PlayerLocation {
+            pos: mob.pose.pos,
+            rotation: mob.pose.rotation,
+        };
+        if from == to || mob.brain.cart.is_some() || mob.brain.mob_mount.is_some() {
+            return false;
+        }
+        let actor = events::GameplayActor {
+            world: self.dimension,
+            id: mob.id,
+        };
+        let approved = handler(actor, from, to).filter(|edited| {
+            let pose = EntityPose {
+                pos: edited.pos,
+                rotation: edited.rotation,
+                ..mob.pose
+            };
+            *edited == to
+                || (game::allowed(pose.pos)
+                    && pose.validate().is_ok()
+                    && terrain.contains_key(&pose.chunk())
+                    && live.owns(pose.chunk()))
+        });
+        let destination = approved.unwrap_or(from);
+        mob.pose.pos = destination.pos;
+        mob.pose.rotation = destination.rotation;
+        let changed = destination.pos != to.pos;
+        if changed {
+            mob.pose.grounded = destination.pos == from.pos && previous.grounded;
+        }
+        changed
     }
 
     fn tick_residents(
@@ -2568,6 +2619,9 @@ impl Simulation {
                             mob.pose = source.pose;
                             bounce = None;
                         }
+                        if self.approve_mob_move(&mut mob, source.pose, live, &terrain) {
+                            bounce = None;
+                        }
                         if mob.kind.cube_size().is_some() || mob.sulfur_cube.is_some() {
                             if mob.pose.grounded && !mob.brain.was_on_ground {
                                 self.voice(&mut mob, "squish");
@@ -2667,6 +2721,9 @@ impl Simulation {
                                 mob.pose = source.pose;
                                 bounce = None;
                             }
+                        }
+                        if self.approve_mob_move(&mut mob, source.pose, live, &terrain) {
+                            bounce = None;
                         }
                     }
                     if let Some(surface) = bounce {
@@ -3920,6 +3977,9 @@ impl World {
             creeper_prime_events: settings.creeper_prime_events.clone(),
             entity_teleport_events: settings.entity_teleport_events.clone(),
             creature_spawn_events: settings.creature_spawn_events.clone(),
+            pre_spawner_spawn_events: settings.pre_spawner_spawn_events.clone(),
+            spawner_spawn_events: settings.spawner_spawn_events.clone(),
+            mob_move_events: settings.mob_move_events.clone(),
             mob_resurrect_events: settings.mob_resurrect_events.clone(),
             spell_events: settings.spell_events.clone(),
             fang_spawn_events: settings.fang_spawn_events.clone(),
@@ -4724,6 +4784,101 @@ fn nonpersistent_mobs_stay_live_but_skip_both_world_saves() -> io::Result<()> {
     );
     assert_eq!(state.parked.len(), 1);
     drop(state);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn entity_move_veto_and_redirect_apply_before_resident_publication() -> io::Result<()> {
+    use crate::play::PlayerLocation;
+
+    let root = tempfile::tempdir()?;
+    let center = crate::play::CENTER;
+    world::Save::open(root.path())?.write(&crate::storage::flat_chunk(center))?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let events = observed.clone();
+    let edited = PlayerLocation {
+        pos: [42.5, 73., 41.5],
+        rotation: [110., -20.],
+    };
+    let settings = PlaySettings {
+        mob_move_events: Some(Arc::new(move |actor, from, to| {
+            events.lock().unwrap().push((actor.id, from, to));
+            match from.pos[0] as i32 {
+                40 => None,
+                42 => Some(edited),
+                44 => Some(PlayerLocation {
+                    pos: [800_000., 73., 41.5],
+                    ..edited
+                }),
+                _ => panic!("unchanged pose fired a movement event"),
+            }
+        })),
+        ..Default::default()
+    };
+    let roster = Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    let (_view, _) = world.watch(center)?;
+    world
+        .live
+        .control(center)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    let mobs = world.mobs.clone();
+    let ground = world.ground.clone();
+    let live = world.live.clone();
+    let ids = world.call(center, move |chunks| -> io::Result<_> {
+        let sim = mobs.get().unwrap();
+        let mut ids = Vec::new();
+        for x in [40, 42, 44, 46] {
+            let mut cow = sim.spawn(Kind::Cow, [f64::from(x) + 0.5, 71.25, 40.5], true)?;
+            cow.brain.unaware = true;
+            cow.no_gravity = true;
+            cow.pose.rotation = [30., 5.];
+            if x != 46 {
+                cow.pose.motion[1] = -0.5;
+            }
+            ids.push(cow.id);
+            sim.state.lock().unwrap().insert(cow);
+        }
+        sim.tick_residents(
+            chunks,
+            &live,
+            ground.get().unwrap(),
+            None,
+            &mut leads::Knots::default(),
+        )?;
+        let state = sim.state.lock().unwrap();
+        for (&id, x) in ids.iter().zip([40, 42, 44, 46]) {
+            let cow = state.by_chunk[&center].iter().find(|mob| mob.id == id).unwrap();
+            if x == 42 {
+                assert_eq!(cow.pose.pos, edited.pos);
+                assert_eq!(cow.pose.rotation, edited.rotation);
+            } else {
+                assert_eq!(cow.pose.pos, [f64::from(x) + 0.5, 71.25, 40.5]);
+                assert_eq!(cow.pose.rotation, [30., 5.]);
+            }
+        }
+        Ok(ids)
+    })??;
+    let events = observed.lock().unwrap();
+    assert_eq!(events.len(), 3);
+    for (id, from, to) in events.iter() {
+        assert!(ids[..3].contains(id));
+        assert!(to.pos[1] < from.pos[1]);
+        assert_eq!(from.rotation, [30., 5.]);
+    }
     executor.shutdown().unwrap();
     Ok(())
 }

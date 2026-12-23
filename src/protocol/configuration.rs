@@ -9,6 +9,7 @@ use session::{Barrier, Session};
 pub use tasks::ConfigurationTasks;
 
 pub(crate) enum ConfigurationRequest {
+    Configure,
     PrepareSpawn,
     Open,
     Links(Option<String>),
@@ -212,6 +213,7 @@ impl PreparedConfiguration {
             if !tasks.is_empty() {
                 session.optional_tasks()?;
             }
+            session.notify(ConfigurationRequest::Configure)?;
             session.notify(ConfigurationRequest::PrepareSpawn)?;
             session.connection.stream.write_all(finish)?;
         }
@@ -300,6 +302,77 @@ mod tests {
             wrong.set_compression(threshold + 1);
             assert!(prepared.configure(&mut wrong).is_err());
             assert!(wrong.into_inner().output.is_empty());
+        }
+    }
+
+    #[test]
+    fn configuration_callback_completes_before_spawn_preparation_and_finish() {
+        let prepared = PreparedConfiguration::build(
+            &[ConfigPacket {
+                id: 15,
+                payload: vec![0],
+            }],
+            "Test",
+            None,
+        )
+        .unwrap();
+        let mut client = Connection::new(Cursor::new(Vec::new()));
+        client.send(7, &[0]).unwrap();
+        client.send(3, &[]).unwrap();
+        let bytes = client.into_inner().into_inner();
+        for disconnect in [false, true] {
+            let mut server = Connection::new(Peer {
+                input: Cursor::new(bytes.clone()),
+                ..Default::default()
+            });
+            let mut stages = Vec::new();
+            let tasks = ConfigurationTasks::default();
+            let mut handler = |request| {
+                let packet = match request {
+                    ConfigurationRequest::Open => {
+                        stages.push("open");
+                        None
+                    }
+                    ConfigurationRequest::Configure => {
+                        stages.push("configure");
+                        Some(Packet {
+                            id: if disconnect { 2 } else { 1 },
+                            payload: vec![42],
+                        })
+                    }
+                    ConfigurationRequest::PrepareSpawn => {
+                        stages.push("spawn");
+                        Some(Packet {
+                            id: 1,
+                            payload: vec![43],
+                        })
+                    }
+                    _ => None,
+                };
+                Ok(packet.into_iter().collect())
+            };
+            assert_eq!(
+                prepared
+                    .configure_with_handler(&mut server, &tasks, None, false, Some(&mut handler), None)
+                    .is_ok(),
+                !disconnect,
+            );
+            let mut wire = Connection::new(Cursor::new(server.into_inner().output));
+            assert_eq!(wire.receive().unwrap().id, 1);
+            assert_eq!(wire.receive().unwrap().id, 15);
+            let packet = wire.receive().unwrap();
+            assert_eq!(packet.id, if disconnect { 2 } else { 1 });
+            assert_eq!(packet.payload, [42]);
+            if disconnect {
+                assert_eq!(stages, ["open", "configure"]);
+            } else {
+                assert_eq!(stages, ["open", "configure", "spawn"]);
+                let packet = wire.receive().unwrap();
+                assert_eq!(packet.id, 1);
+                assert_eq!(packet.payload, [43]);
+                assert_eq!(wire.receive().unwrap().id, 3);
+            }
+            assert_eq!(wire.stream().position() as usize, wire.stream().get_ref().len());
         }
     }
 

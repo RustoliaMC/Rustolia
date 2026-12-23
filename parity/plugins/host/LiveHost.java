@@ -90,6 +90,7 @@ abstract class LiveHost {
         {VehicleBlockCollisionEvent.getHandlerList()},    // 22
         {FoodLevelChangeEvent.getHandlerList()},           // 23
         {org.bukkit.event.world.ChunkPopulateEvent.getHandlerList()}, // 24
+        {io.papermc.paper.event.entity.EntityMoveEvent.getHandlerList()}, // 25
     };
 
     private final MethodHandle setEventMask;

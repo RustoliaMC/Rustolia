@@ -232,6 +232,56 @@ pub(crate) fn falling(
     data.extend(ticks.to_be_bytes());
 }
 
+fn pre_spawner_spawn(callback: crate::commands::Dispatch) -> rustolia::play::PreSpawnerSpawnEvents {
+    use rustolia::play::PreSpawnerSpawnDecision::{Abort, Continue, Skip};
+    Arc::new(move |event| {
+        let exchange = || {
+            let live = live_access()?;
+            let frame = Frame::local(&live, &event.owner, event.chunk)?;
+            if !frame.captures(event.spawner) {
+                return None;
+            }
+            let mut data = vec![8, frame.dimension() as u8];
+            for value in event.spawner {
+                data.extend(value.to_be_bytes());
+            }
+            for value in event.pos {
+                data.extend(value.to_be_bytes());
+            }
+            data.extend([0; 8]); // The pre-spawn location has no yaw or pitch.
+            data.extend(event.kind.as_bytes());
+            frame.event_reply(&live.players, callback, -1, 263, data)
+        };
+        match exchange().as_deref() {
+            Some("abort") => Abort,
+            Some("cancel") => Skip,
+            _ => Continue,
+        }
+    })
+}
+
+fn spawner_spawn(callback: crate::commands::Dispatch) -> rustolia::play::SpawnerSpawnEvents {
+    Arc::new(move |event| {
+        let exchange = || {
+            let live = live_access()?;
+            let frame = Frame::local(&live, &event.owner, event.chunk)?;
+            if !frame.captures(event.spawner) || !event.owner.owns(event.mob.pose.chunk()) {
+                return None;
+            }
+            let mut data = vec![6, frame.dimension() as u8];
+            for value in event.spawner {
+                data.extend(value.to_be_bytes());
+            }
+            data.extend(event.entity.to_be_bytes());
+            data.push(event.slime_size);
+            let mob = event.mob;
+            animals::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+            frame.event_reply(&live.players, callback, -1, 263, data)
+        };
+        exchange().as_deref() != Some("cancel")
+    })
+}
+
 struct Frame {
     chunks: Snapshots,
     preview: Vec<([i32; 3], i32)>,
@@ -894,6 +944,9 @@ fn run_live_session(
             entity_teleport_events: commands.map(animals::teleport),
             shulker_duplicate_events: commands.map(animals::duplicate),
             creature_spawn_events: commands.map(animals::spawning),
+            pre_spawner_spawn_events: commands.map(pre_spawner_spawn),
+            spawner_spawn_events: commands.map(spawner_spawn),
+            mob_move_events: commands.map(crate::commands::gameplay::mob_movement),
             career_events: commands.map(villagers::career),
             trade_events: commands.map(villagers::trade),
             villager_item_events: commands.map(villagers::items),

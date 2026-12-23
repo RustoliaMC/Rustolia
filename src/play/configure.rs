@@ -11,6 +11,7 @@ pub enum ConfigureEvent {
     Links(Option<String>),
     Payload(String, Vec<u8>),
     Cookie(String, Option<Vec<u8>>),
+    Async(BuiltinDimension),
     Close,
 }
 pub type ConfigureEvents = Arc<dyn Fn(i32, ConfigureEvent) -> bool + Send + Sync>;
@@ -30,6 +31,14 @@ pub(super) struct Login<'a> {
 impl Login<'_> {
     pub(super) fn handle(&self, request: ConfigurationRequest) -> io::Result<Vec<Packet>> {
         let action = match request {
+            ConfigurationRequest::Configure => {
+                // This stage runs on the connection worker. Completing the callback
+                // and draining its packets gates spawn preparation and Finish Configuration.
+                if !(self.events)(self.slot.id, ConfigureEvent::Async(self.world.dimension())) {
+                    return Err(invalid("async configuration callback failed"));
+                }
+                return Ok(self.slot.take_configuration_packets());
+            }
             ConfigurationRequest::PrepareSpawn => return Ok(self.slot.take_configuration_packets()),
             ConfigurationRequest::Open => ConfigureEvent::Open(self.profile.clone()),
             ConfigurationRequest::Links(link) => ConfigureEvent::Links(link),
