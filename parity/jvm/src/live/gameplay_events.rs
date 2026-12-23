@@ -140,6 +140,24 @@ impl Bridge {
         decision!(player_action_events, player_action);
         decision!(item_lifecycle_events, item_lifecycle);
         decision!(toggle_swim_events, toggle_swim);
+        let previous = settings.entity_jump_events.take();
+        let enabled = running.clone();
+        settings.entity_jump_events = Some(Arc::new(move |actor, uuid| {
+            previous.as_ref().is_none_or(|f| f(actor, uuid))
+                && (!enabled() || gameplay::entity_jump(dispatch, actor))
+        }));
+
+        let previous = settings.entity_damage_item_events.take();
+        let enabled = running.clone();
+        settings.entity_damage_item_events = Some(Arc::new(move |actor, uuid, item, mut damage| {
+            if let Some(f) = &previous {
+                damage = f(actor, uuid, item, damage)?;
+            }
+            if !enabled() || damage == 0 {
+                return Some(damage);
+            }
+            gameplay::entity_damage_item(dispatch, actor, item, damage)
+        }));
         notice!(player_notice_events, player_notice);
         notice!(entity_notice_events, entity_notice);
         notice!(block_damage_abort_events, block_damage_abort);

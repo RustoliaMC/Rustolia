@@ -1,6 +1,6 @@
 //! PistonMovingBlockEntity.moveCollidedEntities and moveStuckEntities.
 //! The two half-block sweeps share the normal collision paths for residents,
-//! ground stacks, and players; only the requested axis movement differs.
+//! projectiles, ground stacks, and players.
 use super::*;
 use crate::play::world::PistonSweep;
 use crate::registry::CollisionBox;
@@ -321,31 +321,198 @@ impl Simulation {
             s.pose = push(s.id, s.pose, s.body(), s.appearance.no_gravity)?;
             Some(s.pose.chunk())
         });
-        let mut groups = self.falls.lock().unwrap();
-        if groups.is_empty() {
-            return;
-        }
-        let mut moved = Vec::new();
-        for key in terrain.keys() {
-            let Some(group) = groups.get_mut(key) else {
-                continue;
-            };
-            for i in (0..group.len()).rev() {
-                let f = &group[i];
-                if let Some(pose) = push(f.id, f.pose, f.body(), false) {
-                    let list = Arc::make_mut(group);
-                    list[i].pose = pose;
-                    if pose.chunk() != *key {
-                        moved.push(list.remove(i));
+        // The online-owner snapshot is taken outside the projectile mutex.
+        if !self.shots.lock().unwrap().is_empty() {
+            let owners = self.players.pearl_owners();
+            displace_shared(
+                &mut self.shots.lock().unwrap(),
+                terrain,
+                |flight| {
+                    let shot = &flight.shot;
+                    if !flight.can_push(|owner| owners.contains_key(&owner)) {
+                        return None;
                     }
+                    let mut pose = push(shot.id, shot.pose, shot.body(), shot.returning())?;
+                    if !matches!(shot.kind, crate::thrown::Kind::Firework { .. }) {
+                        pose.grounded = false;
+                    }
+                    (pose != shot.pose).then_some(pose)
+                },
+                |flight, pose| {
+                    let shot = &mut flight.shot;
+                    shot.impulse_revision = shot.impulse_revision.wrapping_add(1);
+                    shot.pose = pose;
+                },
+            );
+        }
+        displace(&mut self.bullets.lock().unwrap(), terrain, |bullet| {
+            // ShulkerBullet uses Entity.move's noPhysics path.
+            let pose = push(bullet.id, bullet.pose, bullet.body(), true)?;
+            if pose != bullet.pose {
+                bullet.impulse_revision = bullet.impulse_revision.wrapping_add(1);
+            }
+            bullet.pose = pose;
+            Some(pose.chunk())
+        });
+        displace_shared(
+            &mut self.falls.lock().unwrap(),
+            terrain,
+            |f| push(f.id, f.pose, f.body(), false),
+            |f, pose| f.pose = pose,
+        );
+    }
+}
+
+fn displace_shared<T: Clone>(
+    groups: &mut HashMap<ChunkPos, Arc<Vec<T>>>,
+    terrain: &boats::Terrain,
+    mut displaced_pose: impl FnMut(&T) -> Option<EntityPose>,
+    mut update: impl FnMut(&mut T, EntityPose),
+) {
+    if groups.is_empty() {
+        return;
+    }
+    let mut moved = Vec::new();
+    for key in terrain.keys() {
+        let Some(group) = groups.get_mut(key) else {
+            continue;
+        };
+        for i in (0..group.len()).rev() {
+            if let Some(pose) = displaced_pose(&group[i]) {
+                let list = Arc::make_mut(group);
+                update(&mut list[i], pose);
+                if pose.chunk() != *key {
+                    moved.push((pose.chunk(), list.remove(i)));
                 }
             }
-            if group.is_empty() {
-                groups.remove(key);
-            }
         }
-        for f in moved {
-            Arc::make_mut(groups.entry(f.pose.chunk()).or_default()).push(f);
+        if group.is_empty() {
+            groups.remove(key);
         }
     }
+    for (dest, entity) in moved {
+        Arc::make_mut(groups.entry(dest).or_default()).push(entity);
+    }
+}
+
+#[test]
+fn piston_sweeps_projectiles_across_chunks_and_shares_the_step_budget() -> io::Result<()> {
+    use crate::auxiliary::EntityRecord;
+    use crate::nbt::Tag;
+    use crate::player_data::Item;
+    use crate::random::LegacyRandomSource;
+    use crate::thrown::{Hit, Thrown};
+
+    let root = tempfile::tempdir()?;
+    let (world, executor, _roster) = live_loot_tests::world(root.path(), &[], Default::default())?;
+    let sim = world.mobs.get().unwrap();
+    let left = ChunkPos::new(0, 0);
+    let right = ChunkPos::new(1, 0);
+    let mut wall = crate::storage::flat_chunk(right);
+    wall.set_block(16, 70, 2, BlockState::new("minecraft:stone"))
+        .map_err(io::Error::other)?;
+    let terrain = HashMap::from([
+        (left, Arc::new(crate::storage::flat_chunk(left))),
+        (right, Arc::new(wall)),
+    ]);
+    let flight = |id, x, z| -> io::Result<thrown::Flight> {
+        let mut shot = Thrown::launch(
+            id,
+            12,
+            Item::new("snowball", 1)?,
+            EntityPose::default(),
+            1.62,
+            &mut LegacyRandomSource::new(9),
+        )?;
+        shot.pose.pos = [x, 70., z];
+        shot.pose.motion = [0.2, 0., 0.3];
+        Ok(thrown::Flight::new(shot, [7; 16]))
+    };
+    let mut retired = flight(103, 15.875, 1.5)?;
+    retired.shot.hit = Some(Hit::Block([15, 70, 1], 2));
+    let retired_pose = retired.shot.pose;
+    sim.shots.lock().unwrap().insert(
+        left,
+        Arc::new(vec![
+            flight(101, 15.875, 1.5)?,
+            flight(102, 15.75, 2.5)?,
+            retired,
+        ]),
+    );
+
+    let bullet_pose = EntityPose {
+        pos: [15.875, 70., 2.5],
+        motion: [0.2, 0., 0.3],
+        ..Default::default()
+    };
+    let mut uuid = [4; 16];
+    uuid[6] = 0x40;
+    uuid[8] = 0x80;
+    let mut record = EntityRecord::create("minecraft:shulker_bullet", uuid, bullet_pose)?;
+    record.insert("Owner", Tag::IntArray(vec![7; 4]));
+    record.insert("Steps", Tag::Int(0));
+    record.insert("Spigot.ticksLived", Tag::Int(0));
+    record.insert("HasBeenShot", Tag::Byte(0));
+    for key in ["TXD", "TYD", "TZD"] {
+        record.insert(key, Tag::Double(0));
+    }
+    let mut bullets = Bullet::read_all(
+        Some(&Tag::List(vec![Tag::Compound(record)])),
+        &mut HashSet::new(),
+        &mut || Ok(104),
+    )?;
+    bullets[0].owner = 12;
+    sim.bullets.lock().unwrap().insert(left, bullets);
+
+    let sweep = PistonSweep {
+        tick: 1,
+        pos: [15, 70, 1],
+        movement: 5,
+        strips: vec![CollisionBox {
+            min: [15.7, 70., 1.],
+            max: [16.3, 71., 3.],
+        }],
+        slime: true,
+        honey: None,
+        retracting_base: false,
+    };
+    let mut budget = HashMap::new();
+    sim.push_piston_objects(&terrain, &sweep, &[], &mut budget);
+    {
+        let shots = sim.shots.lock().unwrap();
+        let clipped = &shots[&left].iter().find(|f| f.shot.id == 102).unwrap().shot;
+        assert_eq!(clipped.pose.pos[0], 15.875);
+        assert_eq!(clipped.pose.motion, [0., 0., 0.3]);
+    }
+    sim.push_piston_objects(&terrain, &sweep, &[], &mut budget);
+    let shots = sim.shots.lock().unwrap();
+    let moved = &shots[&right][0];
+    assert_eq!(
+        (moved.shot.id, moved.shot.owner, moved.shooter),
+        (101, 12, [7; 16])
+    );
+    assert_eq!(moved.shot.pose.pos[0], 15.875 + 0.51);
+    assert_eq!(moved.shot.pose.motion, [1., 0., 0.3]);
+    let clipped = &shots[&left].iter().find(|f| f.shot.id == 102).unwrap().shot;
+    assert_eq!(clipped.pose.pos[0], 15.875);
+    // Slime still updates velocity in a later sweep after the budget is spent.
+    assert_eq!(clipped.pose.motion, [1., 0., 0.3]);
+    assert_eq!(
+        shots[&left].iter().find(|f| f.shot.id == 103).unwrap().shot.pose,
+        retired_pose
+    );
+    assert!(!budget.contains_key(&103));
+    drop(shots);
+    let bullets = sim.bullets.lock().unwrap();
+    assert!(!bullets.contains_key(&left));
+    let bullet = &bullets[&right][0];
+    assert_eq!((bullet.id, bullet.uuid, bullet.owner), (104, uuid, 12));
+    assert_eq!(bullet.pose.pos[0], 15.875 + 0.51);
+    assert_eq!(bullet.pose.motion, [1., 0., 0.3]);
+    assert_eq!(bullet.impulse_revision, 1);
+    assert_eq!(budget[&101], [0.51, 0., 0.]);
+    assert_eq!(budget[&104], [0.51, 0., 0.]);
+    drop(bullets);
+    executor.shutdown().unwrap();
+    Ok(())
 }

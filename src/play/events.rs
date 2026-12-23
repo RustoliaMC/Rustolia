@@ -38,6 +38,9 @@ pub type FoodLevelChangeEvents =
     Arc<dyn Fn(GameplayActor, i32, Option<&Item>) -> Option<i32> + Send + Sync>;
 pub type AirChangeEvents = Arc<dyn Fn(GameplayActor, i32) -> Option<i32> + Send + Sync>;
 pub type ToggleSwimEvents = Arc<dyn Fn(GameplayActor, bool) -> bool + Send + Sync>;
+pub type EntityJumpEvents = Arc<dyn Fn(GameplayActor, [u8; 16]) -> bool + Send + Sync>;
+pub type EntityDamageItemEvents =
+    Arc<dyn Fn(GameplayActor, [u8; 16], &Item, i32) -> Option<i32> + Send + Sync>;
 
 /// State IDs refer to the mounted block registry. None vetoes the write.
 #[derive(Clone, Copy, Debug)]

@@ -1491,6 +1491,70 @@ impl Mob {
         }
     }
 
+    /// Identify travel's ground jump before running it. The boolean records
+    /// whether travel would also create a request from powder snow contact.
+    pub(crate) fn ground_jump_request(
+        &self,
+        registry: &crate::registry::RegistrySnapshot,
+        fluids: Option<&crate::fluids::Fluids>,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        jump: bool,
+    ) -> io::Result<Option<bool>> {
+        if !self.pose.grounded
+            || self.brain.jump_delay > 1
+            || self.kind.horse_family() && self.brain.controlled && self.horse.jump_pending > 0.
+        {
+            return Ok(None);
+        }
+        let powder_candidate = !self.no_ai
+            && !self.brain.controlled
+            && (matches!(
+                self.kind,
+                Kind::Rabbit | Kind::Endermite | Kind::Silverfish | Kind::Fox
+            )
+                || self.plugin_equipment_slot(2).map_or_else(
+                    || self.gear.leather_boots(),
+                    |boots| {
+                        boots.as_ref().is_some_and(|item| item.id == "minecraft:leather_boots")
+                    },
+                ));
+        if !jump && !powder_candidate {
+            return Ok(None);
+        }
+        self.pose.validate()?;
+        let [x, y, z] = self.pose.pos.map(|v| v.floor() as i32);
+        if block(x, y.clamp(-64, 319), z).is_none() {
+            return Ok(None);
+        }
+        let mut view = crate::drops::motion::Blocks { registry, block };
+        let powder_contact = powder_candidate
+            && (self.brain.in_powder_snow
+                || view
+                    .at([x, y, z])?
+                    .is_some_and(|(state, _)| state.name == "minecraft:powder_snow"))
+            && view.at([x, y + 1, z])?.is_some_and(|(state, meta)| {
+                state.name == "minecraft:powder_snow" || meta.collision.is_empty()
+            });
+        if !jump && !powder_contact {
+            return Ok(None);
+        }
+        let [water, lava] = if let Some(fluids) = fluids {
+            use crate::fluids::FluidKind;
+            let contact = view.contact(fluids, self.body(self.pose.pos), self.eyes()[1])?;
+            [
+                contact.depth(FluidKind::Water),
+                contact.depth(FluidKind::Lava),
+            ]
+        } else {
+            self.immersion(registry, block)
+        };
+        if water.max(lava) > self.fluid_jump_threshold() {
+            return Ok(None);
+        }
+        let powder_jump = powder_contact && water == 0. && lava == 0.;
+        Ok((jump || powder_jump).then_some(powder_jump))
+    }
+
     pub fn new(id: i32, kind: Kind, pose: EntityPose, persistent: bool) -> io::Result<Self> {
         if id <= 0 {
             return Err(invalid("invalid mob entity ID"));

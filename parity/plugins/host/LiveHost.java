@@ -91,6 +91,8 @@ abstract class LiveHost {
         {FoodLevelChangeEvent.getHandlerList()},           // 23
         {org.bukkit.event.world.ChunkPopulateEvent.getHandlerList()}, // 24
         {io.papermc.paper.event.entity.EntityMoveEvent.getHandlerList()}, // 25
+        {com.destroystokyo.paper.event.entity.EntityJumpEvent.getHandlerList()}, // 26
+        {io.papermc.paper.event.entity.EntityDamageItemEvent.getHandlerList()}, // 27
     };
 
     private final MethodHandle setEventMask;

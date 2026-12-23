@@ -1222,6 +1222,42 @@ pub(super) mod gameplay {
         reply(dispatch, entity.id, 263, data).is_some()
     }
 
+    pub(crate) fn entity_jump(dispatch: Dispatch, entity: GameplayActor) -> bool {
+        !event_mask::enabled(BIT_ENTITY_JUMP)
+            || reply(dispatch, entity.id, 263, payload(4, entity.world)).is_some()
+    }
+
+    pub(crate) fn entity_damage_item(
+        dispatch: Dispatch,
+        entity: GameplayActor,
+        item: &rustolia::player_data::Item,
+        damage: i32,
+    ) -> Option<i32> {
+        if !event_mask::enabled(BIT_ENTITY_DAMAGE_ITEM) {
+            return Some(damage);
+        }
+        let Some(live) = crate::plugins::live_access() else {
+            return Some(damage);
+        };
+        entity_damage_item_exchange(dispatch, entity, item, damage, &live.registry)
+    }
+
+    pub(super) fn entity_damage_item_exchange(
+        dispatch: Dispatch,
+        entity: GameplayActor,
+        item: &rustolia::player_data::Item,
+        damage: i32,
+        registry: &rustolia::registry::RegistrySnapshot,
+    ) -> Option<i32> {
+        let mut data = payload(11, entity.world);
+        ints(&mut data, [damage]);
+        if rustolia::menu::write_stack(&mut data, registry, Some(item)).is_err() {
+            return Some(damage);
+        }
+        let line = reply(dispatch, entity.id, 263, data)?;
+        Some(scalar(&line, "damage ", damage).unwrap_or(damage))
+    }
+
     pub(crate) fn mob_movement(dispatch: Dispatch) -> rustolia::play::MobMoveEvents {
         std::sync::Arc::new(move |actor, from, to| {
             if !event_mask::enabled(BIT_ENTITY_MOVE) {
@@ -2231,6 +2267,37 @@ mod gameplay_tests {
         assert_eq!(REQUEST.take(), (42, 265, vec![5, 2]));
         REPLY.set("cancel");
         assert!(!configure(42, rustolia::play::ConfigureEvent::Async(End)));
+    }
+
+    #[test]
+    fn entity_jump_and_item_damage_round_trip_mob_decisions() -> std::io::Result<()> {
+        use rustolia::{menu, player_data::Item, registry::RegistrySnapshot};
+
+        REPLY.set("cancel");
+        assert!(!entity_jump(dispatch, ACTOR));
+        expect(42, 263, 4, &[]);
+        REPLY.set("allow");
+        assert!(entity_jump(dispatch, ACTOR));
+        expect(42, 263, 4, &[]);
+
+        let registry = RegistrySnapshot::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT),
+        )?;
+        let mut item = Item::new("wolf_armor", 1)?;
+        item.set_damage(62)?;
+        let mut body = be(&[3]);
+        menu::write_stack(&mut body, &registry, Some(&item))?;
+        for (decision, expected) in [("cancel", None), ("damage -2", Some(-2)), ("allow", Some(3))] {
+            REPLY.set(decision);
+            assert_eq!(
+                entity_damage_item_exchange(dispatch, ACTOR, &item, 3, &registry),
+                expected
+            );
+            expect(42, 263, 11, &body);
+        }
+        Ok(())
     }
 
     #[test]

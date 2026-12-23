@@ -41,7 +41,8 @@ pub use crate::mobs::TargetReason;
 pub use crate::thrown::{LaunchEdit, LaunchProperties};
 pub use events::{
     AbsorbedBlocks, AirChangeEvents, BlockDamageAbortEvents, BlockDamageEvent, BlockDamageEvents,
-    BlockLevelChange, BlockLevelEvents, EntityNotice, EntityNoticeEvents, FoodLevelChangeEvents,
+    BlockLevelChange, BlockLevelEvents, EntityDamageItemEvents, EntityJumpEvents, EntityNotice,
+    EntityNoticeEvents, FoodLevelChangeEvents,
     GameplayActor, ItemLifecycle, ItemLifecycleEvents, KnockbackCause, KnockbackEvent,
     KnockbackEvents, PlayerAction, PlayerActionEvents, PlayerNotice, PlayerNoticeEvents,
     ReloadCause, RemovalCause, ResourcesReloadedEvents, SpongeAbsorbEvents, ToggleSwimEvents,
@@ -429,6 +430,8 @@ pub struct PlaySettings {
     pub entity_notice_events: Option<EntityNoticeEvents>,
     pub air_change_events: Option<AirChangeEvents>,
     pub toggle_swim_events: Option<ToggleSwimEvents>,
+    pub entity_jump_events: Option<EntityJumpEvents>,
+    pub entity_damage_item_events: Option<EntityDamageItemEvents>,
     pub knockback_events: Option<KnockbackEvents>,
     pub resources_reloaded_events: Option<ResourcesReloadedEvents>,
 
@@ -725,6 +728,8 @@ impl Default for PlaySettings {
             entity_notice_events: None,
             air_change_events: None,
             toggle_swim_events: None,
+            entity_jump_events: None,
+            entity_damage_item_events: None,
             knockback_events: None,
             resources_reloaded_events: None,
 
@@ -1020,6 +1025,8 @@ impl PlaySettings {
             entity_notice_events: None,
             air_change_events: None,
             toggle_swim_events: None,
+            entity_jump_events: None,
+            entity_damage_item_events: None,
             knockback_events: None,
             resources_reloaded_events: None,
 

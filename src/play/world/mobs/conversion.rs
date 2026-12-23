@@ -6,12 +6,12 @@ mod comparison;
 
 impl Mob {
     pub(super) fn conversion_due(&mut self) -> bool {
+        if self.health <= 0. || self.no_ai {
+            return false;
+        }
         let Some(spec) = self.kind.conversion() else {
             return false;
         };
-        if self.health <= 0. {
-            return false;
-        }
         if !self.afflicted() {
             self.affliction_time = -1;
             self.conversion_time = None;
@@ -31,6 +31,53 @@ impl Mob {
         }
         false
     }
+}
+
+#[test]
+fn no_ai_preserves_environmental_conversion_progress() -> io::Result<()> {
+    for kind in [Kind::Zombie, Kind::Husk, Kind::Skeleton] {
+        let mut mob = Mob::new(1, kind, EntityPose::default(), false)?;
+        let threshold = kind.conversion().unwrap().threshold;
+        let contact = |mob: &mut Mob, active| {
+            mob.brain.eyes_in_water = active;
+            mob.brain.in_powder_snow = active;
+        };
+        contact(&mut mob, true);
+        mob.affliction_time = threshold - 1;
+        mob.no_ai = true;
+        assert!(!mob.conversion_due());
+        assert_eq!(
+            (mob.affliction_time, mob.conversion_time),
+            (threshold - 1, None)
+        );
+
+        mob.no_ai = false;
+        assert!(!mob.conversion_due());
+        assert_eq!(mob.conversion_time, Some(300));
+        mob.conversion_time = Some(1);
+        mob.no_ai = true;
+        assert!(!mob.conversion_due());
+        contact(&mut mob, false);
+        assert!(!mob.conversion_due());
+        assert_eq!(
+            (mob.affliction_time, mob.conversion_time),
+            (threshold, Some(1))
+        );
+
+        contact(&mut mob, true);
+        mob.no_ai = false;
+        assert!(!mob.conversion_due());
+        assert_eq!(mob.conversion_time, Some(0));
+        assert!(mob.conversion_due());
+
+        mob.no_ai = true;
+        contact(&mut mob, false);
+        assert!(!mob.conversion_due());
+        mob.no_ai = false;
+        assert!(!mob.conversion_due());
+        assert_eq!((mob.affliction_time, mob.conversion_time), (-1, None));
+    }
+    Ok(())
 }
 
 impl Mob {

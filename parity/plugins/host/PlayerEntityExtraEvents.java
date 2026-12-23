@@ -157,7 +157,8 @@ final class PlayerEntityExtraEvents {
         if (!host.ownsEntity(actor)) {
             // RustWorld.liveEntity resolves a world-backed handle, distinct from
             // the legacy thread-local drop, vehicle and mob event adapters.
-            if (actor instanceof Player || !(action == 261 || action == 263 && (sub == 2 || sub == 5 || sub == 7))) return null;
+            if (actor instanceof Player
+                    || !(action == 261 || action == 263 && (sub == 2 || sub == 4 || sub == 5 || sub == 7 || sub == 11))) return null;
             var at = actor.getLocation();
             if (!host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) return null;
         }

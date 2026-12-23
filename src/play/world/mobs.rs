@@ -498,6 +498,8 @@ pub(super) struct Simulation {
     pre_spawner_spawn_events: Option<events::PreSpawnerSpawnEvents>,
     spawner_spawn_events: Option<events::SpawnerSpawnEvents>,
     mob_move_events: Option<events::MobMoveEvents>,
+    entity_jump_events: Option<events::EntityJumpEvents>,
+    pub(super) entity_damage_item_events: Option<events::EntityDamageItemEvents>,
     mob_resurrect_events: Option<events::MobResurrectEvents>,
     spell_events: Option<events::SpellEvents>,
     fang_spawn_events: Option<events::FangSpawnEvents>,
@@ -1532,6 +1534,39 @@ impl Simulation {
         changed
     }
 
+    fn travel_resident(
+        &self,
+        mob: &mut Mob,
+        fluids: Option<&Fluids>,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        input: [f32; 2],
+        mut jump: bool,
+        lids: &[crate::registry::CollisionBox],
+    ) -> io::Result<Option<[i32; 3]>> {
+        let no_ai = mob.no_ai;
+        if let Some(handler) = &self.entity_jump_events
+            && let Some(powder_jump) = mob.ground_jump_request(&self.registry, fluids, block, jump)?
+            && !handler(
+                events::GameplayActor {
+                    world: self.dimension,
+                    id: mob.id,
+                },
+                mob.uuid,
+            )
+        {
+            jump = false;
+            // Travel can generate a fresh request from powder snow even
+            // without goal input. Suppress that request for this step.
+            mob.no_ai |= powder_jump;
+        }
+        if mob.kind.cube_size().is_some() && jump && mob.pose.grounded {
+            self.voice(mob, "jump");
+        }
+        let result = mob.travel_among_lids(&self.registry, fluids, block, input, jump, lids);
+        mob.no_ai = no_ai;
+        result
+    }
+
     fn tick_residents(
         &self,
         chunks: &mut Chunks,
@@ -2550,9 +2585,6 @@ impl Simulation {
                             }
                             strikes.push(strike);
                         }
-                        if mob.kind.cube_size().is_some() && jump && mob.pose.grounded {
-                            self.voice(&mut mob, "jump");
-                        }
                         if mob.brain.cart.is_some() || mob.brain.mob_mount.is_some() {
                             // Entity.rideTick leaves positioning to the vehicle.
                             mob.pose.pos = source.pose.pos;
@@ -2587,8 +2619,8 @@ impl Simulation {
                             if !move_guard::reset(guard_velocity, &mut mob.pose, |min, max| {
                                 live.owns_area(min, max)
                             }) {
-                                bounce = mob.travel_among_lids(
-                                    &self.registry,
+                                bounce = self.travel_resident(
+                                    &mut mob,
                                     fluids,
                                     &block,
                                     input,
@@ -2708,8 +2740,8 @@ impl Simulation {
                             if !move_guard::reset(guard_velocity, &mut mob.pose, |min, max| {
                                 live.owns_area(min, max)
                             }) {
-                                bounce = mob.travel_among_lids(
-                                    &self.registry,
+                                bounce = self.travel_resident(
+                                    &mut mob,
                                     fluids,
                                     &block,
                                     input,
@@ -3980,6 +4012,8 @@ impl World {
             pre_spawner_spawn_events: settings.pre_spawner_spawn_events.clone(),
             spawner_spawn_events: settings.spawner_spawn_events.clone(),
             mob_move_events: settings.mob_move_events.clone(),
+            entity_jump_events: settings.entity_jump_events.clone(),
+            entity_damage_item_events: settings.entity_damage_item_events.clone(),
             mob_resurrect_events: settings.mob_resurrect_events.clone(),
             spell_events: settings.spell_events.clone(),
             fang_spawn_events: settings.fang_spawn_events.clone(),
@@ -4784,6 +4818,140 @@ fn nonpersistent_mobs_stay_live_but_skip_both_world_saves() -> io::Result<()> {
     );
     assert_eq!(state.parked.len(), 1);
     drop(state);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn resident_ground_jump_event_veto_clears_goal_and_powder_snow_requests() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    let settings = PlaySettings {
+        entity_jump_events: Some(Arc::new(move |actor, uuid| {
+            observed.lock().unwrap().push((actor, uuid));
+            actor.id == 2
+        })),
+        ..Default::default()
+    };
+    let (world, executor, _roster) = live_loot_tests::world(root.path(), &[], settings)?;
+    let sim = world.mobs.get().unwrap();
+    let stone = sim.registry.default_block_state("minecraft:stone").unwrap();
+    let air = sim.registry.default_block_state("minecraft:air").unwrap();
+    let block = |_, y, _| Some(if y < 64 { stone } else { air });
+    let pose = EntityPose {
+        pos: [8.5, 64., 8.5],
+        grounded: true,
+        ..Default::default()
+    };
+    let mut vetoed = Mob::new(1, Kind::Rabbit, pose, false)?;
+    // A downward collision with the floor keeps the rabbit grounded for the next request.
+    vetoed.pose.motion[1] = -0.08;
+    vetoed.brain.jump_delay = 1;
+    sim.travel_resident(&mut vetoed, None, &block, [0.; 2], true, &[])?;
+    assert_eq!(vetoed.pose.pos[1], 64.);
+    assert!(vetoed.pose.grounded);
+    assert_eq!(vetoed.brain.jump_delay, 0);
+    assert_eq!(vetoed.rabbit.jumps, 0);
+
+    vetoed.brain.in_powder_snow = true;
+    sim.travel_resident(&mut vetoed, None, &block, [0.; 2], false, &[])?;
+    assert_eq!(vetoed.pose.pos[1], 64.);
+    assert_eq!(vetoed.brain.jump_delay, 0);
+    assert_eq!(vetoed.rabbit.jumps, 0);
+    assert!(!vetoed.no_ai);
+
+    let mut allowed = Mob::new(2, Kind::Rabbit, pose, false)?;
+    sim.travel_resident(&mut allowed, None, &block, [0.; 2], true, &[])?;
+    assert!(allowed.pose.pos[1] > 64.);
+    assert_eq!(allowed.brain.jump_delay, 10);
+    assert_eq!(allowed.rabbit.jumps, 1);
+    sim.travel_resident(&mut allowed, None, &block, [0.; 2], true, &[])?;
+    assert_eq!(allowed.rabbit.jumps, 1);
+
+    let water = sim.registry.default_block_state("minecraft:water").unwrap();
+    let pool = |_, y, _| Some(if y < 64 { stone } else { water });
+    let mut swimming = Mob::new(3, Kind::Rabbit, pose, false)?;
+    sim.travel_resident(&mut swimming, None, &pool, [0.; 2], true, &[])?;
+    assert_eq!(swimming.rabbit.jumps, 0);
+    assert!(swimming.pose.pos[1] > 64.);
+
+    let observed: Vec<_> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(actor, uuid)| {
+            assert_eq!(actor.world, sim.dimension);
+            (actor.id, *uuid)
+        })
+        .collect();
+    assert_eq!(
+        observed,
+        [(1, vetoed.uuid), (1, vetoed.uuid), (2, allowed.uuid)]
+    );
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn wolf_armor_damage_event_edits_processed_wear_on_the_owner() -> io::Result<()> {
+    use crate::player_data::Item;
+
+    let root = tempfile::tempdir()?;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    let settings = PlaySettings {
+        entity_damage_item_events: Some(Arc::new(move |actor, uuid, item, damage| {
+            assert!(TickWorld::is_worker());
+            assert_eq!(item.id, "minecraft:wolf_armor");
+            let mut seen = observed.lock().unwrap();
+            seen.push((actor, uuid, item.damage(), damage));
+            [None, Some(1), Some(-4), Some(5)][seen.len() - 1]
+        })),
+        ..Default::default()
+    };
+    let (world, executor, _roster) = live_loot_tests::world(root.path(), &[], settings)?;
+    let key = crate::play::CENTER;
+    let (_view, _) = world.watch(key)?;
+    let mobs = world.mobs.clone();
+    world.call(key, move |_| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let mut wolf = sim.spawn(Kind::Wolf, [40.5, 65., 40.5], true)?;
+        let mut armor = Item::new("wolf_armor", 1)?;
+        armor.set_damage(62)?;
+        wolf.wolf.armor = Some(armor.clone());
+        let broken = wolf.wolf.broken_sequence;
+        let health = wolf.health;
+        for (hit, expected) in [(2.5, Some(62)), (2.5, Some(63)), (0.5, Some(59)), (0.5, None)] {
+            wolf.damage_cooldown = 0;
+            assert!(wolf.command_damage(&sim.registry, hit, "minecraft:mob_attack", None, None));
+            assert_eq!(wolf.wolf.armor.as_ref().map(Item::damage), expected);
+            assert_eq!(wolf.health, health);
+            assert_eq!(
+                wolf.wolf.broken_sequence,
+                broken.wrapping_add(u32::from(expected.is_none()))
+            );
+        }
+        armor.set_unbreakable();
+        wolf.wolf.armor = Some(armor.clone());
+        wolf.damage_cooldown = 0;
+        assert!(wolf.command_damage(&sim.registry, 4., "minecraft:mob_attack", None, None));
+        assert_eq!(wolf.wolf.armor.as_ref(), Some(&armor));
+        let actor = events::GameplayActor {
+            world: sim.dimension,
+            id: wolf.id,
+        };
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                (actor, wolf.uuid, 62, 3),
+                (actor, wolf.uuid, 62, 3),
+                (actor, wolf.uuid, 63, 1),
+                (actor, wolf.uuid, 59, 1),
+            ],
+        );
+        Ok(())
+    })??;
     executor.shutdown().unwrap();
     Ok(())
 }

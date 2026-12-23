@@ -29,6 +29,8 @@ pub(crate) const BIT_VEHICLE_COLLISION: u64 = 1 << 22;
 pub(crate) const BIT_FOOD_CHANGE: u64 = 1 << 23;
 pub(crate) const BIT_CHUNK_POPULATE: u64 = 1 << 24;
 pub(crate) const BIT_ENTITY_MOVE: u64 = 1 << 25;
+pub(crate) const BIT_ENTITY_JUMP: u64 = 1 << 26;
+pub(crate) const BIT_ENTITY_DAMAGE_ITEM: u64 = 1 << 27;
 
 #[inline]
 pub(crate) fn enabled(bit: u64) -> bool {

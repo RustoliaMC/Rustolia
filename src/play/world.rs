@@ -1129,8 +1129,32 @@ impl WorldAccess {
     }
 
     pub(crate) fn sulfur_hit_source(attacker: i32) -> Option<crate::mobs::sulfur::SulfurHitSource> {
-        SULFUR_ATTACKERS
+        RESIDENT_SIMULATION
             .with_borrow(|residents| residents.as_ref()?.get()?.sulfur_hit_source(attacker))
+    }
+
+    pub(crate) fn entity_item_damage(
+        id: i32,
+        uuid: [u8; 16],
+        item: &crate::player_data::Item,
+        damage: i32,
+    ) -> Option<i32> {
+        let residents = RESIDENT_SIMULATION.with_borrow(Clone::clone);
+        let Some(sim) = residents.as_ref().and_then(|residents| residents.get()) else {
+            return Some(damage);
+        };
+        let Some(handler) = &sim.entity_damage_item_events else {
+            return Some(damage);
+        };
+        handler(
+            GameplayActor {
+                world: sim.dimension,
+                id,
+            },
+            uuid,
+            item,
+            damage,
+        )
     }
 
     /// The item snapshots for the current Sulfur Cube interaction callback.
@@ -1654,6 +1678,8 @@ impl WorldAccess {
             .get(&key)
             .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
             .ok_or(Unavailable)?;
+        let simulation = self.mobs.upgrade();
+        let _residents = simulation.as_ref().map(ResidentContext::enter);
         apply(&mut chunks)
     }
 }
@@ -2220,21 +2246,21 @@ type SulfurSwallow = (
 );
 
 thread_local! {
-    static SULFUR_ATTACKERS: std::cell::RefCell<Option<Arc<OnceLock<mobs::Simulation>>>> =
+    static RESIDENT_SIMULATION: std::cell::RefCell<Option<Arc<OnceLock<mobs::Simulation>>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-struct SulfurAttackers(Option<Arc<OnceLock<mobs::Simulation>>>);
+struct ResidentContext(Option<Arc<OnceLock<mobs::Simulation>>>);
 
-impl SulfurAttackers {
+impl ResidentContext {
     fn enter(residents: &Arc<OnceLock<mobs::Simulation>>) -> Self {
-        Self(SULFUR_ATTACKERS.replace(Some(residents.clone())))
+        Self(RESIDENT_SIMULATION.replace(Some(residents.clone())))
     }
 }
 
-impl Drop for SulfurAttackers {
+impl Drop for ResidentContext {
     fn drop(&mut self) {
-        SULFUR_ATTACKERS.set(self.0.take());
+        RESIDENT_SIMULATION.set(self.0.take());
     }
 }
 
@@ -2655,6 +2681,7 @@ impl World {
             settings.scheduler_policy,
             settings.affinity_tuning.clone(),
             move |tick, live, mut data| {
+                let _residents = ResidentContext::enter(&residents);
                 let phases = live.tick_phase_tracker();
                 let mut phase_start = Instant::now();
                 let clock = data.get_or_create(&redstone_key);
@@ -2823,7 +2850,6 @@ impl World {
                     return;
                 }
                 crate::scheduler::trace::mark("ground_tick");
-                let _attackers = SulfurAttackers::enter(&residents);
                 if tick.runs_game_elements
                     && let (Some(mobs), Some(ground)) = (residents.get(), items.get())
                     && let Err(error) = mobs
@@ -3740,11 +3766,7 @@ impl World {
     ) -> io::Result<T> {
         // These callers observe the owner after the tick has retired old views
         // and processed scheduled state. View activation can run between ticks.
-        let simulation = self.mobs.clone();
-        self.dispatch(center, RequestMode::TickView, move |chunks| {
-            let _attackers = SulfurAttackers::enter(&simulation);
-            action(chunks)
-        })
+        self.dispatch(center, RequestMode::TickView, action)
     }
 
     /// The owner has validated the transaction, and the caller still holds
@@ -3807,6 +3829,7 @@ impl World {
             return Err(io::Error::other("owner unavailable"));
         }
         let request_id = self.next_request.fetch_add(1, Ordering::Relaxed);
+        let simulation = self.mobs.clone();
         pending.push_back(Request {
             id: request_id,
             queued_at,
@@ -3814,6 +3837,7 @@ impl World {
             center,
             expires: queued_at + timeout,
             run: Box::new(move |chunks| {
+                let _residents = ResidentContext::enter(&simulation);
                 let _ = out.send(action(chunks));
             }),
         });

@@ -753,21 +753,34 @@ impl Mob {
         let Some(item) = &mut self.wolf.armor else {
             return false;
         };
+        self.wolf.armor_cracked = false;
+        let max = item.durability(64);
+        if max == 0 {
+            return true;
+        }
         let mut rng = self.brain.rng();
         // BODY equipment is outside the four slots of #enchantable/armor.
-        let wear = crate::enchantments::wear(item, cost.ceil() as u32, false, &mut rng);
+        let amount = cost.ceil() as i32;
+        let wear = crate::enchantments::wear(item, amount as u32, false, &mut rng) as i32;
         self.brain.random = rng.state().seed;
-        let damage = item.damage().saturating_add(wear);
-        let max = item.durability(64);
+        if wear == 0 {
+            return true;
+        }
+        let wear = crate::play::WorldAccess::entity_item_damage(self.id, self.uuid, item, wear);
+        let Some(wear) = wear.filter(|wear| *wear != 0) else {
+            return true;
+        };
+        let before = item.damage().min(max);
+        let damage = ((before as i32).wrapping_add(wear).max(0) as u32).min(max);
         let cracks = |n: u32| {
             let left = 1. - (n.min(max) as f32 / max as f32);
             [0.95, 0.69, 0.32].map(|threshold| left < threshold)
         };
-        self.wolf.armor_cracked = cracks(item.damage()) != cracks(damage);
-        if wear > 0 && damage >= max {
+        self.wolf.armor_cracked = cracks(before) != cracks(damage);
+        if damage == max {
             self.wolf.broken_sequence = self.wolf.broken_sequence.wrapping_add(1);
             self.wolf.armor = None;
-        } else if wear > 0 {
+        } else {
             item.set_damage(damage).expect("bounded wolf armor damage");
         }
         true

@@ -3697,6 +3697,46 @@ fn observe_pose(g: &impl Gameplay, id: i32, entity: Uuid) {
 fn install_extra<G: Gameplay>(settings: &mut PlaySettings, session: &Session<G>) {
     use rustolia_plugin_api::events::*;
     let plugins = session.clone();
+    let prior = settings.entity_jump_events.take();
+    settings.entity_jump_events = Some(Arc::new(move |actor, entity| {
+        prior.as_ref().is_none_or(|f| f(actor, entity))
+            && plugins().is_none_or(|runtime| {
+                !runtime
+                    .extended(
+                        Event::EntityJump(EntityJumpEvent {
+                            entity: uuid(entity),
+                            cancelled: false,
+                        }),
+                        true,
+                    )
+                    .cancelled()
+            })
+    }));
+
+    let plugins = session.clone();
+    let prior = settings.entity_damage_item_events.take();
+    settings.entity_damage_item_events = Some(Arc::new(move |actor, entity, item, mut damage| {
+        if let Some(f) = &prior {
+            damage = f(actor, entity, item, damage)?;
+        }
+        if damage != 0
+            && let Some(runtime) = plugins()
+            && let Event::EntityDamageItem(event) = runtime.extended(
+                Event::EntityDamageItem(EntityDamageItemEvent {
+                    entity: uuid(entity),
+                    item: live_imports::item_snapshot(item).into(),
+                    damage,
+                    cancelled: false,
+                }),
+                true,
+            )
+        {
+            return (!event.cancelled).then_some(event.damage);
+        }
+        Some(damage)
+    }));
+
+    let plugins = session.clone();
     let session_ref = session.clone();
     let prior = settings.player_chunk_events.take();
     settings.player_chunk_events = Some(Arc::new(move |event| {
