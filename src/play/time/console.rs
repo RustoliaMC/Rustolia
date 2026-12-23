@@ -956,7 +956,8 @@ impl ConsoleSource<'_> {
             Command::SetWorldSpawn {
                 pos,
                 rotation: angle,
-            } => Change::World(pos, angle.resolve(rotation)).console(self.time, world, self.roster),
+            } => Change::World(pos, angle.resolve(rotation))
+                .console(self.time, world, self.roster, self.worlds),
             Command::SpawnPoint {
                 target,
                 pos,
@@ -966,7 +967,7 @@ impl ConsoleSource<'_> {
                     source.actor.as_ref().map(|_| players("@s"))
                 });
                 Change::Personal(targets, pos, angle.resolve(rotation))
-                    .console(self.time, world, self.roster)
+                    .console(self.time, world, self.roster, self.worlds)
             }
             Command::RegionBar {
                 bar,

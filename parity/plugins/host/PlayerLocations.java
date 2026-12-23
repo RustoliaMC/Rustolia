@@ -28,6 +28,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerRespawnEvent.RespawnReason;
 import org.bukkit.event.player.PlayerSpawnChangeEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
 
 import static java.lang.foreign.ValueLayout.*;
@@ -133,7 +134,7 @@ final class PlayerLocations {
             bytes.getFloat(), bytes.getFloat());
     }
 
-    static final int SET_SPAWN_LENGTH = 3 * Integer.BYTES + 2 * Float.BYTES + 3;
+    static final int SET_SPAWN_LENGTH = 3 * Integer.BYTES + 2 * Float.BYTES + 4;
 
     @SuppressWarnings("removal")
     static String setSpawn(LiveHost host, Player player, byte[] input, int length) {
@@ -142,16 +143,17 @@ final class PlayerLocations {
         int x = bytes.getInt(), y = bytes.getInt(), z = bytes.getInt();
         float yaw = bytes.getFloat(), pitch = bytes.getFloat();
         int cause = bytes.get(), force = bytes.get(), notice = bytes.get();
-        if (cause < 0 || cause > 3 || (force | notice) < 0 || (force | notice) > 1
+        int dimension = Byte.toUnsignedInt(bytes.get());
+        if (dimension > 2 || cause < 0 || cause > 3 || (force | notice) < 0 || (force | notice) > 1
             || !Float.isFinite(yaw) || !Float.isFinite(pitch)) return "cancel";
         boolean reset = cause == 1, command = cause == 2, anchor = cause == 3, notify = notice == 1;
-        var world = player.getWorld();
+        var level = host.worlds.level(dimension);
         // A command always runs on its target player's owner. The new
         // position may lie in another region or an entirely unloaded chunk.
-        if (world == null || (!command && !host.owns(world, x >> 4, z >> 4))
+        if (level == null || (!command && !host.owns(level.world, x >> 4, z >> 4))
             || host.ownsEntity(player) == reset || (reset && (force != 0 || notify))
             || (command && (force != 1 || notify)) || (anchor && force != 0)) return "cancel";
-        var location = reset ? null : new Location(world, x, y, z, yaw, pitch);
+        var location = reset ? null : new Location(level.world, x, y, z, yaw, pitch);
         var legacy = new PlayerSpawnChangeEvent(player, location, force == 1,
             command ? PlayerSpawnChangeEvent.Cause.COMMAND
                 : anchor ? PlayerSpawnChangeEvent.Cause.RESPAWN_ANCHOR
@@ -168,16 +170,22 @@ final class PlayerLocations {
         if (event.isCancelled()) return "cancel";
         var to = event.getLocation();
         if (to == null) return "null";
-        if (to.getWorld() != world || !Double.isFinite(to.getX()) || !Double.isFinite(to.getY())
-            || !Double.isFinite(to.getZ()) || !Float.isFinite(to.getYaw()) || !Float.isFinite(to.getPitch())) return "cancel";
+        var target = to.getWorld();
+        if (target == null || !finite(to)) return "cancel";
+        int targetDimension;
+        try {
+            targetDimension = host.worlds.index(target);
+        } catch (IllegalArgumentException unmounted) {
+            return "cancel";
+        }
         if (command) {
             if (!Level.isInSpawnableBounds(new BlockPos(to.getBlockX(), to.getBlockY(), to.getBlockZ()))) return "cancel";
         } else if (Math.abs(Math.floor(to.getX())) >= 29999984 || Math.abs(Math.floor(to.getZ())) >= 29999984
-            || to.getY() < -64 || to.getY() >= 320) return "cancel";
+            || to.getY() < target.getMinHeight() || to.getY() >= target.getMaxHeight()) return "cancel";
         var notification = event.willNotifyPlayer() ? event.getNotification() : null;
         boolean standard = message.equals(notification);
         if (notification != null && !standard) player.sendMessage(notification);
-        return "spawn " + to.getBlockX() + " " + to.getBlockY() + " " + to.getBlockZ() + " "
+        return "spawn " + targetDimension + " " + to.getBlockX() + " " + to.getBlockY() + " " + to.getBlockZ() + " "
             + Mth.wrapDegrees(to.getYaw()) + " " + Mth.clamp(to.getPitch(), -90F, 90F) + " "
             + event.isForced() + " " + standard;
     }
@@ -186,13 +194,13 @@ final class PlayerLocations {
         var bytes = ByteBuffer.wrap(input);
         int flags = Byte.toUnsignedInt(bytes.get(32));
         int source = flags & 3, dimension = (flags >> 2) & 3;
-        if ((flags & 0x70) != 0 || dimension == 3 || (post && dimension != 0)) {
+        if ((flags & 0x70) != 0 || dimension == 3) {
             throw new IllegalArgumentException("Invalid respawn flags");
         }
         var reason = (flags & 0x80) == 0 ? RespawnReason.DEATH : RespawnReason.END_PORTAL;
         // The initial callback runs on the destination chunk while the
         // detached player still reports the previous world.
-        var world = post ? player.getWorld() : host.worlds.world(dimension);
+        var world = host.worlds.world(dimension);
         var spawn = location(bytes, world);
         boolean bed = source == 1, missing = source == 2, anchor = source == 3;
         if (host.ownsEntity(player) != post
@@ -209,13 +217,44 @@ final class PlayerLocations {
         var event = new PlayerRespawnAsyncEvent(player, spawn, bed, anchor, missing, reason);
         host.manager.callEvent(event);
         var edited = event.getRespawnLocation();
-        if (edited.getWorld() != world || edited.equals(spawn)) return "allow";
-        return destination(edited);
+        if (edited.equals(spawn) || !finite(edited)) return "allow";
+        return destination(host, world, edited, "allow");
+    }
+
+    private static boolean finite(Location location) {
+        return Double.isFinite(location.getX()) && Double.isFinite(location.getY())
+            && Double.isFinite(location.getZ()) && Float.isFinite(location.getYaw())
+            && Float.isFinite(location.getPitch());
     }
 
     static String destination(Location to) {
         return "to " + to.getX() + " " + to.getY() + " " + to.getZ()
             + " " + to.getYaw() + " " + to.getPitch();
+    }
+
+    private static String destination(LiveHost host, World proposed, Location to, String fallback) {
+        var actual = to.getWorld();
+        if (actual == null) return fallback;
+        if (actual == proposed) return destination(to);
+        try {
+            return "world " + host.worlds.index(actual) + " " + destination(to);
+        } catch (IllegalArgumentException unmounted) {
+            return fallback;
+        }
+    }
+
+    static String correction(LiveHost host, Player player, byte[] input) {
+        var bytes = ByteBuffer.wrap(input);
+        var world = player.getWorld();
+        var from = location(bytes, world);
+        var to = location(bytes, world);
+        if (from.equals(to)) return "allow";
+        var event = new PlayerTeleportEvent(player, from.clone(), to.clone(), TeleportCause.UNKNOWN);
+        host.manager.callEvent(event);
+        if (event.isCancelled()) return "cancel " + destination(event.getFrom());
+        var edited = event.getTo();
+        // The network listener applies absolute coordinates in the current world.
+        return to.equals(edited) || edited == null ? "allow" : destination(edited);
     }
 
     private static TeleportCause cause(int action) {
@@ -251,10 +290,14 @@ final class PlayerLocations {
         if (action == 13) {
             var event = new PlayerMoveEvent(player, from, to);
             manager.callEvent(event);
-            if (event.isCancelled()) return "cancel";
+            if (event.isCancelled()) {
+                // Canvas retains the supplied object even if setFrom replaces the event field.
+                var rollback = destination(host, world, from, null);
+                return rollback == null ? "cancel" : "cancel " + rollback;
+            }
             to = event.getTo();
         } else {
-            // Canvas commands, movement corrections and pearls use Entity.teleportAsync.
+            // Canvas commands, movement redirects and pearls use Entity.teleportAsync.
             // Their eventual ServerPlayer.internalTeleport has no second event.
             var reason = action == 201 ? TeleportCause.values()[input[size] & 255] : cause(action);
             var event = new EntityTeleportAsyncEvent(player, from, to, reason);
@@ -264,12 +307,7 @@ final class PlayerLocations {
         }
         if (to == null) return "cancel";
         if (previous.equals(to)) return "allow";
-        var actual = to.getWorld();
-        if (actual == null || actual == proposed) return destination(to);
-        try {
-            return "world " + host.worlds.index(actual) + " " + destination(to);
-        } catch (IllegalArgumentException unmounted) {
-            return "cancel";
-        }
+        if (to.getWorld() == null) return destination(to);
+        return destination(host, proposed, to, "cancel");
     }
 }

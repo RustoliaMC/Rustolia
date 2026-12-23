@@ -71,11 +71,7 @@ impl Player {
             .then_some(multiplier)
     }
 
-    pub(in crate::play::game) fn moved_too_quickly(
-        &mut self,
-        target: Pose,
-        multiplier: Option<f64>,
-    ) -> bool {
+    pub(in crate::play::game) fn movement_distance_squared(&self, target: Pose) -> f64 {
         let current = self.pose.pos;
         let distance = |from: [f64; 3]| {
             target
@@ -85,10 +81,21 @@ impl Player {
                 .map(|(a, b)| (a - b).powi(2))
                 .sum::<f64>()
         };
-        let speed = &mut self.motion.speed;
-        let moved = distance(*speed.first.get_or_insert(current))
+        let speed = &self.motion.speed;
+        distance(speed.first.unwrap_or(current))
             .max(distance(current) - 1.)
-            .max(distance(*speed.last.get_or_insert(current)) - 1.);
+            .max(distance(speed.last.unwrap_or(current)) - 1.)
+    }
+
+    pub(in crate::play::game) fn moved_too_quickly(
+        &mut self,
+        target: Pose,
+        multiplier: Option<f64>,
+    ) -> bool {
+        let moved = self.movement_distance_squared(target);
+        let speed = &mut self.motion.speed;
+        speed.first.get_or_insert(self.pose.pos);
+        speed.last.get_or_insert(self.pose.pos);
         let packets = speed.packet(
             moved > 0. || self.pose.rotation != target.rotation,
             Instant::now(),

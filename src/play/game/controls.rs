@@ -608,6 +608,7 @@ pub enum PlayerControl {
     /// Destination owner, after placement. Canvas passes the original
     /// spawn here even when the pre-event redirected the player.
     PostRespawn {
+        dimension: BuiltinDimension,
         spawn: PlayerLocation,
         source: RespawnSource,
         alive: bool,
@@ -710,6 +711,11 @@ pub enum PlayerControl {
         from: PlayerLocation,
         to: PlayerLocation,
     },
+    /// An absolute network-listener correction in the player's current world.
+    CorrectionTeleport {
+        from: PlayerLocation,
+        to: PlayerLocation,
+    },
     /// Canvas publishes this notification on the destination owner.
     PostTeleport {
         from: PlayerLocation,
@@ -760,8 +766,11 @@ pub struct ControlReply {
     pub command: Option<String>,
     /// Replacement for the complete proposed swap, including empty hands.
     pub hands: Option<PlayerHands>,
-    /// An override for a move, teleport or respawn.
+    /// An override for a move, teleport or respawn. Synchronous corrections
+    /// can supply a destination even when cancelled.
     pub destination: Option<PlayerLocation>,
+    /// The original PlayerMoveEvent from object after listener mutations.
+    pub move_rollback: Option<(Option<BuiltinDimension>, PlayerLocation)>,
     /// A mounted dimension to use for the pre-respawn destination.
     pub respawn_dimension: Option<BuiltinDimension>,
     /// Only a pre-transfer or movement listener may replace the requested world.
@@ -835,10 +844,16 @@ impl Session<'_> {
         let Some(point) = proposed.as_ref().or(current.as_ref()) else {
             return Ok(false);
         };
-        let dimension = self.world.dimension();
-        if point.dimension != dimension.id() {
+        let Some(origin) = self.resolve_world(&point.dimension) else {
             return Ok(false);
-        }
+        };
+        let dimension = origin.dimension();
+        let mounted: Vec<_> = self
+            .worlds
+            .into_iter()
+            .flat_map(dimensions::Worlds::active_levels)
+            .map(|level| level.world.clone())
+            .collect();
         let reset = proposed.is_none();
         let notify = !reset
             && current
@@ -858,9 +873,16 @@ impl Session<'_> {
                 controls.map_or_else(ControlReply::default, |provider| provider(id, action));
             let accepted = !reply.cancelled
                 && reply.spawn.as_ref().is_none_or(|target| {
-                    target.dimension == dimension.id()
+                    let target_dimension = if target.dimension == dimension.id() {
+                        Some(dimension)
+                    } else {
+                        mounted.iter().find_map(|world| {
+                            (world.mount.is_active() && world.matches_dimension_key(&target.dimension))
+                                .then(|| world.dimension())
+                        })
+                    };
+                    target_dimension.is_some_and(|dim| dim.build_range().contains(&target.pos[1]))
                         && allowed(target.pos.map(f64::from))
-                        && dimension.section_range().contains(&(target.pos[1] >> 4))
                         && (-180.0..=180.0).contains(&target.rotation[0])
                         && (-90.0..=90.0).contains(&target.rotation[1])
                 });
@@ -879,7 +901,7 @@ impl Session<'_> {
         let (accepted, notify, messages) = if self.controls.is_none() {
             callback()
         } else if reset {
-            Slot::on_region(&self.world.live, ChunkPos::new(x >> 4, z >> 4), callback)?
+            Slot::on_region(&origin.live, ChunkPos::new(x >> 4, z >> 4), callback)?
         } else {
             self.slot.on_owner(&self.world.live, callback)?
         };
@@ -999,6 +1021,31 @@ impl Session<'_> {
 }
 
 impl Player {
+    pub(super) fn correction_teleport(
+        &mut self,
+        session: &mut Session<'_>,
+        to: PlayerLocation,
+    ) -> io::Result<()> {
+        let from: PlayerLocation = self.pose.into();
+        let target = if from.pos.map(f64::to_bits) == to.pos.map(f64::to_bits)
+            && from.rotation.map(f32::to_bits) == to.rotation.map(f32::to_bits)
+        {
+            to
+        } else {
+            let reply = session.control(PlayerControl::CorrectionTeleport { from, to })?;
+            reply
+                .destination
+                .filter(|target| target.valid())
+                .unwrap_or(if reply.cancelled { from } else { to })
+        };
+        self.velocity = [0.; 3];
+        self.pose.rotation = [target.rotation[0], target.rotation[1].clamp(-90., 90.)];
+        self.begin_teleport(target.pos);
+        session
+            .conn
+            .send(73, &position_packet(self.teleport, self.pose))
+    }
+
     /// PlayerLaunchProjectileEvent precedes the actual spawn attempt. Both
     /// vetoes retain the stack. An approved launch may skip consumption.
     pub(super) fn call_launch(
@@ -1296,7 +1343,12 @@ impl Player {
         let reply = session.control(PlayerControl::Move { from, to })?;
         let mut dimension = session.world.dimension();
         let destination = if reply.cancelled {
-            from
+            if let Some((world, rollback)) = reply.move_rollback.filter(|(_, target)| target.valid()) {
+                dimension = world.unwrap_or(dimension);
+                rollback
+            } else {
+                from
+            }
         } else if let Some(replacement) = reply.destination.filter(|target| {
             *target != to
                 || reply

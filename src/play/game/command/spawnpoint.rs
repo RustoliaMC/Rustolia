@@ -26,9 +26,9 @@ pub(super) fn world_feedback(dimension: &str, pos: [i32; 3], rotation: [f32; 2])
     Tag::Compound(component)
 }
 
-pub(in crate::play) fn run(
+fn run(
     time: &time::Time,
-    world: &World,
+    (world, worlds): (&World, Option<&crate::play::dimensions::Worlds>),
     roster: &Roster,
     sender: Option<i32>,
     target: Option<&[super::targets::Target]>,
@@ -58,6 +58,7 @@ pub(in crate::play) fn run(
             rotation,
             forced: true,
         },
+        worlds,
     )?;
     let (kind, who, label) = if let [name] = names.as_slice() {
         let (tag, display) = team::player_label(name, time.teams().by_member(name));
@@ -127,7 +128,7 @@ impl Change {
             Self::Personal(target, pos, rotation) => {
                 let result = run(
                     session.time,
-                    world,
+                    (world, session.worlds),
                     &session.slot.roster,
                     Some(session.slot.id),
                     target.as_deref(),
@@ -153,6 +154,7 @@ impl Change {
         time: &time::Time,
         world: &World,
         roster: &Roster,
+        worlds: &crate::play::dimensions::Worlds,
     ) -> io::Result<String> {
         match self {
             Self::World(pos, rotation) => {
@@ -166,7 +168,7 @@ impl Change {
                 ))
             }
             Self::Personal(target, pos, rotation) => {
-                run(time, world, roster, None, target.as_deref(), pos, rotation)
+                run(time, (world, Some(worlds)), roster, None, target.as_deref(), pos, rotation)
                     .map(|(text, _)| text)
             }
         }

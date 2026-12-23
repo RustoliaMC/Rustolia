@@ -549,7 +549,9 @@ fn respawn_redirection_runs_detached_then_publishes_on_the_destination_owner() {
                     spawn,
                     source,
                     alive,
+                    dimension,
                 } => {
+                    assert_eq!(dimension, BuiltinDimension::Overworld);
                     assert!(!alive);
                     assert_eq!(source, RespawnSource::World);
                     let chunk = entity.attached_chunk().unwrap();

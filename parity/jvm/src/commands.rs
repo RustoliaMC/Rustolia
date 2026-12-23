@@ -276,15 +276,16 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
                     id,
                     29,
                     [spawn],
-                    Some((source, alive, Some(dimension))),
+                    Some((source, alive, dimension)),
                 );
             }
             PlayerControl::PostRespawn {
                 spawn,
                 source,
                 alive,
+                dimension,
             } => {
-                return movement::send(dispatch, id, 30, [spawn], Some((source, alive, None)));
+                return movement::send(dispatch, id, 30, [spawn], Some((source, alive, dimension)));
             }
             PlayerControl::DropItem(item) => {
                 return crate::live::drops::item_event(dispatch, id, &item, None);
@@ -391,6 +392,9 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             PlayerControl::ToggleGlide(enabled) => (101, enabled.to_string()),
             PlayerControl::Move { from, to } => {
                 return movement::player_move(dispatch, id, [from, to]);
+            }
+            PlayerControl::CorrectionTeleport { from, to } => {
+                return movement::correction(dispatch, id, [from, to]);
             }
             PlayerControl::PostTeleport {
                 from,

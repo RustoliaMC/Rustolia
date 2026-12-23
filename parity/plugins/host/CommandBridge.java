@@ -1724,6 +1724,11 @@ final class CommandBridge {
                 line(PlayerLocations.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
+            if (action == 279) {
+                if (length != 64 || !host.ownsEntity(player)) return 0;
+                line(PlayerLocations.correction(host, player, rawInput(length)));
+                return 1;
+            }
             if (action == 200) {
                 if (length != 67 || !host.ownsEntity(player)) return 0;
                 line(PlayerLocations.post(host, player, rawInput(length)));

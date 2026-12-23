@@ -1355,11 +1355,23 @@ impl Player {
                 self.movement(packet.id, data, None)?;
                 self.update_steering();
             }
-            30..=33
-                if self.life.sleeping.is_some()
-                    || self.camera.is_some()
-                    || !self.client_load.ready() =>
-            {
+            30..=33 if self.life.sleeping.is_some() && self.client_load.ready() => {
+                let requested = self.decode_movement(packet.id, data)?;
+                if !self.waiting && self.movement_distance_squared(requested) > 1. {
+                    let [yaw, pitch] = requested
+                        .rotation
+                        .map(crate::entity_ai_core::control::wrap_degrees);
+                    // Canvas builds the event destination with zero relative offsets.
+                    self.correction_teleport(
+                        session,
+                        PlayerLocation {
+                            pos: self.pose.pos.map(|coord| 0. + coord),
+                            rotation: [0. + yaw, (0. + pitch).clamp(-90., 90.)],
+                        },
+                    )?;
+                }
+            }
+            30..=33 if self.camera.is_some() || !self.client_load.ready() => {
                 // Decode and reject malformed movement even while loading.
                 self.movement(packet.id, data, None)?;
             }
@@ -2614,6 +2626,272 @@ mod tests {
             data.extend(v.to_be_bytes());
         }
         data
+    }
+
+    fn with_control_session(
+        controls: PlayerControls,
+        test: impl FnOnce(&mut Player, &mut Session<'_>) -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        let dir = tempfile::tempdir()?;
+        let mut registry = crate::registry::terrain_registry(&[]);
+        registry.test_table(
+            "minecraft:world_clock",
+            &["minecraft:overworld", "minecraft:the_end"],
+        );
+        registry.test_table("minecraft:timeline", &["minecraft:day"]);
+        let mut timeline = Vec::new();
+        crate::protocol::put_string(&mut timeline, "minecraft:timeline");
+        timeline.push(1);
+        crate::protocol::put_string(&mut timeline, "minecraft:day");
+        timeline.push(1);
+        let day = crate::nbt::Tag::Compound(
+            [
+                (
+                    "clock",
+                    crate::nbt::Tag::String("minecraft:overworld".into()),
+                ),
+                ("period_ticks", crate::nbt::Tag::Int(24_000)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        timeline.extend(crate::nbt::write_network(&day).map_err(io::Error::other)?);
+        registry.test_packet(7, timeline);
+        let settings = PlaySettings {
+            controls: Some(controls),
+            ..Default::default()
+        };
+        let (world, executor) = World::open(dir.path(), settings.rate)?;
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        let slot = roster
+            .reserve(
+                &world,
+                &Profile {
+                    id: [24; 16],
+                    name: "Movement".into(),
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap();
+        let mut player = Player {
+            waiting: false,
+            ..Default::default()
+        };
+        player.client_load.confirm();
+        let (view, _) = world.watch(player.pose.chunk())?;
+        let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        session.refresh(&player)?;
+        let result = test(&mut player, &mut session);
+        drop(slot);
+        executor.shutdown().unwrap();
+        result
+    }
+
+    #[test]
+    fn respawn_redirect_to_an_unmounted_world_retains_the_original_proposal()
+    -> Result<(), SessionError> {
+        let edited = PlayerLocation {
+            pos: [42., 65., 41.],
+            rotation: [27., -10.],
+        };
+        with_control_session(
+            Arc::new(move |_, action| {
+                let PlayerControl::Respawn { source, .. } = action else {
+                    panic!("expected pre-respawn event");
+                };
+                ControlReply {
+                    destination: Some(edited),
+                    respawn_dimension: (source == RespawnSource::Bed)
+                        .then_some(BuiltinDimension::Nether),
+                    cancelled: true,
+                    ..Default::default()
+                }
+            }),
+            |player, session| {
+                let origin = player.pose;
+                let world = session.world;
+                assert_eq!(
+                    session.respawn_target(world, origin, RespawnSource::Bed, false)?,
+                    (BuiltinDimension::Overworld, origin)
+                );
+                let (dimension, placed) =
+                    session.respawn_target(world, origin, RespawnSource::World, false)?;
+                assert_eq!(dimension, BuiltinDimension::Overworld);
+                assert_eq!(PlayerLocation::from(placed), edited);
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn spawn_setting_validates_the_edit_before_publishing_the_saved_point()
+    -> Result<(), SessionError> {
+        use crate::player_data::RespawnConfig;
+        with_control_session(
+            Arc::new(|_, action| {
+                let PlayerControl::SetSpawn { mut point, .. } = action else {
+                    panic!("expected spawn setting event");
+                };
+                if point.pos[0] == 40 {
+                    point.dimension = BuiltinDimension::Nether.id().into();
+                }
+                point.rotation = [12., -17.];
+                point.forced = true;
+                ControlReply {
+                    spawn: Some(point),
+                    spawn_notify: Some(false),
+                    ..Default::default()
+                }
+            }),
+            |player, session| {
+                let mut proposed = RespawnConfig {
+                    dimension: BuiltinDimension::Overworld.id().into(),
+                    pos: [40, 64, 40],
+                    rotation: [0.; 2],
+                    forced: false,
+                };
+                session.set_spawn(&mut player.life.respawn, Some(proposed.clone()))?;
+                assert_eq!(player.life.respawn, None);
+                proposed.pos[0] = 41;
+                session.set_spawn(&mut player.life.respawn, Some(proposed.clone()))?;
+
+                proposed.rotation = [12., -17.];
+                proposed.forced = true;
+                assert_eq!(player.life.respawn, Some(proposed.clone()));
+                let mut saved = None;
+                session.slot.receive_spawnpoint(&mut saved, false);
+                assert_eq!(saved, Some(proposed));
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn sleeping_movement_corrects_only_displacement_and_applies_cancelled_destination()
+    -> Result<(), SessionError> {
+        let (send, events) = std::sync::mpsc::channel();
+        let target = PlayerLocation {
+            pos: [42., 64., 40.5],
+            rotation: [-45., 12.],
+        };
+        with_control_session(
+            Arc::new(move |_, event| {
+                send.send(event).unwrap();
+                ControlReply {
+                    cancelled: true,
+                    destination: Some(target),
+                    ..Default::default()
+                }
+            }),
+            |player, session| {
+                let bed =
+                    crate::chunk::Bed::placement("minecraft:white_bed", [40, 64, 40], 0.).unwrap();
+                player.life.sleeping = Some(bed);
+                let initial = player.pose;
+                let packet = |x, yaw: f32| {
+                    let mut payload = coords(x);
+                    payload.extend(yaw.to_be_bytes());
+                    payload.extend(0_f32.to_be_bytes());
+                    payload.push(0);
+                    Packet { id: 31, payload }
+                };
+                player.handle_packet(packet(41.5, 60.), session)?;
+                assert!(!player.waiting);
+                assert_eq!(player.pose, initial);
+
+                player.handle_packet(packet(42.5, initial.rotation[0]), session)?;
+                assert!(player.waiting);
+                assert_eq!(player.pose, initial);
+                assert!(events.try_recv().is_err());
+                player.handle_packet(packet(42.5, 45.), session)?;
+                assert!(events.try_recv().is_err());
+
+                player.confirm_teleport();
+                player.handle_packet(packet(42.5, 405.), session)?;
+                assert_eq!(
+                    events.try_recv().unwrap(),
+                    PlayerControl::CorrectionTeleport {
+                        from: initial.into(),
+                        to: PlayerLocation {
+                            pos: initial.pos,
+                            rotation: [45., 0.]
+                        },
+                    }
+                );
+                assert_eq!(PlayerLocation::from(player.pose), target);
+                assert_eq!(player.life.sleeping, Some(bed));
+                assert!(player.waiting);
+                assert!(events.try_recv().is_err());
+                session.conn.flush_packets()?;
+                let transport::Transport::Memory(stream) = session.conn.stream() else {
+                    unreachable!();
+                };
+                let mut client = Connection::new(std::io::Cursor::new(stream.get_ref().clone()));
+                assert_eq!(client.receive()?.id, 73);
+                let correction = client.receive()?;
+                assert_eq!(correction.id, 73);
+                assert_eq!(
+                    correction.payload,
+                    position_packet(player.teleport, player.pose)
+                );
+                assert_eq!(client.stream().position(), stream.get_ref().len() as u64);
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn cancelled_move_uses_edited_rollback_in_the_async_teleport() -> Result<(), SessionError> {
+        let (send, events) = std::sync::mpsc::channel();
+        let rollback = PlayerLocation {
+            pos: [41.5, 64., 41.5],
+            rotation: [15., -10.],
+        };
+        with_control_session(
+            Arc::new(move |_, event| {
+                let edited_to = match event {
+                    PlayerControl::Move { to, .. } => Some(to),
+                    _ => None,
+                };
+                send.send(event).unwrap();
+                ControlReply {
+                    cancelled: edited_to.is_some(),
+                    destination: edited_to,
+                    move_rollback: edited_to.map(|_| (None, rollback)),
+                    ..Default::default()
+                }
+            }),
+            |player, session| {
+                let old = player.pose;
+                player.pose.pos[0] += 0.5;
+                let requested = player.pose;
+                assert!(player.redirect_move(session, old)?);
+                assert_eq!(
+                    events.try_recv().unwrap(),
+                    PlayerControl::Move {
+                        from: old.into(),
+                        to: requested.into()
+                    }
+                );
+                assert_eq!(
+                    events.try_recv().unwrap(),
+                    PlayerControl::Teleport {
+                        from: old.into(),
+                        to: rollback,
+                        cause: TeleportCause::Plugin,
+                    }
+                );
+                assert!(matches!(
+                    events.try_recv().unwrap(),
+                    PlayerControl::PostTeleport { .. }
+                ));
+                assert!(events.try_recv().is_err());
+                assert_eq!(PlayerLocation::from(player.pose), rollback);
+                Ok(())
+            },
+        )
     }
 
     #[test]

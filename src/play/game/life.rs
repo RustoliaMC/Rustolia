@@ -2391,6 +2391,7 @@ impl Player {
         }
         self.advance_dimension(session, origin.dimension(), true)?;
         session.control(PlayerControl::PostRespawn {
+            dimension: anchor_world.dimension(),
             spawn: original.into(),
             source,
             alive,

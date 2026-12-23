@@ -57,12 +57,26 @@ pub(super) fn player_move(
     send(dispatch, id, 13, locations, None)
 }
 
+pub(super) fn correction(
+    dispatch: Dispatch,
+    id: i32,
+    locations: [PlayerLocation; 2],
+) -> ControlReply {
+    let Some(mut messages) = exchange_bytes(dispatch, id, 279, positions(locations)) else {
+        return ControlReply::default();
+    };
+    let decision = messages.pop();
+    let mut reply = location_reply(279, decision.as_deref());
+    reply.messages = messages;
+    reply
+}
+
 pub(super) fn send<const N: usize>(
     dispatch: Dispatch,
     id: i32,
     kind: i32,
     locations: [PlayerLocation; N],
-    source: Option<(RespawnSource, bool, Option<BuiltinDimension>)>,
+    source: Option<(RespawnSource, bool, BuiltinDimension)>,
 ) -> ControlReply {
     send_in_world(dispatch, id, kind, locations, source, None)
 }
@@ -106,14 +120,13 @@ pub(super) fn send_in_world<const N: usize>(
     id: i32,
     kind: i32,
     locations: [PlayerLocation; N],
-    source: Option<(RespawnSource, bool, Option<BuiltinDimension>)>,
+    source: Option<(RespawnSource, bool, BuiltinDimension)>,
     world: Option<BuiltinDimension>,
 ) -> ControlReply {
     let mut payload = positions(locations);
     if let Some((source, alive, destination)) = source {
-        // During pre-respawn the detached actor still belongs to the
-        // origin. Post-respawn reads the destination from the placed actor.
-        let dimension = destination.map_or(0, crate::live::dimensions::code);
+        // Both callbacks report the original proposal's dimension.
+        let dimension = crate::live::dimensions::code(destination);
         let flags = match source {
             RespawnSource::World => 0,
             RespawnSource::Bed => 1,
@@ -133,28 +146,44 @@ pub(super) fn send_in_world<const N: usize>(
     };
     let mut messages = exchange_bytes(dispatch, id, kind, payload).unwrap_or_default();
     let decision = messages.pop();
-    let mut portal_destination = None;
-    let destination = decision.as_deref().and_then(|text| {
-        if matches!(kind, 13..=15 | 59 | 201)
-            && let Some(rest) = text.strip_prefix("world ")
-        {
-            let (code, pos) = rest.split_once(' ')?;
-            portal_destination = Some(match code {
-                "0" => BuiltinDimension::Overworld,
-                "1" => BuiltinDimension::Nether,
-                "2" => BuiltinDimension::End,
-                _ => return None,
-            });
-            read(pos)
-        } else {
-            read(text)
-        }
-    });
+    let mut reply = location_reply(kind, decision.as_deref());
+    reply.messages = messages;
+    reply
+}
+
+fn read_dimension(code: &str) -> Option<BuiltinDimension> {
+    match code {
+        "0" => Some(BuiltinDimension::Overworld),
+        "1" => Some(BuiltinDimension::Nether),
+        "2" => Some(BuiltinDimension::End),
+        _ => None,
+    }
+}
+
+fn location_reply(kind: i32, decision: Option<&str>) -> ControlReply {
+    let rollback = decision
+        .filter(|_| matches!(kind, 13 | 279))
+        .and_then(|line| line.strip_prefix("cancel "));
+    let (dimension, destination) = rollback
+        .or(decision)
+        .and_then(|text| {
+            if matches!(kind, 13..=15 | 29 | 59 | 201)
+                && let Some(rest) = text.strip_prefix("world ")
+            {
+                let (code, pos) = rest.split_once(' ')?;
+                return Some((Some(read_dimension(code)?), read(pos)?));
+            }
+            Some((None, read(text)?))
+        })
+        .map_or((None, None), |(dim, pos)| (dim, Some(pos)));
     ControlReply {
-        cancelled: destination.is_none() && decision.as_deref() != Some("allow"),
-        portal_destination,
-        destination,
-        messages,
+        cancelled: rollback.is_some() || (destination.is_none() && decision != Some("allow")),
+        respawn_dimension: dimension.filter(|_| kind == 29),
+        portal_destination: dimension.filter(|_| kind != 29 && rollback.is_none()),
+        destination: destination.filter(|_| kind != 13 || rollback.is_none()),
+        move_rollback: destination
+            .filter(|_| kind == 13 && rollback.is_some())
+            .map(|pos| (dimension, pos)),
         ..Default::default()
     }
 }
@@ -197,7 +226,19 @@ pub(super) fn set_spawn(
     cause: SpawnChangeCause,
     notify: bool,
 ) -> ControlReply {
-    let mut payload = Vec::with_capacity(23);
+    let Some(dimension) = [
+        BuiltinDimension::Overworld,
+        BuiltinDimension::Nether,
+        BuiltinDimension::End,
+    ]
+    .into_iter()
+    .find(|dimension| {
+        dimension.id() == point.dimension
+            || dimension.id().strip_prefix("minecraft:") == Some(point.dimension.as_str())
+    }) else {
+        return ControlReply::default();
+    };
+    let mut payload = Vec::with_capacity(24);
     for axis in point.pos {
         payload.extend(axis.to_be_bytes());
     }
@@ -213,6 +254,7 @@ pub(super) fn set_spawn(
         },
         u8::from(cause != SpawnChangeCause::Reset && point.forced),
         u8::from(notify),
+        crate::live::dimensions::code(dimension),
     ]);
     let mut messages = exchange_bytes(dispatch, id, 38, payload).unwrap_or_default();
     let decision = messages.pop();
@@ -222,10 +264,7 @@ pub(super) fn set_spawn(
     };
     if decision.as_deref() == Some("null") {
         reply.spawn_notify = Some(false);
-    } else if let Some((point, notify)) = decision
-        .as_deref()
-        .and_then(|line| read_spawn(line, &point.dimension))
-    {
+    } else if let Some((point, notify)) = decision.as_deref().and_then(read_spawn) {
         reply.spawn = Some(point);
         reply.spawn_notify = Some(notify);
     } else {
@@ -234,20 +273,21 @@ pub(super) fn set_spawn(
     reply
 }
 
-fn read_spawn(text: &str, dimension: &str) -> Option<(RespawnConfig, bool)> {
+fn read_spawn(text: &str) -> Option<(RespawnConfig, bool)> {
     let mut parts = text.strip_prefix("spawn ")?.split(' ');
+    let dimension = read_dimension(parts.next()?)?;
     let mut next = || parts.next()?.parse().ok();
     let pos = [next()?, next()?, next()?];
-    let rotation = [parts.next()?.parse().ok()?, parts.next()?.parse().ok()?];
+    let rotation: [f32; 2] = [parts.next()?.parse().ok()?, parts.next()?.parse().ok()?];
     let forced = parts.next()?.parse().ok()?;
     let notify = parts.next()?.parse().ok()?;
     let point = RespawnConfig {
-        dimension: dimension.into(),
+        dimension: dimension.id().into(),
         pos,
         rotation,
         forced,
     };
-    parts.next().is_none().then_some((point, notify))
+    (parts.next().is_none() && rotation.into_iter().all(f32::is_finite)).then_some((point, notify))
 }
 
 pub(crate) fn read(text: &str) -> Option<PlayerLocation> {
@@ -271,6 +311,111 @@ mod tests {
     use super::*;
     use crate::commands::{controls, rustolia_command_read, rustolia_command_write};
     use rustolia::play::PlayerControl;
+
+    fn write_reply(answer: &[u8]) -> i32 {
+        for part in answer.chunks(8) {
+            let mut bytes = [0; 8];
+            bytes[..part.len()].copy_from_slice(part);
+            rustolia_command_write(i64::from_be_bytes(bytes), part.len() as i32);
+        }
+        rustolia_command_write(0, 0);
+        1
+    }
+
+    #[test]
+    fn respawn_redirect_carries_a_world_even_when_coordinates_are_unchanged() {
+        extern "C" fn dispatch(id: i32, action: i32, length: i32) -> i32 {
+            if action != 29 || length != 33 || rustolia_command_read(32).to_be_bytes()[0] != 7 {
+                return 0;
+            }
+            write_reply(match id {
+                1 => b"world 2 to 40.5 64 40.5 90 0",
+                2 => b"world 3 to 40.5 64 40.5 90 0",
+                _ => b"world 2 to 40.5 64 NaN 90 0",
+            })
+        }
+        let spawn = PlayerLocation {
+            pos: [40.5, 64., 40.5],
+            rotation: [90., 0.],
+        };
+        let event = PlayerControl::Respawn {
+            spawn,
+            dimension: BuiltinDimension::Nether,
+            source: RespawnSource::Anchor,
+            alive: false,
+        };
+        let send = controls(dispatch);
+        let redirected = send(1, event.clone());
+        assert_eq!(redirected.respawn_dimension, Some(BuiltinDimension::End));
+        assert_eq!(redirected.destination, Some(spawn));
+        assert_eq!(redirected.portal_destination, None);
+        for id in [2, 3] {
+            let rejected = send(id, event.clone());
+            assert_eq!(rejected.respawn_dimension, None);
+            assert_eq!(rejected.destination, None);
+        }
+    }
+
+    #[test]
+    fn sleeping_correction_uses_a_separate_synchronous_action() {
+        extern "C" fn dispatch(id: i32, action: i32, length: i32) -> i32 {
+            if length != 64 || rustolia_command_read(56).to_be_bytes()[..4] != 45_f32.to_be_bytes()
+            {
+                return 0;
+            }
+            match (id, action) {
+                (1, 279) => write_reply(b"cancel to 1 65 3 90 -15"),
+                (2, 279) => write_reply(b"to 2 64 3 60 0"),
+                (3, 15) => write_reply(b"allow"),
+                _ => 0,
+            }
+        }
+        let send = controls(dispatch);
+        let from = PlayerLocation {
+            pos: [1., 64., 3.],
+            rotation: [0., 0.],
+        };
+        let to = PlayerLocation {
+            rotation: [45., 0.],
+            ..from
+        };
+        let correction = PlayerControl::CorrectionTeleport { from, to };
+        let cancelled = send(1, correction.clone());
+        assert!(cancelled.cancelled);
+        assert_eq!(cancelled.destination, read("to 1 65 3 90 -15"));
+        let edited = send(2, correction);
+        assert!(!edited.cancelled);
+        assert_eq!(edited.destination, read("to 2 64 3 60 0"));
+        let async_reply = send(
+            3,
+            PlayerControl::Teleport {
+                from,
+                to,
+                cause: rustolia::play::TeleportCause::Plugin,
+            },
+        );
+        assert!(!async_reply.cancelled);
+        assert_eq!(async_reply.destination, None);
+    }
+
+    #[test]
+    fn move_cancellation_keeps_its_edited_rollback_and_world() {
+        let cancelled = location_reply(13, Some("cancel world 1 to 2 64 3 30 -20"));
+        assert!(cancelled.cancelled);
+        assert_eq!(
+            cancelled.move_rollback,
+            Some((Some(BuiltinDimension::Nether), read("to 2 64 3 30 -20").unwrap()))
+        );
+        assert_eq!(cancelled.portal_destination, None);
+        assert_eq!(cancelled.destination, None);
+        let bare = location_reply(13, Some("cancel"));
+        assert!(bare.cancelled);
+        assert_eq!(bare.move_rollback, None);
+        let invalid = location_reply(13, Some("cancel world 1 to NaN 64 3 30 -20"));
+        assert!(invalid.cancelled);
+        assert_eq!(invalid.move_rollback, None);
+        assert_eq!(invalid.portal_destination, None);
+    }
 
     #[test]
     fn pearl_teleport_uses_its_own_cause_and_accepts_a_redirect_or_veto() {
@@ -388,15 +533,15 @@ mod tests {
     }
 
     #[test]
-    fn anchor_redirect_preserves_the_session_dimension() {
+    fn spawn_setting_returns_the_edited_world_force_and_notice() {
         extern "C" fn dispatch(_: i32, action: i32, length: i32) -> i32 {
             if action != 38
-                || length != 23
-                || rustolia_command_read(20).to_be_bytes()[..3] != [3, 0, 1]
+                || length != 24
+                || rustolia_command_read(20).to_be_bytes()[..4] != [3, 0, 1, 1]
             {
                 return 0;
             }
-            for part in b"spawn -2 64 1 0 0 false true".chunks(8) {
+            for part in b"spawn 2 -2 64 1 27 -5 true false".chunks(8) {
                 let mut bytes = [0; 8];
                 bytes[..part.len()].copy_from_slice(part);
                 rustolia_command_write(i64::from_be_bytes(bytes), part.len() as i32);
@@ -419,8 +564,14 @@ mod tests {
             },
         );
         point.pos[0] = -2;
+        point.dimension = BuiltinDimension::End.id().into();
+        point.rotation = [27., -5.];
+        point.forced = true;
+        assert!(!reply.cancelled);
         assert_eq!(reply.spawn, Some(point));
-        assert_eq!(reply.spawn_notify, Some(true));
+        assert_eq!(reply.spawn_notify, Some(false));
+        assert!(read_spawn("spawn 3 1 64 1 0 0 false true").is_none());
+        assert!(read_spawn("spawn 1 1 64 1 NaN 0 false true").is_none());
     }
 
     #[test]
@@ -461,9 +612,10 @@ mod tests {
                     spawn,
                     source,
                     alive,
+                    dimension,
                 };
                 assert!(!send(290 + code + reason + 4, pre).cancelled);
-                assert!(!send(300 + code + reason, post).cancelled);
+                assert!(!send(300 + code + reason + 4, post).cancelled);
             }
         }
     }

@@ -88,10 +88,9 @@ impl PlayerEntities {
 
 // Like the original command, an event edit may set a remote point. No
 // chunk is loaded or inspected until the player actually tries to respawn.
-fn valid(point: &RespawnConfig, dimension: &str) -> bool {
+fn valid(point: &RespawnConfig) -> bool {
     let [x, y, z] = point.pos;
-    point.dimension == dimension
-        && (-30_000_000..30_000_000).contains(&x)
+    (-30_000_000..30_000_000).contains(&x)
         && (-20_000_000..20_000_000).contains(&y)
         && (-30_000_000..30_000_000).contains(&z)
         && (-180.0..=180.0).contains(&point.rotation[0])
@@ -107,7 +106,7 @@ impl Roster {
         selector: &str,
         point: RespawnConfig,
     ) -> io::Result<Vec<String>> {
-        self.set_matching_spawnpoint(live, sender, point, |id, profile| match selector {
+        self.set_matching_spawnpoint(live, sender, point, &[], |id, profile| match selector {
             "@s" => Some(id) == sender,
             "@a" => true,
             name => name.eq_ignore_ascii_case(&profile.name),
@@ -120,12 +119,18 @@ impl Roster {
         sender: Option<i32>,
         selected: &[crate::play::game::command::targets::Target],
         point: RespawnConfig,
+        worlds: Option<&crate::play::dimensions::Worlds>,
     ) -> io::Result<Vec<String>> {
         let ids: std::collections::HashSet<_> = selected
             .iter()
             .map(|t| (t.actor.id, t.actor.uuid))
             .collect();
-        self.set_matching_spawnpoint(live, sender, point, |id, profile| {
+        let mounted: Vec<_> = worlds
+            .into_iter()
+            .flat_map(crate::play::dimensions::Worlds::active_levels)
+            .map(|level| level.world.clone())
+            .collect();
+        self.set_matching_spawnpoint(live, sender, point, &mounted, |id, profile| {
             ids.contains(&(id, profile.id))
         })
     }
@@ -135,6 +140,7 @@ impl Roster {
         live: &TickWorld,
         sender: Option<i32>,
         point: RespawnConfig,
+        mounted: &[Arc<World>],
         matches: impl Fn(i32, &Profile) -> bool,
     ) -> io::Result<Vec<String>> {
         if live.on_tick_owner() {
@@ -187,6 +193,7 @@ impl Roster {
                 continue;
             };
             let point = point.clone();
+            let mounted = mounted.to_vec();
             let done = done.clone();
             let accepted = accepted.clone();
             let controls = self.controls.clone();
@@ -228,7 +235,14 @@ impl Roster {
                         && reply
                             .spawn
                             .as_ref()
-                            .is_none_or(|edited| valid(edited, &point.dimension))
+                            .is_none_or(|edited| {
+                                valid(edited)
+                                    && (edited.dimension == point.dimension
+                                        || mounted.iter().any(|world| {
+                                            world.mount.is_active()
+                                                && world.matches_dimension_key(&edited.dimension)
+                                        }))
+                            })
                     {
                         pending.replace(reply.spawn.or(Some(point)));
                         if reply.spawn_notify == Some(true) {
