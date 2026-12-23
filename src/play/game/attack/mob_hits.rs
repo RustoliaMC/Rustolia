@@ -116,6 +116,9 @@ impl World {
                 grounded: mob.pose.grounded,
             };
             let kills = if hurt {
+                if let Some(criterion) = &mut mob.criterion_hit {
+                    criterion.dealt = hit.damage;
+                }
                 mob.apply_bane(bane)?;
                 let mut impacts = vec![Impact {
                     pos,

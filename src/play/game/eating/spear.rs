@@ -9,6 +9,7 @@ pub(in crate::play::game) struct Charge {
     id: String,
     weapon: KineticWeapon,
     recent: Vec<(i32, i64)>,
+    living_contacts: std::collections::HashSet<i32>,
 }
 
 impl Charge {
@@ -30,6 +31,7 @@ impl Charge {
             id: stack.id.clone(),
             weapon,
             recent: Vec::new(),
+            living_contacts: Default::default(),
         }))
     }
 
@@ -186,13 +188,19 @@ impl Player {
         let slot = self.hand_slot(charge.hand);
         let base_damage = self.base_attack_damage();
         let now = session.level_time.game_time();
+        let mut result = using;
+        let mut any_affected = false;
         for target in self.stab_targets(session) {
+            if target.living() && charge.available(target.id, now) {
+                charge.living_contacts.insert(target.id);
+            }
             let Some(stab) = charge.contact(target.id, now, base_damage, speed, project(target.motion))
             else {
                 continue;
             };
             let Some(item) = self.inventory[slot].as_ref().filter(|i| charge.matches(i)) else {
-                return Ok(UseTick::Cancelled);
+                result = UseTick::Cancelled;
+                break;
             };
             let limit = crate::menu::metadata(session.registry, item)?.max_damage;
             let hit = world::Hit {
@@ -242,6 +250,7 @@ impl Player {
                 }
             };
             let Some(center) = affected else { continue };
+            any_affected = true;
             let sound = if charge.id == "minecraft:wooden_spear" {
                 "minecraft:item.spear_wood.hit"
             } else {
@@ -259,10 +268,19 @@ impl Player {
             }
             self.wear_equipment(session, slot, 1, limit)?;
             if self.inventory[slot].is_none() {
-                return Ok(UseTick::Cancelled);
+                result = UseTick::Cancelled;
+                break;
             }
         }
-        Ok(using)
+        if any_affected {
+            self.advance_trigger(
+                session,
+                crate::triggers::TriggerEvent::SpearMobs {
+                    count: charge.living_contacts.len() as i32,
+                },
+            )?;
+        }
+        Ok(result)
     }
 }
 

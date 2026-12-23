@@ -45,6 +45,12 @@ pub(in crate::play::game) struct SpearTarget {
     pub rider: Option<crate::commands::data::Candidate>,
 }
 
+impl SpearTarget {
+    pub(in crate::play::game) fn living(&self) -> bool {
+        !matches!(self.kind, SpearTargetKind::Interaction)
+    }
+}
+
 enum SpearTargetKind {
     Mob(crate::mobs::Kind),
     Player,

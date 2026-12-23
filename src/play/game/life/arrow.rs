@@ -94,6 +94,12 @@ impl Player {
             damage
         };
         let struck_at = self.pose.pos;
+        let victim = crate::mobs::LootPlayer {
+            id: session.slot.id,
+            pos: struck_at,
+            equipment: std::array::from_fn(|i| self.inventory[self.equipment_indices()[i]].clone()),
+            luck: 0.,
+        };
         let hurt = damage.is_finite()
             && damage > 0.
             && self.hurt_from(
@@ -102,7 +108,10 @@ impl Player {
                 damage,
                 Some(Impact::Arrow(&hit, attacker.as_deref())),
             )?;
-        reply.finish(hurt);
+        reply.finish_with_victim(
+            hurt,
+            (hurt && self.dead() && !trident).then(|| CriterionEntity::Player(Arc::new(victim))),
+        );
         if !hurt {
             self.life.exposure.fire = before;
             return Ok(());

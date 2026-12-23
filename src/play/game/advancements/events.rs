@@ -155,6 +155,11 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
     ) -> io::Result<()> {
+        for (dimension, event) in session.slot.take_gameplay_criteria() {
+            if dimension == session.world.dimension() {
+                self.advance_gameplay(session, event)?;
+            }
+        }
         for ((event, key, dimension), attempts) in session.slot.take_criteria() {
             if dimension == session.world.dimension() {
                 for _ in 0..attempts {

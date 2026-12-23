@@ -7,6 +7,9 @@ use crate::chunk_wire::ChunkIds;
 use crate::fluids::Fluids;
 use crate::loot::{LiveLootLocation, LiveReward};
 use crate::mobs::{BeforeExtinguish, Kind, Mob};
+use crate::play::game::advancements::gameplay::{
+    Damage as CriterionDamage, Entity as CriterionEntity, OwnerEvent, Source as CriterionSource,
+};
 use crate::properties::Difficulty;
 use std::collections::HashSet;
 use std::sync::atomic::AtomicI32;
@@ -3158,6 +3161,9 @@ impl Simulation {
                 .any(|mob| mob.brain.conversion_source.is_some() && mob.brain.cart.is_some());
         let conversion_checkpoint = conversion_checkpoint.then(|| self.rewards.read().unwrap());
         self.rebind_conversion_vehicles(&mut next);
+        for mob in next.values_mut().flatten() {
+            self.publish_hurt_criterion(mob);
+        }
         let mut state = self.state.lock().unwrap();
         // A synchronous listener can edit the published group while the AI
         // is working on a snapshot. Carry only those edits into its successor.
@@ -3478,6 +3484,7 @@ impl Simulation {
     // loot. tick_shots already holds that guard for the entire flight pass.
     fn publish_impacts(&self, mut impacts: Vec<Impact>, silverfish: Vec<Mob>) -> usize {
         for impact in &mut impacts {
+            self.publish_hurt_criterion(&mut impact.mob);
             if impact.mob.health <= 0. {
                 impact.mob.leash = None;
             }
@@ -3492,6 +3499,57 @@ impl Simulation {
         }
         self.publish_silverfish(state, silverfish);
         kills
+    }
+
+    pub(super) fn criterion_source(
+        &self,
+        victim: &Mob,
+        cause: &'static str,
+        attacker: Option<i32>,
+        direct_hit: Option<crate::mobs::DamageActor>,
+    ) -> CriterionSource {
+        let entity = attacker.and_then(|id| {
+            if let Some(player) = self
+                .players
+                .plugin_player_uuid(id)
+                .and_then(|uuid| self.players.loot_player(uuid))
+            {
+                return Some(CriterionEntity::Player(Arc::new(player)));
+            }
+            self.mob_snapshot(victim.pose.chunk())
+                .iter()
+                .flat_map(|group| group.iter())
+                .find(|mob| mob.id == id)
+                .map(CriterionEntity::mob)
+        });
+        let direct = direct_hit.map_or(true, |hit| Some(hit.id) == attacker);
+        CriterionSource {
+            cause,
+            attacker: entity,
+            projectile: direct_hit.map(CriterionEntity::Other),
+            direct,
+        }
+    }
+
+    fn publish_hurt_criterion(&self, mob: &mut Mob) {
+        let Some(hit) = mob.criterion_hit.take() else {
+            return;
+        };
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let Some(uuid) = self.players.shot_player(hit.attacker, &owner) else {
+            return;
+        };
+        self.players.credit_gameplay(uuid, || OwnerEvent::Hurt {
+            victim: CriterionEntity::mob(mob),
+            source: self.criterion_source(mob, hit.cause, Some(hit.attacker), hit.direct),
+            damage: CriterionDamage {
+                dealt: hit.dealt,
+                taken: hit.taken,
+                blocked: false,
+            },
+        });
     }
 
     fn death_rewards(
@@ -3646,7 +3704,16 @@ impl Simulation {
                     mob.kind.id(),
                     mob.brain.raid.filter(|_| direct),
                     direct && mob.brain.raid.is_none() && mob.captain(),
-                    mob.brain.ghast.killed_by_fireball,
+                    OwnerEvent::Killed {
+                        victim: CriterionEntity::mob(mob),
+                        source: self.criterion_source(
+                            mob,
+                            mob.damage_type,
+                            mob.attacker,
+                            mob.direct_hit,
+                        ),
+                        near_catalyst: false,
+                    },
                 ));
             }
             if mob.leash.is_some() {
@@ -3689,15 +3756,9 @@ impl Simulation {
             bloom.enqueue(self, chunks)?;
         }
         ground.publish(drops);
-        for (uuid, kind, member, captain, reflected) in credits {
+        for (uuid, kind, member, captain, criterion) in credits {
+            self.players.credit_gameplay(uuid, || criterion);
             self.players.credit_mob(uuid, kind);
-            if kind == "minecraft:ghast" {
-                self.players.ghast_kill(
-                    uuid,
-                    reflected,
-                    self.dimension == crate::level::BuiltinDimension::Overworld,
-                );
-            }
             if captain {
                 self.players.raid_captain(uuid);
             }

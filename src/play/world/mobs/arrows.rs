@@ -8,7 +8,6 @@ use crate::play::{ArrowEvent, FireworkSource, HitMob};
 use crate::player_data::Item;
 use crate::random::{LegacyRandomSource, RandomSource};
 use crate::thrown::{Hit, Kind as Projectile, Thrown};
-use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArrowSource {
@@ -102,44 +101,48 @@ impl ArrowSource {
 // A player can leave the region while the impact is in the inbox. Never
 // hold region locks waiting for its decision. Dropping an unhandled request
 // has the same effect as an unsuccessful hurtServer call.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(in crate::play) struct ArrowReply(Arc<Pending>);
 
-#[derive(Debug)]
-struct Pending(Arc<AtomicU8>);
+type ArrowResult = (bool, Option<CriterionEntity>);
 
-impl Pending {
-    fn complete(&self, accepted: bool) {
-        let _ = self.0.compare_exchange(
-            0,
-            if accepted { 1 } else { 2 },
-            Ordering::Release,
-            Ordering::Relaxed,
-        );
-    }
-}
+struct Pending(Arc<std::sync::OnceLock<ArrowResult>>);
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.complete(false);
+        let _ = self.0.set((false, None));
+    }
+}
+
+impl std::fmt::Debug for ArrowReply {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output
+            .debug_struct("ArrowReply")
+            .field("resolved", &self.0.0.get().is_some())
+            .finish()
     }
 }
 
 impl ArrowReply {
     pub(in crate::play) fn finish(&self, accepted: bool) {
-        self.0.complete(accepted);
+        self.finish_with_victim(accepted, None);
+    }
+
+    pub(in crate::play) fn finish_with_victim(
+        &self,
+        accepted: bool,
+        victim: Option<CriterionEntity>,
+    ) {
+        let _ = self.0.0.set((accepted, victim));
     }
 }
 
 #[derive(Clone)]
-pub(super) struct Waiting(Arc<AtomicU8>);
+pub(super) struct Waiting(Arc<std::sync::OnceLock<ArrowResult>>);
 
 impl Waiting {
-    pub(super) fn result(&self) -> Option<bool> {
-        match self.0.load(Ordering::Acquire) {
-            0 => None,
-            v => Some(v == 1),
-        }
+    pub(super) fn result(&self) -> Option<ArrowResult> {
+        self.0.get().cloned()
     }
 }
 
@@ -433,6 +436,7 @@ impl Simulation {
         ground: &ground::Ground,
         shot: &mut Thrown,
         shooter: [u8; 16],
+        victims: &mut Vec<CriterionEntity>,
         fixture: impl FnOnce(&mut Chunks, &Thrown, f32) -> io::Result<Option<bool>>,
     ) -> io::Result<Option<Waiting>> {
         let Some(contact) = shot.hit else {
@@ -503,7 +507,7 @@ impl Simulation {
             return Ok(None);
         }
         if !(FIRST_ID..END_ID).contains(&id) {
-            let status = Arc::new(AtomicU8::new(0));
+            let status = Arc::new(std::sync::OnceLock::new());
             let reply = ArrowReply(Arc::new(Pending(status.clone())));
             self.players.arrow_hit(live, id, hit, reply);
             return Ok(Some(Waiting(status)));
@@ -636,8 +640,12 @@ impl Simulation {
             let credited = hit.player && self.players.shot_player(hit.owner, live) == Some(shooter);
             if credited {
                 mob.credit_player_hit(shooter);
+                if let Some(criterion) = &mut mob.criterion_hit {
+                    criterion.dealt = hit.impact_damage(&self.registry, mob.kind.id());
+                }
             }
             let mut killed = false;
+            let mut criterion_victim = None;
             self.publish_area_deaths(
                 chunks,
                 ground,
@@ -649,6 +657,9 @@ impl Simulation {
                 }],
                 |pet| {
                     killed = true;
+                    if credited && !trident {
+                        criterion_victim = Some(CriterionEntity::mob(pet));
+                    }
                     if pet.pet_owner().is_some() {
                         let residents = self.mob_snapshot(pos);
                         let attacker =
@@ -666,10 +677,34 @@ impl Simulation {
             {
                 self.clock.score_mob_kill(&name);
             }
+            if credited {
+                self.arrow_kill_criterion(shot, shooter, victims, criterion_victim);
+            }
             self.channel_trident(chunks, &shot.item, strike_at.map(|v| v.floor() as i32));
         }
         self.resolve_arrow(shot, accepted);
         Ok(None)
+    }
+
+    pub(super) fn arrow_kill_criterion(
+        &self,
+        shot: &Thrown,
+        shooter: [u8; 16],
+        victims: &mut Vec<CriterionEntity>,
+        victim: Option<CriterionEntity>,
+    ) {
+        let Projectile::Arrow(arrow) = shot.kind else {
+            return;
+        };
+        if arrow.trident || (arrow.pierce == 0 && victim.is_none()) {
+            return;
+        }
+        victims.extend(victim);
+        self.players
+            .credit_gameplay(shooter, || OwnerEvent::ArrowKilled {
+                victims: victims.clone(),
+                weapon: shot.bow.clone(),
+            });
     }
 
     /// ThrownTrident Channeling: during a thunderstorm a hit on an entity or a

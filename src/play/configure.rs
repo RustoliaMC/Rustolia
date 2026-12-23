@@ -41,15 +41,22 @@ impl Login<'_> {
                 }
                 return Ok(self.slot.take_configuration_packets());
             }
-            ConfigurationRequest::Configure => {
-                // This stage runs on the connection worker. Completing the callback
-                // and draining its packets gates spawn preparation and Finish Configuration.
-                if !(self.events)(self.slot.id, ConfigureEvent::Async(self.world.dimension())) {
-                    return Err(invalid("async configuration callback failed"));
-                }
+            ConfigurationRequest::Configure(task) => {
+                let (complete, done) = std::sync::mpsc::sync_channel(1);
+                let events = self.events.clone();
+                let id = self.slot.id;
+                let dimension = self.world.dimension();
+                std::thread::Builder::new()
+                    .name("rustolia-configure".into())
+                    .spawn(move || {
+                        let _ = complete.send(events(id, ConfigureEvent::Async(dimension)));
+                    })?;
+                let _ = task.set(done);
                 return Ok(self.slot.take_configuration_packets());
             }
-            ConfigurationRequest::PrepareSpawn => return Ok(self.slot.take_configuration_packets()),
+            ConfigurationRequest::Drain | ConfigurationRequest::PrepareSpawn => {
+                return Ok(self.slot.take_configuration_packets());
+            }
             ConfigurationRequest::Open => ConfigureEvent::Open(self.profile.clone()),
             ConfigurationRequest::Links(link) => ConfigureEvent::Links(link),
             ConfigurationRequest::Client(info) => {

@@ -23,7 +23,8 @@ impl BredAnimalsTrigger {
             context.entity_matches(&self.parent, Some(parent))
                 && context.entity_matches(&self.partner, Some(partner))
         };
-        context.optional_entity_matches(&self.child, child)
+        (self.child.is_none()
+            || child.is_some_and(|child| context.entity_matches(&self.child, Some(child))))
             && (pair(parent, partner) || pair(partner, parent))
     }
 }

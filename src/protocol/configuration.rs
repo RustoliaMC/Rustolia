@@ -8,9 +8,12 @@ mod tasks;
 use session::{Barrier, Session};
 pub use tasks::ConfigurationTasks;
 
+type ConfigureTask = std::rc::Rc<std::cell::OnceCell<std::sync::mpsc::Receiver<bool>>>;
+
 pub(crate) enum ConfigurationRequest {
     Conduct(Option<String>, std::rc::Rc<std::cell::OnceCell<Option<String>>>),
-    Configure,
+    Configure(ConfigureTask),
+    Drain,
     PrepareSpawn,
     Open,
     Links(Option<String>),
@@ -212,7 +215,11 @@ impl PreparedConfiguration {
             let (sync, finish) = self.registries.split_at(self.finish_offset);
             session.connection.stream.write_all(sync)?;
             session.optional_tasks()?;
-            session.notify(ConfigurationRequest::Configure)?;
+            let task = ConfigureTask::default();
+            session.notify(ConfigurationRequest::Configure(task.clone()))?;
+            if let Some(done) = task.get() {
+                session.wait_for_configure(done)?;
+            }
             session.notify(ConfigurationRequest::PrepareSpawn)?;
             session.connection.stream.write_all(finish)?;
         }
@@ -332,7 +339,7 @@ mod tests {
                         stages.push("open");
                         None
                     }
-                    ConfigurationRequest::Configure => {
+                    ConfigurationRequest::Configure(_) => {
                         stages.push("configure");
                         Some(Packet {
                             id: if disconnect { 2 } else { 1 },

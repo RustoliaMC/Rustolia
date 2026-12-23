@@ -2,8 +2,9 @@
 //! their awards on this login only, never on a reused entity ID.
 use super::*;
 use crate::advancements::Event;
-type Trigger = (Event, std::borrow::Cow<'static, str>, BuiltinDimension);
+use crate::play::game::advancements::gameplay::{Entity, OwnerEvent};
 use crate::play::game::statistics::LiveCounters;
+type Trigger = (Event, std::borrow::Cow<'static, str>, BuiltinDimension);
 
 type Key = (&'static str, &'static str);
 #[derive(Default)]
@@ -11,6 +12,7 @@ pub(super) struct Pending {
     awards: Mutex<BTreeMap<Key, i32>>,
     live: std::sync::OnceLock<LiveCounters>,
     triggers: Mutex<Vec<(Trigger, u32)>>,
+    gameplay: Mutex<Vec<(BuiltinDimension, OwnerEvent)>>,
 }
 
 impl Pending {
@@ -146,12 +148,46 @@ impl PlayerEntities {
             peer.stat_awards
                 .credit("minecraft:custom", "minecraft:mob_kills", 1);
             peer.stat_awards.credit("minecraft:killed", entity, 1);
-            peer.stat_awards
-                .trigger((Event::Kill, entity, peer.dimension));
+            if entity == "minecraft:ender_dragon" {
+                peer.stat_awards
+                    .trigger((Event::Kill, entity, peer.dimension));
+            }
         }
     }
 
-    pub(in crate::play) fn credit_breeding(&self, id: i32, uuid: [u8; 16], child: &'static str) {
+    pub(in crate::play) fn credit_gameplay(
+        &self,
+        uuid: [u8; 16],
+        event: impl FnOnce() -> OwnerEvent,
+    ) {
+        let Some(players) = self.peers.upgrade() else {
+            return;
+        };
+        let recipient = players
+            .lock()
+            .unwrap()
+            .values()
+            .find(|peer| {
+                self.dimension
+                    .is_none_or(|dimension| peer.dimension == dimension)
+                    && peer.profile.id == uuid
+                    && !peer.quitting
+            })
+            .map(|peer| (peer.dimension, peer.stat_awards.clone()));
+        if let Some((dimension, pending)) = recipient {
+            let event = event();
+            pending.gameplay.lock().unwrap().push((dimension, event));
+        }
+    }
+
+    pub(in crate::play) fn credit_breeding(
+        &self,
+        id: i32,
+        uuid: [u8; 16],
+        parent: &crate::mobs::Mob,
+        partner: &crate::mobs::Mob,
+        child: Option<&crate::mobs::Mob>,
+    ) {
         let Some(players) = self.peers.upgrade() else {
             return;
         };
@@ -162,8 +198,14 @@ impl PlayerEntities {
         {
             peer.stat_awards
                 .credit("minecraft:custom", "minecraft:animals_bred", 1);
-            peer.stat_awards
-                .trigger((Event::Breed, child, peer.dimension));
+            peer.stat_awards.gameplay.lock().unwrap().push((
+                peer.dimension,
+                OwnerEvent::Bred {
+                    parent: Entity::mob(parent),
+                    partner: Entity::mob(partner),
+                    child: child.map(Entity::mob),
+                },
+            ));
         }
     }
 
@@ -203,9 +245,11 @@ impl Slot {
                 .credit("minecraft:custom", "minecraft:player_kills", 1);
             peer.stat_awards
                 .credit("minecraft:killed", "minecraft:player", 1);
-            peer.stat_awards
-                .trigger((Event::Kill, "minecraft:player", peer.dimension));
         }
+    }
+
+    pub(in crate::play) fn take_gameplay_criteria(&self) -> Vec<(BuiltinDimension, OwnerEvent)> {
+        std::mem::take(&mut *self.stat_awards.gameplay.lock().unwrap())
     }
 
     pub(in crate::play) fn take_criteria(&self) -> Vec<(Trigger, u32)> {

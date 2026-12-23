@@ -278,7 +278,7 @@ impl<'a> Mates<'a> {
                 && let Ok(id) = i32::try_from(player.id())
             {
                 sim.players
-                    .credit_breeding(id, *uuid, child.as_ref().unwrap_or(parent).kind.id());
+                    .credit_breeding(id, *uuid, parent, partner, child.as_ref());
             }
             if value > 0 && sim.clock.rules().mob_drops {
                 rewards.push(ground::BreedingReward {

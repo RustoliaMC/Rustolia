@@ -20,6 +20,7 @@ pub(super) enum Barrier {
     Conduct,
     ResourcePack,
     Finish,
+    Async,
 }
 
 pub(super) struct Session<'a, S> {
@@ -193,12 +194,74 @@ impl<'a, S: Read + Write> Session<'a, S> {
     }
 
     pub fn wait_for(&mut self, expected: Barrier) -> io::Result<()> {
+        self.wait(expected, None)
+    }
+
+    pub fn wait_for_configure(&mut self, done: &std::sync::mpsc::Receiver<bool>) -> io::Result<()> {
+        self.wait(Barrier::Async, Some(done))
+    }
+
+    fn configuration_ready(&mut self) -> io::Result<bool> {
+        if self.keepalive.remaining(self.now()).is_zero() {
+            return self.disconnect("disconnect.timeout");
+        }
+        if let Some(id) = self.keepalive.poll(self.now()).challenge {
+            self.connection.send(4, &id.to_be_bytes())?;
+        }
+        self.connection.flush_packets()?;
+        if self.connection.has_buffered_input() {
+            return Ok(true);
+        }
+        let socket = self
+            .socket
+            .ok_or_else(|| invalid("missing configuration socket"))?;
+        let socket = socket(self.connection.stream());
+        socket.set_read_timeout(Some(Duration::from_millis(10)))?;
+        // Peek only for readiness. The configuration reader owns all frame
+        // decoding, including partial frames and the encrypted stream position.
+        match socket.peek(&mut [0]) {
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => Ok(true),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn wait(
+        &mut self,
+        expected: Barrier,
+        task: Option<&std::sync::mpsc::Receiver<bool>>,
+    ) -> io::Result<()> {
         // Sending the terminal packet closes the outbound listener. Accept
         // replies already in flight, without issuing any new challenges.
         let deadline =
             (expected == Barrier::Finish).then(|| Instant::now() + Duration::from_secs(15));
         let mut budget = 64;
         while budget != 0 {
+            if let Some(task) = task {
+                use std::sync::mpsc::TryRecvError;
+                let completion = task.try_recv();
+                self.notify(ConfigurationRequest::Drain)?;
+                match completion {
+                    Ok(true) => return Ok(()),
+                    Ok(false) | Err(TryRecvError::Disconnected) => {
+                        return self.disconnect("multiplayer.disconnect.configuration_error");
+                    }
+                    Err(TryRecvError::Empty) => (),
+                }
+                if !self.configuration_ready()? {
+                    continue;
+                }
+            }
             let packet = self.receive(deadline)?;
             let body = packet.payload.as_slice();
             budget -= 1;
@@ -398,6 +461,106 @@ mod tests {
             .unwrap();
         let (server, _) = listener.accept().unwrap();
         (Connection::new(client), Connection::new(server))
+    }
+
+    #[test]
+    fn async_configuration_services_cookie_waits_before_spawn_and_finish() -> io::Result<()> {
+        use crate::registry::ConfigPacket;
+        use std::sync::mpsc;
+        use std::thread;
+
+        let (mut server, mut client) = pair();
+        let prepared = super::super::PreparedConfiguration::build(
+            &[ConfigPacket {
+                id: 15,
+                payload: vec![0],
+            }],
+            "Test",
+            None,
+        )?;
+        let client = thread::spawn(move || -> io::Result<()> {
+            assert_eq!(client.receive()?.id, 1);
+            assert_eq!(client.receive()?.id, 15);
+            client.send(7, &[0])?;
+            let key = "test:configure";
+            let mut cookie = Vec::new();
+            put_string(&mut cookie, key);
+            for response in [Some(b"ok".as_slice()), None] {
+                let packet = client.receive()?;
+                assert_eq!((packet.id, packet.payload), (0, cookie.clone()));
+                let mut data = cookie.clone();
+                match response {
+                    Some(bytes) => {
+                        data.extend_from_slice(&[1, bytes.len() as u8]);
+                        data.extend_from_slice(bytes);
+                    }
+                    None => data.push(0),
+                }
+                // A pong can arrive while the callback is blocked.
+                client.send(5, &[0; 4])?;
+                client.send(1, &data)?;
+            }
+            assert_eq!(client.receive()?.payload, [42]);
+            assert_eq!(client.receive()?.id, 3);
+            client.send(3, &[])
+        });
+
+        let (queue, packets) = mpsc::channel();
+        let (reply, cookies) = mpsc::channel();
+        let mut cookies = Some(cookies);
+        let mut handler = |request| {
+            match request {
+                ConfigurationRequest::Configure(task) => {
+                    let mut key = Vec::new();
+                    put_string(&mut key, "test:configure");
+                    let (complete, done) = mpsc::channel();
+                    let queue = queue.clone();
+                    let cookies = cookies.take().unwrap();
+                    thread::spawn(move || {
+                        for expected in [Some(b"ok".to_vec()), None] {
+                            queue
+                                .send(Packet {
+                                    id: 0,
+                                    payload: key.clone(),
+                                })
+                                .unwrap();
+                            assert_eq!(
+                                cookies.recv_timeout(Duration::from_secs(2)).unwrap(),
+                                expected
+                            );
+                        }
+                        complete.send(true).unwrap();
+                    });
+                    assert!(task.set(done).is_ok());
+                }
+                ConfigurationRequest::Cookie(key, value) => {
+                    assert_eq!(key, "test:configure");
+                    reply.send(value).unwrap();
+                }
+                ConfigurationRequest::PrepareSpawn => {
+                    return Ok(vec![Packet {
+                        id: 1,
+                        payload: vec![42],
+                    }]);
+                }
+                _ => (),
+            }
+            Ok(packets.try_iter().collect())
+        };
+        let result = prepared
+            .configure_with_handler(
+                &mut server,
+                &ConfigurationTasks::default(),
+                Some(|stream| stream),
+                false,
+                Some(&mut handler),
+                None,
+            )
+            .map(|_| ());
+        drop(server);
+        result?;
+        client.join().unwrap()?;
+        Ok(())
     }
 
     #[test]

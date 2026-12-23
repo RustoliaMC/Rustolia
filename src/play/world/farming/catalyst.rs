@@ -3,6 +3,7 @@
 //! block entity phase, without holding the entity or chunk locks over hooks.
 use super::*;
 use crate::chunk::catalyst::{Catalyst, ID, LIMIT};
+use crate::play::game::advancements::gameplay::{Entity, OwnerEvent};
 use crate::random::RandomSource;
 use crate::sculk::{Cursor, Level};
 
@@ -48,7 +49,7 @@ pub(in crate::play::world) struct Bloom {
     origin: Pos,
     start: Pos,
     reward: i32,
-    player: Option<[u8; 16]>,
+    criterion: Option<([u8; 16], OwnerEvent)>,
 }
 
 impl Bloom {
@@ -92,7 +93,7 @@ impl Bloom {
             origin: nearest?,
             start: [x, (source[1] + 0.5).floor() as i32, z],
             reward: 0,
-            player: None,
+            criterion: None,
         })
     }
 
@@ -117,11 +118,11 @@ impl Bloom {
         }
         sim.dirty.mark(key, loaded);
         if self.reward > 0
-            && let Some(uuid) = self.player
+            && let Some((uuid, criterion)) = self.criterion
             && let Some(owner) = sim.owner.upgrade()
             && sim.players.cloud_shooter(uuid, &owner).is_some()
         {
-            sim.players.kill_near_catalyst(uuid);
+            sim.players.credit_gameplay(uuid, || criterion);
         }
         Ok(())
     }
@@ -150,7 +151,19 @@ impl mobs::Simulation {
                     .is_some_and(|owner| self.players.shot_player(attacker, &owner) == Some(uuid))
             })
         {
-            bloom.player = Some(uuid);
+            bloom.criterion = Some((
+                uuid,
+                OwnerEvent::Killed {
+                    victim: Entity::mob(mob),
+                    source: self.criterion_source(
+                        mob,
+                        mob.damage_type,
+                        mob.attacker,
+                        mob.direct_hit,
+                    ),
+                    near_catalyst: true,
+                },
+            ));
         }
         Ok(Some(bloom))
     }
@@ -162,7 +175,7 @@ impl World {
         view: &View,
         source: [f64; 3],
         reward: i32,
-        player: Option<[u8; 16]>,
+        criterion: Option<([u8; 16], OwnerEvent)>,
     ) -> io::Result<bool> {
         if self.mobs.get().is_none() {
             return Ok(false);
@@ -174,7 +187,7 @@ impl World {
                 return Ok(false);
             };
             bloom.reward = reward;
-            bloom.player = player;
+            bloom.criterion = criterion;
             bloom.enqueue(simulation.get().unwrap(), chunks)?;
             Ok(true)
         })?

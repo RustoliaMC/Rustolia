@@ -128,27 +128,8 @@ impl PlayerEntities {
     }
 
     /// Called only for a raider whose head item matched the captain banner.
-    /// The voluntary_exile advancement is a kill predicate in this version.
-    pub(in crate::play) fn ghast_kill(&self, uuid: [u8; 16], reflected: bool, overworld: bool) {
-        self.credit_criteria(
-            uuid,
-            [
-                reflected.then_some((Event::GhastKill, "fireball")),
-                overworld.then_some((Event::GhastKill, "overworld")),
-            ]
-            .into_iter()
-            .flatten(),
-        );
-    }
-
     pub(in crate::play) fn raid_captain(&self, uuid: [u8; 16]) {
         self.credit_criteria(uuid, std::iter::once((Event::RaidCaptain, "")));
-    }
-
-    /// SculkCatalystListener credits the last player attacker only when
-    /// it receives a death with available experience and positive reward.
-    pub(in crate::play) fn kill_near_catalyst(&self, uuid: [u8; 16]) {
-        self.credit_criteria(uuid, std::iter::once((Event::KillNearCatalyst, "")));
     }
 
     /// VibrationSystem.User.isValidVibration rejects careful stepping

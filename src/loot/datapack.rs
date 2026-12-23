@@ -19,7 +19,7 @@ use crate::predicates::{
     world::{BlockEntityView, BlockPos, Position, PropertyDomain, StateKind, WorldView},
 };
 use crate::protocol::invalid;
-pub(crate) use entity::LiveReward;
+pub(crate) use entity::{Actor as CriterionActor, LiveReward};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt, sync::Arc};
 

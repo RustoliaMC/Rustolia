@@ -33,6 +33,7 @@ pub(super) struct Flight {
     pub(super) pending_launch: bool,
     approved_pearl: Option<Contact>,
     arrow_reply: Option<arrows::Waiting>,
+    arrow_victims: Vec<CriterionEntity>,
     retired: u8,
     // The player loop owns live boosts. These copies only participate in saves.
     boost_snapshot: bool,
@@ -80,6 +81,7 @@ impl Flight {
             pending_launch: false,
             approved_pearl: None,
             arrow_reply: None,
+            arrow_victims: Vec::new(),
             retired: 0,
             boost_snapshot: false,
             redirected_contact: None,
@@ -513,7 +515,18 @@ impl Simulation {
                 let mut flight = original.clone();
                 let shot = &mut flight.shot;
                 if let Some(reply) = &flight.arrow_reply {
-                    if let Some(accepted) = reply.result() {
+                    if let Some((accepted, victim)) = reply.result() {
+                        if accepted
+                            && shot.player_arrow()
+                            && self.players.shot_player(shot.owner, live) == Some(flight.shooter)
+                        {
+                            self.arrow_kill_criterion(
+                                shot,
+                                flight.shooter,
+                                &mut flight.arrow_victims,
+                                victim,
+                            );
+                        }
                         self.resolve_arrow(shot, accepted);
                         flight.arrow_reply = None;
                         if matches!(shot.kind, ProjectileKind::Arrow(a) if a.drop_on_rejection) {
@@ -1251,6 +1264,7 @@ impl Simulation {
                                     ground,
                                     shot,
                                     flight.shooter,
+                                    &mut flight.arrow_victims,
                                     |chunks, shot, damage| {
                                         self.hit_projectile_fixture(
                                             chunks,

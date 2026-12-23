@@ -211,7 +211,7 @@ impl Player {
         let meta = crate::menu::metadata(session.registry, &cleared)?;
         self.crossbow_volley(
             slot,
-            cleared,
+            cleared.clone(),
             ammo,
             session,
             |player, session, shot| player.launch_crossbow(session, hand, shot),
@@ -220,6 +220,10 @@ impl Player {
                 Ok(())
             },
         )?;
+        let fired = self.inventory[slot].clone().unwrap_or(cleared);
+        self.advance_with_item(session, &fired, |item| {
+            crate::triggers::TriggerEvent::ShotCrossbow { item }
+        })?;
         self.stats.increment(session, statistics::USED, ID, 1);
         session.flush_effects(true)?;
         self.complete_item_action(session, slot, &weapon, None)?;

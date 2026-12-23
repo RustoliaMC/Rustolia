@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod events;
+pub(in crate::play) mod gameplay;
 mod location;
 mod storage;
 mod wire;

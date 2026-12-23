@@ -437,7 +437,8 @@ impl Eggs {
                     && player.attached_chunk().is_some_and(|p| live.owns(p))
                     && let Ok(id) = i32::try_from(player.id())
                 {
-                    sim.players.credit_breeding(id, *uuid, parent.kind.id());
+                    sim.players
+                        .credit_breeding(id, *uuid, parent, partner, None);
                 }
                 if value > 0 && sim.clock.rules().mob_drops {
                     rewards.push(ground::BreedingReward {

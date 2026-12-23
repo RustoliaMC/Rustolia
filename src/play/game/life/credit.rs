@@ -27,7 +27,7 @@ impl Killer {
     }
 }
 
-fn local_mob<T>(
+pub(super) fn local_mob<T>(
     victim: &Slot,
     world: &World,
     uuid: [u8; 16],

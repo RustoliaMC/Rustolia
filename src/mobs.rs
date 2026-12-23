@@ -1394,6 +1394,7 @@ pub(crate) struct Mob {
     /// own hand state (e.g. Allay) retain that state as the single owner.
     pub(crate) protectors: Option<Box<[Option<crate::player_data::Item>; 2]>>,
     pub(crate) direct_hit: Option<DamageActor>,
+    pub(crate) criterion_hit: Option<CriterionHit>,
     pub damage_type: &'static str,
     pub attacker: Option<i32>,
     /// Distinct direct source for a projectile DamageEvent. Like attacker,
@@ -1745,6 +1746,7 @@ impl Mob {
             plugin_equipment: None,
             plugin_teleports: 0,
             direct_hit: None,
+            criterion_hit: None,
             damage_type: "minecraft:generic",
             attacker: None,
             damage_projectile: None,
@@ -1925,6 +1927,15 @@ pub(crate) struct Strike {
     pub armed: bool,
     pub trial_knockback: bool,
     pub baby_zombie: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CriterionHit {
+    pub attacker: i32,
+    pub cause: &'static str,
+    pub dealt: f32,
+    pub taken: f32,
+    pub direct: Option<DamageActor>,
 }
 
 /// A projectile can be discarded before the death table runs.

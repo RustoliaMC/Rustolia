@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    advancements::gameplay::{
+        Damage as CriterionDamage, Entity as CriterionEntity, OwnerEvent, Source as CriterionSource,
+    },
+    *,
+};
 use crate::effects::{ActiveEffects, Kind};
 use crate::living_combat::knockback_after_resistance;
 use crate::player_data::{Exposure, FoodChange, Vitals};
@@ -125,6 +130,194 @@ impl Impact<'_> {
             Self::Potion(hit) => hit.shooter.as_ref().map(|player| player.id),
             _ => None,
         }
+    }
+}
+
+fn criterion_actor(
+    session: &Session<'_>,
+    id: i32,
+    kind: &'static str,
+    pos: [f64; 3],
+) -> CriterionEntity {
+    let players = session.slot.roster.entities_for(session.world.dimension());
+    if let Some(player) = players
+        .plugin_player_uuid(id)
+        .and_then(|uuid| players.loot_player(uuid))
+    {
+        return CriterionEntity::Player(Arc::new(player));
+    }
+    if let Some(mob) = session
+        .world
+        .mob_snapshot(session.view.center)
+        .iter()
+        .flat_map(|group| group.iter())
+        .find(|mob| mob.id == id)
+    {
+        return CriterionEntity::mob(mob);
+    }
+    CriterionEntity::identity(id, kind, pos)
+}
+
+fn criterion_source(
+    session: &Session<'_>,
+    cause: &'static str,
+    impact: Option<Impact<'_>>,
+    origin: Option<[f64; 3]>,
+    breath: Option<i32>,
+) -> CriterionSource {
+    let actor = |id, kind, pos| criterion_actor(session, id, kind, pos);
+    let mob = |id, data: &crate::play::HitMob| actor(id, data.kind, data.pose.pos);
+    let player = |id| actor(id, "minecraft:player", origin.unwrap_or_default());
+    let identity = CriterionEntity::identity;
+    let command = |(id, _, kind, pos): crate::play::CommandDamageActor| actor(id, kind, pos);
+    let (attacker, projectile, direct) = match impact {
+        Some(Impact::Command(hit)) => {
+            let source = hit.event();
+            let direct = source.cause.map(|(id, ..)| id) == source.direct.map(|(id, ..)| id);
+            (
+                source.cause.map(command),
+                source.direct.filter(|_| !direct).map(command),
+                direct,
+            )
+        }
+        Some(Impact::Player(request, _)) => (Some(player(request.hit.player)), None, true),
+        Some(Impact::Mob(hit, roster::MobContact::Spit(id, _, pose))) => (
+            Some(actor(hit.source, hit.kind.id(), hit.pose.pos)),
+            Some(identity(id, "minecraft:llama_spit", pose.pos)),
+            false,
+        ),
+        Some(Impact::Mob(hit, _)) => (
+            Some(actor(hit.source, hit.kind.id(), hit.pose.pos)),
+            None,
+            true,
+        ),
+        Some(Impact::Dragon(hit)) => (
+            Some(actor(hit.source, "minecraft:ender_dragon", hit.origin)),
+            None,
+            true,
+        ),
+        Some(Impact::Creeper(hit)) => (
+            Some(actor(hit.id, "minecraft:creeper", hit.pose.pos)),
+            None,
+            true,
+        ),
+        Some(Impact::Arrow(hit, _)) => {
+            let kind = match hit.ammo.id.as_str() {
+                "minecraft:trident" => "minecraft:trident",
+                "minecraft:spectral_arrow" => "minecraft:spectral_arrow",
+                _ => "minecraft:arrow",
+            };
+            let owner = hit
+                .shooter_mob
+                .as_ref()
+                .map(|data| mob(hit.owner, data))
+                .or_else(|| (hit.player && hit.owner > 0).then(|| player(hit.owner)));
+            (owner, Some(identity(hit.id, kind, hit.pose.pos)), false)
+        }
+        Some(Impact::Fireball(hit)) => {
+            let kind = if hit.wither.is_some() {
+                "minecraft:wither_skull"
+            } else if hit.power.is_some() {
+                "minecraft:fireball"
+            } else {
+                "minecraft:small_fireball"
+            };
+            let owner = hit
+                .shooter_mob
+                .as_ref()
+                .map(|data| mob(hit.owner, data))
+                .or_else(|| hit.player().then(|| player(hit.owner)));
+            (owner, Some(identity(hit.id, kind, hit.pose.pos)), false)
+        }
+        Some(Impact::Wind(hit, _)) => {
+            let kind = if hit.breeze {
+                "minecraft:breeze_wind_charge"
+            } else {
+                "minecraft:wind_charge"
+            };
+            let owner = hit
+                .shooter_mob
+                .as_ref()
+                .map(|data| mob(hit.owner, data))
+                .or_else(|| (hit.owner > 0).then(|| player(hit.owner)));
+            (owner, Some(identity(hit.id, kind, hit.pose.pos)), false)
+        }
+        Some(Impact::Firework(hit, owner)) => (
+            owner
+                .map(|(id, _)| player(id))
+                .or_else(|| hit.villager.as_ref().map(|(id, data)| mob(*id, data)))
+                .or_else(|| hit.attached.then(|| player(session.slot.id))),
+            Some(identity(hit.id, "minecraft:firework_rocket", hit.pose.pos)),
+            false,
+        ),
+        Some(Impact::Tnt(hit, owner)) => (
+            owner.map(|(id, ..)| player(id)),
+            Some(identity(
+                hit.id,
+                if hit.minecart {
+                    "minecraft:tnt_minecart"
+                } else {
+                    "minecraft:tnt"
+                },
+                hit.pose.pos,
+            )),
+            false,
+        ),
+        Some(Impact::Crystal((id, _, pos, _), owner)) => (
+            owner.map(|(id, ..)| player(id)),
+            Some(identity(id, "minecraft:end_crystal", pos)),
+            false,
+        ),
+        Some(Impact::Falling((id, _, pose, _, _))) => {
+            let entity = identity(id, "minecraft:falling_block", pose.pos);
+            (Some(entity), None, true)
+        }
+        Some(Impact::Fangs(hit, (id, _, pose))) => (
+            (hit.source > 0).then(|| actor(hit.source, hit.kind.id(), hit.pose.pos)),
+            Some(identity(id, "minecraft:evoker_fangs", pose.pos)),
+            false,
+        ),
+        Some(Impact::Bullet(hit)) => (
+            hit.owner
+                .map(|(id, ..)| actor(id, "minecraft:shulker", hit.pose.pos)),
+            Some(identity(hit.id, "minecraft:shulker_bullet", hit.pose.pos)),
+            false,
+        ),
+        Some(Impact::Potion(hit)) => (
+            hit.shooter
+                .as_ref()
+                .map(|p| player(p.id))
+                .or_else(|| breath.map(|id| actor(id, "minecraft:ender_dragon", hit.point))),
+            Some(identity(
+                hit.projectile,
+                match hit.cause {
+                    crate::play::EffectCause::AreaEffectCloud { .. } => {
+                        "minecraft:area_effect_cloud"
+                    }
+                    _ => "minecraft:splash_potion",
+                },
+                hit.point,
+            )),
+            false,
+        ),
+        Some(Impact::PluginBlast(hit, pos, owner)) => (
+            owner
+                .map(|(id, ..)| player(id))
+                .or_else(|| hit.cause_actor.map(command)),
+            hit.actor
+                .map(command)
+                .or_else(|| hit.tnt.then(|| identity(hit.id, "minecraft:tnt", pos))),
+            hit.causing.is_some_and(|(id, _)| id == hit.id),
+        ),
+        Some(Impact::Pearl(..) | Impact::BlockBlast(..) | Impact::Lightning(_)) | None => {
+            (None, None, true)
+        }
+    };
+    CriterionSource {
+        cause,
+        attacker,
+        projectile,
+        direct,
     }
 }
 
@@ -1784,7 +1977,6 @@ impl Player {
             let stopped = -blocking;
             let intact =
                 self.apply_block_effects(session, block, stopped, animate && blocked, warden)?;
-            self.advance_event(session, crate::advancements::Event::Blocked, cause)?;
             if (stopped < incoming || ravager)
                 && !explosion
                 && let Some(origin) = block.origin
@@ -1935,6 +2127,24 @@ impl Player {
             }
             session.entity_event(25, &body)?;
         }
+        let players = session.slot.roster.entities_for(session.world.dimension());
+        let damage = CriterionDamage {
+            dealt: incoming,
+            taken: last,
+            blocked,
+        };
+        let victim = (self.dead() || player.is_some()).then(|| {
+            CriterionEntity::Player(Arc::new(crate::mobs::LootPlayer {
+                id: session.slot.id,
+                pos: self.pose.pos,
+                equipment: std::array::from_fn(|i| {
+                    self.inventory[self.equipment_indices()[i]].clone()
+                }),
+                luck: 0.,
+            }))
+        });
+        let criterion_source = (self.advancements.is_some() || victim.is_some())
+            .then(|| criterion_source(session, cause, strike, origin, breath));
         let mut credit = None;
         let mut death = if self.dead() && (kill || !self.check_death_protection(session, cause)?) {
             credit = self.life.kill_credit(session.slot, session.world);
@@ -1967,6 +2177,14 @@ impl Player {
                 bee,
                 strike.and_then(Impact::event_source),
                 credit.as_ref(),
+                victim
+                    .as_ref()
+                    .zip(criterion_source.as_ref())
+                    .map(|(victim, source)| OwnerEvent::Killed {
+                        victim: victim.clone(),
+                        source: source.clone(),
+                        near_catalyst: true,
+                    }),
                 message,
             )?
         } else {
@@ -2002,10 +2220,44 @@ impl Player {
             self.stats.reset(session, "minecraft:time_since_death");
             self.stats.reset(session, "minecraft:time_since_rest");
             session.time.score_death(&session.slot.name);
-            if credit.is_some() {
-                self.advance_event(session, crate::advancements::Event::Death, "")?;
+            if let Some(killer) = &credit {
+                let attacker = match killer {
+                    credit::Killer::Player(uuid, _) => players
+                        .loot_player(*uuid)
+                        .map(|player| CriterionEntity::Player(Arc::new(player))),
+                    credit::Killer::Mob(kind, _) => self
+                        .life
+                        .last_hurt_by_mob
+                        .and_then(|(uuid, _)| {
+                            credit::local_mob(
+                                session.slot,
+                                session.world,
+                                uuid,
+                                CriterionEntity::mob,
+                            )
+                        })
+                        .or_else(|| {
+                            session
+                                .world
+                                .dragon()
+                                .filter(|_| *kind == "minecraft:ender_dragon")
+                                .map(|dragon| {
+                                    CriterionEntity::identity(dragon.id, kind, dragon.pose.pos)
+                                })
+                        }),
+                };
+                if let Some((attacker, source)) = attacker.zip(criterion_source.as_ref()) {
+                    self.advance_killed_by(session, &attacker, source)?;
+                }
             }
             if let Some(credit::Killer::Player(uuid, name)) = credit {
+                if let Some((victim, source)) = victim.as_ref().zip(criterion_source.as_ref()) {
+                    players.credit_gameplay(uuid, || OwnerEvent::Killed {
+                        victim: victim.clone(),
+                        source: source.clone(),
+                        near_catalyst: false,
+                    });
+                }
                 session.slot.credit_killer(uuid);
                 session.time.score_player_kill(&name, &session.slot.name);
             }
@@ -2230,6 +2482,19 @@ impl Player {
                     height,
                     &angles,
                 )?;
+            }
+        }
+        if let Some(source) = criterion_source {
+            self.advance_hurt(session, None, &source, damage)?;
+            if let Some((uuid, victim)) = player.zip(victim)
+                && (uuid == session.slot.profile_id
+                    || Life::local_player(session.slot, session.world, uuid).is_some())
+            {
+                players.credit_gameplay(uuid, || OwnerEvent::Hurt {
+                    victim,
+                    source,
+                    damage,
+                });
             }
         }
         // Paper queues the health update until hurtServer returns, after

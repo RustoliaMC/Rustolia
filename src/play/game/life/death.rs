@@ -566,6 +566,7 @@ impl Player {
         bee: Option<(i32, crate::play::HitMob)>,
         command: Option<crate::play::CommandDamageSource>,
         credit: Option<&credit::Killer>,
+        catalyst_criterion: Option<OwnerEvent>,
         message: Component,
     ) -> io::Result<Option<DeathMessages>> {
         let (mut inventory, mut drops) = self.death_inventory(session.registry)?;
@@ -689,7 +690,9 @@ impl Player {
                 self.experience.level.saturating_mul(7).min(100)
             },
             match credit {
-                Some(credit::Killer::Player(uuid, _)) => Some(*uuid),
+                Some(credit::Killer::Player(uuid, _)) => {
+                    catalyst_criterion.map(|criterion| (*uuid, criterion))
+                }
                 _ => None,
             },
         )?;

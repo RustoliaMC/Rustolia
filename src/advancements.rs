@@ -145,7 +145,8 @@ enum Trigger {
         effects: Vec<String>,
     },
     Blocked {
-        types: Vec<String>,
+        #[serde(rename = "types")]
+        _types: Vec<String>,
     },
     Event {
         event: Event,
@@ -306,11 +307,37 @@ impl Advancements {
                         }
                         tree.effects.push((target, required));
                     }
-                    Some(Trigger::Blocked { types }) => {
-                        let events = tree.events.entry(Event::Blocked).or_default();
-                        for damage in types {
-                            let key = damage.strip_prefix("minecraft:").unwrap_or(&damage);
-                            events.entry(key.to_owned()).or_default().push(target);
+                    Some(Trigger::Blocked { .. })
+                    | Some(Trigger::Event {
+                        event:
+                            Event::Breed | Event::Death | Event::GhastKill | Event::KillNearCatalyst,
+                        ..
+                    }) => {
+                        tree.restore_snapshot_criterion(
+                            target,
+                            &row.id,
+                            criteria.last().unwrap(),
+                            &mut vanilla,
+                        )?;
+                    }
+                    Some(Trigger::Event {
+                        event: Event::Kill,
+                        key,
+                    }) => {
+                        tree.restore_snapshot_criterion(
+                            target,
+                            &row.id,
+                            criteria.last().unwrap(),
+                            &mut vanilla,
+                        )?;
+                        // The dragon runtime also uses the legacy kill index.
+                        if key.is_empty() || key == "minecraft:ender_dragon" {
+                            tree.events
+                                .entry(Event::Kill)
+                                .or_default()
+                                .entry(key)
+                                .or_default()
+                                .push(target);
                         }
                     }
                     Some(Trigger::Event { event, key }) => tree

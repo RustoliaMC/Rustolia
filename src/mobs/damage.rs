@@ -66,6 +66,9 @@ impl Strike {
 impl Mob {
     pub(crate) fn record_direct(&mut self, id: i32, kind: &'static str, pos: [f64; 3]) {
         self.direct_hit = Some(super::DamageActor { id, kind, pos });
+        if let Some(hit) = &mut self.criterion_hit {
+            hit.direct = self.direct_hit;
+        }
     }
 
     pub(crate) fn pet_owner(&self) -> Option<[u8; 16]> {
@@ -1044,6 +1047,13 @@ impl Mob {
             self.reset_love();
         }
         self.last_damage = damage;
+        self.criterion_hit = attacker.map(|attacker| super::CriterionHit {
+            attacker,
+            cause,
+            dealt: damage,
+            taken: damage,
+            direct: None,
+        });
         if self.kind == Kind::IronGolem {
             let max = self.max_health();
             let cracks = |health: f32| {

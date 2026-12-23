@@ -117,11 +117,6 @@ impl Advancements {
                 "allay_deliver_cake_to_note_block",
                 TypedCriterion::AllayDropItemOnBlock(_),
             ) => Some((Event::AllayCake, "")),
-            (
-                "minecraft:husbandry/bred_all_animals",
-                "minecraft:frog" | "minecraft:turtle" | "minecraft:sniffer",
-                TypedCriterion::BredAnimals(_),
-            ) => Some((Event::Breed, name)),
             _ => None,
         };
         if let Some((event, key)) = event {
