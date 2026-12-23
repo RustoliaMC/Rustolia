@@ -477,6 +477,15 @@ impl Actor {
 
 impl Fight {
     fn write(&mut self, world: &World, record: Option<Compound>) -> io::Result<()> {
+        self.write_dragon(world, record, false)
+    }
+
+    fn write_dragon(
+        &mut self,
+        world: &World,
+        record: Option<Compound>,
+        adopt_external: bool,
+    ) -> io::Result<()> {
         let root = world.save.root();
         if saved::read_saved(root, FILE)? != self.document {
             return Err(invalid("dragon data changed outside the fight"));
@@ -487,8 +496,8 @@ impl Fight {
         };
         if let Some(entity) = record {
             let uuid = entity.get("UUID").unwrap();
-            let external =
-                self.external_uuid().is_some() && fields.get("dragon_uuid") == Some(uuid);
+            let external = adopt_external
+                || self.external_uuid().is_some() && fields.get("dragon_uuid") == Some(uuid);
             fields.insert("dragon_uuid", uuid.clone());
             if !external {
                 next.insert(ENTITY, Tag::Compound(entity));

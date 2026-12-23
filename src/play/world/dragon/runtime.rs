@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicUsize;
 pub(super) type PhaseHook = Arc<dyn Fn(Dragon, i32) -> Option<i32> + Send + Sync>;
 
 type Handle = Arc<Mutex<Option<Actor>>>;
+const DRAGON_RECOVERY_TICKS: usize = 1_200;
 
 thread_local! {
     // Entity queries made by a listener see the current phase without
@@ -27,6 +28,7 @@ pub(in crate::play::world) struct Runtime {
     independent: Mutex<std::collections::BTreeMap<i32, Handle>>,
     pub(super) ritual: ritual::Ritual,
     viewers: AtomicUsize,
+    missing_dragon_ticks: AtomicUsize,
     phase_events: std::sync::OnceLock<PhaseHook>,
     fireball_events: std::sync::OnceLock<crate::play::DragonFireballEvents>,
 }
@@ -157,45 +159,76 @@ impl World {
         if self.dragon.ritual.pending() {
             self.drive_ritual()?;
         }
-        if ticket
+        let watching = ticket
             .as_ref()
-            .is_some_and(|t| Arc::ptr_eq(&t.runtime, &self.dragon))
-        {
-            if self.fight_dragon().is_none() && !self.dragon.ritual.active() {
-                *ticket = None;
-            }
+            .is_some_and(|t| Arc::ptr_eq(&t.runtime, &self.dragon));
+        if watching && (self.fight_dragon().is_some() || self.dragon.ritual.active()) {
             return Ok(());
         }
-        *ticket = None;
+        if !watching {
+            *ticket = None;
+        }
         let mut guard = self.dragon_fight.lock().unwrap();
         let Some(fight) = guard.as_mut().filter(|f| {
             (!f.killed || self.dragon.ritual.active()) && !f.needs_scan && f.location.is_some()
         }) else {
+            *ticket = None;
             return Ok(());
         };
-        let window = self.window(CENTER, None)?;
+        let new_window = if watching {
+            None
+        } else {
+            if fight.external_uuid().is_some() && self.in_place_java() {
+                // Publish the Java entity regions before treating the reference as missing.
+                let (Some(ground), Some(sim)) = (self.ground.get(), self.mobs.get()) else {
+                    return Ok(());
+                };
+                ground.activate_java_entities(sim)?;
+            }
+            Some(self.window(CENTER, None)?)
+        };
         if !fight.killed && self.fight_dragon().is_none() {
             if let Some(uuid) = fight.external_uuid() {
-                // A Java fight references the entity region, never spawn a
-                // second boss while that region is still being activated.
-                if !self.dragon.bodies().iter().any(|d| d.uuid == uuid) {
-                    return Ok(());
-                }
-                let route = Route::load(self)?;
-                if !self.dragon.adopt(uuid, route, fight.previously_killed) {
-                    return Ok(());
-                }
+                self.recover_dragon(fight, uuid)?;
             } else {
-                let actor = Actor::load(self, fight)?;
-                fight.write(self, Some(actor.record()?))?;
-                *self.dragon.actor.lock().unwrap() = Some(actor);
+                self.load_fight_dragon(fight)?;
             }
         }
-        self.dragon.viewers.fetch_add(1, Ordering::Release);
-        *ticket = Some(DragonTicket {
-            _window: window,
-            runtime: self.dragon.clone(),
-        });
+        if let Some(window) = new_window {
+            self.dragon.viewers.fetch_add(1, Ordering::Release);
+            *ticket = Some(DragonTicket {
+                _window: window,
+                runtime: self.dragon.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn recover_dragon(&self, fight: &mut Fight, expected: [u8; 16]) -> io::Result<()> {
+        let expired =
+            self.dragon.missing_dragon_ticks.load(Ordering::Relaxed) >= DRAGON_RECOVERY_TICKS;
+        if let Some(id) = self.dragon.recovery_candidate(expected, expired) {
+            let route = Route::load(self)?;
+            if self.dragon.adopt(id, route, fight.previously_killed, |actor| {
+                if actor.body.uuid != expected {
+                    // A Java survivor still belongs to the entity region.
+                    fight.write_dragon(self, Some(actor.record()?), actor.java)?;
+                }
+                Ok(())
+            })? {
+                self.dragon.missing_dragon_ticks.store(0, Ordering::Relaxed);
+            }
+        } else if expired {
+            self.load_fight_dragon(fight)?;
+            self.dragon.missing_dragon_ticks.store(0, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn load_fight_dragon(&self, fight: &mut Fight) -> io::Result<()> {
+        let actor = Actor::load(self, fight)?;
+        fight.write(self, Some(actor.record()?))?;
+        *self.dragon.actor.lock().unwrap() = Some(actor);
         Ok(())
     }
 
@@ -405,27 +438,53 @@ impl Runtime {
             .insert(actor.body.id, Arc::new(Mutex::new(Some(actor))));
     }
 
-    fn adopt(&self, uuid: [u8; 16], route: Route, previously_killed: bool) -> bool {
+    fn recovery_candidate(&self, expected: [u8; 16], expired: bool) -> Option<i32> {
+        let actors = self.independent.lock().unwrap();
+        let mut survivor = None;
+        for (&id, handle) in actors.iter() {
+            let guard = handle.lock().unwrap();
+            if let Some(actor) = guard.as_ref() {
+                if actor.java && actor.body.uuid == expected {
+                    return Some(id);
+                }
+                if expired && actor.body.uuid != expected && actor.body.health > 0. {
+                    survivor.get_or_insert(id);
+                }
+            }
+        }
+        survivor
+    }
+
+    fn adopt(
+        &self,
+        id: i32,
+        route: Route,
+        previously_killed: bool,
+        persist: impl FnOnce(&Actor) -> io::Result<()>,
+    ) -> io::Result<bool> {
         let mut actors = self.independent.lock().unwrap();
-        let Some((&id, handle)) = actors.iter().find(|(_, a)| {
-            a.lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|a| a.java && a.body.uuid == uuid)
-        }) else {
-            return false;
+        let Some(handle) = actors.get(&id) else {
+            return Ok(false);
         };
-        let mut actor = handle.lock().unwrap().take().unwrap();
-        actor.route = route;
+        let mut guard = handle.lock().unwrap();
+        let actor = guard.as_mut().unwrap();
+        let xp = actor.xp;
         if !previously_killed
             && actor.original.get("exp_to_drop").is_none()
             && actor.original.get("Bukkit.expToDrop").is_none()
         {
             actor.xp = 12000;
         }
+        if let Err(error) = persist(actor) {
+            actor.xp = xp;
+            return Err(error);
+        }
+        actor.route = route;
+        let actor = guard.take();
+        drop(guard);
         actors.remove(&id);
-        *self.actor.lock().unwrap() = Some(actor);
-        true
+        *self.actor.lock().unwrap() = actor;
+        Ok(true)
     }
 
     pub(in crate::play::world) fn java_actors(&self) -> Vec<Actor> {
@@ -677,7 +736,15 @@ impl Runtime {
             && chunks.contains_key(&CENTER)
         {
             if self.actor.lock().unwrap().is_none() {
-                self.ritual.tick(chunks, sim);
+                if self.ritual.active() {
+                    self.ritual.tick(chunks, sim);
+                } else if chunks.ticks_entities(live, CENTER) {
+                    let _ = self.missing_dragon_ticks.try_update(
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                        |ticks| (ticks < DRAGON_RECOVERY_TICKS).then_some(ticks + 1),
+                    );
+                }
             } else {
                 self.tick_actor(&self.actor, chunks, live, sim, ground, flow)?;
             }
@@ -995,6 +1062,205 @@ mod tests {
     use crate::commands::{Command, CommandSet};
     use crate::level::MountedJava;
     use crate::play::{PlaySettings, Roster};
+
+    #[cfg(target_os = "linux")]
+    mod recovery {
+        use super::*;
+        use crate::auxiliary::EntityChunk;
+        use crate::storage::{self, Compression, RegionChunk, RegionPos};
+
+        const FEET: Point = [0., 128., 0.];
+        const REFERENCED: [u8; 16] = [7; 16];
+        const SURVIVOR: [u8; 16] = [8; 16];
+
+        fn arena(root: &Path, dragon: Option<[u8; 16]>) -> io::Result<(World, Executor)> {
+            std::fs::rename(crate::play::world::tests::java_world(root), root.join("region"))?;
+            let end = root.join("DIM1");
+            let region = end.join("region");
+            std::fs::create_dir_all(&region)?;
+            let sides = [(-1, -4..0), (0, 0..5)];
+            for (x, columns) in &sides {
+                for (z, rows) in &sides {
+                    let mut chunks = Vec::new();
+                    for cx in columns.clone() {
+                        for cz in rows.clone() {
+                            chunks.push(ChunkData::new_flat(
+                                ChunkPos::new(cx, cz), 0, 16, &[], "minecraft:the_end",
+                            ).map_err(io::Error::other)?);
+                        }
+                    }
+                    let pos = RegionPos { x: *x, z: *z };
+                    storage::write_new_chunks(&region, pos, &chunks, Compression::Deflate, 1)?;
+                }
+            }
+            if let Some(uuid) = dragon {
+                let entities = end.join("entities");
+                std::fs::create_dir(&entities)?;
+                let mut chunk = EntityChunk::new(CENTER);
+                chunk.insert(EntityRecord::create(
+                    "minecraft:ender_dragon",
+                    uuid,
+                    EntityPose {
+                        pos: FEET,
+                        ..Default::default()
+                    },
+                )?)?;
+                storage::replace_inline(
+                    &entities,
+                    RegionChunk {
+                        chunk: CENTER,
+                        timestamp: 1,
+                        compression: Compression::Deflate,
+                        bytes: &crate::nbt::write_file(chunk.as_nbt()).map_err(io::Error::other)?,
+                    },
+                )?;
+            }
+
+            let mount = MountedJava::primary(root)?
+                .dimension(BuiltinDimension::End)?
+                .unwrap();
+            let settings = PlaySettings::default();
+            let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+            let (mut world, executor) = World::start_java(mount, &settings, Some(&registry))?;
+            world.registry = Some(registry);
+            let fields = [
+                ("dragon_uuid", Tag::IntArray(vec![i32::from_be_bytes([7; 4]); 4])),
+                ("exit_portal_location", Tag::IntArray(vec![0, 64, 0])),
+                ("needs_state_scanning", Tag::Byte(0)),
+            ]
+            .into_iter()
+            .collect();
+            let document = [
+                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("data", Tag::Compound(fields)),
+            ]
+            .into_iter()
+            .collect();
+            saved::write_saved(&end, FILE, &document)?;
+            *world.dragon_fight.lock().unwrap() = Fight::open(Some(&document), 0);
+            Ok((world, executor))
+        }
+
+        fn install_simulation(world: &mut World) -> io::Result<Arc<Window>> {
+            let root = world.save.root().to_path_buf();
+            let settings = PlaySettings::default();
+            let registry = world.registry.clone().unwrap();
+            let window = world.window(CENTER, None)?;
+            let control = world.live.control(CENTER).unwrap();
+            control.post(crate::tick::Action::Pause).unwrap();
+            world.call(CENTER, |_| ())?;
+            world.call(CENTER, |_| ())?;
+            assert!(control.is_frozen());
+            world.time = Some(crate::play::time::Time::start(&root, &registry, world, None)?);
+            world.install_ground(
+                &root,
+                registry.clone(),
+                settings.drop_settings,
+                settings.orb_settings,
+            )?;
+            world.install_mobs(&root, registry, Roster::default().entities(), &settings, false)?;
+            Ok(window)
+        }
+
+        fn tick_fight(world: &Arc<World>, ticks: usize) -> io::Result<()> {
+            let battle = world.clone();
+            world.call(CENTER, move |chunks| {
+                assert!(chunks.ticks_entities(&battle.live, CENTER));
+                for _ in 0..ticks {
+                    battle.dragon.tick(
+                        chunks,
+                        &battle.live,
+                        battle.mobs.get().unwrap(),
+                        battle.ground.get().unwrap(),
+                        None,
+                    )?;
+                }
+                Ok(())
+            })?
+        }
+
+        #[test]
+        fn stale_dragon_reference_replaces_once_after_1200_viewed_arena_ticks() -> io::Result<()> {
+            let dir = tempfile::tempdir()?;
+            let (mut world, executor) = arena(dir.path(), None)?;
+            let mut first = None;
+            world.refresh_dragon_ticket(&mut first, FEET)?;
+            assert!(first.is_none());
+            let _arena = install_simulation(&mut world)?;
+            let world = Arc::new(world);
+            let mut second = None;
+            world.refresh_dragon_ticket(&mut first, FEET)?;
+            world.refresh_dragon_ticket(&mut second, FEET)?;
+            assert!(first.is_some() && second.is_some());
+            tick_fight(&world, 1199)?;
+            world.refresh_dragon_ticket(&mut first, FEET)?;
+            world.refresh_dragon_ticket(&mut second, FEET)?;
+            assert!(world.dragons().is_empty());
+
+            drop(first.take());
+            drop(second.take());
+            tick_fight(&world, 10)?;
+            world.refresh_dragon_ticket(&mut first, FEET)?;
+            world.refresh_dragon_ticket(&mut second, FEET)?;
+            assert!(world.dragons().is_empty());
+
+            tick_fight(&world, 1)?;
+            world.refresh_dragon_ticket(&mut first, FEET)?;
+            let replacement = world.fight_dragon().unwrap();
+            world.refresh_dragon_ticket(&mut second, FEET)?;
+            assert_eq!(world.dragons().len(), 1);
+            assert_eq!(world.fight_dragon().unwrap().id, replacement.id);
+            assert_ne!(replacement.uuid, REFERENCED);
+            let document = saved::read_saved(world.save.root(), FILE)?.unwrap();
+            let Some(Tag::Compound(record)) = document.get(ENTITY) else {
+                panic!("replacement should be checkpointed inline");
+            };
+            assert_eq!(EntityRecord::read(record)?.uuid, replacement.uuid);
+            executor.shutdown().unwrap();
+            Ok(())
+        }
+
+        #[test]
+        fn stale_dragon_reference_adopts_survivor_at_timeout() -> io::Result<()> {
+            let dir = tempfile::tempdir()?;
+            let (mut world, executor) = arena(dir.path(), Some(SURVIVOR))?;
+            let _arena = install_simulation(&mut world)?;
+            let world = Arc::new(world);
+            let mut ticket = None;
+            world.refresh_dragon_ticket(&mut ticket, FEET)?;
+            assert!(world.fight_dragon().is_none());
+            let original = world.dragons()[0];
+            assert_eq!(original.uuid, SURVIVOR);
+            tick_fight(&world, 1200)?;
+            world.refresh_dragon_ticket(&mut ticket, FEET)?;
+            assert_eq!(world.fight_dragon().unwrap().id, original.id);
+            assert_eq!(world.dragons().len(), 1);
+            world.save_dragon()?;
+            let document = saved::read_saved(world.save.root(), FILE)?.unwrap();
+            assert_eq!(
+                Fight::open(Some(&document), 0).unwrap().external_uuid(),
+                Some(SURVIVOR)
+            );
+            executor.shutdown().unwrap();
+            Ok(())
+        }
+
+        #[test]
+        fn referenced_dragon_activates_before_recovery_timeout() -> io::Result<()> {
+            let dir = tempfile::tempdir()?;
+            let (mut world, executor) = arena(dir.path(), Some(REFERENCED))?;
+            let mut ticket = None;
+            world.refresh_dragon_ticket(&mut ticket, FEET)?;
+            assert!(ticket.is_none());
+            let _arena = install_simulation(&mut world)?;
+            assert!(world.dragons().is_empty());
+            world.refresh_dragon_ticket(&mut ticket, FEET)?;
+            assert_eq!(world.fight_dragon().unwrap().uuid, REFERENCED);
+            assert_eq!(world.dragons().len(), 1);
+            executor.shutdown().unwrap();
+            Ok(())
+        }
+    }
 
     #[test]
     fn phase_listener_reads_old_dragon_before_replacement_is_published() -> io::Result<()> {
@@ -1509,8 +1775,11 @@ mod tests {
         let fight = Fight::open(Some(&root), 9).unwrap();
         let runtime = Runtime::default();
         runtime.insert(Actor::independent(20, &record, &registry, true)?);
-        assert!(!runtime.adopt([6; 16], Route::independent(), false));
-        assert!(runtime.adopt(fight.external_uuid().unwrap(), Route::independent(), false));
+        assert!(runtime.recovery_candidate([6; 16], false).is_none());
+        let id = runtime
+            .recovery_candidate(fight.external_uuid().unwrap(), false)
+            .unwrap();
+        assert!(runtime.adopt(id, Route::independent(), false, |_| Ok(()))?);
         assert_eq!(runtime.bodies().len(), 1);
         let actor = runtime.java_actors().pop().unwrap();
         assert_eq!(
