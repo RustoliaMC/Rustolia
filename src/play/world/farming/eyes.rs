@@ -1,7 +1,10 @@
 //! EnderEyeItem.useOn captures the frame and all nine End portal blocks
 //! in a single player transaction. No chunk acquisition from a tick owner.
 use super::actions::Decision;
+use super::blast::containers;
 use super::*;
+use crate::play::{BlockDestroyEvent, BlockDestroyReply};
+use crate::random::RandomSource;
 
 const FRAME: &str = "minecraft:end_portal_frame";
 const PORTAL: &str = "minecraft:end_portal";
@@ -45,7 +48,54 @@ fn completed(patch: &Patch<'_>, [x, y, z]: Pos, direction: &str) -> Option<Pos> 
 }
 
 impl Patch<'_> {
-    fn end_interior(&mut self, [x, y, z]: Pos, allowed: impl Fn(Pos) -> bool) -> io::Result<bool> {
+    fn end_destroy_event(
+        &self,
+        pos: Pos,
+        old: &BlockState,
+        id: u32,
+        random: &mut impl RandomSource,
+    ) -> io::Result<Option<BlockDestroyReply>> {
+        let experience = self
+            .sim
+            .loot
+            .as_ref()
+            .and_then(|tables| tables.destruction_experience(self.registry, old, random))
+            .unwrap_or(0);
+        let Some(handler) = &self.sim.block_destroy_events else {
+            return Ok(Some(BlockDestroyReply {
+                effect: Some(id),
+                experience,
+                drops: true,
+            }));
+        };
+        let Some(owner) = self.sim.owner.upgrade() else {
+            return Ok(None);
+        };
+        let replacement = if let Some(fluids) = &self.sim.fluids
+            && let Some(state) = fluids.state(id)
+        {
+            liquid::state(self.registry, fluids.block(state)?)?
+        } else {
+            BlockState::new("minecraft:air")
+        };
+        Ok(handler(BlockDestroyEvent {
+            pos,
+            old: old.clone(),
+            new: replacement,
+            experience,
+            drops: true,
+            chunk: self.terrain[&cell(pos)].clone(),
+            owner,
+        }))
+    }
+
+    fn end_interior(
+        &mut self,
+        chunks: &Chunks,
+        [x, y, z]: Pos,
+        allowed: impl Fn(Pos) -> bool,
+    ) -> io::Result<bool> {
+        let mut random = reward_random()?;
         for dx in -1..=1 {
             for dz in -1..=1 {
                 let pos = [x + dx, y, z + dz];
@@ -59,17 +109,110 @@ impl Patch<'_> {
                 if *old.name() == PORTAL {
                     continue;
                 }
-                // Never orphan a container or discard an unsupported opaque
-                // block entity. Refuse the eye too if the interior cannot commit.
-                if !self.terrain[&key].bed_space(pos)
-                    || self
-                        .registry
-                        .chunk_metadata(&old)
-                        .is_none_or(|m| m.has_block_entity)
-                    || destination::end::destroy(self, pos, &old).is_err()
-                    || !self.set_inner(pos, BlockState::new(PORTAL), true)?
-                {
+                let Some(id) = self.registry.block_id(&old) else {
                     return Ok(false);
+                };
+                let Some(meta) = self.registry.block_metadata(id) else {
+                    return Ok(false);
+                };
+                let data = &self.terrain[&key];
+                if data.data_version() != crate::chunk::DATA_VERSION {
+                    return Ok(false);
+                }
+                let reply = if meta.is_air {
+                    BlockDestroyReply {
+                        effect: None,
+                        experience: 0,
+                        drops: false,
+                    }
+                } else {
+                    let Some(reply) = self.end_destroy_event(pos, &old, id, &mut random)? else {
+                        return Ok(false);
+                    };
+                    reply
+                };
+                let drops = reply.drops && self.sim.clock.rules().block_drops;
+                let portal = BlockState::new(PORTAL);
+                let empty = data.bed_space(pos);
+                if meta.has_block_entity
+                    && !empty
+                    && containers::supported(&old, self.ground.barrel_rows)
+                {
+                    if let Some(pair) = crate::chunk::ChestPair::from_half(pos, &old)
+                        && pair.partner(pos).is_none_or(|other| !allowed(other))
+                    {
+                        return Ok(false);
+                    }
+                    // Full yield supplies an empty tool without an explosion radius.
+                    let Some(removal) = containers::destroy(
+                        self,
+                        chunks,
+                        pos,
+                        &old,
+                        portal,
+                        drops.then_some((&mut random, 1.)),
+                    )?
+                    else {
+                        return Ok(false);
+                    };
+                    self.drops.extend(
+                        removal
+                            .loot
+                            .into_iter()
+                            .map(|(item, _)| (ground::Source::Block(pos), item)),
+                    );
+                    if let Some(effect) = removal.effect {
+                        self.batch.portal_removals.push((pos, effect));
+                    }
+                } else {
+                    if !meta.has_block_entity && !empty {
+                        return Ok(false);
+                    }
+                    if drops {
+                        let items = self
+                            .sim
+                            .loot
+                            .as_ref()
+                            .and_then(|tables| {
+                                tables.exploded(self.registry, &old, &mut random, 1.)
+                            })
+                            .ok_or_else(|| invalid("missing End portal block loot"))?;
+                        self.drops.extend(
+                            items
+                                .into_iter()
+                                .map(|item| (ground::Source::Block(pos), item)),
+                        );
+                    }
+                    let data = Arc::make_mut(self.terrain.get_mut(&key).unwrap());
+                    data.place_structure_block(pos, portal.clone(), None)?;
+                    if !meta.is_air {
+                        self.batch.notify_neighbors.push(self.batch.edits.len());
+                    }
+                    self.batch.edits.push(Edit {
+                        pos,
+                        old,
+                        new: portal,
+                        revision: data.block_revision(),
+                        fire_delay: None,
+                        thawed: false,
+                    });
+                }
+                if let Some(effect) = reply.effect.filter(|&id| {
+                    self.registry.block_state(id).is_some_and(|state| {
+                        !matches!(
+                            state.name.as_str(),
+                            "minecraft:fire" | "minecraft:soul_fire"
+                        )
+                    })
+                }) {
+                    self.batch.events.push((pos, 2001, effect));
+                }
+                if drops && reply.experience > 0 {
+                    self.batch.experience.push((
+                        pos.map(|v| f64::from(v) + 0.5),
+                        reply.experience,
+                        crate::experience::OrbOrigin::BlockBreak(None),
+                    ));
                 }
                 let data = Arc::make_mut(self.terrain.get_mut(&key).unwrap());
                 if !data.set_end_portal(pos)? {
@@ -154,7 +297,7 @@ impl World {
             }
             let portal = completed(patch, [x, y, z], &face);
             if let Some(at) = portal
-                && !patch.end_interior(at, allowed)?
+                && !patch.end_interior(chunks, at, allowed)?
             {
                 return deny();
             }
@@ -212,4 +355,137 @@ impl World {
             Ok(Decision::Publish(true))
         })
     }
+}
+
+#[test]
+fn completed_end_portal_replaces_chest_and_preserves_inventory_drops() -> io::Result<()> {
+    use crate::gamerules::{Rule, Value};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir()?;
+    let veto = AtomicBool::new(true);
+    let settings = PlaySettings {
+        block_destroy_events: Some(Arc::new(move |event| {
+            assert_eq!(event.pos, [40, 75, 40]);
+            assert_eq!(*event.old.name(), "minecraft:chest");
+            (!veto.swap(false, Ordering::SeqCst)).then_some(crate::play::BlockDestroyReply {
+                effect: None,
+                experience: 0,
+                drops: event.drops,
+            })
+        })),
+        ..Default::default()
+    };
+    let (world, executor, _, storage_registry) = dispense::tests::world(dir.path(), settings)?;
+    world.time.as_ref().unwrap().edit_rules(
+        &world,
+        -1,
+        vec![(Rule::BlockDrops, Value::Bool(false))],
+        false,
+    )?;
+    let center = [40, 75, 40];
+    let key = cell(center);
+    let (_view, _) = world.watch(key)?;
+    let mobs = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(key, move |chunks| -> io::Result<()> {
+        let mut registry = crate::registry::terrain_registry(&[FRAME, PORTAL, "minecraft:chest"]);
+        registry.test_items(&[("minecraft:stone", 64, 0)]);
+        let portal = registry.default_block_state(PORTAL).unwrap();
+        registry.test_block_entity(portal);
+        let chest = registry.default_block_state("minecraft:chest").unwrap();
+        registry.test_block_entity(chest);
+        for (name, value) in [
+            ("facing", "north"),
+            ("type", "single"),
+            ("waterlogged", "false"),
+        ] {
+            registry.test_block_property(chest, name, value);
+        }
+        let chest = BlockState::new("minecraft:chest")
+            .with_property("facing", "north")
+            .with_property("type", "single")
+            .with_property("waterlogged", "false");
+        let mut slots = vec![None; crate::chunk::CHEST_SLOTS];
+        slots[0] = Some(Item::new("stone", 12)?);
+        let [x, y, z] = center;
+        let clicked = [x, y, z + 2];
+        {
+            let mut chunk = chunks[&key].chunk.write().unwrap();
+            let data = Arc::make_mut(&mut chunk);
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    data.set_block(x + dx, y, z + dz, BlockState::new("minecraft:air"))
+                        .map_err(io::Error::other)?;
+                }
+                for (px, pz, facing) in [
+                    (x + dx, z - 2, "south"),
+                    (x + dx, z + 2, "north"),
+                    (x - 2, z + dx, "east"),
+                    (x + 2, z + dx, "west"),
+                ] {
+                    data.set_block(
+                        px,
+                        y,
+                        pz,
+                        BlockState::new(FRAME)
+                            .with_property("facing", facing)
+                            .with_property("eye", "true"),
+                    )
+                    .map_err(io::Error::other)?;
+                }
+            }
+            data.set_block(x, y, z, chest.clone())
+                .map_err(io::Error::other)?;
+            assert!(data.set_chest(x, y, z, &slots, &storage_registry)?);
+        }
+        let sim = mobs.get().unwrap();
+        let ground = ground.get().unwrap();
+        let mut cancelled = Patch::new(sim, chunks, ground);
+        cancelled.registry = &registry;
+        assert!(!cancelled.end_interior(chunks, center, |_| true)?);
+        assert!(cancelled.batch.items.is_empty());
+        assert_eq!(
+            chunks[&key]
+                .chunk
+                .read()
+                .unwrap()
+                .chest(x, y, z, &storage_registry)?,
+            slots
+        );
+
+        let mut patch = Patch::new(sim, chunks, ground);
+        patch.registry = &registry;
+        assert_eq!(completed(&patch, clicked, "north"), Some(center));
+        assert!(patch.end_interior(chunks, center, |_| true)?);
+        let data = &patch.terrain[&key];
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let pos = [x + dx, y, z + dz];
+                assert_eq!(patch.block(pos), Some(BlockState::new(PORTAL)));
+                assert!(data.tile_record(pos, PORTAL).is_ok());
+            }
+        }
+        assert_eq!(patch.batch.notify_neighbors.len(), 1);
+        assert_eq!(
+            patch.batch.edits[patch.batch.notify_neighbors[0]].pos,
+            center
+        );
+        assert_eq!(
+            patch
+                .batch
+                .items
+                .iter()
+                .filter_map(GroundItem::item)
+                .map(|item| {
+                    assert_eq!(item.id, "minecraft:stone");
+                    usize::from(item.count)
+                })
+                .sum::<usize>(),
+            12,
+        );
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

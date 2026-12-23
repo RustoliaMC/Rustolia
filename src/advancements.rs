@@ -4,7 +4,8 @@ use crate::nbt::{self, Tag};
 use crate::protocol::{invalid, read_string};
 use crate::registry::RegistrySnapshot;
 use crate::triggers::{
-    CriteriaTriggers, Criterion as TypedCriterion, TriggerContext, TriggerEvent, TriggerId,
+    CriteriaTriggers, Criterion as TypedCriterion, CriterionTrigger, TriggerContext, TriggerEvent,
+    TriggerId,
 };
 use serde::Deserialize;
 use std::{collections::HashMap, fs, io, path::Path};
@@ -537,6 +538,17 @@ impl Advancements {
                 node.wire[size - 4..].copy_from_slice(&position.1.to_be_bytes());
                 for (criterion, decoded) in criteria.into_iter().enumerate() {
                     let target = (index, criterion);
+                    if let TypedCriterion::SleptInBed(test) = &decoded
+                        && test.player().is_none()
+                    {
+                        tree.events
+                            .entry(Event::Sleep)
+                            .or_default()
+                            .entry(String::new())
+                            .or_default()
+                            .push(target);
+                        continue;
+                    }
                     tree.index_datapack_criterion(target, &decoded, overlay, registry);
                     tree.register_criterion(target, decoded);
                 }
@@ -797,4 +809,49 @@ fn pack_definition(
         requirements: indexed,
         enabled: true,
     })
+}
+
+#[test]
+fn datapack_slept_in_bed_routes_to_the_sleep_event() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let pack = root.path().join("datapacks/sleep");
+    let definitions = pack.join("data/test/advancement");
+    fs::create_dir_all(&definitions)?;
+    fs::write(
+        pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"Sleep fixture","min_format":[121,0],"max_format":[121,1]}}"#,
+    )?;
+    for (name, trigger, conditions) in [
+        ("vanilla", "slept_in_bed", serde_json::json!({})),
+        ("legacy", "sleep_in_bed", serde_json::json!({})),
+        (
+            "conditional",
+            "slept_in_bed",
+            serde_json::json!({"player": {
+                "type": "minecraft:location_check", "predicate": {"dimension": "minecraft:the_end"}
+            }}),
+        ),
+    ] {
+        let definition = serde_json::json!({
+            "criteria": {"sleep": {"trigger": format!("minecraft:{trigger}"), "conditions": conditions}}
+        });
+        fs::write(
+            definitions.join(format!("{name}.json")),
+            definition.to_string(),
+        )?;
+    }
+    let packs = crate::datapack::DataPackOverlay::discover(root.path(), &[], &[])?;
+    assert!(packs.diagnostics.is_empty(), "{:?}", packs.diagnostics);
+    let tree = Advancements::default()
+        .with_datapacks(&packs.overlay, &crate::registry::component_test_registry());
+    assert_eq!(tree.definitions().count(), 3);
+    let targets = &tree.events[&Event::Sleep][""];
+    assert_eq!(targets.len(), 2);
+    for id in ["test:vanilla", "test:legacy"] {
+        assert!(targets.contains(&(tree.index[id], 0)));
+    }
+    let typed = &tree.typed[&TriggerEvent::SleptInBed.id()];
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].0, (tree.index["test:conditional"], 0));
+    Ok(())
 }

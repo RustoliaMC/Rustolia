@@ -309,6 +309,7 @@ struct Batch {
     primed: Vec<Pos>,
     block_spawns: Vec<crate::mobs::Mob>,
     burnt_hives: Vec<(Pos, BlockState, crate::chunk::Hive)>,
+    portal_removals: Vec<(Pos, blast::containers::Effect)>,
     portal_ignition: Option<Pos>,
     portal_known_shape: Vec<usize>,
     nests: Vec<Pos>,
@@ -546,6 +547,11 @@ impl Batch {
         }
         for (pos, old, hive) in self.burnt_hives {
             sim.broken_hive(chunks, pos, &old, hive, None, false)?;
+        }
+        if let Some(owner) = sim.owner.upgrade() {
+            for (pos, effect) in self.portal_removals {
+                effect.publish(sim, chunks, &owner, pos, None)?;
+            }
         }
         if let Some(harvest) = self.harvest {
             harvest.release(sim, chunks);

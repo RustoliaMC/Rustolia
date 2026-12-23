@@ -1174,7 +1174,7 @@ final class RustWorld {
         return CraftBiome.minecraftHolderToBukkit(biomeHolder(x, y, z));
     }
 
-    private Holder<net.minecraft.world.level.biome.Biome> biomeHolder(int x, int y, int z) {
+    Holder<net.minecraft.world.level.biome.Biome> biomeHolder(int x, int y, int z) {
         if (!live) return defaultBiome();
         int id = api.biome(dimension, x, y, z, -1);
         var registry = CraftRegistry.getMinecraftRegistry(Registries.BIOME);
@@ -2843,7 +2843,7 @@ final class RustWorld {
         return viewers;
     }
 
-    private ByteBuffer ownedChunkSnapshot(int x, int z, boolean biomes) {
+    ByteBuffer ownedChunkSnapshot(int x, int z, boolean biomes) {
         // The native snapshot can load a column for callers outside the tick
         // threads. These queries must only inspect already-owned terrain.
         if (!live || !world.isChunkLoaded(x, z) || !Bukkit.isOwnedByCurrentRegion(world, x, z)) return null;

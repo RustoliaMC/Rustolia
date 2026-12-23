@@ -24,11 +24,25 @@ fn tile_snapshot(
     pos: [i32; 3],
     state: &BlockState,
 ) -> Result<Compound, PluginBlockError> {
-    let kind = crate::chunk::command_entity_type(state);
-    chunk
-        .find_block_entity_id(pos, &kind)
-        .map(|record| record.map(|(_, fields)| fields.clone()).unwrap_or_default())
-        .map_err(|_| Unavailable)
+    let material = state.name().to_string_lossy();
+    let Some(kind) = entity_kind(&material) else {
+        let kind = crate::chunk::command_entity_type(state);
+        return chunk
+            .find_block_entity_id(pos, &kind)
+            .map(|record| record.map(|(_, fields)| fields.clone()).unwrap_or_default())
+            .map_err(|_| Unavailable);
+    };
+    let root = chunk.tile_record(pos, kind).map_err(|_| Unavailable)?;
+    let mut snapshot = if Sign::entity_id(&material).is_some() {
+        Sign::client_tag(root, kind).map_err(|_| Unavailable)?
+    } else {
+        root.clone()
+    };
+    snapshot.insert(
+        PUBLIC_BUKKIT_VALUES,
+        Tag::Compound(tile_data(root).map_err(|_| Unavailable)?),
+    );
+    Ok(snapshot)
 }
 
 impl WorldAccess {
@@ -57,22 +71,7 @@ impl WorldAccess {
         if *state.name() != material {
             return Err(Unavailable);
         }
-        let Some(kind) = entity_kind(material) else {
-            // Other Craft states consume the complete record, including item
-            // components. A newly placed tile can have no saved fields yet.
-            return tile_snapshot(&chunk, pos, state);
-        };
-        let root = chunk.tile_record(pos, kind).map_err(|_| Unavailable)?;
-        let mut snapshot = if Sign::entity_id(material).is_some() {
-            Sign::client_tag(root, kind).map_err(|_| Unavailable)?
-        } else {
-            Compound::new()
-        };
-        snapshot.insert(
-            PUBLIC_BUKKIT_VALUES,
-            Tag::Compound(tile_data(root).map_err(|_| Unavailable)?),
-        );
-        Ok(snapshot)
+        tile_snapshot(&chunk, pos, state)
     }
 
     pub fn plugin_update_tile_inventory(
@@ -212,5 +211,24 @@ fn plugin_tile_reads_the_current_spawner_record_without_aliasing() -> io::Result
     assert_eq!(&after, chunk.tile_record(pos, "minecraft:mob_spawner")?);
     assert!(after.get("SpawnData").is_some());
     assert!(tile_snapshot(&chunk, pos, &BlockState::new("minecraft:jukebox")).is_err());
+    Ok(())
+}
+
+#[test]
+fn plugin_tile_snapshot_includes_the_chest_inventory() -> io::Result<()> {
+    let mut registry = crate::registry::terrain_registry(&["minecraft:chest"]);
+    registry.test_items(&[("minecraft:stone", 64, 0)]);
+    let mut chunk = crate::storage::flat_chunk(ChunkPos::new(2, 2));
+    let pos @ [x, y, z] = [40, 72, 40];
+    let state = BlockState::new("minecraft:chest");
+    chunk.set_block(x, y, z, state.clone()).unwrap();
+    let mut slots = vec![None; crate::chunk::CHEST_SLOTS];
+    slots[3] = Some(crate::player_data::Item::new("stone", 7)?);
+    assert!(chunk.set_chest(x, y, z, &slots, &registry)?);
+    let snapshot = tile_snapshot(&chunk, pos, &state).unwrap();
+    let items = chunk.tile_record(pos, "minecraft:chest")?.get("Items");
+    assert!(matches!(items, Some(Tag::List(entries)) if entries.len() == 1));
+    assert_eq!(snapshot.get("Items"), items);
+    assert!(snapshot.get(PUBLIC_BUKKIT_VALUES).is_some());
     Ok(())
 }

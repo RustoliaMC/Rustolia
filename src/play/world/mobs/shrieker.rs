@@ -1,7 +1,9 @@
 //! Player contact and sensor vibrations converge at tryShriek. The 90-tick
 //! response uses the normal saved block-tick queue, so it pauses on unload.
 use super::*;
+use crate::drops::motion::Blocks;
 use crate::random::RandomSource;
+use crate::registry::CollisionBox;
 
 type Pos = [i32; 3];
 const ID: &str = "minecraft:sculk_shrieker";
@@ -11,6 +13,28 @@ fn cell([x, _, z]: Pos) -> ChunkPos {
 fn center(p: Pos) -> [f64; 3] {
     p.map(|n| f64::from(n) + 0.5)
 }
+
+fn spawn_space(
+    registry: &RegistrySnapshot,
+    block: impl FnMut(i32, i32, i32) -> Option<u32>,
+    [x, y, z]: Pos,
+    obstructed: impl FnOnce(CollisionBox) -> bool,
+) -> io::Result<bool> {
+    let point = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
+    let body = Kind::Warden.body(point);
+    let mut terrain = Blocks { registry, block };
+    // The Warden's width fits in this column, but its height spans three cells.
+    for by in y..body.max[1].ceil() as i32 {
+        if terrain
+            .at([x, by, z])?
+            .is_none_or(|(_, meta)| meta.has_fluid)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(terrain.obstacles(body)?.is_empty() && !obstructed(body))
+}
+
 fn available(sim: &Simulation, l: &Loaded) -> bool {
     sim.gameplay_editable(l) && l.writing.strong_count() == 0
 }
@@ -342,6 +366,25 @@ impl Simulation {
             }) else {
                 continue;
             };
+            let point = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
+            if !game::allowed(point)
+                || !spawn_space(
+                    &self.registry,
+                    |bx, by, bz| {
+                        let at = cell([bx, by, bz]);
+                        if at == key {
+                            self.registry.block_id(base.block(bx, by, bz)?)
+                        } else {
+                            let chunk = chunks.get(&at)?.chunk.read().unwrap();
+                            self.registry.block_id(chunk.block(bx, by, bz)?)
+                        }
+                    },
+                    [x, y, z],
+                    |body| self.blocks_building(key, body),
+                )?
+            {
+                continue;
+            }
             if let Some(handler) = &self.village_defense_events {
                 let Some(owner) = self.owner.upgrade() else {
                     return Ok(false);
@@ -358,10 +401,6 @@ impl Simulation {
                     return Ok(false);
                 }
             }
-            let point = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
-            if !game::allowed(point) {
-                continue;
-            }
             let mut mob = self.spawn(Kind::Warden, point, false)?;
             mob.pose.rotation[0] =
                 farming::precipitation::with_level_random(|r| Ok(r.next_float() * 360.))?;
@@ -376,4 +415,43 @@ impl Simulation {
         }
         Ok(false)
     }
+}
+
+#[test]
+fn warden_spawn_space_checks_the_full_body() -> io::Result<()> {
+    let mut registry = crate::registry::terrain_registry(&["minecraft:stone", "minecraft:water"]);
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    let stone = registry.default_block_state("minecraft:stone").unwrap();
+    let water = registry.default_block_state("minecraft:water").unwrap();
+    registry.test_block_shape(air, &[]);
+    registry.test_block_shape(water, &[]);
+    registry.test_block_shape(
+        stone,
+        &[CollisionBox {
+            min: [0.; 3],
+            max: [1.; 3],
+        }],
+    );
+    registry.test_water_source(water);
+    let pos = [15, 64, 0];
+    let fits = |replacement: Option<(Pos, u32)>, entity: Option<CollisionBox>| {
+        spawn_space(
+            &registry,
+            |x, y, z| {
+                Some(
+                    replacement
+                        .filter(|&(p, _)| p == [x, y, z])
+                        .map_or(air, |(_, id)| id),
+                )
+            },
+            pos,
+            |body| entity.is_some_and(|other| body.intersects_entity(&other)),
+        )
+    };
+    assert!(!fits(Some(([15, 66, 0], stone)), None)?);
+    assert!(!fits(Some(([15, 65, 0], water)), None)?);
+    assert!(!fits(None, Some(Kind::Warden.body([15.5, 66., 0.5])))?);
+    assert!(fits(Some(([15, 63, 0], stone)), None)?);
+    assert!(fits(Some(([15, 67, 0], stone)), None)?);
+    Ok(())
 }

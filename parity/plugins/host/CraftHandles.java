@@ -21,8 +21,10 @@ import java.lang.invoke.VarHandle;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -31,8 +33,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -45,6 +49,8 @@ import net.bytebuddy.dynamic.scaffold.subclass.ConstructorStrategy;
 import net.bytebuddy.implementation.InvocationHandlerAdapter;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
@@ -56,6 +62,7 @@ import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
@@ -68,13 +75,16 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
@@ -86,6 +96,7 @@ import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.level.saveddata.WeatherData;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.ServerLevelData;
+import net.minecraft.world.level.storage.TagValueInput;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftChunk;
@@ -96,6 +107,7 @@ import org.bukkit.conversations.ConversationAbandonedEvent;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBlock;
+import org.bukkit.craftbukkit.block.CraftBiome;
 import org.bukkit.craftbukkit.conversations.ConversationTracker;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftHumanEntity;
@@ -429,19 +441,7 @@ final class CraftHandles {
             case "getBlockEntity" -> {
                 BlockPos pos = call.getArgument(0);
                 var state = block.apply(pos);
-                // The block type comes from the live read. The returned tile is detached
-                // from Rust's storage so NMS callers cannot write through the proxy.
-                BlockEntity tile = state != null && state.getBlock() instanceof EntityBlock entity
-                    ? entity.newBlockEntity(pos, state) : null;
-                // Some Craft getters (notably Jukebox.isPlaying) resolve the
-                // current tile again through the level even on a snapshot.
-                var mounted = RustWorld.liveLevel(world);
-                if (tile != null && mounted != null && !BlockContainers.supports(state.getBukkitMaterial())
-                        && BlockSigns.stateType(state) == null) {
-                    var fields = mounted.tileFields(pos, state);
-                    if (!fields.isEmpty())
-                        tile = BlockEntity.loadStatic(pos, state, fields, CraftRegistry.getMinecraftRegistry());
-                }
+                var tile = blockEntity((ServerLevel) call.getMock(), pos, state);
                 if (call.getMethod().getReturnType() != Optional.class) yield tile;
                 BlockEntityType<?> type = call.getArgument(1);
                 yield tile != null && tile.getType() == type ? Optional.of(tile) : Optional.empty();
@@ -480,8 +480,14 @@ final class CraftHandles {
             case "getMinSectionY" -> minY >> 4;
             case "getMaxSectionY" -> maxY >> 4;
             case "getSectionsCount" -> (maxY >> 4) - (minY >> 4) + 1;
+            case "getSectionIndex" -> (call.getArgument(0, Integer.class) >> 4) - (minY >> 4);
+            case "getSectionIndexFromSectionY" -> call.getArgument(0, Integer.class) - (minY >> 4);
+            case "getSectionYFromSectionIndex" -> call.getArgument(0, Integer.class) + (minY >> 4);
             case "getSeed" -> world.getSeed();
             case "getBiomeManager" -> regionAccess.biomeManager((ServerLevel) call.getMock(), true);
+            case "getBiome" -> ((ServerLevel) call.getMock()).getBiomeManager().getBiome(call.getArgument(0));
+            case "getNoiseBiome", "getUncachedNoiseBiome" ->
+                noiseBiome((ServerLevel) call.getMock(), call.getArgument(0), call.getArgument(1), call.getArgument(2));
             case "getGameTime" -> world.getGameTime();
             case "getDayTime", "getDefaultClockTime" -> world.getFullTime();
             case "isRaining" -> world.hasStorm();
@@ -625,11 +631,81 @@ final class CraftHandles {
     }
 
     private static LevelChunk loadedChunk(ServerLevel level, int x, int z) {
+        return loadedChunk(level, x, z, biomes -> {
+            var mounted = RustWorld.liveLevel(level.getWorld());
+            return mounted == null ? null : mounted.ownedChunkSnapshot(x, z, biomes);
+        });
+    }
+
+    private static int biomeY(ServerLevel level, int quartY) {
+        return Mth.clamp(quartY, level.getMinY() >> 2, level.getMaxY() >> 2) << 2;
+    }
+
+    private static Holder<Biome> noiseBiome(ServerLevel level, int x, int y, int z) {
+        var world = level.getWorld();
+        var mounted = RustWorld.liveLevel(world);
+        if (mounted != null && level.hasChunk(x >> 2, z >> 2)
+                && Bukkit.isOwnedByCurrentRegion(world, x >> 2, z >> 2)) {
+            return mounted.biomeHolder(x << 2, biomeY(level, y), z << 2);
+        }
+        var fallback = switch (world.getEnvironment()) {
+            case NETHER -> Biomes.NETHER_WASTES;
+            case THE_END -> Biomes.THE_END;
+            default -> Biomes.PLAINS;
+        };
+        return level.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(fallback);
+    }
+
+    private static BlockEntity blockEntity(ServerLevel level, BlockPos pos, BlockState state) {
+        var mounted = RustWorld.liveLevel(level.getWorld());
+        return blockEntity(level, pos, state, mounted == null ? null : mounted::tileFields);
+    }
+
+    static BlockEntity blockEntity(ServerLevel level, BlockPos pos, BlockState state,
+            BiFunction<BlockPos, BlockState, CompoundTag> read) {
+        if (state == null || !(state.getBlock() instanceof EntityBlock entity)) return null;
+        var tile = entity.newBlockEntity(pos, state);
+        if (read != null) {
+            var fields = read.apply(pos, state);
+            if (tile == null && !fields.isEmpty()) {
+                tile = BlockEntity.loadStatic(pos, state, fields, level.registryAccess());
+            } else if (tile != null) {
+                tile.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), fields));
+            }
+            if (tile != null) tile.setLevel(level);
+        }
+        return tile;
+    }
+
+    static LevelChunk loadedChunk(ServerLevel level, int x, int z, Function<Boolean, ByteBuffer> snapshot) {
         if (level == null || !level.hasChunk(x, z)) return null;
         var pos = new ChunkPos(x, z);
         // Views only query Rust-owned terrain. Even a required NMS lookup cannot
         // synchronously create or load a chunk on a Java plugin callback.
-        return mock(LevelChunk.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+        var view = new AbstractMap<BlockPos, BlockEntity>() {
+            @Override
+            public BlockEntity get(Object key) {
+                return key instanceof BlockPos at && ChunkPos.containing(at).equals(pos)
+                    ? level.getBlockEntity(at) : null;
+            }
+
+            @Override
+            public Set<Entry<BlockPos, BlockEntity>> entrySet() {
+                var data = snapshot.apply(false);
+                if (data == null) return Set.of();
+                var tiles = new HashMap<BlockPos, BlockEntity>();
+                for (int i = 0; data.hasRemaining(); i++) {
+                    var state = Block.stateById(data.getInt());
+                    if (!state.hasBlockEntity()) continue;
+                    var at = new BlockPos(pos.getMinBlockX() + (i & 15), level.getMinY() + (i >> 8),
+                        pos.getMinBlockZ() + ((i >> 4) & 15));
+                    var tile = level.getBlockEntity(at);
+                    if (tile != null) tiles.put(at, tile);
+                }
+                return Collections.unmodifiableMap(tiles).entrySet();
+            }
+        };
+        var chunk = mock(LevelChunk.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getLevel", "getHeightAccessorForGeneration" -> level;
             case "getPos" -> pos;
             case "getPersistedStatus", "getHighestGeneratedStatus" -> ChunkStatus.FULL;
@@ -637,17 +713,98 @@ final class CraftHandles {
             case "loaded", "isLoaded" -> level.hasChunk(x, z);
             case "getMinY" -> level.getMinY();
             case "getMaxY" -> level.getMaxY();
+            case "getMinSectionY" -> level.getMinSectionY();
+            case "getMaxSectionY" -> level.getMaxSectionY();
+            case "getSectionsCount" -> level.getSectionsCount();
+            case "getSectionIndex" -> (call.getArgument(0, Integer.class) >> 4) - level.getMinSectionY();
+            case "getSectionIndexFromSectionY" -> call.getArgument(0, Integer.class) - level.getMinSectionY();
+            case "getSectionYFromSectionIndex" -> call.getArgument(0, Integer.class) + level.getMinSectionY();
+            case "isOutsideBuildHeight" -> call.getArgument(0) instanceof BlockPos at
+                ? level.isOutsideBuildHeight(at) : level.isOutsideBuildHeight(call.getArgument(0, Integer.class).intValue());
+            case "isInsideBuildHeight" -> call.getArgument(0) instanceof BlockPos at
+                ? level.isInsideBuildHeight(at) : level.isInsideBuildHeight(call.getArgument(0, Integer.class).intValue());
+            case "getSections" -> sections(level, snapshot, 0, level.getSectionsCount());
+            case "getSection" -> sections(level, snapshot, call.getArgument(0), 1)[0];
+            case "getHighestFilledSectionIndex", "getHighestSectionPosition", "isYSpaceEmpty" -> call.callRealMethod();
+            case "isEmpty" -> ((LevelChunk) call.getMock()).getHighestFilledSectionIndex() == -1;
+            case "getNoiseBiome" -> level.getNoiseBiome((x << 2) + (call.getArgument(0, Integer.class) & 3),
+                biomeY(level, call.getArgument(1)) >> 2, (z << 2) + (call.getArgument(2, Integer.class) & 3));
+            case "setNoiseBiome" -> {
+                level.getWorld().setBiome(pos.getMinBlockX() + ((call.getArgument(0, Integer.class) & 3) << 2),
+                    biomeY(level, call.getArgument(1)), pos.getMinBlockZ() + ((call.getArgument(2, Integer.class) & 3) << 2),
+                    CraftBiome.minecraftHolderToBukkit(call.getArgument(3)));
+                yield null;
+            }
             case "getHeight" -> call.getArguments().length == 0 ? level.getHeight()
                 : level.getHeight(call.getArgument(0), pos.getMinBlockX() + (call.getArgument(1, Integer.class) & 15),
                     pos.getMinBlockZ() + (call.getArgument(2, Integer.class) & 15)) - 1;
-            case "getBlockState" -> call.getArguments().length == 1 ? level.getBlockState(call.getArgument(0))
-                : level.getBlockState(new BlockPos(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
-            case "getFluidState" -> call.getArguments().length == 1 ? level.getFluidState(call.getArgument(0))
-                : level.getFluidState(new BlockPos(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
-            case "getBlockEntity" -> level.getBlockEntity(call.getArgument(0));
+            case "getBlockState", "getBlockStateFinal", "getBlockStateIfLoaded", "moonrise$getBlock",
+                 "getFluidState", "getFluidIfLoaded", "moonrise$getFluid" -> {
+                var at = call.getArguments().length == 1 ? call.getArgument(0, BlockPos.class)
+                    : new BlockPos(call.getArgument(0), call.getArgument(1), call.getArgument(2));
+                var state = level.isOutsideBuildHeight(at) ? Blocks.AIR.defaultBlockState()
+                    : level.getBlockState(new BlockPos(pos.getMinBlockX() + (at.getX() & 15), at.getY(),
+                        pos.getMinBlockZ() + (at.getZ() & 15)));
+                yield switch (call.getMethod().getName()) {
+                    case "getFluidState", "getFluidIfLoaded", "moonrise$getFluid" -> state.getFluidState();
+                    default -> state;
+                };
+            }
+            case "getBlockEntity" -> {
+                var tile = view.get(call.getArgument(0));
+                if (call.getMethod().getReturnType() != Optional.class) yield tile;
+                yield tile != null && tile.getType() == call.getArgument(1) ? Optional.of(tile) : Optional.empty();
+            }
+            case "getBlockEntities", "canvas$buildBlockEntityMap" -> view;
+            case "getBlockEntitiesPos" -> Set.copyOf(view.keySet());
+            case "getBlockEntityNbt" -> null;
+            case "getBlockEntityNbtForSaving" -> {
+                var tile = view.get(call.getArgument(0));
+                if (tile == null) yield null;
+                var tag = tile.saveWithFullMetadata(call.getArgument(1, HolderLookup.Provider.class));
+                tag.putBoolean("keepPacked", false);
+                yield tag;
+            }
+            case "getBlockEntitiesCount", "canvas$getBlockEntitiesCount" -> view.size();
+            case "canvas$getAllBlockEntities" -> view.values().toArray(BlockEntity[]::new);
+            case "canvas$iterateOverBlockEntities" -> {
+                view.values().forEach(call.getArgument(0));
+                yield null;
+            }
+            case "canvas$getFromBuckets", "canvas$containsPos" -> {
+                var tile = view.get(new BlockPos(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
+                yield call.getMethod().getReturnType() == boolean.class ? tile != null : tile;
+            }
             case "toString" -> "LevelChunk{" + level.getWorld().getKey() + " " + pos + "}";
             default -> throw new UnsupportedOperationException(call.getMethod().toString());
         }));
+        bindField(net.minecraft.world.level.chunk.ChunkAccess.class, chunk, "blockEntities", view);
+        return chunk;
+    }
+
+    private static LevelChunkSection[] sections(ServerLevel level, Function<Boolean, ByteBuffer> snapshot,
+            int first, int count) {
+        java.util.Objects.checkFromIndexSize(first, count, level.getSectionsCount());
+        var data = snapshot.apply(true);
+        if (data == null) throw new IllegalStateException("Chunk sections require a loaded, owned column");
+        var factory = level.palettedContainerFactory();
+        var biomes = level.registryAccess().lookupOrThrow(Registries.BIOME);
+        int biomeBase = level.getHeight() * 256 * Integer.BYTES;
+        var sections = new LevelChunkSection[count];
+        for (int i = 0; i < count; i++) {
+            int index = first + i;
+            var section = new LevelChunkSection(factory);
+            for (int cell = 0; cell < 4096; cell++) {
+                var state = Block.stateById(data.getInt(((index << 12) + cell) * Integer.BYTES));
+                section.setBlockState(cell & 15, cell >> 8, (cell >> 4) & 15, state, false);
+            }
+            for (int quart = 0; quart < 64; quart++) {
+                int id = data.getInt(biomeBase + ((index << 6) + quart) * Integer.BYTES);
+                section.setNoiseBiome(quart & 3, quart >> 4, (quart >> 2) & 3, biomes.get(id).orElseThrow());
+            }
+            sections[i] = section;
+        }
+        return sections;
     }
 
     private static WorldConfiguration lootConfiguration(ResourceKey<Level> dimension) {
@@ -714,8 +871,7 @@ final class CraftHandles {
                     if (requireSeed) throw unavailable;
                     return null;
                 }
-                var plains = CraftRegistry.getMinecraftRegistry(Registries.BIOME).getOrThrow(Biomes.PLAINS);
-                biomeManager = new BiomeManager((x, y, z) -> plains, BiomeManager.obfuscateSeed(seed));
+                biomeManager = new BiomeManager(level::getNoiseBiome, BiomeManager.obfuscateSeed(seed));
                 bindField(Level.class, level, "biomeManager", biomeManager);
             }
             return biomeManager;
