@@ -84,7 +84,7 @@ impl Simulation {
         chunks: &mut Chunks,
         live: &TickWorld,
         request: &Wear,
-        allow: impl FnOnce(DispenseAction) -> bool,
+        approve: impl FnOnce(DispenseAction) -> Option<Wear>,
     ) -> io::Result<Option<bool>> {
         let [x, _, z] = request.bounds.min;
         let center = ChunkPos::new(x as i32 >> 4, z as i32 >> 4);
@@ -117,13 +117,13 @@ impl Simulation {
                 appearance: stand.appearance,
                 equipment: stand.equipment.clone(),
             };
-            if !allow(DispenseAction::EquipStand {
+            let Some(approved) = approve(DispenseAction::EquipStand {
                 item: request.item.clone(),
                 stand: Box::new(target),
-            }) {
+            }) else {
                 return Ok(Some(false));
-            }
-            let Some(stage) = request.debit(self, chunks, live)? else {
+            };
+            let Some(stage) = approved.debit(self, chunks, live)? else {
                 return Ok(Some(true));
             };
             {
@@ -141,12 +141,13 @@ impl Simulation {
                 }) else {
                     return Ok(Some(true));
                 };
-                Arc::make_mut(&mut current.equipment)[request.ordinal] = Some(request.item.clone());
-                request.commit(self, chunks, stage);
+                Arc::make_mut(&mut current.equipment)[request.ordinal] =
+                    Some(approved.worn().clone());
+                approved.commit(self, chunks, stage);
             }
             if !stand.silent {
                 self.play_sound(
-                    armor_stands::equip_sound(&request.item),
+                    armor_stands::equip_sound(approved.worn()),
                     6,
                     stand.pose.pos,
                     1.,
@@ -176,13 +177,13 @@ impl Simulation {
             let Some((id, mob)) = target else {
                 return Ok(None);
             };
-            if !allow(DispenseAction::Equip {
+            let Some(approved) = approve(DispenseAction::Equip {
                 item: request.item.clone(),
                 target: PlateEntity::Mob(id, mob.clone()),
-            }) {
+            }) else {
                 return Ok(Some(false));
-            }
-            let Some(stage) = request.debit(self, chunks, live)? else {
+            };
+            let Some(stage) = approved.debit(self, chunks, live)? else {
                 return Ok(Some(true));
             };
             let sound = {
@@ -201,8 +202,8 @@ impl Simulation {
                 let Some(slot) = slot(current, request) else {
                     return Ok(Some(true));
                 };
-                let sound = wear(current, slot, &request.item);
-                request.commit(self, chunks, stage);
+                let sound = wear(current, slot, approved.worn());
+                approved.commit(self, chunks, stage);
                 sound
             };
             if let Some(name) = sound {

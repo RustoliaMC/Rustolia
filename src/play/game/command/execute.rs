@@ -464,6 +464,7 @@ pub(in crate::play) struct Source {
     pub pos: [f64; 3],
     pub rotation: [f32; 2],
     pub actor: Option<targets::Target>,
+    pub(super) sign: bool,
     anchor: Anchor,
     stores: Vec<BoundStore>,
 }
@@ -479,6 +480,7 @@ impl Source {
             pos,
             rotation,
             actor: None,
+            sign: false,
             anchor: Anchor::Feet,
             stores: Vec::new(),
         }
@@ -490,6 +492,7 @@ impl Source {
             pos: player.pose.pos,
             rotation: player.pose.rotation,
             actor: None,
+            sign: false,
             anchor: Anchor::Feet,
             stores: Vec::new(),
         };
@@ -508,6 +511,14 @@ impl Source {
             player: Some(session.slot.name.clone()),
             dimension: source.level,
         });
+        source
+    }
+
+    pub(super) fn sign(player: &Player, session: &Session<'_>, pos: [i32; 3]) -> Self {
+        let mut source = Self::player(player, session);
+        source.pos = pos.map(|v| f64::from(v) + 0.5);
+        source.rotation = [0.; 2];
+        source.sign = true;
         source
     }
 

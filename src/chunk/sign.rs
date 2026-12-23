@@ -1,5 +1,5 @@
 //! Ordinary and hanging signs with literal player editing and NBT-backed
-//! plugin text. Never resolve a command or event in Rust.
+//! plugin text.
 use super::{ChunkData, Compound, PUBLIC_BUKKIT_VALUES, Tag, tile_data};
 use crate::chat::ComponentSerialization;
 use crate::player_data::DYE_COLORS;
@@ -309,7 +309,9 @@ impl Sign {
                     !matches!(value, Tag::Compound(data) if data.is_empty())
                 } else if *key == PUBLIC_BUKKIT_VALUES {
                     !matches!(value, Tag::Compound(_))
-                } else if *key == "keepPacked" || *key == "allow_op_features" {
+                } else if *key == "allow_op_features" {
+                    flag(Some(value)).is_err()
+                } else if *key == "keepPacked" {
                     !matches!(value, Tag::Byte(0))
                 } else {
                     !(*key == "id"
@@ -325,6 +327,31 @@ impl Sign {
             return Err(invalid("unsupported sign block entity"));
         }
         Ok(())
+    }
+
+    pub(crate) fn command_messages<'a>(
+        fields: &'a Compound,
+        kind: &str,
+        front: bool,
+        filtered: bool,
+    ) -> io::Result<(bool, &'a [Tag])> {
+        Self::validate_record(fields, kind)?;
+        let trusted = flag(fields.get("allow_op_features"))?;
+        let key = if front { "front_text" } else { "back_text" };
+        let Some(Tag::Compound(side)) = fields.get(key) else {
+            return Ok((trusted, &[]));
+        };
+        SignText::read(fields.get(key))?;
+        let messages = if filtered {
+            side.get("filtered_messages")
+                .or_else(|| side.get("messages"))
+        } else {
+            side.get("messages")
+        };
+        let Some(Tag::List(messages)) = messages else {
+            return Err(invalid("missing sign messages"));
+        };
+        Ok((trusted, messages))
     }
 
     pub(crate) fn client_tag(fields: &Compound, kind: &str) -> io::Result<Compound> {
@@ -406,7 +433,7 @@ impl ChunkData {
 
     /// The owner already checked copied_sign on this exact snapshot. Only
     /// replace the submitted side's messages, retaining dye, glow, the
-    /// other side, and any explicit false allow_op_features tag.
+    /// other side, and the stored click-action trust flag.
     pub(crate) fn set_copied_sign_lines(
         &mut self,
         pos: [i32; 3],
@@ -646,15 +673,24 @@ mod tests {
         Arc::make_mut(&mut chunk.fields)
             .insert("block_entities", Tag::List(vec![Tag::Compound(custom)]));
         assert_eq!(chunk.sign(-2, 64, 1).unwrap(), sign);
-        for opaque in [rich, op] {
-            Arc::make_mut(&mut chunk.fields)
-                .insert("block_entities", Tag::List(vec![Tag::Compound(opaque)]));
-            let before = chunk.fields.clone();
-            assert!(chunk.sign(-2, 64, 1).is_err());
-            assert!(chunk.set_sign(-2, 64, 1, &sign).is_err());
-            assert!(chunk.remove_sign(-2, 64, 1).is_err());
-            assert_eq!(chunk.fields, before);
-        }
+        Arc::make_mut(&mut chunk.fields)
+            .insert("block_entities", Tag::List(vec![Tag::Compound(op)]));
+        assert_eq!(chunk.sign(-2, 64, 1).unwrap(), sign);
+        chunk.set_sign(-2, 64, 1, &Sign::default()).unwrap();
+        assert_eq!(
+            chunk
+                .tile_record(pos, SIGN)
+                .unwrap()
+                .get("allow_op_features"),
+            Some(&Tag::Byte(1))
+        );
+        Arc::make_mut(&mut chunk.fields)
+            .insert("block_entities", Tag::List(vec![Tag::Compound(rich)]));
+        let before = chunk.fields.clone();
+        assert!(chunk.sign(-2, 64, 1).is_err());
+        assert!(chunk.set_sign(-2, 64, 1, &sign).is_err());
+        assert!(chunk.remove_sign(-2, 64, 1).is_err());
+        assert_eq!(chunk.fields, before);
     }
 }
 

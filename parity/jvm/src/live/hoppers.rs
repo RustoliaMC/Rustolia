@@ -128,6 +128,7 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
             let mut target = None;
             let mut place = false;
             let mut launch = None;
+            let mut equip = false;
             let proposal = match event.action {
                 DispenseAction::Failed => {
                     data.push(0);
@@ -191,7 +192,8 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
                         }
                         _ => return None,
                     }
-                    None
+                    equip = true;
+                    Some(item)
                 }
                 DispenseAction::EquipStand { item, stand } if item.count == 1 => {
                     if !matches!(&*stand, rustolia::play::PickTarget::Stand { pose, .. }
@@ -203,7 +205,8 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
                     menu::write_stack(&mut data, &live.registry, Some(&item)).ok()?;
                     data.push(2);
                     super::picking::stand(&mut data, &live, *stand)?;
-                    None
+                    equip = true;
+                    Some(item)
                 }
                 DispenseAction::PreSpawn { pos, kind } => {
                     let distance = pos
@@ -288,6 +291,13 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
             if reply == "allow" {
                 return Some(DispenseReply::Allow);
             }
+            if equip {
+                let item = equipment_reply(&reply, proposal?, |value| live.item_change(value))?;
+                return Some(DispenseReply::Replace {
+                    item,
+                    velocity: [0.; 3],
+                });
+            }
             if place
                 || target.is_some() && proposal.as_ref().is_some_and(|i| i.id == "minecraft:tnt")
             {
@@ -331,6 +341,21 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
         };
         attempt().unwrap_or(DispenseReply::Cancel)
     })
+}
+
+fn equipment_reply(
+    reply: &str,
+    mut proposed: rustolia::player_data::Item,
+    decode: impl FnOnce(&str) -> Option<Option<Option<rustolia::player_data::Item>>>,
+) -> Option<rustolia::player_data::Item> {
+    match decode(reply.strip_prefix("equip ")?)?? {
+        Some(item) => Some(item),
+        None => {
+            // An accepted empty stack chains to a no-op default dispense.
+            proposed.count = 0;
+            Some(proposed)
+        }
+    }
 }
 
 pub(super) fn pickup_provider(callback: Dispatch) -> InventoryPickupEvents {
@@ -554,38 +579,49 @@ fn dispatch(event: InventoryMoveEvent, callback: Dispatch) -> Option<InventoryMo
         }
     }
     let reply = frame.event_reply(&live.players, callback, -1, 39, input)?;
-    let plain = |encoded: &str| {
-        if !encoded.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let mut stack = None;
-        live.apply_item(&mut stack, encoded.parse().ok()?)?;
-        stack.filter(|item| crafting || item.count == event.item.count)
-    };
+    move_reply(&reply, crafting, |encoded| {
+        live.item_change(encoded).flatten()
+    })
+}
+
+fn move_reply(
+    reply: &str,
+    crafting: bool,
+    mut stack: impl FnMut(&str) -> Option<Option<rustolia::player_data::Item>>,
+) -> Option<InventoryMoveReply> {
     let mut fields = reply.split(' ');
     let result = match fields.next()? {
         "skip" => InventoryMoveReply::SkipRemaining,
         "allow" => InventoryMoveReply::Allow,
-        "replace" => InventoryMoveReply::Replace(plain(fields.next()?)?),
+        "replace" => match fields.next()? {
+            "1" if !crafting => InventoryMoveReply::Empty,
+            "0" => return None,
+            encoded => InventoryMoveReply::Replace(stack(encoded)??),
+        },
         "eject" if crafting => InventoryMoveReply::Mirror {
-            source: plain(fields.next()?)?,
+            source: stack(fields.next()?)??,
             replacement: None,
             cancelled: true,
         },
-        "mirror" if !crafting && !event.item.has_components() => {
-            let source = plain(fields.next()?)?;
-            let replacement = match fields.next()? {
-                "0" => None,
-                encoded => Some(plain(encoded)?),
+        "mirror" if !crafting => {
+            let source = stack(fields.next()?)??;
+            let encoded = fields.next()?;
+            let replacement = match encoded {
+                "0" | "1" => None,
+                encoded => Some(stack(encoded)??),
             };
             let cancelled = fields.next()?.parse::<bool>().ok()?;
-            if cancelled && replacement.is_some() {
+            if cancelled && encoded != "0" {
                 return None;
             }
-            InventoryMoveReply::Mirror {
-                source,
-                replacement,
-                cancelled,
+            if encoded == "1" {
+                InventoryMoveReply::MirrorEmpty(source)
+            } else {
+                InventoryMoveReply::Mirror {
+                    source,
+                    replacement,
+                    cancelled,
+                }
             }
         }
         _ => return None,
@@ -604,4 +640,84 @@ fn hopper_search_reply_distinguishes_replacement_and_empty() {
     );
     assert_eq!(search_selection("block:1:2:3:4"), None);
     assert_eq!(search_selection("vehicle:28:invalid"), None);
+}
+
+#[test]
+fn move_and_armor_replies_keep_component_stacks_and_edited_amounts() -> std::io::Result<()> {
+    use rustolia::nbt::Tag;
+    use rustolia::player_data::Item;
+
+    fn put_varint(output: &mut Vec<u8>, mut value: usize) {
+        while value >= 128 {
+            output.push((value as u8) | 128);
+            value >>= 7;
+        }
+        output.push(value as u8);
+    }
+
+    let registry = RegistrySnapshot::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rustolia::registry::VANILLA_SNAPSHOT),
+    )?;
+    let custom = Tag::Compound(
+        [("route", Tag::String("vault".into()))]
+            .into_iter()
+            .collect(),
+    );
+    let data = rustolia::nbt::write_network(&custom).map_err(std::io::Error::other)?;
+    let mut body = vec![4];
+    put_varint(
+        &mut body,
+        registry.id("minecraft:item", "minecraft:diamond").unwrap() as usize,
+    );
+    body.extend([1, 0]);
+    put_varint(
+        &mut body,
+        registry
+            .id("minecraft:data_component_type", "minecraft:custom_data")
+            .unwrap() as usize,
+    );
+    put_varint(&mut body, data.len());
+    body.extend(data);
+    let mut payload = Vec::new();
+    put_varint(&mut payload, body.len());
+    payload.extend(body);
+    let hex: String = payload
+        .into_iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let token = format!("stack:{hex}");
+    let stack =
+        |encoded: &str| super::decode_event_stack(encoded.strip_prefix("stack:")?, &registry);
+    let Some(InventoryMoveReply::Replace(edited)) =
+        move_reply(&format!("replace {token}"), false, stack)
+    else {
+        panic!("expected the hopper replacement");
+    };
+    assert_eq!((edited.id.as_str(), edited.count), ("minecraft:diamond", 4));
+    assert_eq!(
+        edited.components().get("minecraft:custom_data"),
+        Some(&custom)
+    );
+    assert_eq!(
+        move_reply(&format!("mirror {token} 1 false"), false, stack),
+        Some(InventoryMoveReply::MirrorEmpty(edited.clone()))
+    );
+    assert_eq!(
+        move_reply(&format!("replace {token} extra"), false, stack),
+        None
+    );
+    let proposed = Item::new("iron_helmet", 1)?;
+    assert_eq!(
+        equipment_reply(&format!("equip {token}"), proposed.clone(), |encoded| {
+            stack(encoded).map(Some)
+        }),
+        Some(edited)
+    );
+    assert_eq!(
+        equipment_reply("cancel", proposed, |_| unreachable!()),
+        None
+    );
+    Ok(())
 }

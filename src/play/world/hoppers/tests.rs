@@ -219,7 +219,7 @@ fn hopper_move_events_preview_staged_slots_and_preserve_source_counts() -> io::R
                 match n {
                     0 => Cancel,
                     2 => Replace(Item::new("diamond", 1).unwrap()),
-                    4 => Replace(Item::new("diamond", 2).unwrap()), // reject inflated amount
+                    4 => Replace(Item::new("diamond", 2).unwrap()),
                     _ => panic!("unexpected push {n}"),
                 }
             } else {
@@ -229,7 +229,7 @@ fn hopper_move_events_preview_staged_slots_and_preserve_source_counts() -> io::R
                 assert_eq!(event.source.partner, Some([47, 65, 40]));
                 assert_eq!(event.destination.pos, pos);
                 assert_eq!(event.item.id, "minecraft:coal");
-                let remaining = if n == 1 { 3 } else { 2 };
+                let remaining = 3 - (n / 2) as u8;
                 assert_eq!(
                     event.destination.slots[0],
                     Some(Item::new("stone", remaining).unwrap())
@@ -260,8 +260,8 @@ fn hopper_move_events_preview_staged_slots_and_preserve_source_counts() -> io::R
                 hopper.slots[1] = Some(Item::new("gold_ingot", 1)?);
                 source[26] = Some(Item::new("coal", 1)?);
             } else {
-                hopper.slots[0] = Some(Item::new("stone", 2)?);
-                target[0] = Some(Item::new("diamond", 1)?);
+                hopper.slots[0] = Some(Item::new("stone", 3 - round as u8)?);
+                target[0] = Some(Item::new("diamond", if round == 1 { 1 } else { 3 })?);
             }
             assert_eq!(
                 chunks[&chunk(pos)]

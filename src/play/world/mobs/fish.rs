@@ -193,6 +193,7 @@ impl<'a> Schools<'a> {
         mob: &mut Mob,
         chunks: &Chunks,
         goal: Option<(Point, Point)>,
+        decisions: &targeting::Decisions<'_>,
     ) -> ([f32; 2], bool, Option<Strike>) {
         let select = mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) & 1 == 0;
         if mob.kind.nautilus() {
@@ -203,7 +204,7 @@ impl<'a> Schools<'a> {
             return ([0.; 2], false, None);
         }
         if mob.kind == Kind::Dolphin {
-            return self.dolphin(mob, chunks, select);
+            return self.dolphin(mob, chunks, select, decisions);
         }
         if mob.kind == Kind::Axolotl {
             return self.axolotl(mob, goal, select);

@@ -114,6 +114,51 @@ fn rowing(boat: &Boat) -> Option<i32> {
     (boat.paddles != [false; 2] || input & 15 != 0 || x.hypot(z) > 1e-5).then_some(seat.player)
 }
 
+pub(in crate::play::world::mobs) fn can_retaliate(
+    mob: &Mob,
+    id: i32,
+    decisions: &targeting::Decisions<'_>,
+) -> bool {
+    !mob.baby()
+        && !decisions
+            .entity(id)
+            .is_some_and(|entity| entity.kind.guardian())
+        && !decisions.allied(mob, id)
+}
+
+fn retaliation(
+    mob: &mut Mob,
+    decisions: &targeting::Decisions<'_>,
+    universal_anger: bool,
+) -> Option<Target> {
+    let eligible = |mob: &Mob, id| {
+        can_retaliate(mob, id, decisions)
+            .then(|| decisions.combat_target(mob, id))
+            .flatten()
+    };
+    let previous = mob.brain.prey;
+    let mut enemy = previous.and_then(|id| eligible(mob, id));
+    if mob.hurt_ticks == 9
+        && let Some(attacker) = mob.attacker
+        && (!universal_anger || decisions.entity(attacker).is_some())
+        && let Some(candidate) = eligible(mob, attacker)
+        && let Some(selected) = decisions.decide(
+            mob,
+            previous,
+            Some(candidate),
+            crate::mobs::TargetReason::TargetAttackedEntity,
+        )
+    {
+        enemy = selected.and_then(|target| eligible(mob, target.id));
+        mob.brain.retaliating = enemy.is_some();
+    }
+    mob.brain.prey = enemy.map(|target| target.id);
+    if enemy.is_none() {
+        mob.brain.retaliating = false;
+    }
+    enemy
+}
+
 impl Schools<'_> {
     fn boat_driver(&self, mob: &Mob) -> Option<(Target, f32)> {
         let following = mob.fish.leader;
@@ -342,11 +387,12 @@ impl Schools<'_> {
         mob: &mut Mob,
         chunks: &Chunks,
         select: bool,
+        decisions: &targeting::Decisions<'_>,
     ) -> ([f32; 2], bool, Option<Strike>) {
         let state = mob.dolphin.as_mut().unwrap();
         let was_chasing = std::mem::take(&mut state.chasing);
         state.next_play = state.next_play.saturating_sub(1).max(0);
-        let result = self.dolphin_swim(mob, chunks, select);
+        let result = self.dolphin_swim(mob, chunks, select, decisions);
         let state = mob.dolphin.as_mut().unwrap();
         if state.chasing && !was_chasing && !mob.silent {
             self.sim
@@ -364,8 +410,10 @@ impl Schools<'_> {
         mob: &mut Mob,
         chunks: &Chunks,
         select: bool,
+        decisions: &targeting::Decisions<'_>,
     ) -> ([f32; 2], bool, Option<Strike>) {
         let pos = mob.pose.pos;
+        let enemy = retaliation(mob, decisions, self.sim.clock.rules().universal_anger);
         let water = mob.immersion(&self.sim.registry, self.block)[0] > 0.;
         mob.fish.in_water = water;
         if !water && mob.pose.grounded && !mob.fish.rain {
@@ -385,13 +433,6 @@ impl Schools<'_> {
         if water {
             mob.pose.motion[1] += 0.005;
         }
-        if !mob.baby() && mob.hurt_ticks == 9 {
-            mob.brain.prey = mob.attacker;
-        }
-        let enemy = self.players.iter().find(|p| {
-            Some(p.id) == mob.brain.prey && self.local_player(p) && distance(pos, p.pos) < 256.
-        });
-        mob.brain.prey = enemy.map(|p| p.id);
         let mut goal = None;
         let mut pace = 1.;
         let mut strike = None;
@@ -410,7 +451,10 @@ impl Schools<'_> {
                 .swimmers
                 .get_or_insert_with(|| self.sim.players.swimmers(self.live));
             let current_player = self.players.iter().find(|p| {
-                Some(p.id) == current && swimmers.contains(&p.id) && distance(pos, p.pos) < 256.
+                Some(p.id) == current
+                    && Some(p.id) != mob.brain.prey
+                    && swimmers.contains(&p.id)
+                    && distance(pos, p.pos) < 256.
             });
             let swimmer = current_player.or_else(|| {
                 self.players
@@ -669,6 +713,55 @@ fn dolphin_avoids_both_guardians_and_follows_only_a_rowed_boat() -> io::Result<(
         assert!(schools.dolphin_navigation(&mut dolphin, true).is_none());
         assert!(dolphin.brain.path.is_empty());
         assert_eq!(dolphin.fish.leader, None);
+        Ok(())
+    })
+}
+
+#[test]
+fn dolphin_retaliates_against_a_skeleton_and_alerts_only_eligible_pod_members() -> io::Result<()> {
+    alerts::with_owner(|sim, live, chunks, key| {
+        let skeleton = sim.spawn(Kind::Skeleton, [40.75, 64., 40.], false)?;
+        let guardian = sim.spawn(Kind::ElderGuardian, [41., 64., 40.], false)?;
+        let groups = [(key, Arc::new(vec![skeleton.clone(), guardian.clone()]))];
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &[], &groups);
+        let block = |_, _, _| sim.registry.default_block_state("minecraft:air");
+        let items = Items::new();
+        let mut schools = Schools::new(sim, live, &groups, &[], &block, &items);
+        let mut adult = sim.spawn(Kind::Dolphin, [40., 64., 40.], false)?;
+        let prior = adult.clone();
+        adult.attacker = Some(skeleton.id);
+        adult.hurt_ticks = 9;
+        let (_, _, strike) = schools.dolphin(&mut adult, chunks, false, &decisions);
+        assert_eq!(adult.brain.prey, Some(skeleton.id));
+        assert_eq!(strike.unwrap().target, skeleton.id);
+
+        let mut batch = alerts::Batch::default();
+        batch.observe(&prior, &adult);
+        let mut baby = sim.spawn(Kind::Dolphin, [42., 64., 40.], false)?;
+        baby.age = -24000;
+        let nearby = sim.spawn(Kind::Dolphin, [42., 64., 40.], false)?;
+        let salmon = sim.spawn(Kind::Salmon, [42., 64., 40.], false)?;
+        let ally = sim.spawn(Kind::Dolphin, [42., 64., 40.], false)?;
+        use crate::play::operators::format_uuid;
+        use crate::play::time::teams::TeamAction;
+        for action in [
+            TeamAction::Add("allies".into(), None),
+            TeamAction::Join("allies".into(), format_uuid(ally.uuid)),
+            TeamAction::Join("allies".into(), format_uuid(skeleton.uuid)),
+        ] {
+            sim.clock.change_team(&sim.clock.teams(), action)?.unwrap();
+        }
+        let mut next = HashMap::from([(key, vec![nearby, baby, salmon, ally])]);
+        batch.publish(sim, &mut next, &decisions, &block);
+        let pod = &next[&key];
+        assert_eq!(pod[0].brain.prey, Some(skeleton.id));
+        assert!(pod[0].attacker.is_none());
+        assert!(pod[1..].iter().all(|mob| mob.brain.prey.is_none()));
+        let mut victim = prior;
+        victim.hurt_ticks = 9;
+        victim.attacker = Some(guardian.id);
+        assert!(retaliation(&mut victim, &decisions, false).is_none());
         Ok(())
     })
 }

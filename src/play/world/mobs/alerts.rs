@@ -44,6 +44,15 @@ impl Batch {
         let attacker = match mob.kind {
             Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin if mob.hurt_ticks == 9 => mob.attacker,
             Kind::ZombifiedPiglin if mob.brain.piglin.alert => mob.brain.prey,
+            Kind::Dolphin
+                if mob.hurt_ticks == 9
+                    && mob.brain.retaliating
+                    && (!prior.brain.retaliating
+                        || prior.brain.prey != mob.brain.prey
+                        || mob.attacker == mob.brain.prey) =>
+            {
+                mob.brain.prey
+            }
             kind if (kind.zombie() && kind != Kind::ZombifiedPiglin
                 || raider(kind)
                 || matches!(
@@ -68,7 +77,10 @@ impl Batch {
                 pose: mob.pose,
                 attacker,
                 owner: mob.wolf.owner,
-                range: if mob.kind.zombie() || raider(mob.kind) || mob.kind == Kind::Blaze {
+                range: if mob.kind.zombie()
+                    || raider(mob.kind)
+                    || matches!(mob.kind, Kind::Blaze | Kind::Dolphin)
+                {
                     mob.follow_range()
                 } else {
                     16.
@@ -139,6 +151,9 @@ impl Batch {
                         continue;
                     }
                     let eligible = |target: crate::mobs::Target| {
+                        if kind == Kind::Dolphin {
+                            return fish::dolphin::can_retaliate(ally, target.id, decisions);
+                        }
                         if kind != Kind::Blaze {
                             return !decisions.allied(ally, target.id)
                                 && !(raider(kind)

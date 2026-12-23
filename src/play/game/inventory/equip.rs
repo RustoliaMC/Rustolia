@@ -125,18 +125,27 @@ impl Player {
             return Ok(());
         }
         let mut next = self.inventory.clone();
-        next[index] = Some(request.item.clone());
+        next[index] = Some(request.worn().clone());
         if session
             .armor
             .is_some_and(|table| table.stats(&next, session.registry).is_err())
         {
             return Ok(());
         }
-        let Some(gear) = request.item.player_equipment(session.registry).filter(|gear| {
-            gear.dispensable && gear.slot == crate::armor::EQUIPMENT_SLOTS[request.ordinal]
-        }) else {
+        let sound = request
+            .worn()
+            .player_equipment(session.registry)
+            .map(|gear| gear.equip_sound);
+        if !request.replaced()
+            && !request
+                .item
+                .player_equipment(session.registry)
+                .is_some_and(|gear| {
+                    gear.dispensable && gear.slot == crate::armor::EQUIPMENT_SLOTS[request.ordinal]
+                })
+        {
             return Ok(());
-        };
+        }
         if !session
             .world
             .dispenser_equip(&session.view, session.slot, request)?
@@ -144,7 +153,9 @@ impl Player {
             return Ok(());
         }
         self.inventory = next;
-        self.play_equip_sound(session, gear.equip_sound)?;
+        if let Some(sound) = sound {
+            self.play_equip_sound(session, sound)?;
+        }
         self.sync_inventory_slot(session, 44 - index, None)?;
         session.refresh(self)?;
         session

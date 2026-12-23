@@ -51,6 +51,8 @@ pub enum InventoryMoveReply {
     SkipRemaining,
     Cancel,
     Replace(Item),
+    Empty,
+    MirrorEmpty(Item),
     /// In-place getItem edits affect the source independently of a later
     /// setItem replacement or event cancellation.
     Mirror {
@@ -178,9 +180,6 @@ impl Endpoint<'_> {
 
     fn mirror(&mut self, slot: usize, item: &Item, registry: &RegistrySnapshot) -> bool {
         let current = self.slots()[slot].as_ref().unwrap();
-        if current.has_components() || item.has_components() {
-            return false;
-        }
         // Restore the full original count even on cancellation or refusal.
         // A type change must fit the original stack and its machine slot.
         let mut changed = item.clone();
@@ -466,54 +465,69 @@ fn transfer(
             })
         };
         let valid = |stack: &Item| {
-            stack.count == amount
-                && stack.map_post_processing().is_none()
-                && metadata(registry, stack).is_ok()
+            stack.map_post_processing().is_none() && metadata(registry, stack).is_ok()
         };
-        let proposal = match &reply {
-            InventoryMoveReply::Allow => None,
+        let (proposal, empty, mirrored) = match &reply {
+            InventoryMoveReply::Allow => (None, false, None),
             InventoryMoveReply::SkipRemaining => {
                 skip_events = true;
-                None
+                (None, false, None)
             }
             InventoryMoveReply::Cancel => return Ok(Attempt::Cancelled),
             InventoryMoveReply::Replace(stack) => {
                 if !valid(stack) {
                     return Ok(Attempt::Cancelled);
                 }
-                Some(stack)
+                (Some(stack), false, None)
+            }
+            InventoryMoveReply::Empty => (None, true, None),
+            InventoryMoveReply::MirrorEmpty(source) => {
+                if !valid(source) || !from.mirror(i, source, registry) {
+                    return Ok(Attempt::Cancelled);
+                }
+                (None, true, None)
             }
             InventoryMoveReply::Mirror {
                 source,
                 replacement,
                 cancelled,
             } => {
-                if replacement
-                    .as_ref()
-                    .is_some_and(|stack| stack.has_components() || !valid(stack))
+                if replacement.as_ref().is_some_and(|stack| !valid(stack))
                     || !valid(source)
                     || !from.mirror(i, source, registry)
                     || *cancelled
                 {
                     return Ok(Attempt::Cancelled);
                 }
-                replacement.as_ref()
+                (replacement.as_ref(), false, Some(source.count))
             }
         };
         let item = proposal.unwrap_or_else(|| from.slots()[i].as_ref().unwrap());
-        let (moved, merged) = insert_batch(
-            into,
-            item,
-            amount,
-            face,
-            registry,
-            matches!(from, Endpoint::Hopper(..)),
-            settings.transfer,
-        )?;
-        if moved == 0 {
+        let offered = if empty {
+            0
+        } else {
+            proposal.map_or_else(|| mirrored.unwrap_or(amount), |item| item.count)
+        };
+        let (moved, merged) = if empty {
+            (0, false)
+        } else {
+            insert_batch(
+                into,
+                item,
+                offered,
+                face,
+                registry,
+                matches!(from, Endpoint::Hopper(..)),
+                settings.transfer,
+            )?
+        };
+        // Paper debits the staged amount minus the returned remainder.
+        // A replacement's offered count need not equal the staged count.
+        let remaining = offered - moved;
+        if remaining == amount {
             continue;
         }
-        let merged_source = proposal.is_none() && merged;
+        let merged_source = proposal.is_none() && !empty && merged;
         if merged_source && let Endpoint::Shelf(shelf, _) = from {
             // tryMoveInItem shrinks the source itself during a merge.
             // removeItem sees an empty stack and skips updateState. An
@@ -521,11 +535,14 @@ fn transfer(
             shelf.slots[i] = None;
             return Ok(Attempt::Moved);
         }
+        let source = from.slots()[i].as_ref().unwrap();
+        let count = (u16::from(source.count) - u16::from(amount) + u16::from(remaining))
+            .min(u16::from(metadata(registry, source)?.max_stack_size)) as u8;
         from.edit(i, registry, |slot| {
-            let stack = slot.as_mut().unwrap();
-            stack.count -= moved;
-            if stack.count == 0 {
+            if count == 0 {
                 *slot = None;
+            } else {
+                slot.as_mut().unwrap().count = count;
             }
         })?;
         return Ok(Attempt::Moved);
@@ -733,5 +750,36 @@ fn hopper_move_event_skips_only_this_direction_and_veto_stops_search() -> io::Re
     assert_eq!(hopper.slots[0], Some(Item::new("stone", 2)?));
     assert_eq!(hopper.slots[1], Some(Item::new("diamond", 1)?));
     assert_eq!(hopper.cooldown, TRANSFER);
+    Ok(())
+}
+
+#[test]
+fn hopper_replacements_transfer_edited_components_and_use_the_returned_remainder() -> io::Result<()>
+{
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    for (replacement_count, space, source_count, destination_count) in
+        [(1, 0, 4, 64), (5, 4, 4, 64), (5, 5, 3, 64), (5, 2, 6, 64)]
+    {
+        let mut replacement = Item::new("diamond", replacement_count)?;
+        replacement.set_custom_name(Some("Routed diamond"))?;
+        let mut destination = replacement.clone();
+        destination.count = 64 - space;
+        let mut dest = [Some(destination), Some(Item::new("dirt", 1)?)];
+        let mut hopper = Hopper::default();
+        hopper.slots[0] = Some(Item::new("stone", 4)?);
+        let transferred = tick_with_events(
+            &mut hopper,
+            true,
+            DOWN,
+            Some(Endpoint::Plain(&mut dest)),
+            None,
+            &registry,
+            |_| InventoryMoveReply::Replace(replacement.clone()),
+        )?;
+        assert_eq!(transferred, source_count != 4);
+        assert_eq!(hopper.slots[0].as_ref().unwrap().count, source_count);
+        replacement.count = destination_count;
+        assert_eq!(dest[0], Some(replacement));
+    }
     Ok(())
 }

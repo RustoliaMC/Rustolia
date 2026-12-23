@@ -8,7 +8,7 @@ impl PlayerEntities {
         &self,
         live: &TickWorld,
         request: &Wear,
-        allow: impl FnOnce(i32) -> bool,
+        approve: impl FnOnce(i32) -> Option<Wear>,
     ) -> Option<bool> {
         if !(2..=5).contains(&request.ordinal) {
             return None;
@@ -32,11 +32,11 @@ impl PlayerEntities {
                 .then(|| (id, peer.command_send.clone()))
             })?
         };
-        if !allow(id) {
+        let Some(approved) = approve(id) else {
             return Some(false);
-        }
+        };
         // Full or retired mailbox leaves the inventory untouched.
-        let _ = sender.try_send(mailbox::Request::Equip(Box::new(request.clone())));
+        let _ = sender.try_send(mailbox::Request::Equip(Box::new(approved)));
         Some(true)
     }
 }

@@ -951,7 +951,29 @@ impl Player {
             }
             None => input,
         };
-        let commands = session.input_commands(true)?;
+        self.execute_player_input(session, input, None)
+    }
+
+    pub(super) fn execute_sign_command(
+        &mut self,
+        session: &mut Session<'_>,
+        input: &str,
+        pos: [i32; 3],
+    ) -> io::Result<()> {
+        self.execute_player_input(session, input, Some(pos))
+    }
+
+    fn execute_player_input(
+        &mut self,
+        session: &mut Session<'_>,
+        input: &str,
+        sign: Option<[i32; 3]>,
+    ) -> io::Result<()> {
+        let commands = if sign.is_some() {
+            session.permitted(Some(2), true)?
+        } else {
+            session.input_commands(true)?
+        };
         let trimmed = input.strip_prefix('/').unwrap_or(input).trim();
         let trimmed = trimmed.to_ascii_lowercase();
         let operator = session.slot.operator_level().is_none_or(|level| level >= 2);
@@ -989,7 +1011,13 @@ impl Player {
         if self.waiting {
             return Ok(());
         }
-        self.execute_native_command(session, input, commands, &mut functions::Run::default())
+        let mut run = functions::Run::default();
+        if let Some(pos) = sign {
+            let source = execute::Source::sign(self, session, pos);
+            self.execute_native_from(session, input, commands, &mut run, source)
+        } else {
+            self.execute_native_command(session, input, commands, &mut run)
+        }
     }
 
     pub(super) fn poll_native_commands(&mut self, session: &mut Session<'_>) -> io::Result<()> {
@@ -1050,6 +1078,17 @@ impl Player {
         run: &mut functions::Run,
     ) -> io::Result<()> {
         let source = execute::Source::player(self, session);
+        self.execute_native_from(session, input, commands, run, source)
+    }
+
+    fn execute_native_from(
+        &mut self,
+        session: &mut Session<'_>,
+        input: &str,
+        commands: CommandSet,
+        run: &mut functions::Run,
+        source: execute::Source,
+    ) -> io::Result<()> {
         let _scope = run.scope(session.level_time.rules());
         let mut queue = functions::Queue::new();
         queue.command(input.into(), (source, commands));
@@ -1116,6 +1155,7 @@ impl Player {
                 if let DispatchError::GiveLimit { target, .. } = error
                     && target.starts_with('@')
                     && !run.is_nested()
+                    && !source.sign
                     && !message::selectors(session)?
                 {
                     return session.command_reply(team::argument_error(
@@ -1134,6 +1174,7 @@ impl Player {
         };
         if (command.uses_selector(input) || command.has_context_selector())
             && !run.is_nested()
+            && !source.sign
             && !message::selectors(session)?
         {
             run.result = None;
@@ -1158,9 +1199,13 @@ impl Player {
         } else {
             run.result = None;
         }
-        let feedback = (!run.is_nested() && command.broadcasts_admin_success()).then(|| {
-            (source.level, source.label().unwrap_or_else(|| session.slot.name.clone()))
-        });
+        let feedback = (!source.sign && !run.is_nested() && command.broadcasts_admin_success())
+            .then(|| {
+                (
+                    source.level,
+                    source.label().unwrap_or_else(|| session.slot.name.clone()),
+                )
+            });
         let previous = std::mem::replace(&mut session.command_feedback, feedback);
         let pending = session.command_replies.len();
         let result = self.dispatch_native_command(session, command, commands, run, &source, queue);
@@ -1634,9 +1679,13 @@ impl Player {
                 &session.slot.roster,
                 Some(session.slot.id),
             )),
-            Command::Say(text) => message::broadcast(session, "minecraft:say_command", &text),
-            Command::Emote(text) => message::broadcast(session, "minecraft:emote_command", &text),
-            Command::TeamMessage(text) => message::to_team(session, &text),
+            Command::Say(text) => {
+                message::broadcast(session, source, "minecraft:say_command", &text)
+            }
+            Command::Emote(text) => {
+                message::broadcast(session, source, "minecraft:emote_command", &text)
+            }
+            Command::TeamMessage(text) => message::to_team(session, source, &text),
             Command::List | Command::ListUuids => {
                 let reply = admin::list(session, matches!(command, Command::ListUuids));
                 session.command_reply(reply)
@@ -2489,6 +2538,37 @@ fn console_execute_as_delivers_give_to_the_selected_player() -> io::Result<()> {
                 );
                 Ok(())
             })
+        },
+    )
+}
+
+#[test]
+fn trusted_sign_source_resolves_from_the_sign_and_keeps_the_clicking_player() -> io::Result<()> {
+    with_command_players(
+        |_| Ok(()),
+        |_server, player, session, remote, _| {
+            player.waiting = false;
+            let sign = remote.pose.pos.map(|v| v.floor() as i32);
+            let source = execute::Source::sign(player, session, sign);
+            assert_eq!(source.pos, sign.map(|value| f64::from(value) + 0.5));
+            assert_eq!(source.rotation, [0.; 2]);
+            assert_eq!(source.actor.unwrap().actor.id, session.slot.id);
+            player.execute_sign_command(session, "give @s diamond", sign)?;
+            assert!(
+                player
+                    .inventory
+                    .iter()
+                    .flatten()
+                    .any(|item| item.id == "minecraft:diamond")
+            );
+            assert!(
+                !remote
+                    .inventory
+                    .iter()
+                    .flatten()
+                    .any(|item| item.id == "minecraft:diamond")
+            );
+            Ok(())
         },
     )
 }

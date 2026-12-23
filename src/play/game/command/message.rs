@@ -84,11 +84,15 @@ pub(super) fn content(
 use crate::play::game::chat::bound;
 use crate::protocol::chat::Delivery;
 
-fn prepare(session: &mut Session<'_>, text: &str) -> io::Result<Option<Delivery>> {
+fn prepare(
+    session: &mut Session<'_>,
+    source: &super::execute::Source,
+    text: &str,
+) -> io::Result<Option<Delivery>> {
     let Some(message) = session.command_message(text)? else {
         return Ok(None);
     };
-    let unsigned = if text.contains('@') && selectors(session)? {
+    let unsigned = if text.contains('@') && (source.sign || selectors(session)?) {
         let teams = session.time.teams();
         let label = |name: &str| team::member(name, true, teams.by_member(name));
         let Some(Arg(component, _)) =
@@ -118,7 +122,7 @@ pub(super) fn player(
     target: &str,
     text: &str,
 ) -> io::Result<()> {
-    if target.starts_with('@') && !selectors(session)? {
+    if target.starts_with('@') && !source.sign && !selectors(session)? {
         return session.command_reply(team::argument_error(
             "argument.entity.selector.not_allowed",
             vec![],
@@ -130,7 +134,7 @@ pub(super) fn player(
     if targets.is_empty() {
         return session.command_reply(mailbox::missing_player());
     }
-    let Some(mut incoming) = prepare(session, text)? else {
+    let Some(mut incoming) = prepare(session, source, text)? else {
         return Ok(());
     };
     let teams = session.time.teams();
@@ -158,8 +162,13 @@ pub(super) fn player(
     Ok(())
 }
 
-pub(super) fn broadcast(session: &mut Session<'_>, kind: &str, text: &str) -> io::Result<()> {
-    let Some(mut delivery) = prepare(session, text)? else {
+pub(super) fn broadcast(
+    session: &mut Session<'_>,
+    source: &super::execute::Source,
+    kind: &str,
+    text: &str,
+) -> io::Result<()> {
+    let Some(mut delivery) = prepare(session, source, text)? else {
         return Ok(());
     };
     let name = &session.slot.name;
@@ -169,7 +178,11 @@ pub(super) fn broadcast(session: &mut Session<'_>, kind: &str, text: &str) -> io
     Ok(())
 }
 
-pub(super) fn to_team(session: &mut Session<'_>, text: &str) -> io::Result<()> {
+pub(super) fn to_team(
+    session: &mut Session<'_>,
+    source: &super::execute::Source,
+    text: &str,
+) -> io::Result<()> {
     let slot = session.slot;
     let teams = session.time.teams();
     let Some(group) = teams.by_member(&slot.name) else {
@@ -179,7 +192,7 @@ pub(super) fn to_team(session: &mut Session<'_>, text: &str) -> io::Result<()> {
             "You are not on a team".into(),
         ));
     };
-    let Some(mut delivery) = prepare(session, text)? else {
+    let Some(mut delivery) = prepare(session, source, text)? else {
         return Ok(());
     };
     let sender = team::member(&slot.name, true, Some(group)).0;

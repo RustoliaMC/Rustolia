@@ -14,6 +14,7 @@ pub(super) fn can_dispense(stack: &Item, registry: &RegistrySnapshot) -> bool {
 #[derive(Clone)]
 pub(in crate::play) struct Wear {
     pub item: Item,
+    replacement: Option<Item>,
     pub ordinal: usize,
     pub bounds: CollisionBox,
     pub pos: Pos,
@@ -24,6 +25,14 @@ pub(in crate::play) struct Wear {
 }
 
 impl Wear {
+    pub(in crate::play) fn worn(&self) -> &Item {
+        self.replacement.as_ref().unwrap_or(&self.item)
+    }
+
+    pub(in crate::play) fn replaced(&self) -> bool {
+        self.replacement.is_some()
+    }
+
     pub(in crate::play::world) fn debit(
         &self,
         sim: &mobs::Simulation,
@@ -60,6 +69,9 @@ impl Wear {
         {
             return Ok(None);
         }
+        if self.replaced() {
+            return Ok(Some(stage));
+        }
         stack.count -= 1;
         if stack.count == 0 {
             slots[self.slot] = None;
@@ -77,9 +89,11 @@ impl Wear {
     ) {
         let key = cell(self.pos);
         let loaded = chunks.get_mut(&key).unwrap();
-        *loaded.chunk.write().unwrap() = stage;
-        sim.dirty.mark(key, loaded);
-        loaded.container_changed(self.pos);
+        if !self.replaced() {
+            *loaded.chunk.write().unwrap() = stage;
+            sim.dirty.mark(key, loaded);
+            loaded.container_changed(self.pos);
+        }
         loaded.effects.level_event(self.pos, 1000);
         loaded
             .effects
@@ -87,7 +101,87 @@ impl Wear {
     }
 }
 
+fn same_handler(before: &Item, after: &Item, registry: &RegistrySnapshot) -> bool {
+    let special = |item: &Item| matches!(item.id.as_str(), CHEST | PUMPKIN | SKULL);
+    after.count > 0
+        && ((before.id == after.id && special(before))
+            || (!special(before) && !special(after) && after.equippable(registry).is_some()))
+}
+
 impl Device<'_> {
+    fn chain_default(
+        &self,
+        sim: &mobs::Simulation,
+        chunks: &Chunks,
+        live: &Arc<TickWorld>,
+        mut item: Item,
+    ) -> io::Result<()> {
+        let source = &chunks[&cell(self.pos)];
+        let current = || Arc::ptr_eq(&source.chunk.read().unwrap(), self.source);
+        if !current() {
+            return Ok(());
+        }
+        self.effects(chunks, true);
+        if item.count == 0 {
+            self.effects(chunks, true);
+            return Ok(());
+        }
+        if item.equippable(&sim.registry).is_some() || super::supported(&item, &sim.registry) {
+            return Ok(());
+        }
+        let Some(world) = sim.gateway_world.get().and_then(Weak::upgrade) else {
+            return Ok(());
+        };
+        let Some(ground) = world.ground.get() else {
+            return Ok(());
+        };
+        let (start, velocity) = motion(self.pos, self.face)?;
+        let key = cell(start.map(|value| value.floor() as i32));
+        if !live.owns(key)
+            || chunks.get(&key).is_none_or(|loaded| !loaded.editable)
+            || !ground.writable_entities(key)
+        {
+            return Ok(());
+        }
+        item.count = 1;
+        let reply = sim
+            .dispense_events
+            .as_ref()
+            .map_or(DispenseReply::Allow, |event| {
+                event(DispenseEvent {
+                    pos: self.pos,
+                    owner: live.clone(),
+                    chunk: self.source.clone(),
+                    action: DispenseAction::Dispense {
+                        item: item.clone(),
+                        velocity,
+                    },
+                })
+            });
+        let drop = match reply {
+            DispenseReply::Allow => Some((item, velocity)),
+            DispenseReply::Replace { item, velocity }
+                if item.count == 1
+                    && item.map_post_processing().is_none()
+                    && item.equippable(&sim.registry).is_none()
+                    && !super::supported(&item, &sim.registry)
+                    && velocity.iter().all(|v| v.is_finite() && v.abs() <= 16.) =>
+            {
+                Some((item, velocity))
+            }
+            _ => None,
+        };
+        if let Some((item, velocity)) = drop
+            && current()
+        {
+            let mut drops = ground.prepare(chunks, ground::Source::Mob(start), vec![item])?;
+            drops[0].dispensed(velocity);
+            let _ = ground.dispense(drops);
+        }
+        self.effects(chunks, true);
+        Ok(())
+    }
+
     pub(super) fn equip(
         &self,
         sim: &mobs::Simulation,
@@ -102,6 +196,7 @@ impl Device<'_> {
             .map_or(usize::MAX, usize::from);
         let request = Wear {
             item,
+            replacement: None,
             ordinal,
             bounds: CollisionBox {
                 min,
@@ -113,36 +208,57 @@ impl Device<'_> {
             source: Arc::downgrade(self.source),
             created: Instant::now(),
         };
-        let allow = |action| {
-            sim.dispense_events.as_ref().is_none_or(|callback| {
-                matches!(
+        let mut chained = None;
+        let mut approve = |action| {
+            let reply = sim
+                .dispense_events
+                .as_ref()
+                .map_or(DispenseReply::Allow, |callback| {
                     callback(DispenseEvent {
                         pos: self.pos,
                         owner: live.clone(),
                         chunk: self.source.clone(),
-                        action
-                    }),
-                    DispenseReply::Allow
-                )
-            })
+                        action,
+                    })
+                });
+            match reply {
+                DispenseReply::Allow => Some(request.clone()),
+                DispenseReply::Replace { item, .. } if item == request.item => {
+                    Some(request.clone())
+                }
+                DispenseReply::Replace { item, .. } => {
+                    if same_handler(&request.item, &item, &sim.registry) {
+                        let mut approved = request.clone();
+                        approved.replacement = Some(item);
+                        Some(approved)
+                    } else {
+                        chained = Some(item);
+                        None
+                    }
+                }
+                _ => None,
+            }
         };
-        let player = if request.item.id == CHEST
-            || request.item.player_equipment(&sim.registry).is_none()
-        {
-            None
-        } else {
-            sim.players.offer_equipment(live, &request, |id| {
-                allow(DispenseAction::Equip {
-                    item: request.item.clone(),
-                    target: PlateEntity::Player(id),
+        let player =
+            if request.item.id == CHEST || request.item.player_equipment(&sim.registry).is_none() {
+                None
+            } else {
+                sim.players.offer_equipment(live, &request, |id| {
+                    approve(DispenseAction::Equip {
+                        item: request.item.clone(),
+                        target: PlateEntity::Player(id),
+                    })
                 })
-            })
-        };
+            };
         let outcome = if player.is_some() {
             player
         } else {
-            sim.equip_local(chunks, live, &request, allow)?
+            sim.equip_local(chunks, live, &request, approve)?
         };
+        if let Some(item) = chained {
+            self.chain_default(sim, chunks, live, item)?;
+            return Ok(Outcome::Handled);
+        }
         if outcome == Some(true) {
             return Ok(Outcome::Handled);
         }
@@ -188,4 +304,80 @@ impl World {
             })
         })
     }
+}
+
+#[test]
+fn dispenser_equips_replacement_components_without_consuming_the_original() -> io::Result<()> {
+    let mut replacement = Item::new("diamond_helmet", 1)?;
+    replacement.set_custom_name(Some("Dispensed helmet"))?;
+    armor_replacement(replacement, true)
+}
+
+#[test]
+fn dispenser_routes_armor_replacements_through_default_ejection() -> io::Result<()> {
+    armor_replacement(Item::new("stone", 1)?, false)
+}
+
+#[cfg(test)]
+fn armor_replacement(replacement: Item, equips: bool) -> io::Result<()> {
+    use super::tests::{SOURCE, TARGET, init};
+    use crate::play::{CENTER, LocalServer, PlaySettings};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let edited = replacement.clone();
+    let settings = PlaySettings {
+        dispense_events: Some(Arc::new(move |event| match event.action {
+            DispenseAction::EquipStand { .. } => DispenseReply::Replace {
+                item: edited.clone(),
+                velocity: [0.; 3],
+            },
+            _ => DispenseReply::Allow,
+        })),
+        ..PlaySettings::default()
+    };
+    let server = LocalServer::with_settings(root.path(), 0, registry.clone(), settings)?;
+    {
+        let world = &server.world;
+        let (_view, _) = world.watch(CENTER)?;
+        let mobs = world.mobs.clone();
+        let live = world.live.clone();
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let sim = mobs.get().unwrap();
+            init(chunks, &registry, Item::new("iron_helmet", 1)?)?;
+            let stand = sim
+                .dispensed_stand(TARGET, 5, &Item::new("armor_stand", 1)?)?
+                .unwrap();
+            sim.publish_dispensed_stand(stand);
+            let source = chunks[&CENTER].chunk.read().unwrap().clone();
+            let slots = StorageGrid::DISPENSER.read(&source, SOURCE, &registry)?;
+            let outcome = (Device {
+                pos: SOURCE,
+                face: 5,
+                source: &source,
+                slots: &slots,
+                slot: 0,
+            })
+            .equip(sim, chunks, &live)?;
+            assert!(matches!(outcome, Outcome::Handled));
+            assert!(Arc::ptr_eq(&chunks[&CENTER].chunk.read().unwrap(), &source));
+            Ok(())
+        })??;
+        let stands = world.armor_stands(CENTER.into());
+        assert_eq!(
+            stands
+                .iter()
+                .any(|stand| stand.equipment.contains(&Some(replacement.clone()))),
+            equips,
+        );
+        let drops = world.ground.get().unwrap().hook_items(CENTER);
+        assert_eq!(
+            drops
+                .iter()
+                .flat_map(|group| group.iter())
+                .any(|drop| drop.item() == Some(&replacement)),
+            !equips,
+        );
+    }
+    server.shutdown()
 }

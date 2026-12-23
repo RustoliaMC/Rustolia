@@ -716,7 +716,7 @@ pub(super) fn exchange_bytes(
         } else {
             0
         },
-        menu_reply_limit: if matches!(kind, 12 | 19 | 212) {
+        menu_reply_limit: if matches!(kind, 12 | 19 | 39 | 139 | 212) {
             4 * crate::api_bridge::menus::LIMIT + 32 // Two hex-encoded stacks and decision tokens.
         } else if matches!(kind, 93 | 154 | 187) {
             524288

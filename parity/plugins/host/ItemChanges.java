@@ -38,7 +38,7 @@ final class ItemChanges {
         return changedStack(before, CraftItemStack.asNMSCopy(replacement));
     }
 
-    private static String changedStack(ItemStack before, ItemStack changed) {
+    static String changedStack(ItemStack before, ItemStack changed) {
         if (ItemStack.matches(before, changed)) return "0";
         if (changed.isEmpty()) return "1";
         if (changed.getCount() > changed.getMaxStackSize()) return null;

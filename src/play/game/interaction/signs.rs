@@ -135,37 +135,14 @@ fn run_command(message: &Tag) -> Option<String> {
     }
 }
 
-/// Commands on the clicked side of a waxed sign record, in line order.
-fn clicked_commands(entry: &Compound, front: bool) -> Vec<String> {
-    if !matches!(entry.get("is_waxed"), Some(Tag::Byte(1))) {
-        return Vec::new();
-    }
-    let side = if front { "front_text" } else { "back_text" };
-    let Some(Tag::Compound(side)) = entry.get(side) else {
-        return Vec::new();
-    };
-    let Some(Tag::List(messages)) = side.get("messages") else {
-        return Vec::new();
-    };
-    messages.iter().filter_map(run_command).collect()
-}
-
-fn sign_commands(chunk: &crate::chunk::ChunkData, [x, y, z]: [i32; 3], front: bool) -> Vec<String> {
-    let Ok(entries) = chunk.block_entities() else {
-        return Vec::new();
-    };
-    entries
-        .iter()
-        .find_map(|entry| {
-            let Tag::Compound(fields) = entry else {
-                return None;
-            };
-            (fields.get("x") == Some(&Tag::Int(x))
-                && fields.get("y") == Some(&Tag::Int(y))
-                && fields.get("z") == Some(&Tag::Int(z)))
-            .then(|| clicked_commands(fields, front))
-        })
-        .unwrap_or_default()
+fn clicked_commands(
+    entry: &Compound,
+    kind: &str,
+    front: bool,
+    filtered: bool,
+) -> io::Result<(bool, Vec<String>)> {
+    let (trusted, messages) = Sign::command_messages(entry, kind, front, filtered)?;
+    Ok((trusted, messages.iter().filter_map(run_command).collect()))
 }
 
 fn applicator(item: &Item) -> Option<(SignAction, &'static str)> {
@@ -208,67 +185,76 @@ fn process_lines(
     Ok(true)
 }
 
-// PlayerSignCommandPreprocessEvent shares the ordinary command handler list.
-// Keep every other control (including game-mode changes) active during execution.
-fn after_preprocess(controls: PlayerControls) -> PlayerControls {
-    Arc::new(move |id, action| match action {
-        PlayerControl::Command(_) => ControlReply::default(),
-        other => controls(id, other),
-    })
-}
-
 impl Player {
-    /// A waxed sign runs its clicked side's commands as the clicking player,
-    /// who keeps their own permission level. Component text is never edited.
     fn run_sign_commands(
         &mut self,
         session: &mut Session<'_>,
         pos: [i32; 3],
-        state: &BlockState,
     ) -> io::Result<bool> {
-        let [x, _, z] = pos;
-        if Sign::entity_id(&state.name().to_string_lossy()).is_none() {
-            return Ok(false);
-        }
+        let [x, y, z] = pos;
         let Some(chunk) = session.view.chunk(ChunkPos::new(x >> 4, z >> 4)) else {
+            return Ok(false);
+        };
+        let Some(state) = chunk.block(x, y, z) else {
+            return Ok(false);
+        };
+        let Some(kind) = Sign::entity_id(&state.name().to_string_lossy()) else {
             return Ok(false);
         };
         let [px, _, pz] = self.pose.pos;
         let front = front(state, pos, [px, pz]);
-        let commands = sign_commands(&chunk, pos, front);
+        let slot = session.slot;
+        let filtered = slot
+            .roster
+            .entities()
+            .connection_info(slot.id)
+            .is_some_and(|info| info.text_filtering);
+        let Ok((trusted, commands)) = chunk
+            .tile_record(pos, kind)
+            .and_then(|entry| clicked_commands(entry, kind, front, filtered))
+        else {
+            return Ok(false);
+        };
         if commands.is_empty() {
             return Ok(false);
         }
-        let slot = session.slot;
-        let world = session.world;
-        if let Some(events) = slot.roster.extra_events.get() {
+        if trusted {
+            let preprocessor = slot
+                .roster
+                .extra_events
+                .get()
+                .map(|events| &events.sign_command);
+            let world = session.world;
             let id = slot.id;
-            let accepted = process_lines(
+            if !process_lines(
                 commands,
-                |command| {
-                    let event = events.sign_command.clone();
-                    slot.on_owner(&world.live, move || event(id, pos, front, &command))?
+                |command| match preprocessor {
+                    Some(event) => {
+                        let event = event.clone();
+                        slot.on_owner(&world.live, move || event(id, pos, front, &command))?
+                    }
+                    None => Ok(Some(command)),
                 },
-                |body| {
-                    let previous = session.controls;
-                    session.controls = previous.map(|controls| {
-                        slot.sign_controls
-                            .get_or_init(|| after_preprocess(controls.clone()))
-                    });
-                    let result = self.execute_command(session, body);
-                    session.controls = previous;
-                    result
-                },
-            )?;
-            if !accepted {
+                |body| self.execute_sign_command(session, body, pos),
+            )? {
                 return Ok(false);
             }
         } else {
-            for command in commands {
-                self.execute_command(session, &command)?;
-            }
+            let tag = Tag::Compound(
+                [
+                    (
+                        "translate",
+                        Tag::String("sign.click_actions_disabled".into()),
+                    ),
+                    ("color", Tag::String("red".into())),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let mut payload = crate::nbt::write_network(&tag).map_err(io::Error::other)?;
+            payload.push(1);
+            session.conn.send(124, &payload)?;
         }
-        self.swing_interaction(session, false, false)?;
         Ok(true)
     }
 
@@ -285,17 +271,18 @@ impl Player {
         if self.dead() || self.has_transient_items() {
             return self.force_held_slot(session, index);
         }
-        if hand == 0 && self.run_sign_commands(session, pos, state)? {
-            return Ok(());
-        }
-        let Some((kind, sign)) = session.world.sign_in_view(&session.view, pos) else {
-            return self.force_held_slot(session, index);
+        let captured = session.world.sign_in_view(&session.view, pos);
+        let clicked = hand == 0 && self.run_sign_commands(session, pos)?;
+        let Some((kind, sign)) = captured else {
+            return if clicked {
+                self.swing_interaction(session, false, false)
+            } else {
+                self.force_held_slot(session, index)
+            };
         };
         if Sign::entity_id(&state.name().to_string_lossy()) != Some(kind) {
             return self.force_held_slot(session, index);
         }
-        // Supported sign data contains literal text only, hence no
-        // executable click command can take precedence over chaining.
         let held = self.inventory[index].as_ref();
         let place = held.is_some_and(|item| {
             (hand != 0 && Sign::entity_id(&item.id).is_some())
@@ -307,7 +294,7 @@ impl Player {
         {
             return self.force_held_slot(session, index);
         }
-        if place {
+        if place && !clicked {
             self.place(session, redstone::offset(pos, face), hand, face, hit)?;
             return Ok(());
         }
@@ -321,6 +308,9 @@ impl Player {
                 session.world.effects.block_sound(pos, id, 1., 1., None);
                 session.flush_effects(true)?;
             }
+            return self.swing_interaction(session, false, false);
+        }
+        if clicked {
             return self.swing_interaction(session, false, false);
         }
         if let Some(item) = held
@@ -396,7 +386,7 @@ mod click_tests {
 
     #[test]
     fn sign_command_rewrite_and_veto_stop_the_remaining_lines() -> io::Result<()> {
-        let mut commands = clicked_commands(&entry(1), true);
+        let mut commands = clicked_commands(&entry(1), "minecraft:sign", true, false)?.1;
         commands.push("say never".into());
         commands[0] = "say front".into();
         let mut seen = Vec::new();
@@ -415,20 +405,36 @@ mod click_tests {
         assert!(!complete);
         assert_eq!(seen, ["/say front", "/say json"]);
         assert_eq!(executed, ["say changed"]);
-        let controls = after_preprocess(Arc::new(|_, _| panic!("duplicate preprocess")));
-        assert!(!controls(1, PlayerControl::Command("/say changed".into())).cancelled);
         Ok(())
     }
 
     #[test]
-    fn waxed_sign_dispatches_only_the_clicked_sides_run_commands() {
-        let waxed = entry(1);
+    fn sign_commands_use_explicit_trust_and_the_selected_filtered_face() {
+        let kind = "minecraft:sign";
+        let mut sign = entry(0);
         assert_eq!(
-            clicked_commands(&waxed, true),
-            ["/say front".to_owned(), "/say json".to_owned()]
+            clicked_commands(&sign, kind, true, false).unwrap(),
+            (false, vec!["/say front".into(), "/say json".into()])
         );
-        assert_eq!(clicked_commands(&waxed, false), ["/say back".to_owned()]);
-        assert!(clicked_commands(&entry(0), true).is_empty());
+        sign.insert("allow_op_features", Tag::Byte(1));
+        let Tag::Compound(front) = sign.get_mut("front_text").unwrap() else {
+            unreachable!()
+        };
+        front.insert(
+            "filtered_messages",
+            Tag::List(vec![Tag::String("".into()); 4]),
+        );
+        assert_eq!(
+            clicked_commands(&sign, kind, true, true).unwrap(),
+            (true, vec![])
+        );
+        assert_eq!(
+            clicked_commands(&sign, kind, false, true).unwrap(),
+            (true, vec!["/say back".into()])
+        );
+        assert!(clicked_commands(&sign, "minecraft:hanging_sign", true, false).is_err());
+        sign.insert("allow_op_features", Tag::Byte(2));
+        assert!(clicked_commands(&sign, kind, true, false).is_err());
     }
 
     #[test]

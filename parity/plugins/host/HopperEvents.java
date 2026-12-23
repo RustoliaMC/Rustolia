@@ -224,15 +224,15 @@ final class HopperEvents {
                 to.vehicle == null ? null : destination);
             // getItem().setType mutates the original source stack, even if
             // the listener then cancels or substitutes a different transfer.
-            long mirror = ItemStack.matches(original, item) ? 0
-                : ItemChanges.encode(original, CraftItemStack.asBukkitMirror(item));
-            long change = event.calledSetItem && !event.isCancelled() ? ItemChanges.encode(item, event.getItem()) : 0;
-            if (!valid(mirror, original.getCount()) || !valid(change, original.getCount())) return "cancel";
-            if (mirror != 0) return "mirror " + mirror + " " + change + " " + event.isCancelled();
+            String mirror = ItemChanges.changedStack(original, item);
+            String change = event.calledSetItem && !event.isCancelled()
+                ? ItemChanges.consume(item, event.getItem()) : "0";
+            if (mirror == null || change == null) return "cancel";
+            if (!mirror.equals("0")) return "mirror " + mirror + " " + change + " " + event.isCancelled();
             if (event.isCancelled()) return "cancel";
             // Reading getItem itself changes Paper's per-direction skip flag.
             if (!event.calledGetItem && !event.calledSetItem) return "skip";
-            return change == 0 ? "allow" : "replace " + change;
+            return change.equals("0") ? "allow" : "replace " + change;
         } catch (IndexOutOfBoundsException | IllegalArgumentException | DecoderException malformed) {
             return "cancel";
         } finally {
@@ -361,7 +361,10 @@ final class HopperEvents {
             if (actor == null || input.isReadable() || actor.isDead()) return "cancel";
             var event = new org.bukkit.event.block.BlockDispenseArmorEvent(block, CraftItemStack.asBukkitCopy(item), actor);
             host.manager.callEvent(event);
-            return event.isCancelled() || ItemChanges.encode(item, event.getItem()) != 0 ? "cancel" : "allow";
+            if (event.isCancelled()) return "cancel";
+            String change = ItemChanges.consume(item, event.getItem());
+            if (change == null) return "cancel";
+            return change.equals("0") ? "allow" : "equip " + change;
         } finally {
             StandEvents.current.remove();
             MobSnapshot.current.remove();

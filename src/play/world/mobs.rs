@@ -2350,7 +2350,7 @@ impl Simulation {
                         {
                             wolves.ranged_attack(&mut mob, opponent)?
                         } else if mob.kind.aquatic() {
-                            fish.steer(&mut mob, chunks, goal)
+                            fish.steer(&mut mob, chunks, goal, &decisions)
                         } else if mob.kind.guardian() {
                             // ElderGuardian.customServerAiStep staggers pulses by entity id.
                             if mob.kind == Kind::ElderGuardian
