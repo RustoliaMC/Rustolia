@@ -14,6 +14,7 @@ enum Edit {
     },
     Generate {
         expected: Rolls,
+        locks: [Option<Tag>; 2],
         treasure: Arc<treasure::Treasure>,
         source: Option<(i32, f32)>,
     },
@@ -26,7 +27,7 @@ fn key([x, _, z]: [i32; 3]) -> ChunkPos {
 #[derive(Clone)]
 pub(in crate::play) struct DoubleChest {
     pub(in crate::play) pair: ChestPair,
-    snapshots: [Arc<ChunkData>; 2],
+    pub(in crate::play) snapshots: [Arc<ChunkData>; 2],
 }
 
 impl DoubleChest {
@@ -227,18 +228,26 @@ impl World {
     pub(in crate::play) fn unpack_double_chest(
         &self,
         view: &View,
-        pair: ChestPair,
+        chest: &DoubleChest,
         expected: Rolls,
         source: Option<(i32, f32)>,
     ) -> io::Result<Option<(DoubleChest, Rolls)>> {
         if self.staged_copy() {
             return Ok(None);
         }
+        let pair = chest.pair;
+        let grid = pair.grid(true);
+        let [a, b] = pair.positions();
+        let locks = [
+            grid.lock(&chest.snapshots[0], a)?.cloned(),
+            grid.lock(&chest.snapshots[1], b)?.cloned(),
+        ];
         self.edit_double(
             view,
             pair,
             Edit::Generate {
                 expected,
+                locks,
                 treasure: self.treasure.clone(),
                 source,
             },
@@ -271,12 +280,22 @@ impl World {
                     }
                     (now.apply(&slots, &registry)?, [None, None])
                 }
-                Edit::Generate { expected, treasure, source } => {
+                Edit::Generate {
+                    expected,
+                    locks,
+                    treasure,
+                    source,
+                } => {
                     let Ok(rolls) = now.rolls() else {
                         return Ok(None);
                     };
                     for (i, roll) in rolls.iter().enumerate() {
-                        if (roll.is_some() && *roll != expected[i])
+                        let at = pair.positions()[i];
+                        let Ok(lock) = pair.grid(true).lock(&now.snapshots[i], at) else {
+                            return Ok(None);
+                        };
+                        if lock != locks[i].as_ref()
+                            || (roll.is_some() && *roll != expected[i])
                             || chunks[&keys[i]].writing.strong_count() != 0
                             || chunks[&keys[i]].copied
                         {
@@ -435,7 +454,7 @@ fn missing_partner_table_leaves_both_deferred_halves_and_sequence_untouched() ->
     let original = world.double_chest(&view, pair)?.unwrap();
     let rolls = original.rolls()?;
     assert!(rolls.iter().all(Option::is_some));
-    assert!(world.unpack_double_chest(&view, pair, rolls, None)?.is_none());
+    assert!(world.unpack_double_chest(&view, &original, rolls, None)?.is_none());
     assert!(!original.changed(&view));
     for pos in pair.positions() {
         let saved = world.save.read_disk_chunk(key(pos))?.unwrap();

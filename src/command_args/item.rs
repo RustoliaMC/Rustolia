@@ -108,7 +108,7 @@ pub struct ItemPredicate {
     groups: Vec<Vec<Term>>,
 }
 
-fn prototype(item: &str) -> Option<&'static DataComponentMap> {
+pub(crate) fn prototype(item: &str) -> Option<&'static DataComponentMap> {
     use crate::item_behaviors_inventory::Items;
 
     static DEFAULTS: OnceLock<Vec<OnceLock<DataComponentMap>>> = OnceLock::new();
@@ -308,7 +308,7 @@ fn bounds(tag: &Tag) -> io::Result<Bounds<i32>> {
 
 // Concrete component predicates currently take JSON. Keep exact components and
 // custom data in NBT, where numeric tag widths and typed arrays are significant.
-fn codec_json(tag: &Tag, boolean: bool) -> Value {
+pub(crate) fn codec_json(tag: &Tag, boolean: bool) -> Value {
     match tag {
         Tag::End => Value::Null,
         Tag::Byte(value) if boolean => Value::Bool(*value != 0),

@@ -1427,6 +1427,40 @@ pub(super) fn container(dispatch: Dispatch, event: rustolia::play::ContainerEven
     for field in event.pos.into_iter().chain([event.aux1, event.aux2]) {
         payload.extend(field.to_be_bytes());
     }
+    if event.action == ContainerAction::LockCheck {
+        return event.edit_changes(|change| {
+            let Some(lock) = change.lock.as_mut() else { return false };
+            let Some(message) = &lock.message else { return false };
+            payload.extend_from_slice(message);
+            let Some(reply) = binary_exchange(dispatch, event.player.unwrap_or(-1), 255, payload)
+            else {
+                return false;
+            };
+            match reply.as_slice() {
+                [1] => true,
+                [2] => {
+                    lock.allowed = Some(true);
+                    true
+                }
+                [result @ (3 | 4), data @ ..] => {
+                    let Some((message, sound, key)) = lock_reply(data) else { return false };
+                    if !key.is_empty() {
+                        let Some(registry) = change.registry.as_deref() else { return false };
+                        let Ok(mut stacks) = rustolia::menu::read_plugin_stacks(key, 1, registry)
+                        else {
+                            return false;
+                        };
+                        lock.key = stacks.pop().flatten();
+                    }
+                    lock.allowed = (*result == 4).then_some(false);
+                    lock.message = message;
+                    lock.sound = sound;
+                    true
+                }
+                _ => false,
+            }
+        });
+    }
     if matches!(
         event.action,
         ContainerAction::PrepareCraft
@@ -1485,6 +1519,34 @@ pub(super) fn container(dispatch: Dispatch, event: rustolia::play::ContainerEven
         .is_none_or(|lines| !lines.iter().any(|line| line == "cancel"))
 }
 
+type LockedSound = (String, u8, f32, f32);
+
+fn lock_reply(data: &[u8]) -> Option<(Option<Vec<u8>>, Option<LockedSound>, &[u8])> {
+    let (length, data) = data.split_first_chunk::<4>()?;
+    let (message, data) = data.split_at_checked(u32::from_be_bytes(*length) as usize)?;
+    let message = if message.is_empty() {
+        None
+    } else {
+        component(message)?;
+        Some(message.to_vec())
+    };
+    let (length, data) = data.split_first_chunk::<2>()?;
+    let (name, data) = data.split_at_checked(usize::from(u16::from_be_bytes(*length)))?;
+    if name.is_empty() {
+        return Some((message, None, data));
+    }
+    let name = std::str::from_utf8(name).ok()?.to_owned();
+    let (&source, data) = data.split_first()?;
+    let (volume, data) = data.split_first_chunk::<4>()?;
+    let (pitch, key) = data.split_first_chunk::<4>()?;
+    let volume = f32::from_be_bytes(*volume);
+    let pitch = f32::from_be_bytes(*pitch);
+    if source > 10 || !volume.is_finite() || !pitch.is_finite() {
+        return None;
+    }
+    Some((message, Some((name, source, volume, pitch)), key))
+}
+
 fn machine_reply(
     machine: &mut rustolia::furnace::MachineChange,
     reply: &[u8],
@@ -1529,7 +1591,12 @@ pub(super) fn mob_death_exchange(dispatch: Dispatch, input: Vec<u8>) -> Option<V
     binary_exchange(dispatch, -1, MOB_DEATH_ACTION, input)
 }
 
-fn binary_exchange(dispatch: Dispatch, id: i32, action: i32, input: Vec<u8>) -> Option<Vec<u8>> {
+pub(super) fn binary_exchange(
+    dispatch: Dispatch,
+    id: i32,
+    action: i32,
+    input: Vec<u8>,
+) -> Option<Vec<u8>> {
     let binary_limit = if action == COMMAND_TREE_ACTION {
         rustolia::protocol_game::MAX_PACKET_BODY
     } else {
@@ -1686,6 +1753,25 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_reply_separates_optional_feedback_from_the_custom_key() {
+        let (message, sound, key) = lock_reply(&[0; 6]).unwrap();
+        assert!(message.is_none() && sound.is_none() && key.is_empty());
+        let mut data = vec![0, 0, 0, 4, 8, 0, 1, b'X'];
+        let name = "example:denied";
+        data.extend((name.len() as u16).to_be_bytes());
+        data.extend_from_slice(name.as_bytes());
+        data.push(4);
+        data.extend(0.5_f32.to_be_bytes());
+        data.extend(1.25_f32.to_be_bytes());
+        assert!(lock_reply(&data[..data.len() - 1]).is_none());
+        data.extend([1, 0]); // Explicit empty key
+        let (message, sound, key) = lock_reply(&data).unwrap();
+        assert_eq!(message.unwrap(), [8, 0, 1, b'X']);
+        assert_eq!(sound, Some((name.into(), 4, 0.5, 1.25)));
+        assert_eq!(key, [1, 0]);
+    }
 
     #[test]
     fn native_container_and_outside_clicks_require_an_explicit_allow() {

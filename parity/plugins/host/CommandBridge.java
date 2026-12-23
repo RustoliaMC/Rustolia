@@ -850,7 +850,7 @@ final class CommandBridge {
                     var player = onlinePlayer(id);
                     return writeBinaryReply(player == null ? new byte[]{0} : menus.openNative(player));
                 }
-                if (sub >= 4 && sub <= 7 || sub >= 11 && sub <= 16 || sub >= 19 && sub <= 22) {
+                if (sub >= 4 && sub <= 7 || sub >= 11 && sub <= 16 || sub >= 19 && sub <= 23) {
                     if (!InventoryExtraEvents.listening(sub)) return writeBinaryReply(new byte[]{1});
                     var level = host.worlds.level((int) (header >>> 48) & 255);
                     var player = InventoryExtraEvents.needsPlayer(sub) ? onlinePlayer(id) : null;
@@ -1008,8 +1008,7 @@ final class CommandBridge {
             }
             if (action == 174) {
                 if (id != -1 || length <= 85 || length > 256 * 1024) return 0;
-                line(host.environment(action, rawInput(length), length));
-                return 1;
+                return writeBinaryReply(WitchEvents.dispatch(host, rawInput(length), length));
             }
             if (action == 173) {
                 if (id != -1 || length != 96 && length != 176) return 0;

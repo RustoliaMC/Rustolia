@@ -16,7 +16,7 @@ impl StorageGrid {
         if fields.get("Paper.LootableData").is_some()
             || fields
                 .get("components")
-                .is_some_and(|tag| !matches!(tag, Tag::Compound(values) if values.is_empty()))
+                .is_some_and(|tag| !matches!(tag, Tag::Compound(values) if values.iter().all(|(key, _)| *key == "minecraft:lock")))
         {
             return false;
         }
@@ -25,7 +25,7 @@ impl StorageGrid {
         }
         // StorageGrid::read verifies both the block and the block entity ID
         // for every supported finish. Never resolve deferred loot in a copy,
-        // or accept malformed, locked, packed or unsupported item records.
+        // or accept malformed, packed or unsupported item records.
         let [x, y, z] = pos;
         *snapshot.status() == "minecraft:full"
             && snapshot

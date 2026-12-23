@@ -3,6 +3,8 @@
 use super::*;
 use crate::chunk::{ChunkData, StorageGrid};
 use crate::menu::{self, Click, Inventory, Menu};
+use crate::play::events::{ContainerChanges, LockCheck};
+use crate::protocol::sound;
 mod beacon;
 mod boat;
 mod crafter;
@@ -328,7 +330,7 @@ impl Session<'_> {
         let changes = crate::play::events::ContainerChanges {
             machine,
             registry: self.world.registry.clone(),
-            title: None,
+            ..Default::default()
         };
         let reply = self.slot.on_owner(&self.world.live, move || {
             ContainerEvent {
@@ -438,6 +440,33 @@ impl Session<'_> {
             })
         })
     }
+}
+
+fn locked_message(grid: StorageGrid, label: Option<&str>) -> io::Result<Vec<u8>> {
+    use crate::nbt::{Compound, Tag};
+    let mut name = Compound::new();
+    if let Some(label) = label {
+        name.insert("text", Tag::String(label.into()));
+    } else {
+        let key = if grid.is_barrel() {
+            "container.barrel"
+        } else if grid.is_shulker() {
+            "container.shulkerBox"
+        } else if grid == StorageGrid::DISPENSER {
+            "container.dispenser"
+        } else if grid == StorageGrid::DROPPER {
+            "container.dropper"
+        } else if grid == StorageGrid::PLUGIN_HOPPER {
+            "container.hopper"
+        } else {
+            "container.chest"
+        };
+        name.insert("translate", Tag::String(key.into()));
+    }
+    let mut message = Compound::new();
+    message.insert("translate", Tag::String("container.isLocked".into()));
+    message.insert("with", Tag::List(vec![Tag::Compound(name)]));
+    crate::nbt::write_network(&Tag::Compound(message)).map_err(io::Error::other)
 }
 
 impl Player {
@@ -1490,6 +1519,104 @@ impl Player {
             .send(crate::experience::SET_EXPERIENCE, &self.experience.packet())
     }
 
+    fn check_lock(
+        &mut self,
+        session: &mut Session<'_>,
+        grid: StorageGrid,
+        snapshot: &ChunkData,
+        pos: [i32; 3],
+        origin: [f64; 3],
+    ) -> io::Result<bool> {
+        let Ok(lock) = grid.lock(snapshot, pos) else {
+            return Ok(false);
+        };
+        let spectator = self.abilities.mode == GameMode::Spectator;
+        // RandomizableContainerBlockEntity short-circuits before the event.
+        if spectator && matches!(grid.pending_loot(snapshot, pos), Ok(Some(_))) {
+            self.deny_spectator_loot(session)?;
+            return Ok(false);
+        }
+        let matches = |key: Option<&Item>| {
+            StorageGrid::unlocks(
+                lock, key, spectator, session.registry, session.world.brewing().map(Arc::as_ref),
+            )
+        };
+        let hand = self.inventory[self.selected].as_ref();
+        let handler = session.world.container_events.clone();
+        if handler.is_none() && matches(hand) {
+            return Ok(true);
+        }
+        let Ok(label) = grid.menu_name(snapshot, pos) else {
+            return Ok(false);
+        };
+        let defaults = |name: Option<&str>| -> io::Result<LockCheck> {
+            Ok(LockCheck {
+                key: None,
+                allowed: None,
+                message: Some(locked_message(grid, name)?),
+                sound: Some(("minecraft:block.chest.locked".into(), sound::BLOCKS, 1., 1.)),
+            })
+        };
+        let mut check = defaults(label.as_deref())?;
+        if let Some(handler) = handler {
+            check.key = hand.cloned();
+            let world = session.world.dimension();
+            let player = session.slot.id;
+            let registry = session.world.registry.clone();
+            let metadata = label.clone().unwrap_or_default();
+            let decision = session.slot.on_owner(&session.world.live, move || {
+                ContainerEvent {
+                    action: ContainerAction::LockCheck,
+                    player: Some(player),
+                    world,
+                    pos,
+                    aux1: i32::from(spectator),
+                    aux2: 0,
+                    metadata: &metadata,
+                }
+                .dispatch(&handler, ContainerChanges {
+                    lock: Some(check),
+                    registry,
+                    ..Default::default()
+                })
+                .and_then(|reply| reply.lock)
+            })?;
+            if let Some(reply) = decision {
+                if reply.allowed.unwrap_or_else(|| matches(reply.key.as_ref())) {
+                    return Ok(true);
+                }
+                check = reply;
+            } else {
+                check = defaults(label.as_deref())?;
+            }
+        }
+
+        if spectator {
+            self.deny_spectator_loot(session)?;
+            return Ok(false);
+        }
+        self.menus.next_id = 1 + self.menus.next_id % 100;
+        if let Some(mut message) = check.message {
+            message.push(1);
+            session.conn.send(124, &message)?;
+        }
+        if let Some((name, source, volume, pitch)) = check.sound {
+            if let Some(id) = session.registry.id("minecraft:sound_event", &name) {
+                session.world.effects.sound_at(origin, id, source, volume, pitch, None);
+            } else if let Some(players) = session.world.effects.recipients.get() {
+                let seed = crate::random::RandomSource::next_long(&mut self.random);
+                let payload = sound::direct(&name, source, origin, volume, pitch, seed);
+                players.broadcast(
+                    origin,
+                    f64::from(volume.max(1.)) * 16.,
+                    Packet { id: sound::SOUND, payload },
+                );
+            }
+            session.flush_effects(true)?;
+        }
+        Ok(false)
+    }
+
     fn deny_spectator_loot(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         // ServerPlayer.openMenu allocates an ID before the provider
         // refuses to roll loot for a spectator. Blocked chests have
@@ -1567,6 +1694,11 @@ impl Player {
         {
             return Ok(true);
         }
+        if !grid.is_half()
+            && !self.check_lock(session, grid, &snapshot, pos, pos.map(|v| f64::from(v) + 0.5))?
+        {
+            return Ok(true);
+        }
         let staged_copy = session.world.copied() && !session.world.in_place_java();
         if !grid.is_half() && !staged_copy {
             let Ok(roll) = grid.pending_loot(&snapshot, pos) else {
@@ -1595,6 +1727,13 @@ impl Player {
             let Some(mut combined) = session.world.double_chest(&session.view, pair)? else {
                 return Ok(false);
             };
+            let [a, b] = pair.positions();
+            let center = std::array::from_fn(|i| (f64::from(a[i]) + f64::from(b[i]) + 1.) / 2.);
+            for (half, at) in combined.snapshots.iter().zip(pair.positions()) {
+                if !self.check_lock(session, grid, half, at, center)? {
+                    return Ok(true);
+                }
+            }
             if !staged_copy {
                 let Ok(rolls) = combined.rolls() else {
                     return Ok(false);
@@ -1606,7 +1745,7 @@ impl Player {
                     }
                     let Some((opened, generated)) = session.world.unpack_double_chest(
                         &session.view,
-                        pair,
+                        &combined,
                         rolls,
                         self.container_loot_source(session),
                     )? else {
@@ -1757,6 +1896,11 @@ impl Player {
         let Some(mut snapshot) = session.world.storage_snapshot(&session.view, pos)? else {
             return Ok(false);
         };
+        if !self.check_lock(
+            session, StorageGrid::PLUGIN_HOPPER, &snapshot, pos, pos.map(|v| f64::from(v) + 0.5),
+        )? {
+            return Ok(true);
+        }
         let Ok(roll) = StorageGrid::PLUGIN_HOPPER.pending_loot(&snapshot, pos) else {
             return Ok(false);
         };
@@ -3842,4 +3986,94 @@ fn spectator_cannot_roll_named_hopper_or_shulker_before_survival_open() -> io::R
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn storage_checks_the_main_hand_and_paper_overrides_before_opening() -> io::Result<()> {
+    use crate::nbt::{Tag, snbt};
+    use std::io::Cursor;
+    const POS: [i32; 3] = [42, 64, 40];
+    let (sender, received) = mpsc::channel();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let settings = PlaySettings {
+        container_events: Some(Arc::new(move |event| {
+            sender.send(event.action).unwrap();
+            if event.action != ContainerAction::LockCheck {
+                return true;
+            }
+            assert_eq!(event.pos, POS);
+            event.edit_changes(|changes| {
+                let check = changes.lock.as_mut().unwrap();
+                match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 => assert!(check.key.is_none()),
+                    1 => check.key = Some(Item::new("stone", 1).unwrap()),
+                    2 => check.allowed = Some(false),
+                    3 => check.allowed = Some(true),
+                    _ => {}
+                }
+                true
+            })
+        })),
+        ..Default::default()
+    };
+    with_menu_fixture(
+        &settings,
+        |world, _, path| {
+            let state = BlockState::new("minecraft:dispenser")
+                .with_property("facing", "north")
+                .with_property("triggered", "false");
+            let mut fields = snbt::compound(
+                r#"{id:"minecraft:dispenser",Items:[],CustomName:"Vault",lock:{items:"minecraft:stone"}}"#,
+            )?;
+            for (key, value) in ["x", "y", "z"].into_iter().zip(POS) {
+                fields.insert(key, Tag::Int(value));
+            }
+            save_menu_fixture(world, path, POS, state, fields)
+        },
+        |player, session| {
+            player.abilities.mode = GameMode::Survival;
+            player.inventory[player.selected] = None;
+            player.inventory[40] = Some(Item::new("stone", 1)?);
+            session.world.effects.attach(session.slot.roster.entities())?;
+            session.publish(player);
+            session.slot.set_mob_active(true);
+            assert!(player.open_chest(session, POS)?);
+            assert_eq!(player.menus.active.id(), 0);
+            assert_eq!(received.try_iter().collect::<Vec<_>>(), [ContainerAction::LockCheck]);
+            session.conn.flush_packets()?;
+            let transport::Transport::Memory(stream) = session.conn.stream() else {
+                unreachable!()
+            };
+            let mut client = Connection::new(Cursor::new(stream.get_ref().clone()));
+            let overlay = client.receive()?;
+            assert_eq!(overlay.id, 124);
+            let mut expected = locked_message(StorageGrid::DISPENSER, Some("Vault"))?;
+            expected.push(1);
+            assert_eq!(overlay.payload, expected);
+            let cue = client.receive()?;
+            assert_eq!(cue.id, sound::SOUND);
+            let id = session.registry.id("minecraft:sound_event", "minecraft:block.chest.locked").unwrap();
+            assert_eq!(crate::protocol::varint(&mut cue.payload.as_slice(), 5)?, id + 1);
+
+            for (mode, held, opens) in [
+                (GameMode::Survival, false, true),  // Custom key
+                (GameMode::Spectator, false, false), // Explicit denial
+                (GameMode::Survival, false, true),  // Explicit allowance
+                (GameMode::Survival, true, true),   // Main hand
+                (GameMode::Spectator, false, true), // Spectator bypass
+            ] {
+                player.abilities.mode = mode;
+                player.inventory[player.selected] = held.then_some(Item::new("stone", 1)?);
+                assert!(player.open_chest(session, POS)?);
+                assert_eq!(player.menus.active.id() != 0, opens);
+                assert_eq!(received.try_recv().unwrap(), ContainerAction::LockCheck);
+                if opens {
+                    assert_eq!(received.try_recv().unwrap(), ContainerAction::Open);
+                    player.close_screen(session, true)?;
+                    assert_eq!(received.try_recv().unwrap(), ContainerAction::Close);
+                }
+            }
+            Ok(())
+        },
+    )
 }

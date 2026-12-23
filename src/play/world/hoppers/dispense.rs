@@ -335,7 +335,7 @@ impl Context<'_> {
 }
 
 #[test]
-fn dispenser_and_dropper_eject_unsupported_items_and_bypass_locked_storage() -> io::Result<()> {
+fn dispenser_and_dropper_eject_unsupported_items_and_fill_locked_storage() -> io::Result<()> {
     use crate::chunk_wire::ChunkIds;
     let directory = tempfile::tempdir()?;
     let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
@@ -457,7 +457,14 @@ fn dispenser_and_dropper_eject_unsupported_items_and_bypass_locked_storage() -> 
                 (stack.count != 0).then(|| stack.clone()),
             );
             stack.count = 1;
-            expected.push(stack);
+            if locked {
+                let data = chunks[&chunk(at)].chunk.read().unwrap();
+                let chest = StorageGrid::SINGLE_CHEST;
+                assert_eq!(chest.read(&data, at, &registry)?[0], Some(stack));
+                assert_eq!(chest.lock(&data, at)?, Some(&Tag::String("fixture".into())));
+            } else {
+                expected.push(stack);
+            }
         }
         let found: Vec<_> = ground
             .hook_items(CENTER)

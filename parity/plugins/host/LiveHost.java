@@ -844,7 +844,6 @@ abstract class LiveHost {
                 case 117 -> StructureEvents.locate(this, data, length);
                 case 112, 113, 114, 115, 231 -> FireballEvents.dispatch(this, null, action, data, length);
                 case 72, 73 -> ConversionEvents.dispatch(this, data, length, action == 73);
-                case 174 -> WitchEvents.dispatch(this, data, length);
                 case 180 -> FishEvents.dispatch(this, null, data, length);
                 case 182 -> BeaconEvents.dispatch(this, null, data, length);
                 case 183 -> GardenEvents.dispatch(this, null, action, data, length);

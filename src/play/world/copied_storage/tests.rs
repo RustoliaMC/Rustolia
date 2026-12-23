@@ -329,7 +329,7 @@ fn rejected_copied_inventory_never_becomes_an_empty_writable_menu() {
                 let target = entity(&mut fields, at);
                 match case {
                     0 => {
-                        target.insert("lock", Tag::Compound(Compound::new()));
+                        target.insert("lock", Tag::Byte(1));
                     }
                     1 => {
                         target.insert(

@@ -1227,11 +1227,8 @@ impl Mob {
                 && let Some(Tag::Compound(fields)) = slots.get("mainhand")
             {
                 let item = crate::player_data::Item::parse(fields)?;
-                if item.id != "minecraft:potion"
-                    || item.count != 1
-                    || !crate::menu::supported(&item)
-                {
-                    return Err(invalid("invalid witch potion"));
+                if item.id == "minecraft:air" || !crate::menu::supported(&item) {
+                    return Err(invalid("invalid witch main hand"));
                 }
                 mob.brain.witch.get_or_insert_default().potion = Some(Box::new(item));
             }

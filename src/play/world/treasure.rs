@@ -622,7 +622,10 @@ impl World {
                 return Ok(None);
             }
             let current = loaded.chunk.read().unwrap().clone();
-            if current.block(x, y, z) != expected.block(x, y, z) {
+            let Ok(lock) = grid.lock(&current, pos) else {
+                return Ok(None);
+            };
+            if current.block(x, y, z) != expected.block(x, y, z) || lock != grid.lock(&expected, pos)? {
                 return Ok(None);
             }
             match grid.pending_loot(&current, pos) {

@@ -2,6 +2,13 @@
 //! Preserve unrelated block entities, custom chest fields and component data.
 //! A stack with fields the inventory cannot carry must stay on disk unchanged.
 use super::{BlockState, ChunkData};
+use crate::command_args::item::{codec_json, prototype};
+use crate::components::predicates::{
+    CustomDataPredicate, DataComponentPredicate, ItemPredicate, RegistryContext, SinglePredicate,
+};
+use crate::components::{
+    DataComponentExactPredicate, DataComponentGetter, DataComponentMap, SavedComponents,
+};
 use crate::loot::treasure::ChestRoll;
 use crate::menu;
 use crate::nbt::{Compound, Tag};
@@ -51,23 +58,98 @@ pub(super) fn contents(
     capacity: usize,
     registry: &RegistrySnapshot,
 ) -> io::Result<Vec<Option<Item>>> {
+    // Shelves, campfires and crafters also use this slot decoder, but
+    // their writers cannot round-trip container locks.
+    if !matches!(entity.get("id"), Some(Tag::String(id)) if *id == super::HOPPER)
+        && lock_tag(entity)?.is_some()
+    {
+        return Err(invalid("unexpected lock on non-storage inventory"));
+    }
     read_contents(entity, capacity, registry, false)
 }
 
-// A name or persistent plugin data does not control inventory access.
-// Reject conflicting inventory sources and locks before drawing any loot.
+// Storage and automation retain the original lock NBT. Only a player
+// opening a menu needs to supply a key.
+fn lock_tag(entity: &Compound) -> io::Result<Option<&Tag>> {
+    let component = match entity.get("components") {
+        Some(Tag::Compound(values)) => values.get("minecraft:lock"),
+        _ => None,
+    };
+    match (entity.get("Lock"), entity.get("lock"), component) {
+        (None, None, None) => Ok(None),
+        (Some(lock @ Tag::String(_)), None, None)
+        | (Some(lock @ Tag::Compound(_)), None, None)
+        | (None, Some(lock @ Tag::Compound(_)), None)
+        | (None, None, Some(lock @ Tag::Compound(_))) => Ok(Some(lock)),
+        _ => Err(invalid("invalid or conflicting container locks")),
+    }
+}
+
 pub(super) fn validate_access(entity: &Compound) -> io::Result<()> {
-    if entity.get("Lock").is_some() || entity.get("lock").is_some()
-        || !matches!(entity.get("keepPacked"), None | Some(Tag::Byte(0)))
+    lock_tag(entity)?;
+    if !matches!(entity.get("keepPacked"), None | Some(Tag::Byte(0)))
         || !matches!(entity.get("Paper.LootableData"), None | Some(Tag::Compound(_)))
         || entity.get("components").is_some_and(|tag| {
-            !matches!(tag, Tag::Compound(values) if ["minecraft:lock", "minecraft:container", "minecraft:container_loot"]
+            !matches!(tag, Tag::Compound(values) if ["minecraft:container", "minecraft:container_loot"]
                 .iter().all(|key| values.get(key).is_none()))
         })
     {
-        return Err(invalid("locked, packed or conflicting container data"));
+        return Err(invalid("packed or conflicting container data"));
     }
     Ok(())
+}
+
+fn lock_predicate(lock: &Tag, registry: &RegistrySnapshot) -> io::Result<ItemPredicate> {
+    if let Tag::String(name) = lock {
+        let mut predicate = ItemPredicate::default();
+        if !name.as_utf16().is_empty() {
+            predicate.components.exact =
+                DataComponentExactPredicate::expect(crate::anvil::CUSTOM_NAME, lock.clone());
+        }
+        return Ok(predicate);
+    }
+    let Tag::Compound(fields) = lock else {
+        return Err(invalid("invalid lock predicate"));
+    };
+    if fields.iter().any(|(key, _)| {
+        !matches!(key.to_string_lossy().as_str(), "items" | "count" | "components" | "predicates")
+    }) {
+        return Err(invalid("unknown lock predicate field"));
+    }
+
+    // Keep exact component values and partial custom data in NBT so
+    // comparisons distinguish numeric widths and typed arrays.
+    let mut fields = fields.clone();
+    let exact = fields.remove("components");
+    let custom = if let Some(Tag::Compound(partial)) = fields.get_mut("predicates") {
+        if partial.get("minecraft:custom_data").is_some() && partial.get("custom_data").is_some() {
+            return Err(invalid("duplicate custom data predicate"));
+        }
+        match partial.remove("minecraft:custom_data").or_else(|| partial.remove("custom_data")) {
+            Some(Tag::Compound(value)) => Some(CustomDataPredicate(value)),
+            Some(value) => {
+                partial.insert("minecraft:custom_data", value);
+                None
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let mut predicate = ItemPredicate::from_json(&codec_json(&Tag::Compound(fields), false), registry)?;
+    if let Some(value) = exact {
+        let Tag::Compound(values) = value else {
+            return Err(invalid("invalid lock components"));
+        };
+        predicate.components.exact = DataComponentExactPredicate::from_nbt(&values, registry)?;
+    }
+    if let Some(data) = custom {
+        predicate.components.partial.push(SinglePredicate {
+            id: "minecraft:custom_data".into(),
+            predicate: DataComponentPredicate::CustomData(data),
+        });
+    }
+    Ok(predicate)
 }
 
 fn read_contents(
@@ -264,6 +346,42 @@ impl StorageGrid {
         }
         // Every colour uses the same uncoloured block entity ID.
         chunk.find_block_entity_id([x, y, z], self.kind)
+    }
+
+    pub(crate) fn lock<'a>(self, chunk: &'a ChunkData, pos: [i32; 3]) -> io::Result<Option<&'a Tag>> {
+        let (_, entity) = self.locate(chunk, pos)?.ok_or_else(missing)?;
+        lock_tag(entity)
+    }
+
+    pub(crate) fn unlocks(
+        lock: Option<&Tag>,
+        key: Option<&Item>,
+        spectator: bool,
+        registry: &RegistrySnapshot,
+        brewing: Option<&crate::brewing::Brewing>,
+    ) -> bool {
+        let Some(lock) = lock else { return true };
+        if spectator {
+            return true;
+        }
+        let Ok(predicate) = lock_predicate(lock, registry) else {
+            return false;
+        };
+        let context = RegistryContext {
+            registry,
+            brewing,
+            prototypes: &|id| prototype(id).map(|map| map as &dyn DataComponentGetter),
+        };
+        let empty = DataComponentMap::default();
+        match key {
+            None => predicate.matches_item("minecraft:air", 0, &empty, &context),
+            Some(item) => predicate.matches_item(
+                &item.id,
+                i32::from(item.count),
+                &SavedComponents::new(item.components(), prototype(&item.id).unwrap_or(&empty)),
+                &context,
+            ),
+        }
     }
 
     /// Validate both the type and the component before exposing a title
@@ -736,8 +854,10 @@ fn deferred_storage_revalidates_seed_locks_and_inventory_before_consuming() -> i
     let grid = StorageGrid::DROPPER;
     let mut data = crate::storage::flat_chunk(crate::region::ChunkPos::new(0, 0));
     data.set_block(1, 64, 1, BlockState::new(DROPPER)).unwrap();
+    let lock = Tag::Compound(crate::nbt::snbt::compound(r#"{items:"minecraft:stone"}"#)?);
     let fields: Compound = [
         ("id", Tag::String(DROPPER.into())),
+        ("lock", lock.clone()),
         ("LootTable", Tag::String("chests/buried_treasure".into())),
         ("CustomName", Tag::String("Supply".into())),
         ("Items", Tag::List(Vec::new())),
@@ -761,7 +881,7 @@ fn deferred_storage_revalidates_seed_locks_and_inventory_before_consuming() -> i
     );
     assert_eq!(data.to_nbt(), before);
     for (key, value) in [
-        ("lock", Tag::Compound(Compound::new())),
+        ("lock", Tag::Byte(1)),
         ("keepPacked", Tag::Byte(1)),
         ("LootTableSeed", Tag::Int(42)),
         (
@@ -786,6 +906,69 @@ fn deferred_storage_revalidates_seed_locks_and_inventory_before_consuming() -> i
         assert_eq!(blocked.to_nbt(), before);
     }
     assert!(grid.unpack_loot(&mut data, pos, &roll, &slots, &registry)?);
+    assert_eq!(grid.lock(&data, pos)?, Some(&lock));
     assert_eq!(grid.read(&data, pos, &registry)?, slots);
+    Ok(())
+}
+
+#[test]
+fn storage_lock_checks_tag_count_components_and_spectator_without_mutating_nbt() -> io::Result<()> {
+    use crate::nbt::snbt;
+    let mut registry = crate::registry::component_test_registry();
+    registry.set_test_item_tags("minecraft:keys", &[0]);
+    let pos = [2, 64, 1];
+    let grid = StorageGrid::barrel(3)?;
+    let mut data = crate::storage::flat_chunk(crate::region::ChunkPos::new(0, 0));
+    data.set_block(2, 64, 1, BlockState::new(BARREL)).unwrap();
+    let fields = snbt::compound(r##"{
+        id:"minecraft:barrel", Items:[], components:{"minecraft:lock":{
+            items:"#minecraft:keys", count:{min:2,max:3},
+            components:{"minecraft:custom_name":{text:"Vault"},"minecraft:max_stack_size":64},
+            predicates:{"minecraft:custom_data":{access:1b}}
+        }}
+    }"##)?;
+    data.install_template_record(pos, fields)?;
+    let lock = grid.lock(&data, pos)?.unwrap().clone();
+    let allows = |key: Option<&Item>, spectator| {
+        StorageGrid::unlocks(Some(&lock), key, spectator, &registry, None)
+    };
+    assert!(!allows(None, false));
+    assert!(allows(None, true));
+    let mut key = Item::new("stone", 2)?;
+    key.set_custom_name(Some("Vault"))?;
+    key.insert_patch_component("minecraft:custom_data", Tag::Compound(snbt::compound("{access:1}")?));
+    assert!(!allows(Some(&key), false));
+    key.insert_patch_component("minecraft:custom_data", Tag::Compound(snbt::compound("{access:1b,extra:2}")?));
+    assert!(allows(Some(&key), false));
+    key.count = 1;
+    assert!(!allows(Some(&key), false));
+    key.count = 2;
+    key.set_custom_name(Some("Wrong"))?;
+    assert!(!allows(Some(&key), false));
+
+    let mut slots = grid.read(&data, pos, &registry)?;
+    slots[0] = Some(Item::new("stone", 4)?);
+    assert!(grid.write(&mut data, pos, &slots, &registry)?);
+    assert_eq!(grid.read(&data, pos, &registry)?, slots);
+    assert_eq!(grid.lock(&data, pos)?, Some(&lock));
+    Ok(())
+}
+
+#[test]
+fn legacy_keys_empty_predicates_and_conflicting_locks_are_distinct() -> io::Result<()> {
+    let registry = crate::registry::heightmap_registry();
+    let mut fields = Compound::new();
+    fields.insert("Lock", Tag::String("Vault".into()));
+    let mut key = Item::new("stone", 1)?;
+    let lock = lock_tag(&fields)?;
+    assert!(!StorageGrid::unlocks(lock, Some(&key), false, &registry, None));
+    key.set_custom_name(Some("Vault"))?;
+    assert!(StorageGrid::unlocks(lock, Some(&key), false, &registry, None));
+    fields.insert("lock", Tag::Compound(Compound::new()));
+    assert!(validate_access(&fields).is_err());
+    fields.remove("Lock");
+    assert!(StorageGrid::unlocks(lock_tag(&fields)?, None, false, &registry, None));
+    fields.insert("lock", Tag::Compound(crate::nbt::snbt::compound("{unknown:1}")?));
+    assert!(!StorageGrid::unlocks(lock_tag(&fields)?, None, false, &registry, None));
     Ok(())
 }

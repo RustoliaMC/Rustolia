@@ -231,6 +231,7 @@ pub enum ContainerAction {
     Smith = 20,
     PrepareResult = 21,
     ItemCrafted = 22,
+    LockCheck = 23,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,8 +264,18 @@ thread_local! {
 
 // Proposal state belongs to this synchronous owner call, including reentrant
 // plugin dispatch. The handler signature remains compatible with veto-only hooks.
+pub struct LockCheck {
+    pub key: Option<Item>,
+    /// None evaluates the lock normally. Explicit decisions take precedence
+    /// over both the key and the spectator bypass.
+    pub allowed: Option<bool>,
+    pub message: Option<Vec<u8>>,
+    pub sound: Option<(String, u8, f32, f32)>,
+}
+
 #[derive(Default)]
 pub struct ContainerChanges {
+    pub lock: Option<LockCheck>,
     /// Workstations supply the ordered inputs and a single editable result.
     /// The value carries the level cost for an anvil.
     pub machine: crate::furnace::MachineChange,
@@ -300,7 +311,7 @@ impl ContainerEvent<'_> {
         let changes = ContainerChanges {
             machine: crate::furnace::MachineChange::new(xp, &[Some(taken.clone())]),
             registry: Some(registry.clone()),
-            title: None,
+            ..Default::default()
         };
         event
             .dispatch(handler, changes)
@@ -316,7 +327,7 @@ impl ContainerEvent<'_> {
         let proposal = ContainerChanges {
             machine: std::mem::take(change),
             registry: Some(registry.clone()),
-            title: None,
+            ..Default::default()
         };
         let Some(reply) = self.dispatch(handler, proposal) else {
             return false;

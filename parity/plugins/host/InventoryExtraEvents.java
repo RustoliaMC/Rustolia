@@ -61,6 +61,7 @@ final class InventoryExtraEvents {
             case 20 -> SmithItemEvent.getHandlerList();
             case 21 -> PrepareResultEvent.getHandlerList();
             case 22 -> ItemCraftedEvent.getHandlerList();
+            case 23 -> io.papermc.paper.event.block.BlockLockCheckEvent.getHandlerList();
             default -> null;
         };
         return handlers != null && handlers.getRegisteredListeners().length != 0;
@@ -282,6 +283,50 @@ final class InventoryExtraEvents {
         inventory.setItem(inputs.length, result);
     }
 
+    private static byte[] lockCheck(PluginManager manager, Block block, Player player,
+                                    net.minecraft.network.RegistryFriendlyByteBuf input) {
+        var message = AdventureComponents.read(input);
+        var sound = net.kyori.adventure.sound.Sound.sound(org.bukkit.Sound.BLOCK_CHEST_LOCKED,
+            net.kyori.adventure.sound.Sound.Source.BLOCK, 1.0F, 1.0F);
+        var event = PaperExtraEvents.blockLockCheck(manager, block, player, message, sound);
+        if (event == null) return new byte[]{1};
+        if (event.getResult() == Event.Result.ALLOW) return new byte[]{2};
+
+        var output = new net.minecraft.network.RegistryFriendlyByteBuf(
+            io.netty.buffer.Unpooled.buffer(128, PluginMenus.LIMIT),
+            org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+        try {
+            boolean denied = event.getResult() == Event.Result.DENY;
+            output.writeByte(denied ? 4 : 3);
+            output.writeInt(0);
+            if (event.getLockedMessage() != null) {
+                net.minecraft.network.chat.ComponentSerialization.TRUSTED_STREAM_CODEC.encode(output,
+                    io.papermc.paper.adventure.PaperAdventure.asVanilla(event.getLockedMessage()));
+                output.setInt(1, output.writerIndex() - 5);
+            }
+            var cue = event.getLockedSound();
+            if (cue == null) {
+                output.writeShort(0);
+            } else {
+                byte[] name = cue.name().asString().getBytes(StandardCharsets.UTF_8);
+                if (name.length > 65535) return null;
+                output.writeShort(name.length);
+                output.writeBytes(name);
+                output.writeByte(io.papermc.paper.adventure.PaperAdventure.asVanilla(cue.source()).ordinal());
+                output.writeFloat(cue.volume());
+                output.writeFloat(cue.pitch());
+            }
+            if (!denied && event.isUsingCustomKeyItemStack()) {
+                output.writeBytes(PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(event.getKeyItem())));
+            }
+            byte[] reply = new byte[output.readableBytes()];
+            output.readBytes(reply);
+            return reply;
+        } finally {
+            output.release();
+        }
+    }
+
     // Machines send the actual source and assembled stacks. Reading block state
     // here would expose the previous tick and could reenter the owner transaction.
     static byte[] machine(PluginManager manager, World world, Player player, byte[] data) {
@@ -293,6 +338,7 @@ final class InventoryExtraEvents {
             var block = world.getBlockAt(input.readInt(), input.readInt(), input.readInt());
             int amount = input.readInt();
             int action = input.readInt();
+            if (sub == 23) return lockCheck(manager, block, player, input);
             var meta = input.readCharSequence(input.readInt(), StandardCharsets.UTF_8).toString();
             int value = input.readInt(), total = input.readInt(), flags = input.readUnsignedByte();
             boolean station = sub >= 4 && sub <= 7 || sub >= 20;

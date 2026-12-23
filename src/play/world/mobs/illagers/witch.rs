@@ -1,9 +1,85 @@
 //! Witch.aiStep runs before target selection, even during a raid march.
 use super::*;
-use crate::effects::{ActiveEffects, Details, Kind as Effect};
+use crate::consumption::{custom, drink::Bottle};
+use crate::effects::{Details, Kind as Effect};
 use crate::play::{HitMob, WitchAction, roster::WitchTarget};
 use crate::player_data::Item;
 use crate::thrown::{Kind as Projectile, Thrown};
+
+fn ready(mob: &mut Mob, stack: Item) {
+    let ticks = if stack.components().get(custom::removal::NO_USE).is_some() {
+        0
+    } else if let Some(value) = stack.components().get(custom::USE)
+        && let Some(custom::Component::Use { seconds, .. }) =
+            custom::Component::parse(custom::USE, value, None)
+    {
+        (seconds * 20.) as i32
+    } else {
+        crate::item_behaviors_inventory::Items::by_name(&stack.id)
+            .map_or(0, |item| item.default_instance().use_duration())
+    };
+    // Witches have a separate ranged interval (attack_time). Use the shared
+    // attack delay for any initial ticks beyond the byte-sized drink timer.
+    let remaining = u8::try_from(ticks).unwrap_or(u8::MAX);
+    mob.brain.attack_delay = ticks - i32::from(remaining);
+    let witch = mob.brain.witch.as_deref_mut().unwrap();
+    witch.potion = Some(Box::new(stack));
+    witch.drinking = Some(remaining);
+}
+
+fn finish_drinking(mob: &mut Mob) -> Option<Box<Item>> {
+    let witch = mob.brain.witch.as_deref_mut()?;
+    let left = witch.drinking?;
+    if mob.brain.attack_delay > 0 {
+        mob.brain.attack_delay -= 1;
+        return None;
+    }
+    // usingTime-- <= 0. Clear the hand before calling Paper.
+    witch.drinking = left.checked_sub(1);
+    if left != 0 {
+        return None;
+    }
+    witch.potion.take().filter(|item| item.id == "minecraft:potion")
+}
+
+fn splash(approved: Option<Item>, brewing: Option<&crate::brewing::Brewing>) -> Option<Item> {
+    let item = approved?;
+    Projectile::Splash.supports(&item, brewing).then_some(item)
+}
+
+fn consume(
+    mob: &mut Mob,
+    held: &Item,
+    approved: &Item,
+    brewing: Option<&crate::brewing::Brewing>,
+) -> io::Result<()> {
+    let Some(effects) = Bottle::from_item(approved).and_then(|b| b.raw_effects(brewing)) else {
+        return Ok(());
+    };
+    // Paper replaces PotionContents only. The duration scale belongs to
+    // the held stack, and even instant effects run on the next living tick.
+    let scale = Bottle::duration_scale(held);
+    for effect in effects {
+        let Some(kind) = Effect::lookup(&effect.effect) else {
+            continue;
+        };
+        let duration = match effect.duration {
+            -1 => -1,
+            ticks => ((ticks as f32 * scale).floor() as i32).max(1),
+        };
+        mob.effects.give(
+            kind,
+            Details {
+                duration,
+                amplifier: effect.amplifier,
+                ambient: effect.ambient,
+                visible: effect.visible,
+                icon: effect.icon,
+            },
+        )?;
+    }
+    Ok(())
+}
 
 impl Goals<'_> {
     pub(super) fn witch_target(
@@ -81,38 +157,15 @@ impl Goals<'_> {
 
     fn drink(&self, mob: &mut Mob, chunks: &Chunks) -> io::Result<()> {
         let mut random = mob.brain.rng();
-        let w = mob.brain.witch.as_deref_mut().unwrap();
-        if let Some(left) = w.drinking {
-            // usingTime-- <= 0; clear the visible hand before calling Paper.
-            w.drinking = left.checked_sub(1);
-            if left == 0
-                && let Some(stack) = w.potion.take()
-                && let Some(stack) =
+        if mob.witch_drinking() {
+            if let Some(held) = finish_drinking(mob)
+                && let Some(approved) =
                     self.sim
-                        .witch_potion(chunks, mob, WitchAction::Consume, None, &stack)
-                && let Some(name) = stack.potion()
-                && let Some(effects) = self.sim.potions.as_deref().and_then(|b| b.effects(&name))
-                && ActiveEffects::supports(effects)
+                        .witch_potion(chunks, mob, WitchAction::Consume, None, &held)
             {
-                // Unlike a splash, this installs even instant health as a
-                // one-tick active effect, applied by the next living tick.
-                for effect in effects {
-                    let Some(kind) = Effect::lookup(&effect.effect) else {
-                        continue;
-                    };
-                    mob.effects.give(
-                        kind,
-                        Details {
-                            duration: effect.duration,
-                            amplifier: effect.amplifier,
-                            ambient: effect.ambient,
-                            visible: effect.visible,
-                            icon: effect.icon,
-                        },
-                    )?;
-                }
+                consume(mob, &held, &approved, self.sim.potions.as_deref())?;
             }
-        } else if let Some(brewing) = self.sim.potions.as_deref() {
+        } else if self.sim.potions.is_some() {
             let fire = mob.fire_ticks > 0
                 || (mob.hurt_ticks > 0
                     && crate::armor::tags::DamageTags::new(&self.sim.registry, mob.damage_type)
@@ -154,12 +207,8 @@ impl Goals<'_> {
                 if let Some(approved) =
                     self.sim
                         .witch_potion(chunks, mob, WitchAction::Ready, None, &stack)
-                    && let Some(name) = approved.potion()
-                    && brewing.effects(&name).is_some_and(ActiveEffects::supports)
                 {
-                    let w = mob.brain.witch.as_deref_mut().unwrap();
-                    w.potion = Some(Box::new(approved));
-                    w.drinking = Some(32);
+                    ready(mob, approved);
                     self.sim.play_sound(
                         "minecraft:entity.witch.drink",
                         5,
@@ -287,17 +336,14 @@ impl Goals<'_> {
             pose: m.pose,
             health: m.health,
         });
-        let Some(item) = self
-            .sim
-            .witch_potion(
-                chunks,
-                mob,
-                WitchAction::Throw,
-                Some((enemy.id, hit)),
-                &item,
-            )
-            .filter(|item| Projectile::Splash.supports(item, self.sim.potions.as_deref()))
-        else {
+        let approved = self.sim.witch_potion(
+            chunks,
+            mob,
+            WitchAction::Throw,
+            Some((enemy.id, hit)),
+            &item,
+        );
+        let Some(item) = splash(approved, self.sim.potions.as_deref()) else {
             return Ok(());
         };
         let mut noise = crate::random::LegacyRandomSource::new(
@@ -325,6 +371,105 @@ impl Goals<'_> {
             0.8 + random.next_float() * 0.4,
         );
         mob.brain.random = random.state().seed;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effects::{ActiveEffects, Delivery, Instance};
+    use crate::nbt::{Compound, Tag};
+
+    fn edited(id: &str) -> io::Result<Item> {
+        let mut stack = Item::new(id, 1)?;
+        stack.set_custom_name(Some("Night watch"))?;
+        stack.set_potion_scale(0.5);
+        let bottle = Bottle {
+            color: Some(0x125678),
+            name: Some("watch".into()),
+            effects: vec![Instance::visible(Effect::Speed, 181, 2)],
+            ..Default::default()
+        };
+        stack.set_use_component(crate::brewing::CONTENTS, bottle.fields());
+        Ok(stack)
+    }
+
+    #[test]
+    fn ready_keeps_the_edited_hand_and_uses_its_consumable_ticks() -> io::Result<()> {
+        let mut witch = Mob::new(1, Kind::Witch, Default::default(), false)?;
+        for (seconds, ticks) in [(0.25_f32, 5), (16., 320), (0., 0)] {
+            let mut stack = edited("potion")?;
+            let mut usage = Compound::new();
+            usage.insert("consume_seconds", Tag::Float(seconds.to_bits()));
+            stack.set_use_component(custom::USE, usage);
+            ready(&mut witch, stack.clone());
+            for _ in 0..ticks {
+                assert!(finish_drinking(&mut witch).is_none());
+                assert_eq!(witch.carried_item(), Some(&stack));
+            }
+            assert!(witch.witch_drinking());
+            assert_eq!(finish_drinking(&mut witch).as_deref(), Some(&stack));
+            assert!(!witch.witch_drinking());
+            assert!(witch.carried_item().is_none());
+        }
+        let mut stack = Item::new("potion", 1)?;
+        ready(&mut witch, stack.clone());
+        assert_eq!(witch.brain.witch.as_ref().unwrap().drinking, Some(32));
+        stack.remove_use_component(custom::removal::NO_USE, false);
+        ready(&mut witch, stack.clone());
+        assert_eq!(finish_drinking(&mut witch).as_deref(), Some(&stack));
+        Ok(())
+    }
+
+    #[test]
+    fn consume_uses_custom_contents_and_the_original_duration_scale() -> io::Result<()> {
+        let mut witch = Mob::new(2, Kind::Witch, Default::default(), false)?;
+        let held = edited("potion")?;
+        let mut replacement = Item::new("potion", 1)?;
+        let empty = Bottle::from_item(&replacement).unwrap();
+        assert_eq!(empty.raw_effects(None).unwrap().len(), 0);
+        consume(&mut witch, &held, &replacement, None)?;
+        assert!(witch.effects.is_empty());
+
+        let mut bottle = Bottle::from_item(&held).unwrap();
+        bottle.effects.push(Instance::visible(Effect::InstantHealth, 1, 0));
+        bottle.effects.push(Instance::visible(Effect::Resistance, -1, 1));
+        replacement.set_use_component(crate::brewing::CONTENTS, bottle.fields());
+        replacement.set_potion_scale(2.);
+        consume(&mut witch, &held, &replacement, None)?;
+        let speed = witch.effects.get(Effect::Speed).unwrap().current();
+        assert_eq!((speed.duration, speed.amplifier), (90, 2));
+        assert_eq!(witch.effects.get(Effect::InstantHealth).unwrap().current().duration, 1);
+        assert_eq!(witch.effects.get(Effect::Resistance).unwrap().current().duration, -1);
+        Ok(())
+    }
+
+    #[test]
+    fn throw_retains_custom_stack_through_impact_and_scales_the_dose() -> io::Result<()> {
+        let witch = Mob::new(3, Kind::Witch, Default::default(), false)?;
+        assert!(splash(None, None).is_none());
+        assert!(splash(Some(edited("potion")?), None).is_none());
+        let stack = edited("splash_potion")?;
+        let shot = Thrown::witch_potion(
+            4,
+            &witch,
+            splash(Some(stack.clone()), None).unwrap(),
+            [1., 0., 0.],
+            true,
+            &mut crate::random::LegacyRandomSource::new(42),
+        )?;
+        assert!(shot.witch);
+        assert_eq!(shot.item, stack);
+        let bottle = Bottle::from_item(&shot.item).unwrap();
+        assert_eq!(bottle.color, Some(0x125678));
+        let mut target = ActiveEffects::default();
+        target.apply(
+            &bottle.raw_effects(None).unwrap(),
+            Delivery::Splash(0.5, Bottle::duration_scale(&shot.item)),
+        )?;
+        let speed = target.get(Effect::Speed).unwrap().current();
+        assert_eq!((speed.duration, speed.amplifier), (45, 2));
         Ok(())
     }
 }
