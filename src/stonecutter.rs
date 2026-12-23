@@ -42,6 +42,13 @@ struct Rule {
 pub struct OptionDisplay {
     pub recipe: String,
     pub result: Item,
+    pub(crate) choice: Option<crate::crafting::StackChoice>,
+}
+
+impl OptionDisplay {
+    pub(crate) fn accepts(&self, item: &Item) -> bool {
+        self.choice.as_ref().is_none_or(|choice| choice.test(item))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +149,7 @@ impl Stonecutters {
             let option = OptionDisplay {
                 recipe: rule.name,
                 result,
+                choice: None,
             };
             inputs.entry(rule.input).or_default().push(option);
         }

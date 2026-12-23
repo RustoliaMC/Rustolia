@@ -75,7 +75,7 @@ impl Simulation {
                 data.sensor_frequency(pos, name).ok()
             }
             crate::redstone::rail::DETECTOR if self.allows_chunk(loaded) => {
-                Some(self.mobs.upgrade()?.get()?.rail_signal(pos))
+                Some(self.mobs.upgrade()?.get()?.rail_signal(chunks, pos))
             }
             crate::chunk::CRAFTER if self.allows_chunk(loaded) => {
                 Some(data.crafter(pos, &self.registry).ok()?.signal())

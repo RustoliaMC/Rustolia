@@ -136,7 +136,7 @@ impl Player {
             return Ok(false);
         };
         if let Some(key) = generated {
-            self.advance_event(session, crate::advancements::Event::Loot, key)?;
+            self.advance_event(session, crate::advancements::Event::Loot, &key)?;
         }
         let items = snapshot.as_ref().clone();
         let id = self.menus.next_id;

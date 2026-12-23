@@ -1535,7 +1535,7 @@ impl Player {
         }
         if self.menus.active.is_stonecutter() {
             let active = &self.menus.active;
-            let Some(choice) = active.stonecutter_options().get(button as usize) else {
+            let Some(choice) = active.stonecutter_choice(button as usize) else {
                 return Ok(());
             };
             if active.stonecutter_selection() == Some(button as i16) {

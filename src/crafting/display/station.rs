@@ -57,7 +57,11 @@ impl Displays {
         };
         payload.id("minecraft:recipe_display", category)?;
         for input in inputs {
-            payload.input(input)?;
+            if input.0.ids.is_empty() {
+                payload.slot("minecraft:empty")?;
+            } else {
+                payload.input(input)?;
+            }
         }
         match recipe {
             Station::Stonecut(_, output) | Station::Upgrade(_, output) => payload.result(output)?,
@@ -76,8 +80,9 @@ impl Displays {
         put_varint(&mut payload.bytes, group.map_or(0, |n| n as usize + 1));
         payload.id("minecraft:recipe_book_category", category)?;
         payload.bytes.push(1); // Placement ingredients present.
-        put_varint(&mut payload.bytes, inputs.len());
-        for input in inputs {
+        let ingredients = inputs.iter().filter(|input| !input.0.ids.is_empty());
+        put_varint(&mut payload.bytes, ingredients.clone().count());
+        for input in ingredients {
             payload.holders(input);
         }
         let index = self.entries.len();

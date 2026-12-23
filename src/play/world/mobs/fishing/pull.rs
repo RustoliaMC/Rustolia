@@ -448,6 +448,8 @@ fn fishing_intercepts_a_minecart_and_discards_a_disconnected_cast() -> io::Resul
             fishing: Default::default(),
             angle: 0.,
             nibble: 0,
+            retrieved: false,
+            retrieving: false,
         };
         assert!(hook.intercept(sim, chunks, live, ground, [40., 70.25, 39.]));
         assert_eq!(hook.bobber.hooked, id);

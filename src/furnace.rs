@@ -405,10 +405,27 @@ pub struct Furnaces {
 struct KindData {
     fuels: HashMap<String, Fuel>,
     providers: FuelProviders,
-    campfire: std::sync::Arc<HashMap<String, Recipe>>,
+    campfire: Arc<CampfireRecipes>,
     live: Option<crate::play::ActivePackTable<Furnaces>>,
     recipes: HashMap<String, Recipe>,
+    constrained: Vec<Recipe>,
     experience: HashMap<String, f32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CampfireRecipes {
+    ordinary: HashMap<String, Recipe>,
+    constrained: Vec<Recipe>,
+}
+
+impl CampfireRecipes {
+    pub(crate) fn resolve(&self, item: &Item) -> Option<Recipe> {
+        constrained_recipe(&self.constrained, item).or_else(|| self.ordinary.get(&item.id).cloned())
+    }
+}
+
+fn constrained_recipe(recipes: &[Recipe], item: &Item) -> Option<Recipe> {
+    recipes.iter().rev().find(|recipe| recipe.choice.as_ref().is_some_and(|choice| choice.test(item))).cloned()
 }
 
 #[derive(Clone, Debug)]
@@ -425,6 +442,13 @@ pub struct Recipe {
     pub ticks: i32,
     pub experience: f32,
     limit: u8,
+    choice: Option<crate::crafting::StackChoice>,
+}
+
+impl Recipe {
+    pub(crate) fn has_predicate(&self) -> bool {
+        self.choice.as_ref().is_some_and(crate::crafting::StackChoice::is_predicate)
+    }
 }
 
 impl Furnaces {
@@ -438,6 +462,13 @@ impl Furnaces {
         }
         self.display_index.contains_key(recipe)
             && self.kinds[kind as usize].experience.contains_key(recipe)
+    }
+
+    pub(crate) fn stack_sensitive(&self, kind: FurnaceKind, recipe: &str) -> bool {
+        if let Some(active) = self.active_datapacks() {
+            return active.stack_sensitive(kind, recipe);
+        }
+        self.kinds[kind as usize].constrained.iter().any(|entry| entry.id == recipe)
     }
 
     /// In global RecipeManager order. Older exports have no client displays.
@@ -484,14 +515,15 @@ impl Furnaces {
         if let Some(active) = self.active_datapacks() {
             return active.recipe(kind, item);
         }
-        self.kinds[kind as usize].recipes.get(&item.id).cloned()
+        let kind = &self.kinds[kind as usize];
+        constrained_recipe(&kind.constrained, item).or_else(|| kind.recipes.get(&item.id).cloned())
     }
 
     pub fn campfire_recipe(&self, item: &Item) -> Option<Recipe> {
         if let Some(active) = self.active_datapacks() {
             return active.campfire_recipe(item);
         }
-        self.kinds[0].campfire.get(&item.id).cloned()
+        self.kinds[0].campfire.resolve(item)
     }
 
     fn active_datapacks(&self) -> Option<std::sync::Arc<Self>> {
@@ -502,32 +534,28 @@ impl Furnaces {
         self.kinds[0].live = Some(active);
     }
 
-    pub(crate) fn with_campfire(&self, recipes: Arc<HashMap<String, Recipe>>) -> Self {
+    pub(crate) fn with_campfire(&self, recipes: Arc<CampfireRecipes>) -> Self {
         let mut next = self.clone();
         next.kinds[0].campfire = recipes;
         next
     }
 
-    pub(crate) fn campfire_table(&self) -> std::sync::Arc<HashMap<String, Recipe>> {
+    pub(crate) fn campfire_table(&self) -> std::sync::Arc<CampfireRecipes> {
         self.kinds[0].campfire.clone()
     }
 
     pub(crate) fn campfire_recipes(
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
-    ) -> HashMap<String, Recipe> {
-        let mut recipes = HashMap::new();
+    ) -> CampfireRecipes {
+        let mut tables = Self::default();
         for (id, raw) in overlay.campfire_recipes() {
-            match Self::parse_cooking(id, raw, 600, overlay, registry) {
-                Ok((names, recipe)) => {
-                    for name in names {
-                        recipes.entry(name).or_insert_with(|| recipe.clone());
-                    }
-                }
+            match Self::parse_cooking(id, raw, 600, overlay, registry, None) {
+                Ok((names, recipe)) => tables.add_recipe(None, names, recipe),
                 Err(error) => eprintln!("Ignoring cooking recipe {id}: {error}"),
             }
         }
-        recipes
+        Arc::unwrap_or_clone(std::mem::take(&mut tables.kinds[0].campfire))
     }
 
     pub(crate) fn parse_cooking(
@@ -536,9 +564,14 @@ impl Furnaces {
         default_ticks: i64,
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
+        predicate: Option<&crate::crafting::RecipePredicate>,
     ) -> io::Result<(Vec<String>, Recipe)> {
         use crate::crafting::{ingredient_names, recipe_result};
-        let inputs = ingredient_names(&raw["ingredient"], overlay, registry)?;
+        let choice = crate::crafting::StackChoice::read(&raw["ingredient"], registry, predicate)?;
+        let inputs = match &choice {
+            Some(choice) => choice.input_names(),
+            None => ingredient_names(&raw["ingredient"], overlay, registry)?,
+        };
         let output = recipe_result(&raw["result"], registry)?;
         let ticks = raw
             .get("cookingtime")
@@ -561,6 +594,7 @@ impl Furnaces {
                 ticks,
                 experience,
                 limit,
+                choice,
             },
         ))
     }
@@ -588,15 +622,20 @@ impl Furnaces {
         inputs: Vec<String>,
         recipe: Recipe,
     ) {
-        let recipes = if let Some((kind, display)) = display {
+        let (recipes, constrained) = if let Some((kind, display)) = display {
             self.display_index.insert(recipe.id.clone(), self.displays.len());
             self.displays.push(display);
             let table = &mut self.kinds[kind as usize];
             table.experience.insert(recipe.id.clone(), recipe.experience);
-            &mut table.recipes
+            (&mut table.recipes, &mut table.constrained)
         } else {
-            std::sync::Arc::make_mut(&mut self.kinds[0].campfire)
+            let table = Arc::make_mut(&mut self.kinds[0].campfire);
+            (&mut table.ordinary, &mut table.constrained)
         };
+        if recipe.choice.is_some() {
+            constrained.push(recipe);
+            return;
+        }
         for input in inputs {
             recipes.entry(input).or_insert_with(|| recipe.clone());
         }
@@ -1110,6 +1149,7 @@ fn container_events_veto_furnace_ignition_and_smelting() -> io::Result<()> {
             ticks: 1,
             experience: 0.,
             limit: 64,
+            choice: None,
         },
     );
     tables.kinds[0].fuels.insert(
@@ -1179,6 +1219,7 @@ fn burn_start_and_smelt_edits_commit_once_without_consuming_fuel() -> io::Result
             ticks: 200,
             experience: 0.,
             limit: 64,
+            choice: None,
         },
     );
     tables.kinds[0].fuels.insert(
@@ -1237,6 +1278,7 @@ fn patched_fuel_admission_and_tick_share_the_stack_value() -> io::Result<()> {
         ticks: 40,
         experience: 0.,
         limit: 64,
+        choice: None,
     });
     let mut furnace = Furnace::new(FurnaceKind::Furnace);
     assert!(!furnace.can_place(1, &stone, &tables));

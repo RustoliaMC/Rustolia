@@ -31,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.AbstractMap;
 import java.util.Collections;
 import java.util.HashSet;
@@ -896,7 +897,8 @@ public final class PluginProbe {
 
     private record RegisteredRecipe(Recipe bukkit,
                                     net.minecraft.world.item.crafting.RecipeHolder<?> holder,
-                                    com.google.gson.JsonElement definition) {}
+                                    com.google.gson.JsonElement definition,
+                                    List<Long> predicates) {}
 
     private void bindRecipes(net.minecraft.server.dedicated.DedicatedServer dedicated,
                              RegistryAccess registries) throws ReflectiveOperationException {
@@ -912,6 +914,7 @@ public final class PluginProbe {
             recipes.recipes = dedicated.reloadableRegistries().lookup().lookup(Registries.RECIPE)
                 .map(net.minecraft.world.item.crafting.RecipeMap::create)
                 .orElseGet(net.minecraft.world.item.crafting.RecipeMap::createEmpty);
+            if (live != null) customRecipes.values().forEach(recipe -> live.recipePredicates.keySet().removeAll(recipe.predicates()));
             customRecipes.clear();
             recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
         };
@@ -941,6 +944,9 @@ public final class PluginProbe {
                 });
             }
             recipes.recipes = next;
+            customRecipes.forEach((key, recipe) -> {
+                if (!retained.containsKey(key)) live.recipePredicates.keySet().removeAll(recipe.predicates());
+            });
             customRecipes.clear();
             customRecipes.putAll(retained);
             recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
@@ -961,14 +967,22 @@ public final class PluginProbe {
                 var key = org.bukkit.craftbukkit.util.CraftNamespacedKey.fromMinecraft(holder.id().identifier());
                 if (nativeRevision.get() >= 0) {
                     var json = net.minecraft.world.item.crafting.Recipe.DIRECT_CODEC.encodeStart(ops, holder.value()).result();
-                    if (json.isEmpty() || !encodeExactChoices(recipe, holder, json.get().getAsJsonObject(), ops)) return false;
-                    int revision = recipeStorage(RustApiBridge.ServerRecipeAction.ADD, holder.id().identifier() + "\n" + json.get());
-                    if (revision <= 0) return false;
-                    customRecipes.put(key, new RegisteredRecipe(recipe, holder, json.get()));
+                    if (json.isEmpty()) return false;
+                    var predicates = new ArrayList<Long>();
+                    boolean registered = false;
+                    try {
+                        if (!encodeRecipeChoices(recipe, json.get().getAsJsonObject(), ops, predicates)) return false;
+                        int revision = recipeStorage(RustApiBridge.ServerRecipeAction.ADD, holder.id().identifier() + "\n" + json.get());
+                        if (revision <= 0) return false;
+                        customRecipes.put(key, new RegisteredRecipe(recipe, holder, json.get(), List.copyOf(predicates)));
+                        registered = true;
+                    } finally {
+                        if (!registered) live.recipePredicates.keySet().removeAll(predicates);
+                    }
                     refresh.run();
                 } else {
                     recipes.recipes.addRecipe(holder.asRuntimeAddedRecipe());
-                    customRecipes.put(key, new RegisteredRecipe(recipe, holder, null));
+                    customRecipes.put(key, new RegisteredRecipe(recipe, holder, null, List.of()));
                     recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
                 }
                 return true;
@@ -1051,7 +1065,6 @@ public final class PluginProbe {
                 if (nativeRevision.get() >= 0) {
                     int revision = recipeStorage(RustApiBridge.ServerRecipeAction.REMOVE, key.asString());
                     if (revision <= 0) return false;
-                    customRecipes.remove(key);
                     refresh.run();
                     return true;
                 }
@@ -1070,6 +1083,7 @@ public final class PluginProbe {
                     return null;
                 }
                 recipes.recipes = net.minecraft.world.item.crafting.RecipeMap.createEmpty();
+                if (live != null) customRecipes.values().forEach(recipe -> live.recipePredicates.keySet().removeAll(recipe.predicates()));
                 customRecipes.clear();
                 recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
             }
@@ -1084,51 +1098,76 @@ public final class PluginProbe {
         }).when(server).resetRecipes();
     }
 
-    private static boolean encodeExactChoices(
-            Recipe recipe, net.minecraft.world.item.crafting.RecipeHolder<?> holder,
-            com.google.gson.JsonObject json, com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops) {
+    private boolean encodeRecipeChoices(Recipe recipe, com.google.gson.JsonObject json,
+            com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops, List<Long> predicates) {
         json.addProperty("rustolia_runtime", true);
-        var ingredients = holder.value().placementInfo().ingredients();
-        if (ingredients.stream().anyMatch(ingredient -> ingredient.stackPredicate != null)) return false;
-        if (ingredients.stream().noneMatch(net.minecraft.world.item.crafting.Ingredient::isExact)) return true;
-
         if (recipe instanceof org.bukkit.inventory.ShapedRecipe shaped) {
             var keys = json.getAsJsonObject("key");
             for (var entry : shaped.getChoiceMap().entrySet()) {
-                if (entry.getValue() instanceof org.bukkit.inventory.RecipeChoice.ExactChoice exact) {
-                    var encoded = exactChoice(exact, ops);
-                    if (encoded == null) return false;
-                    keys.add(entry.getKey().toString(), encoded);
-                }
+                if (!encodeRecipeChoice(keys, entry.getKey().toString(), entry.getValue(), ops, predicates)) return false;
             }
-            return true;
-        }
-        if (recipe instanceof org.bukkit.inventory.ShapelessRecipe shapeless) {
+        } else if (recipe instanceof org.bukkit.inventory.ShapelessRecipe shapeless) {
             var values = json.getAsJsonArray("ingredients");
             var choices = shapeless.getChoiceList();
             for (int index = 0; index < choices.size(); index++) {
-                if (choices.get(index) instanceof org.bukkit.inventory.RecipeChoice.ExactChoice exact) {
-                    var encoded = exactChoice(exact, ops);
-                    if (encoded == null) return false;
-                    values.set(index, encoded);
-                }
+                var encoded = encodeRecipeChoice(choices.get(index), ops, predicates);
+                if (encoded == com.google.gson.JsonNull.INSTANCE) return false;
+                if (encoded != null) values.set(index, encoded);
             }
-            return true;
+        } else if (recipe instanceof org.bukkit.inventory.CookingRecipe<?> cooking) {
+            return encodeRecipeChoice(json, "ingredient", cooking.getInputChoice(), ops, predicates);
+        } else if (recipe instanceof org.bukkit.inventory.StonecuttingRecipe cutting) {
+            return encodeRecipeChoice(json, "ingredient", cutting.getInputChoice(), ops, predicates);
+        } else if (recipe instanceof org.bukkit.inventory.SmithingRecipe smithing) {
+            var template = smithing instanceof org.bukkit.inventory.SmithingTransformRecipe transform
+                ? transform.getTemplate() : ((org.bukkit.inventory.SmithingTrimRecipe) smithing).getTemplate();
+            return encodeRecipeChoice(json, "template", template, ops, predicates)
+                && encodeRecipeChoice(json, "base", smithing.getBase(), ops, predicates)
+                && encodeRecipeChoice(json, "addition", smithing.getAddition(), ops, predicates);
+        } else if (recipe instanceof org.bukkit.inventory.TransmuteRecipe transmute) {
+            return encodeRecipeChoice(json, "input", transmute.getInput(), ops, predicates)
+                && encodeRecipeChoice(json, "material", transmute.getMaterial(), ops, predicates);
+        } else if (recipe instanceof org.bukkit.inventory.BrewingRecipe brewing) {
+            return encodeRecipeChoice(json.getAsJsonObject("input"), "item", brewing.getInput(), ops, predicates)
+                && encodeRecipeChoice(json.getAsJsonObject("reagent"), "item", brewing.getIngredient(), ops, predicates);
         }
-        return false;
+        return true;
     }
 
-    private static com.google.gson.JsonObject exactChoice(org.bukkit.inventory.RecipeChoice.ExactChoice choice,
-            com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops) {
-        var stacks = new com.google.gson.JsonArray();
-        for (var stack : choice.getChoices()) {
-            var json = net.minecraft.world.item.ItemStack.CODEC.encodeStart(ops, CraftItemStack.asNMSCopy(stack)).result();
-            if (json.isEmpty()) return null;
-            stacks.add(json.get());
+    private boolean encodeRecipeChoice(com.google.gson.JsonObject parent, String field, org.bukkit.inventory.RecipeChoice choice,
+            com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops, List<Long> predicates) {
+        var encoded = encodeRecipeChoice(choice, ops, predicates);
+        if (encoded == com.google.gson.JsonNull.INSTANCE) return false;
+        if (encoded != null) parent.add(field, encoded);
+        return true;
+    }
+
+    private com.google.gson.JsonElement encodeRecipeChoice(org.bukkit.inventory.RecipeChoice choice,
+            com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops, List<Long> predicates) {
+        var codec = net.minecraft.world.item.ItemStack.CODEC;
+        if (choice instanceof org.bukkit.inventory.RecipeChoice.PredicateChoice predicate) {
+            var example = codec.encodeStart(ops, CraftItemStack.asNMSCopy(predicate.getItemStack())).result();
+            if (example.isEmpty()) return com.google.gson.JsonNull.INSTANCE;
+            long id = live.nextRecipePredicate.incrementAndGet();
+            live.recipePredicates.put(id, predicate);
+            predicates.add(id);
+            var encoded = new com.google.gson.JsonObject();
+            encoded.addProperty("rustolia_predicate", id);
+            encoded.add("example", example.get());
+            return encoded;
         }
-        var encoded = new com.google.gson.JsonObject();
-        encoded.add("rustolia_exact", stacks);
-        return encoded;
+        if (choice instanceof org.bukkit.inventory.RecipeChoice.ExactChoice exact) {
+            var stacks = new com.google.gson.JsonArray();
+            for (var stack : exact.getChoices()) {
+                var encoded = codec.encodeStart(ops, CraftItemStack.asNMSCopy(stack)).result();
+                if (encoded.isEmpty()) return com.google.gson.JsonNull.INSTANCE;
+                stacks.add(encoded.get());
+            }
+            var encoded = new com.google.gson.JsonObject();
+            encoded.add("rustolia_exact", stacks);
+            return encoded;
+        }
+        return null;
     }
 
     private int recipeStorage(RustApiBridge.ServerRecipeAction action, String input) {

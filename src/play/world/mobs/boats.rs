@@ -65,8 +65,8 @@ pub(in crate::play) struct Boat {
     pub fire_ticks: i16,
     pub(super) invulnerable: bool,
     pub chest: Option<Arc<Vec<Option<Item>>>>,
-    pub loot: Option<crate::loot::treasure::ChestRoll>,
-    pub(super) loot_refill: Option<(crate::loot::treasure::ChestRoll, Arc<crate::nbt::Compound>)>,
+    pub loot: Option<crate::loot::treasure::ChestRoll<String>>,
+    pub(super) loot_refill: Option<(crate::loot::treasure::ChestRoll<String>, Arc<crate::nbt::Compound>)>,
     pub pose: EntityPose,
     pub ticks: i32,
     pub(super) persistent_data: crate::auxiliary::PersistentData,
@@ -271,7 +271,8 @@ impl Boat {
         });
         boat.enabled = self.enabled;
         boat.chest = self.chest.clone();
-        boat.loot = self.loot;
+        boat.loot = self.loot.clone();
+        boat.loot_refill = self.loot_refill.clone();
         boat
     }
 

@@ -37,14 +37,16 @@ fn stock(
         .filter(|item| exact || usable(item))
     {
         let (id, meta) = metadata(registry, item)?;
-        if let Some(entry) = types.iter_mut().find(|entry| {
-            entry.id == id && entry.exact.as_ref().is_none_or(|key| same(key, item))
-        }) {
-            entry.count += usize::from(item.count);
+        let accepts = accepted(item, id);
+        if accepts == 0 {
             continue;
         }
-        let accepts = accepted(item, id);
-        if accepts != 0 {
+        if let Some(entry) = types.iter_mut().find(|entry| {
+            entry.id == id && entry.accepts == accepts
+                && entry.exact.as_ref().is_none_or(|key| same(key, item))
+        }) {
+            entry.count += usize::from(item.count);
+        } else {
             types.push(Stock {
                 id,
                 count: usize::from(item.count),
@@ -185,10 +187,11 @@ pub(crate) fn arrange_cooking(
     selected: usize,
     use_max: bool,
     registry: &RegistrySnapshot,
+    stack_sensitive: bool,
     accepts: impl Fn(&Item) -> bool,
 ) -> io::Result<bool> {
     let grid = [slots[0].clone(), slots[2].clone()];
-    let types = stock(&grid, inventory, registry, false, |item, _| {
+    let types = stock(&grid, inventory, registry, stack_sensitive, |item, _| {
         u16::from(accepts(item))
     })?;
     let biggest = types.iter().map(|item| item.count).max().unwrap_or(0);
@@ -221,7 +224,9 @@ pub(crate) fn arrange_cooking(
             .find(|item| item.count >= amount)
             .expect("available cooking input");
         let id = registry.name(ITEMS, kind.id).expect("validated stock");
-        let Some(stack) = extract(&mut next, id, amount.min(usize::from(kind.max)) as u8, None) else {
+        let Some(stack) = extract(
+            &mut next, id, amount.min(usize::from(kind.max)) as u8, kind.exact.as_ref(),
+        ).filter(|stack| !stack_sensitive || accepts(stack)) else {
             return Ok(false);
         };
         Some(stack)
@@ -317,7 +322,7 @@ impl RecipeBook {
                 };
                 picked = reduced;
             }
-            for ((slot, _), index) in cells.into_iter().zip(picked) {
+            for ((slot, ingredient), index) in cells.into_iter().zip(picked) {
                 let id = registry
                     .name(ITEMS, types[index].id)
                     .expect("validated stock");
@@ -325,6 +330,11 @@ impl RecipeBook {
                     // Different component patches cannot share one grid stack.
                     return Ok(None);
                 };
+                if ingredient.0.constraint.as_ref().is_some_and(StackChoice::is_predicate)
+                    && !ingredient.test_stack(types[index].id, &item)
+                {
+                    return Ok(None);
+                }
                 filled[slot] = Some(item);
             }
         }

@@ -217,6 +217,7 @@ fn patched_brewing_fuel_controls_charges_and_batch_duration() -> io::Result<()> 
     let registry = crate::registry::component_test_registry();
     let item = Item::new("stone", 1)?;
     let input = PotionIngredient {
+        choice: None,
         items: vec![item.id.clone()],
         predicate: None,
     };

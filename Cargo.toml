@@ -37,6 +37,7 @@ rustolia-wasm-host = { path = "crates/rustolia-wasm-host" }
 rustolia-world-models = { path = "crates/rustolia-world-models" }
 
 [dependencies]
+scoped-tls-hkt = "0.1.5"
 rustolia-compat-models.workspace = true
 rustolia-core.workspace = true
 rustolia-datafix.workspace = true

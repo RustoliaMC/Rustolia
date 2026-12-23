@@ -94,7 +94,7 @@ impl Boat {
         // Keep the original cargo and deferred loot intact for the final
         // owner comparison. Only the proposed drops need the opened copy.
         let mut opened = self.clone();
-        if !sim.unpack_cart(&mut opened)? {
+        if !sim.prepare_cargo_drop(chunks, &mut opened)? {
             return Ok(None);
         }
         let mut drops = opened.destruction_drops(ground, chunks, drop_hull)?;

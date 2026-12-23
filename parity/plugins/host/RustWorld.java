@@ -2487,10 +2487,18 @@ final class RustWorld {
         return views.isEmpty() ? null : entityHandle(views.getFirst());
     }
 
+    java.nio.ByteBuffer fishingState(int id) {
+        return api.livingView(dimension, id, RustApiBridge.FISHING_STATE);
+    }
+
+    int retrieveFishingDuringEvent(int id, String request) {
+        return api.editEntity(dimension, id, RustApiBridge.FISHING_EDIT, 0, request);
+    }
+
     private Object liveFishing(Entity hook, java.lang.reflect.Method method, Object[] args) throws Throwable {
         String name = method.getName();
         int id = hook.getEntityId();
-        var row = api.livingView(dimension, id, RustApiBridge.FISHING_STATE);
+        var row = fishingState(id);
         if (row == null) throw new IllegalStateException("Fishing hook is no longer available");
         int owner = row.getInt(), flags = row.getInt(), target = row.getInt();
         if (name.equals("getShooter")) return fishingEntity(owner);

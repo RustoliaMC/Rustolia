@@ -1,4 +1,4 @@
-use super::{Frame, ScopedFrame, live_access};
+use super::{Frame, live_access};
 use crate::commands::{CRITERION_REVOKE_SUBTYPE, Dispatch, exchange_bytes, menu_exchange};
 use rustolia::play::{
     AgeLock, DragonFireballHit, DragonFlame, DragonPhaseChange, FailMove, FailMoveDecision,
@@ -21,6 +21,15 @@ pub(super) fn provider(callback: Dispatch) -> PaperEvents {
                 Some(LootReply::Edit(edited)) => Some(edited),
                 None => Some(items),
             }
+        })),
+        recipe_predicate: Some(Arc::new(move |id, item| {
+            let accepts = || {
+                let live = live_access()?;
+                let mut input = id.to_be_bytes().to_vec();
+                rustolia::menu::write_stack(&mut input, &live.registry, Some(item)).ok()?;
+                crate::commands::binary_exchange(callback, -1, 279, input)
+            };
+            accepts().is_some()
         })),
         lunge: Some(Arc::new(move |actor, power| {
             scalar_edit(callback, actor, 9, power)
@@ -331,13 +340,23 @@ enum LootReply {
 
 fn loot(callback: Dispatch, event: LootGenerate<'_>, items: &[Item]) -> Option<LootReply> {
     let live = live_access()?;
-    let frame = Frame::local(&live, event.owner, Arc::new((*event.chunk).clone()))?;
+    let chunk = Arc::new((*event.chunk).clone());
+    let frame = if event.vehicle.is_some() {
+        Frame::local_scoped(&live, event.owner, chunk)?
+    } else {
+        Frame::local(&live, event.owner, chunk)?
+    };
     if !frame.captures(event.pos) {
         return None;
     }
-    let mut input = vec![1, u8::try_from(frame.dimension()).ok()?];
-    for axis in event.pos {
-        input.extend(axis.to_be_bytes());
+    let mut input = vec![if event.vehicle.is_some() { 2 } else { 1 },
+        u8::try_from(frame.dimension()).ok()?];
+    if let Some(vehicle) = event.vehicle {
+        super::hoppers::encode_inventory(&mut input, &frame, &live, vehicle)?;
+    } else {
+        for axis in event.pos {
+            input.extend(axis.to_be_bytes());
+        }
     }
     let (source, luck) = event.source.unwrap_or((-1, 0.));
     input.extend(source.to_be_bytes());
@@ -354,11 +373,7 @@ fn loot(callback: Dispatch, event: LootGenerate<'_>, items: &[Item]) -> Option<L
     for item in items {
         rustolia::menu::write_stack(&mut input, &live.registry, Some(item)).ok()?;
     }
-    let reply = {
-        super::FRAME.set(Some(frame));
-        let _frame = ScopedFrame;
-        menu_exchange(callback, -1, PAPER_DATA, input)?
-    };
+    let reply = frame.scoped(|| crate::commands::binary_exchange(callback, -1, PAPER_DATA, input))?;
     match reply.as_slice() {
         [1] => Some(LootReply::Cancel),
         [2, hi, lo, slots @ ..] => {

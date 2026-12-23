@@ -562,7 +562,7 @@ final class PaperExtraEvents {
     static boolean listeningForData(int subtype) {
         return switch (subtype) {
             case 0 -> listening(PlayerCodeOfConductSendEvent.getHandlerList());
-            case 1 -> listening(LootGenerateEvent.getHandlerList());
+            case 1, 2 -> listening(LootGenerateEvent.getHandlerList());
             default -> false;
         };
     }
@@ -570,7 +570,7 @@ final class PaperExtraEvents {
     static byte[] dispatchData(LiveHost host, int id, int subtype, byte[] bytes) {
         return switch (subtype) {
             case 0 -> dispatchConduct(host, id, bytes);
-            case 1 -> dispatchLoot(host, bytes);
+            case 1, 2 -> dispatchLoot(host, bytes, subtype == 2);
             default -> null;
         };
     }
@@ -611,7 +611,7 @@ final class PaperExtraEvents {
         return handle.craftLootTable;
     }
 
-    private static byte[] dispatchLoot(LiveHost host, byte[] bytes) {
+    private static byte[] dispatchLoot(LiveHost host, byte[] bytes, boolean vehicle) {
         var registry = org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry();
         var input = new net.minecraft.network.RegistryFriendlyByteBuf(
             io.netty.buffer.Unpooled.wrappedBuffer(bytes, 1, bytes.length - 1), registry);
@@ -619,9 +619,22 @@ final class PaperExtraEvents {
             var level = host.worlds.level(input.readUnsignedByte());
             if (level == null) return null;
             World world = level.world;
-            int x = input.readInt(), y = input.readInt(), z = input.readInt();
-            if (!host.owns(world, x >> 4, z >> 4)
-                    || !(world.getBlockAt(x, y, z).getState(false) instanceof InventoryHolder holder)) return null;
+            org.bukkit.inventory.Inventory inventory = null;
+            InventoryHolder holder;
+            Location origin;
+            if (vehicle) {
+                inventory = HopperEvents.lootVehicle(host, input);
+                if (inventory == null || !(inventory.getHolder() instanceof Entity boat)
+                        || boat.getWorld() != world) return null;
+                holder = inventory.getHolder();
+                origin = boat.getLocation();
+            } else {
+                int x = input.readInt(), y = input.readInt(), z = input.readInt();
+                if (!host.owns(world, x >> 4, z >> 4)
+                        || !(world.getBlockAt(x, y, z).getState(false) instanceof InventoryHolder block)) return null;
+                holder = block;
+                origin = new Location(world, x + 0.5, y + 0.5, z + 0.5);
+            }
             int source = input.readInt();
             float luck = input.readFloat();
             Entity entity = source == -1 ? null : level.liveEntity(source);
@@ -640,9 +653,10 @@ final class PaperExtraEvents {
                 items.add(org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(stack));
             }
             if (input.isReadable()) return null;
-            var context = new LootContext.Builder(new Location(world, x + 0.5, y + 0.5, z + 0.5))
-                .lootedEntity(entity).luck(luck).build();
-            var event = lootGenerate(host.manager, world, entity, holder, table, context, items, false);
+            var context = new LootContext.Builder(origin).lootedEntity(entity).luck(luck).build();
+            var event = vehicle ? new LootGenerateEvent(world, entity, holder, table, context, items, false)
+                : lootGenerate(host.manager, world, entity, holder, table, context, items, false);
+            if (vehicle) HopperEvents.deliverLoot(host, event, inventory);
             if (event == null) return new byte[]{0};
             if (event.isCancelled()) return new byte[]{1};
             var edited = event.getLoot();

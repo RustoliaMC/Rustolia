@@ -4,7 +4,7 @@
 use super::super::displays;
 use super::*;
 use crate::auxiliary::EntityRecord;
-use crate::loot::treasure::{ChestRoll, ChestTable};
+use crate::loot::treasure::ChestRoll;
 use crate::player_data::Item;
 use crate::registry::RegistrySnapshot;
 
@@ -23,18 +23,24 @@ impl Boat {
         Ok(())
     }
 
-    pub(in crate::play::world::mobs) fn cart_loot(fields: &Compound) -> io::Result<ChestRoll> {
-        if !matches!(fields.get("LootTable"), Some(Tag::String(id)) if *id == MINESHAFT) {
-            return Err(invalid("unsupported minecart loot"));
+    pub(in crate::play::world::mobs) fn cart_loot(fields: &Compound) -> io::Result<ChestRoll<String>> {
+        let roll = Self::vehicle_loot(fields)?;
+        if roll.table != MINESHAFT {
+            return Err(invalid("invalid mineshaft cart loot"));
         }
+        Ok(roll)
+    }
+
+    fn vehicle_loot(fields: &Compound) -> io::Result<ChestRoll<String>> {
+        let Some(Tag::String(id)) = fields.get("LootTable") else {
+            return Err(invalid("invalid vehicle loot table"));
+        };
+        let table = crate::data_core::Identifier::parse(&id.to_string_lossy())?.to_string();
         let seed = match fields.get("LootTableSeed") {
             Some(&Tag::Long(seed)) => seed,
             None => 0,
-            _ => return Err(invalid("invalid minecart loot seed")),
+            _ => return Err(invalid("invalid vehicle loot seed")),
         };
-        let table = ChestTable::all()
-            .find(|table| table.key() == MINESHAFT)
-            .ok_or_else(|| invalid("missing mineshaft loot table"))?;
         Ok(ChestRoll { table, seed })
     }
 
@@ -66,7 +72,10 @@ impl Boat {
         boat.fire_ticks = i16::try_from(record.state.fire_ticks)
             .map_err(|_| invalid("invalid vehicle fire ticks"))?;
         if fields.get("LootTable").is_some() {
-            let roll = Boat::cart_loot(fields)?;
+            if boat.chest.is_none() {
+                return Err(invalid("loot table on a vehicle without storage"));
+            }
+            let roll = Boat::vehicle_loot(fields)?;
             match fields.get("Paper.LootableData") {
                 Some(Tag::Compound(data)) if matches!(data.get("lastFill"), Some(Tag::Long(t)) if *t >= 0) =>
                 {
@@ -203,21 +212,13 @@ fn save(boat: &Boat) -> io::Result<Compound> {
     boat.save_command_cart(&mut fields);
     boat.save_spawner_cart(&mut fields);
     if let Some(loot) = boat
-        .loot
-        .or_else(|| boat.loot_refill.as_ref().map(|(roll, _)| *roll))
+        .loot.as_ref()
+        .or_else(|| boat.loot_refill.as_ref().map(|(roll, _)| roll))
     {
-        if boat.kind != Boat::CHEST_CART
-            || loot.table.key() != MINESHAFT
-            || boat.loot.is_some()
-                && boat
-                    .chest
-                    .iter()
-                    .flat_map(|slots| slots.iter())
-                    .any(Option::is_some)
-        {
-            return Err(invalid("invalid unopened minecart"));
+        if boat.chest.is_none() {
+            return Err(invalid("loot table on a vehicle without storage"));
         }
-        fields.insert("LootTable", Tag::String(loot.table.key().into()));
+        fields.insert("LootTable", Tag::String(loot.table.as_str().into()));
         if loot.seed != 0 {
             fields.insert("LootTableSeed", Tag::Long(loot.seed));
         }
@@ -454,10 +455,7 @@ fn filled_mineshaft_cart_keeps_its_refill_and_inventory_in_the_checkpoint() -> i
     uuid[6] = 0x40;
     uuid[8] = 0x80;
     let mut cart = Boat::new(1, uuid, Boat::CHEST_CART, Default::default());
-    let table = ChestTable::all()
-        .find(|table| table.key() == MINESHAFT)
-        .unwrap();
-    let roll = ChestRoll { table, seed: 123 };
+    let roll = ChestRoll { table: MINESHAFT.into(), seed: 123 };
     let state: Compound = [
         ("lastFill", Tag::Long(10)),
         ("nextRefill", Tag::Long(20)),

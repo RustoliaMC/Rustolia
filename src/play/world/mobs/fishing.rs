@@ -46,7 +46,19 @@ pub(super) struct Hook {
     fishing: events::FishingState,
     angle: f32,
     nibble: i32,
+    retrieved: bool,
+    retrieving: bool,
 }
+
+#[derive(Clone, Copy)]
+struct EventHook<'a> {
+    id: i32,
+    owner: &'a TickWorld,
+    hook: &'a std::cell::RefCell<Hook>,
+    retrieve: &'a dyn Fn(&str) -> Result<i32, PluginBlockError>,
+}
+
+scoped_tls_hkt::scoped_thread_local!(static EVENT_HOOK: for<'a> EventHook<'a>);
 
 fn active_cast(owner: Option<Point>, hook: Point, local: bool, distance: f32) -> bool {
     local && owner.is_some_and(|pos| in_range(pos, hook, distance))
@@ -83,19 +95,36 @@ impl Simulation {
 
 impl WorldAccess {
     pub fn plugin_fishing_view(&self, id: i32) -> Option<[i32; 15]> {
+        if EVENT_HOOK.is_set()
+            && let Some(view) = EVENT_HOOK.with(|event| {
+                if id == event.id && std::ptr::eq(self.live.as_ref(), event.owner) {
+                    event.hook.try_borrow().ok().map(|hook| hook.view())
+                } else {
+                    None
+                }
+            })
+        {
+            return Some(view);
+        }
         let mobs = self.mobs.upgrade()?;
         let hooks = mobs.get()?.hooks.try_lock().ok()?;
         let hook = hooks.values().find(|hook| hook.bobber.id == id && hook.cell.strong_count() > 0)?;
-        let mut values = [0; 15];
-        values[0] = hook.bobber.owner;
-        values[1] = i32::from(hook.open_water) | (i32::from(hook.bobbing) << 1);
-        values[2] = hook.bobber.hooked;
-        values[3..].copy_from_slice(&hook.fishing.words());
-        Some(values)
+        Some(hook.view())
     }
 
     pub fn plugin_fishing_edit(&self, id: i32, request: &str) -> Result<i32, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
+        if let Some(request) = request.strip_prefix("event_retrieve ")
+            && EVENT_HOOK.is_set()
+        {
+            return EVENT_HOOK.with(|event| {
+                if event.id == id && std::ptr::eq(self.live.as_ref(), event.owner) {
+                    (event.retrieve)(request)
+                } else {
+                    Err(Unavailable)
+                }
+            });
+        }
         let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
         let sim = mobs.get().ok_or(Unavailable)?;
         let mut hook = sim.hooks.try_lock().map_err(|_| Unavailable)?.values()
@@ -281,6 +310,8 @@ impl World {
                 fishing: Default::default(),
                 angle: 0.,
                 nibble: 0,
+                retrieved: false,
+                retrieving: false,
             };
             if hook
                 .event(sim, chunks, ground, Some(hand), FishingAction::Fishing)
@@ -342,7 +373,8 @@ impl Simulation {
                 let pose = hook.bobber.pose;
                 active_cast(owner, pose.pos, live.owns(pose.chunk()), hook.fishing.distance)
             };
-            let keep = active(&hook) && hook.step(self, chunks, live, ground)? && active(&hook);
+            let keep = active(&hook) && hook.step(self, chunks, live, ground)?
+                && !hook.retrieved && active(&hook);
             let mut hooks = self.hooks.lock().unwrap();
             if hooks
                 .get(&id)
@@ -399,6 +431,8 @@ impl Hook {
             fishing: Default::default(),
             angle: 0.,
             nibble: 0,
+            retrieved: false,
+            retrieving: false,
         })
     }
 
@@ -424,6 +458,15 @@ impl Hook {
         self.bobber.pose.validate()
     }
 
+    fn view(&self) -> [i32; 15] {
+        let mut values = [0; 15];
+        values[0] = self.bobber.owner;
+        values[1] = i32::from(self.open_water) | (i32::from(self.bobbing) << 1);
+        values[2] = self.bobber.hooked;
+        values[3..].copy_from_slice(&self.fishing.words());
+        values
+    }
+
     fn attached(&self, sim: &Simulation, loaded: &Loaded) -> bool {
         sim.gameplay_editable(loaded) && self.cell.ptr_eq(&Arc::downgrade(&loaded.chunk))
     }
@@ -436,6 +479,9 @@ impl Hook {
         hand: Option<u32>,
         action: FishingAction,
     ) -> Option<(i32, bool)> {
+        if self.retrieved {
+            return None;
+        }
         let Some(handler) = &sim.fishing_events else {
             return Some((match action {
                 FishingAction::CaughtFish { xp, .. } => xp,
@@ -452,7 +498,13 @@ impl Hook {
         let chunk = chunks.get(&pose.chunk())?.chunk.read().unwrap().clone();
         let live = sim.owner.upgrade()?;
         let edits = Arc::new(Mutex::new(events::FishingReply::default()));
-        let approval = handler(FishingEvent {
+        let hook = std::cell::RefCell::new(self.clone());
+        let retrieve = |request: &str| {
+            hook.try_borrow_mut().map_err(|_| PluginBlockError::Unavailable)?
+                .retrieve_from_event(sim, chunks, ground, &live, request)
+        };
+        let active = EventHook { id, owner: &live, hook: &hook, retrieve: &retrieve };
+        let approval = EVENT_HOOK.set(active, || handler(FishingEvent {
             player: self.player,
             hand,
             id,
@@ -470,20 +522,81 @@ impl Hook {
             chunk,
             owner: live.clone(),
             edits: edits.clone(),
-        });
+        }));
+        *self = hook.into_inner();
         let reply = std::mem::take(&mut *edits.lock().unwrap());
+        self.apply_event_edits(sim, chunks, ground, &live, &reply);
+        if self.retrieved {
+            return None;
+        }
+        approval.map(|exp| (exp, reply.target.is_some()))
+    }
+
+    fn apply_event_edits(
+        &mut self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        live: &TickWorld,
+        reply: &events::FishingReply,
+    ) {
         self.apply_fishing_state(reply.state, reply.reset, reply.enter_lure);
         if let Some(target) = reply.target
-            && (target == 0 || self.has_target(sim, chunks, &live, ground, target))
+            && (target == 0 || self.has_target(sim, chunks, live, ground, target))
         {
             self.set_target(target);
         }
-        if let Some(player) = sim.players.angler(self.bobber.owner, self.player, &live) {
-            for target in reply.pulls {
-                self.pull_target(sim, chunks, &live, ground, player, target);
+        if let Some(player) = sim.players.angler(self.bobber.owner, self.player, live) {
+            for &target in &reply.pulls {
+                self.pull_target(sim, chunks, live, ground, player, target);
             }
         }
-        approval.map(|exp| (exp, reply.target.is_some()))
+    }
+
+    fn retrieve_from_event(
+        &mut self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        live: &TickWorld,
+        request: &str,
+    ) -> Result<i32, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        let mut fields = request.split_whitespace();
+        let hand = match fields.next() {
+            Some("0") => 0,
+            Some("1") => 1,
+            _ => return Err(Unavailable),
+        };
+        let owner = self.bobber.owner;
+        let player = sim.players.angler(owner, self.player, live).ok_or(Unavailable)?;
+        let (inventory, _) = sim.players.plugin_inventory_snapshot(owner).ok_or(Unavailable)?;
+        let slot = if hand == 0 { inventory.selected } else { 40 };
+        let rod = inventory.inventory[slot].as_ref()
+            .filter(|item| item.id == "minecraft:fishing_rod").ok_or(Unavailable)?;
+        // A listener may handle the retrieval event it just caused.
+        if self.retrieving || self.retrieved {
+            return Ok(1);
+        }
+        if fields.clone().next().is_some() {
+            let mut edits = events::FishingReply::default();
+            edits.read_edits(fields).ok_or(Unavailable)?;
+            self.apply_event_edits(sim, chunks, ground, live, &edits);
+        }
+        let luck = sim.players.plugin_living_attribute(owner, "minecraft:luck")
+            .map_or(0., |(_, total, _)| total as f32);
+        let wear = self.retrieve(sim, chunks, ground, player, (rod, hand), luck)
+            .map_err(|_| Unavailable)?;
+        self.retrieved = wear.is_some();
+        if self.retrieved {
+            let mut hooks = sim.hooks.lock().unwrap();
+            if hooks.get(&owner).is_some_and(|hook| hook.bobber.id == self.bobber.id) {
+                hooks.remove(&owner);
+            }
+        }
+        // Status 1 leaves the enclosing retrieval in charge, 2 is a veto,
+        // and 3 or greater carries the damage from a completed retrieval.
+        Ok(wear.map_or(2, |wear| 3 + wear as i32))
     }
 
     fn apply_fishing_state(&mut self, state: Option<events::FishingState>, reset: bool, enter_lure: bool) {
@@ -508,6 +621,22 @@ impl Hook {
 
     #[allow(clippy::too_many_arguments)]
     fn retrieve(
+        &mut self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        player: Point,
+        (rod, hand): (&Item, u32),
+        bonus: f32,
+    ) -> io::Result<Option<u32>> {
+        self.retrieving = true;
+        let result = self.reel(sim, chunks, ground, player, (rod, hand), bonus);
+        self.retrieving = false;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reel(
         &mut self,
         sim: &Simulation,
         chunks: &Chunks,
@@ -736,6 +865,8 @@ fn reeling_uses_live_rod_open_water_and_fractional_luck_for_the_fishing_event() 
             fishing: Default::default(),
             angle: 0.,
             nibble: 1,
+            retrieved: false,
+            retrieving: false,
         };
         assert_eq!(
             hook.retrieve(sim, chunks, ground, pos, (&rod, 0), 0.5)?,
@@ -751,6 +882,76 @@ fn reeling_uses_live_rod_open_water_and_fractional_luck_for_the_fishing_event() 
     })??;
     assert_eq!(events.try_iter().collect::<Vec<_>>(), ["minecraft:emerald"]);
     assert_eq!(world.drops(COLUMN, 0).items.len(), 1);
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn fish_event_retrieval_is_synchronous_and_respects_the_nested_veto() -> io::Result<()> {
+    use super::live_loot_tests::{COLUMN, world};
+    let root = tempfile::tempdir()?;
+    let attempts = Arc::new(AtomicI32::new(0));
+    let access = Arc::new(OnceLock::<WorldAccess>::new());
+    let settings = PlaySettings {
+        fishing_events: Some(Arc::new({
+            let attempts = attempts.clone();
+            let access = access.clone();
+            move |event| {
+                let retrieve = || access.get().unwrap().plugin_fishing_edit(event.id, "event_retrieve 1").unwrap();
+                match event.action {
+                    FishingAction::Fishing => {
+                        assert_eq!(retrieve(), 2);
+                        assert_eq!(retrieve(), 5);
+                    }
+                    FishingAction::InGround => {
+                        let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+                        // A callback for this retrieval can call retrieve itself.
+                        assert_eq!(retrieve(), 1);
+                        if attempt == 0 {
+                            return None;
+                        }
+                    }
+                    _ => panic!("unexpected fishing phase"),
+                }
+                Some(0)
+            }
+        })),
+        ..Default::default()
+    };
+    let (world, executor, roster) = world(root.path(), &[], settings)?;
+    assert!(access.set(world.access()).is_ok());
+    let (view, _) = world.watch(COLUMN)?;
+    let profile = Profile { id: [9; 16], name: "Angler".into(), properties: vec![] };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let pos = [8.5, 65., 8.5];
+    let rod = Item::new("fishing_rod", 1)?;
+    let mut equipment: roster::Equipment = Default::default();
+    let mut inventory: crate::menu::Inventory = std::array::from_fn(|_| None);
+    equipment[1] = Some(rod.clone());
+    inventory[40] = Some(rod);
+    slot.stage(Pose { pos, ..Default::default() }, equipment, GameMode::Survival, Default::default());
+    slot.move_to(COLUMN)?;
+    slot.set_mob_active(true);
+    slot.refresh_details(roster::DetailSource {
+        inventory: &inventory, selected: 0, vitals: Default::default(), max_health: 20.,
+        experience: Default::default(), xp_delay: 0, sleep_ticks: 0,
+    });
+    let actor = slot.id;
+    let residents = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(COLUMN, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        let ground = ground.get().unwrap();
+        let mut hook = Hook::from_source(sim, chunks, EntityPose { pos, ..Default::default() }, actor, profile.id)?;
+        hook.bobber.pose.grounded = true;
+        assert!(hook.event(sim, chunks, ground, Some(1), FishingAction::Fishing).is_none());
+        assert!(hook.retrieved);
+        assert!(!EVENT_HOOK.is_set());
+        Ok(())
+    })??;
+    assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    drop(slot);
     drop(view);
     executor.shutdown().unwrap();
     Ok(())

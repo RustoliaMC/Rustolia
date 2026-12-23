@@ -129,7 +129,7 @@ pub(crate) struct ActiveRecipes {
 
 impl ActiveRecipes {
     pub(crate) fn build(overlay: &DataPackOverlay, registry: &RegistrySnapshot) -> Self {
-        Self::with_definitions(overlay, registry, overlay.active_recipes())
+        Self::with_definitions(overlay, registry, overlay.active_recipes(), None)
     }
 
     fn empty() -> Self {
@@ -155,8 +155,9 @@ impl ActiveRecipes {
         registry: &RegistrySnapshot,
         id: &Identifier,
         recipe: &Value,
+        predicate: Option<&RecipePredicate>,
     ) -> io::Result<()> {
-        let parser = read::Parser { registry, overlay: Some(overlay), tags: Default::default() };
+        let parser = read::Parser { registry, overlay: Some(overlay), tags: Default::default(), predicate };
         let mut active = Self::empty();
         active.add(&parser, overlay, id, recipe, 0, None)?;
         if !active.book.unavailable.is_empty() {
@@ -169,12 +170,14 @@ impl ActiveRecipes {
         overlay: &DataPackOverlay,
         registry: &RegistrySnapshot,
         definitions: impl IntoIterator<Item = (&'a Identifier, &'a Value)>,
+        predicate: Option<&RecipePredicate>,
     ) -> Self {
         let mut active = Self::empty();
         let parser = read::Parser {
             registry,
             overlay: Some(overlay),
             tags: Default::default(),
+            predicate,
         };
         let mut groups = HashMap::new();
         let mut next = 0;
@@ -219,6 +222,16 @@ impl ActiveRecipes {
             }
             value
         };
+        let property_items = |ordinary: &[String], arbitrary: bool| {
+            if arbitrary {
+                registry.entries(ITEMS).unwrap_or_default().iter().enumerate()
+                    .filter(|(id, name)| *name != "minecraft:air"
+                        && registry.item_metadata(*id as u32).is_some_and(|meta| meta.enabled))
+                    .map(|(_, name)| name.clone()).collect()
+            } else {
+                ordinary.to_vec()
+            }
+        };
         match kind.path() {
             "smelting" | "blasting" | "smoking" | "campfire_cooking" => {
                 let (machine, key, ticks) = match kind.path() {
@@ -227,19 +240,20 @@ impl ActiveRecipes {
                     "smoking" => (Some(FurnaceKind::Smoker), "minecraft:smoker_input", 100),
                     _ => (None, "minecraft:campfire_input", 600),
                 };
-                let (inputs, recipe) = Furnaces::parse_cooking(id, raw, ticks, overlay, registry)?;
+                let (inputs, recipe) = Furnaces::parse_cooking(id, raw, ticks, overlay, registry, parser.predicate)?;
                 let display = machine.map(|machine| {
                     CookingHeader::active(next, group, raw)?
                         .encode_active(registry, machine, &recipe, &inputs)
                 }).transpose()?;
-                self.property(key, &inputs, registry);
+                self.property(key, &property_items(&inputs, recipe.has_predicate()), registry);
                 self.cooking.add_recipe(machine.zip(display), inputs, recipe);
                 Ok(u32::from(machine.is_some()))
             }
             "brewing" => {
-                let rule = crate::brewing::BrewingRule::parse(raw, overlay, registry)?;
-                self.property("minecraft:brewing_input", &rule.input.items, registry);
-                self.property("minecraft:brewing_reagent", &rule.reagent.items, registry);
+                let rule = crate::brewing::BrewingRule::parse(raw, overlay, registry, parser.predicate)?;
+                for (key, ingredient) in [("minecraft:brewing_input", &rule.input), ("minecraft:brewing_reagent", &rule.reagent)] {
+                    self.property(key, &property_items(&ingredient.items, ingredient.has_predicate()), registry);
+                }
                 self.brewing.push(rule);
                 Ok(0)
             }
@@ -252,16 +266,17 @@ impl ActiveRecipes {
                     &station, group,
                 )?;
                 let names = |input: &Ingredient| {
-                    input.0.ids.iter().map(|&id| {
+                    let names = input.0.ids.iter().map(|&id| {
                         registry.name(ITEMS, id).expect("validated item").to_owned()
-                    }).collect::<Vec<_>>()
+                    }).collect::<Vec<_>>();
+                    property_items(&names, input.0.constraint.as_ref().is_some_and(StackChoice::is_predicate))
                 };
                 let (inputs, pattern, result) = match station {
                     Station::Stonecut(input, result) => {
                         self.stonecutting.push((
                             names(&input),
                             input.0.tag.clone(),
-                            OptionDisplay { recipe: name, result },
+                            OptionDisplay { recipe: name, result, choice: input.0.constraint.clone() },
                         ));
                         return Ok(1);
                     }
@@ -272,6 +287,7 @@ impl ActiveRecipes {
                         (inputs, Some(key.to_owned()), None)
                     }
                 };
+                let constraints = inputs.each_ref().map(|input| input.0.constraint.clone());
                 let inputs = inputs.each_ref().map(names);
                 let keys = [
                     "minecraft:smithing_template",
@@ -281,7 +297,7 @@ impl ActiveRecipes {
                 for (key, items) in keys.into_iter().zip(&inputs) {
                     self.property(key, items, registry);
                 }
-                self.smithing.push(crate::smithing::Rule::active(name, inputs, pattern, result));
+                self.smithing.push(crate::smithing::Rule::active(name, inputs, constraints, pattern, result));
                 Ok(1)
             }
             path if path.starts_with("crafting_") => {

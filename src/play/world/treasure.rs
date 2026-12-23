@@ -25,6 +25,13 @@ struct LootEvent {
     dispatch: LootGenerateEvents,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct VehicleLoot<'a> {
+    pub holder: &'a crate::play::MoveInventory,
+    pub opener: Option<&'a crate::mobs::LootPlayer>,
+    pub dimension: &'static str,
+}
+
 pub(super) struct Treasure(
     sequence::Sequence,
     OnceLock<LootEvent>,
@@ -554,13 +561,38 @@ impl Treasure {
         registry: &RegistrySnapshot,
         source: Option<(i32, f32)>,
     ) -> io::Result<Vec<Option<Item>>> {
+        self.container_slots_for(data, pos, capacity, roll, registry, source, None)
+    }
+
+    pub(super) fn vehicle_slots(
+        &self,
+        data: &ChunkData,
+        roll: &ChestRoll<String>,
+        registry: &RegistrySnapshot,
+        source: Option<(i32, f32)>,
+        vehicle: VehicleLoot<'_>,
+    ) -> io::Result<Vec<Option<Item>>> {
+        let capacity = vehicle.holder.slots.iter().filter(|slot| slot.is_none()).count();
+        self.container_slots_for(data, vehicle.holder.pos, capacity, roll, registry, source, Some(vehicle))
+    }
+
+    fn container_slots_for(
+        &self,
+        data: &ChunkData,
+        pos: [i32; 3],
+        capacity: usize,
+        roll: &ChestRoll<String>,
+        registry: &RegistrySnapshot,
+        source: Option<(i32, f32)>,
+        vehicle: Option<VehicleLoot<'_>>,
+    ) -> io::Result<Vec<Option<Item>>> {
         // Continue the same random stream for slot allocation after dispatch.
         let fill = |rng: &mut crate::random::XoroshiroRandomSource| {
-            self.fill_container(data, pos, capacity, roll, registry, source, rng)
+            self.fill_container(data, pos, capacity, roll, registry, source, vehicle, rng)
         };
         if roll.seed != 0 {
             self.fill_container(
-                data, pos, capacity, roll, registry, source,
+                data, pos, capacity, roll, registry, source, vehicle,
                 &mut crate::random::LegacyRandomSource::new(roll.seed),
             )
         } else if let Some(builtin) = roll.builtin() {
@@ -578,14 +610,24 @@ impl Treasure {
         roll: &ChestRoll<String>,
         registry: &RegistrySnapshot,
         source: Option<(i32, f32)>,
+        vehicle: Option<VehicleLoot<'_>>,
         rng: &mut impl crate::random::RandomSource,
     ) -> io::Result<Vec<Option<Item>>> {
-        let items = if let Some(items) = self
-            .0
-            .loot
-            .get()
-            .and_then(|loot| loot.roll_datapack(&roll.table, registry, rng))
-        {
+        let raw = self.0.loot.get().and_then(|loot| {
+            if let Some(vehicle) = vehicle {
+                let origin = vehicle.holder.vehicle.as_ref()?.pose.pos;
+                let [x, y, z] = pos;
+                let biome = data.biome(x, y, z).map(|name| name.to_string_lossy());
+                loot.roll_vehicle_datapack(&roll.table, registry, rng, origin, crate::loot::LiveLootLocation {
+                    dimension: vehicle.dimension,
+                    chunk: Some(data),
+                    biome: biome.as_deref().unwrap_or_default(),
+                }, vehicle.opener)
+            } else {
+                loot.roll_datapack(&roll.table, registry, rng)
+            }
+        });
+        let items = if let Some(items) = raw {
             items?
         } else if roll.table == "minecraft:empty" {
             Vec::new()
@@ -595,7 +637,7 @@ impl Treasure {
                 .ok_or_else(|| invalid("unregistered container loot table"))?;
             self.0.items(builtin.table, pos, registry, rng)?
         };
-        self.fill_edited(data, pos, capacity, &roll.table, source, rng, items)
+        self.fill_edited_for(data, pos, capacity, &roll.table, source, vehicle.map(|vehicle| vehicle.holder), rng, items)
     }
 
     pub(super) fn fill_edited(
@@ -605,6 +647,20 @@ impl Treasure {
         capacity: usize,
         table: &str,
         source: Option<(i32, f32)>,
+        rng: &mut impl crate::random::RandomSource,
+        items: Vec<Item>,
+    ) -> io::Result<Vec<Option<Item>>> {
+        self.fill_edited_for(data, pos, capacity, table, source, None, rng, items)
+    }
+
+    fn fill_edited_for(
+        &self,
+        data: &ChunkData,
+        pos: [i32; 3],
+        capacity: usize,
+        table: &str,
+        source: Option<(i32, f32)>,
+        vehicle: Option<&crate::play::MoveInventory>,
         rng: &mut impl crate::random::RandomSource,
         items: Vec<Item>,
     ) -> io::Result<Vec<Option<Item>>> {
@@ -624,6 +680,7 @@ impl Treasure {
                     table,
                     definition,
                     source,
+                    vehicle,
                     owner: &owner,
                     chunk: data,
                 },

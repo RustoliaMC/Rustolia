@@ -124,7 +124,7 @@ pub(super) fn resolve(
         group.iter().find(|boat| boat.id == id && boat.uuid == uuid && boat.chest.is_some()).cloned()
     });
     match boat {
-        Some(boat) => load_cargo(sim, boat),
+        Some(boat) => load_cargo(sim, chunks, boat),
         None => Ok(None),
     }
 }
@@ -213,11 +213,11 @@ pub(super) fn find_near(
         1 => 0,
         count => reward_random()?.next_bounded(count as i32) as usize,
     };
-    load_cargo(sim, candidates.swap_remove(index))
+    load_cargo(sim, chunks, candidates.swap_remove(index))
 }
 
-fn load_cargo(sim: &mobs::Simulation, mut boat: Boat) -> io::Result<Option<Cargo>> {
-    if !sim.unpack_cart(&mut boat)? {
+fn load_cargo(sim: &mobs::Simulation, chunks: &Chunks, mut boat: Boat) -> io::Result<Option<Cargo>> {
+    if !sim.unpack_cart(chunks, &mut boat)? {
         return Ok(None);
     }
     let slots = boat.chest.as_deref().unwrap().clone();

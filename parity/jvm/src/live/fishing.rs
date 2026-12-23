@@ -10,7 +10,7 @@ pub(super) fn provider(callback: Dispatch) -> FishingEvents {
         if !event.owner.owns(event.pose.chunk()) {
             return None;
         }
-        let (id, frame) = Frame::player(&live, event.player, &event.owner, event.chunk.clone())?;
+        let (id, frame) = Frame::player_scoped(&live, event.player, &event.owner, event.chunk.clone())?;
         let mut data = Vec::with_capacity(128);
         entity_pose(&mut data, (event.id, event.uuid, event.pose));
         data.push(match event.hand {

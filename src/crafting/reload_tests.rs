@@ -34,6 +34,7 @@ fn retained_vanilla_pattern_resolves_a_new_nested_tag() -> io::Result<()> {
         ("test/tags/item/boards.json", r#"{"values":["stone"]}"#),
     ])?;
     let parser = read::Parser {
+        predicate: None,
         registry: &registry,
         overlay: Some(&overlay),
         tags: Default::default(),
@@ -58,6 +59,7 @@ fn transmute_result_keeps_the_source_type_and_overrides_its_patch() -> io::Resul
         "add_material_count_to_result": true
     }"#)])?;
     let parser = read::Parser {
+        predicate: None,
         registry: &registry,
         overlay: Some(&overlay),
         tags: Default::default(),
@@ -390,6 +392,53 @@ fn stack_fuels_override_remove_and_resolve_by_machine() -> io::Result<()> {
         assert!(stand.slots()[4].is_none());
         let saved = stand.to_nbt([1, 64, 1], &registry)?;
         assert!(BrewingStand::from_nbt(&saved, &registry)?.compatible_copy(&brewing));
+    }
+    Ok(())
+}
+
+#[test]
+fn runtime_exact_choices_gate_each_non_grid_recipe_matcher() -> io::Result<()> {
+    use serde_json::json;
+    let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
+    let overlay = pack(&[])?;
+    let patched = json!({"id": "minecraft:paper", "components": {"minecraft:repair_cost": 3}});
+    let exact = json!({"rustolia_exact": [patched]});
+    let input = datapack::recipe_result(&patched, &registry)?;
+    let plain = Item::new("paper", 1)?;
+    let rows = [
+        ("smelt", json!({"type":"minecraft:smelting", "ingredient":exact, "result":{"id":"diamond"}})),
+        ("campfire", json!({"type":"minecraft:campfire_cooking", "ingredient":exact, "result":{"id":"diamond"}})),
+        ("cut", json!({"type":"minecraft:stonecutting", "ingredient":exact, "result":{"id":"diamond"}})),
+        ("smith", json!({"type":"minecraft:smithing_transform", "template":"stick", "base":exact, "addition":"iron_ingot", "result":{"id":"diamond"}})),
+        ("brew", json!({"type":"minecraft:brewing", "input":{"item":exact}, "reagent":{"item":"iron_ingot"}, "output":{"id":"diamond"}})),
+    ].into_iter().map(|(name, value)| {
+        (crate::data_core::Identifier::parse(&format!("test:{name}")).unwrap(), value)
+    }).collect::<Vec<_>>();
+    for (key, recipe) in &rows {
+        ActiveRecipes::validate_runtime(&overlay, &registry, key, recipe, None)?;
+    }
+    let active = ActiveRecipes::with_definitions(&overlay, &registry, rows.iter().map(|(k, v)| (k, v)), None);
+    let smith = crate::smithing::Smithing::load(crate::smithing::VANILLA_SMITHING, &registry)?
+        .with_rules(active.smithing.clone());
+    let stone = Stonecutters::load(VANILLA_STONECUTTER, &registry)?.with_recipes(&active, &registry);
+    let stone = Arc::new(stone);
+    let brew = crate::brewing::Brewing::load(crate::brewing::VANILLA_BREWING, &registry)?
+        .with_rules(active.brewing, Default::default(), &overlay, Arc::new(registry.clone()));
+    let template = Item::new("stick", 1)?;
+    let ingot = Item::new("iron_ingot", 1)?;
+    for (stack, matches) in [(&plain, false), (&input, true)] {
+        assert_eq!(active.cooking.recipe(FurnaceKind::Furnace, stack).is_some(), matches);
+        assert_eq!(active.cooking.campfire_recipe(stack).is_some(), matches);
+        let mut cutter = crate::menu::Menu::stonecutter(1, stone.clone())?;
+        let mut inventory = std::array::from_fn(|_| None);
+        inventory[9] = Some(stack.clone());
+        let click = crate::menu::Click::new(
+            1, i32::from(cutter.state_id()), 2, 0, crate::menu::ContainerInput::QuickMove,
+        );
+        cutter.click(&mut inventory, &click, false, &registry)?;
+        assert_eq!(cutter.select_stonecutter(0), matches);
+        assert_eq!(smith.resolve(&template, stack, &ingot, &registry)?.is_some(), matches);
+        assert_eq!(brew.resolve(stack, &ingot).is_some(), matches);
     }
     Ok(())
 }

@@ -713,7 +713,7 @@ pub(super) fn exchange_bytes(
     };
     // A plugin can revoke an advancement from another synchronous event.
     // Preserve the outer exchange while it receives the criterion veto.
-    let can_nest = kind == 253 || (kind == 265 && input.first() == Some(&CRITERION_REVOKE_SUBTYPE));
+    let can_nest = matches!(kind, 137 | 253) || (kind == 265 && input.first() == Some(&CRITERION_REVOKE_SUBTYPE));
     if (!can_nest && FRAME.with_borrow(Option::is_some)) || input.len() > limit {
         return None;
     }

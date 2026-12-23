@@ -330,7 +330,7 @@ pub(super) struct RecipeTables {
 #[derive(Default)]
 struct PackTables {
     recipes: Arc<RecipeTables>,
-    campfire: Arc<HashMap<String, crate::furnace::Recipe>>,
+    campfire: Arc<crate::furnace::CampfireRecipes>,
     trading: Option<Arc<crate::trading::Trading>>,
     loot: Option<Arc<crate::loot::LootTables>>,
     advancements: Option<Arc<crate::advancements::Advancements>>,
@@ -343,7 +343,7 @@ impl PackTables {
         registry: &Arc<RegistrySnapshot>,
         custom: bool,
     ) -> io::Result<Self> {
-        let (recipes, campfire) = Self::build_recipes(&base.recipes, overlay, registry, custom, None);
+        let (recipes, campfire) = Self::build_recipes(&base.recipes, overlay, registry, custom, None, None);
         let loot = Arc::new(
             base.loot
                 .as_deref()
@@ -380,11 +380,12 @@ impl PackTables {
         registry: &Arc<RegistrySnapshot>,
         custom: bool,
         definitions: Option<&RecipeDefinitions>,
-    ) -> (RecipeTables, Arc<HashMap<String, crate::furnace::Recipe>>) {
+        predicate: Option<&crate::crafting::RecipePredicate>,
+    ) -> (RecipeTables, Arc<crate::furnace::CampfireRecipes>) {
         if custom || definitions.is_some() {
             let mut active = match definitions {
                 Some(definitions) => crate::crafting::ActiveRecipes::with_definitions(
-                    overlay, registry, definitions.iter().map(|(id, recipe)| (id, recipe)),
+                    overlay, registry, definitions.iter().map(|(id, recipe)| (id, recipe)), predicate,
                 ),
                 None => crate::crafting::ActiveRecipes::build(overlay, registry),
             };
@@ -465,6 +466,7 @@ pub(super) struct PackConfiguration {
 }
 
 struct PackRuntime {
+    recipe_predicate: Option<crate::crafting::RecipePredicate>,
     tables: PackTables,
     disabled_advancements: Vec<String>,
     base: Arc<RegistrySnapshot>,
@@ -718,7 +720,8 @@ impl WorldAccess {
                 }
                 let definition = recipe.as_object_mut().ok_or_else(|| invalid("invalid runtime recipe"))?;
                 definition.insert("rustolia_runtime".into(), serde_json::Value::Bool(true));
-                crate::crafting::ActiveRecipes::validate_runtime(&packs.overlay, registry, &id, &recipe)?;
+                crate::crafting::ActiveRecipes::validate_runtime(&packs.overlay, registry, &id, &recipe, runtime.recipe_predicate.as_ref(),
+                )?;
                 definitions.push((id, recipe));
             }
             RuntimeRecipeEdit::Remove(key) => {
@@ -734,7 +737,7 @@ impl WorldAccess {
         let definitions = (!reset).then_some(definitions);
         let (recipes, campfire) = PackTables::build_recipes(
             &runtime.tables.recipes, &packs.overlay, registry,
-            packs.selection.enabled.len() > 1, definitions.as_ref(),
+            packs.selection.enabled.len() > 1, definitions.as_ref(), runtime.recipe_predicate.as_ref(),
         );
         packs.recipe_definitions = definitions;
         packs.recipe_revision = RECIPE_REVISIONS.fetch_add(1, Ordering::Relaxed);
@@ -3664,6 +3667,7 @@ impl World {
         settings: &mut PlaySettings,
     ) -> io::Result<Arc<RegistrySnapshot>> {
         let runtime = PackRuntime {
+            recipe_predicate: settings.paper_events.recipe_predicate.clone(),
             tables: PackTables {
                 recipes: Arc::new(RecipeTables {
                     crafting: settings.recipes.clone(),
@@ -6670,6 +6674,48 @@ fn runtime_recipe_generations_change_an_existing_crafting_book() -> io::Result<(
     assert!(!Arc::ptr_eq(&before_sync, &live.get().unwrap()));
     assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Clear)? > 0);
     assert!(book.resolve(&exact_grid, &registry)?.is_none());
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn runtime_predicate_tests_the_candidate_stack_independently_of_its_example() -> io::Result<()> {
+    use crate::{crafting::RecipeBook, player_data::Item};
+    use serde_json::json;
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let mut settings = PlaySettings {
+        recipes: Some(Arc::new(RecipeBook::load(crate::crafting::VANILLA_RECIPES, &registry)?)),
+        paper_events: PaperEvents {
+            recipe_predicate: Some(Arc::new(|id, stack| {
+                assert_eq!(id, 37);
+                stack.id == "minecraft:bedrock" && stack.count == 3
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (world, executor) = World::configured(root.path(), &settings)?;
+    world.configure_datapacks(registry.clone(), &mut settings)?;
+    let world = Arc::new(world);
+    world.weak.set(Arc::downgrade(&world)).unwrap();
+    let access = world.access();
+    let book = settings.recipes.as_ref().unwrap();
+    let key = "test:predicate";
+    let definition = json!({
+        "type": "minecraft:crafting_shapeless",
+        "ingredients": [{"rustolia_predicate": 37, "example": {"id": "minecraft:barrier"}}],
+        "result": {"id": "minecraft:diamond"}
+    });
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Add(key, definition))? > 0);
+    for (id, count, matches) in [("barrier", 3, false), ("bedrock", 1, false), ("bedrock", 3, true)] {
+        let grid = [Some(Item::new(id, count)?), None, None, None];
+        assert_eq!(book.resolve(&grid, &registry)?.is_some(), matches);
+    }
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Remove(key))? > 0);
+    let grid = [Some(Item::new("bedrock", 3)?), None, None, None];
+    assert!(book.resolve(&grid, &registry)?.is_none());
     executor.shutdown().unwrap();
     Ok(())
 }

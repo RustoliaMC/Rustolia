@@ -474,6 +474,22 @@ final class HopperEvents {
                 .getState().is(net.minecraft.tags.BlockTags.COPPER_CHESTS);
     }
 
+    static Inventory lootVehicle(LiveHost host, RegistryFriendlyByteBuf bytes) {
+        var snapshot = read(host, bytes);
+        return snapshot == null || snapshot.vehicle() == null ? null : snapshot.view();
+    }
+
+    static void deliverLoot(LiveHost host, org.bukkit.event.Event event, Inventory inventory) {
+        var previous = vehicles.get();
+        vehicles.set(new Vehicles(inventory, null));
+        try {
+            host.manager.callEvent(event);
+        } finally {
+            if (previous == null) vehicles.remove();
+            else vehicles.set(previous);
+        }
+    }
+
     private static Snapshot read(LiveHost host, RegistryFriendlyByteBuf bytes) {
         int count = bytes.readUnsignedByte(), paired = bytes.readUnsignedByte();
         if (paired == 2) {

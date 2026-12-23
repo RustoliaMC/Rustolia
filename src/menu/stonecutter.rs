@@ -28,6 +28,11 @@ impl Menu {
         }
     }
 
+    pub(crate) fn stonecutter_choice(&self, index: usize) -> Option<&OptionDisplay> {
+        let input = self.top.first()?.as_ref()?;
+        self.stonecutter_options().get(index).filter(|choice| choice.accepts(input))
+    }
+
     pub fn stonecutter_selection(&self) -> Option<i16> {
         self.stonecutter.as_ref().map(|(_, index)| *index)
     }
@@ -45,7 +50,7 @@ impl Menu {
     /// Ignore repeats and out-of-range button IDs. Recompute the result
     /// from the current input's filtered list, never the global list.
     pub fn select_stonecutter(&mut self, button: u32) -> bool {
-        let Some(choice) = self.stonecutter_options().get(button as usize) else {
+        let Some(choice) = self.stonecutter_choice(button as usize) else {
             return false;
         };
         let index = button as i16;
@@ -81,7 +86,7 @@ impl Menu {
         else {
             return Ok(());
         };
-        let Some(choice) = self.stonecutter_options().get(index) else {
+        let Some(choice) = self.stonecutter_choice(index) else {
             return Ok(());
         };
         let Some(result) = self.verified_result(1, &choice.result) else {
@@ -92,7 +97,9 @@ impl Menu {
             || (click.input == ContainerInput::Throw && click.button == 1);
         // Each complete operation consumes one item. At most one source
         // stack can be processed, even for shift-click or throw-all.
-        while self.move_combined_output(result.clone(), inventory, click, registry, changes)? {
+        while self.stonecutter_choice(index).is_some()
+            && self.move_combined_output(result.clone(), inventory, click, registry, changes)?
+        {
             *changes.crafted_items.entry(result.id.clone()).or_default() += i32::from(result.count);
             if let Some(name) = recipe.take() {
                 changes.station_recipe = Some(name);

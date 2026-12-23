@@ -60,6 +60,10 @@ import static java.lang.foreign.ValueLayout.*;
 /** Shared synchronous FFM session for the fixture and opt-in local host.
  * Joining Rust workers before the arena closes is part of the ABI. */
 abstract class LiveHost {
+    final java.util.concurrent.atomic.AtomicLong nextRecipePredicate = new java.util.concurrent.atomic.AtomicLong();
+    final java.util.concurrent.ConcurrentMap<Long, org.bukkit.inventory.RecipeChoice.PredicateChoice> recipePredicates =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
     // Array indices are the ABI bit positions in parity/jvm/src/live/event_mask.rs.
     // PlayerMoveEvent has its own HandlerList. Transfer callbacks use separate actions.
     @SuppressWarnings("removal") // The bridge also delivers the legacy Bukkit knockback event.
@@ -672,6 +676,7 @@ abstract class LiveHost {
             }
             if (action >= 258 && action <= 265) return extraEvent(id, action, length);
             if (action == 274) return paperDataEvent(id, length);
+            if (action == 279) return recipePredicate(length);
             int result = (int) baseCommand.invokeExact(id, action, length);
             if (result == 1 && action == 29 && WorldLifecycleEvents.listeningForWorldChange()) {
                 var player = eventPlayer(id);
@@ -741,6 +746,29 @@ abstract class LiveHost {
             long word = 0;
             for (int i = 0; i < count; i++) word |= Byte.toUnsignedLong(bytes[offset + i]) << (56 - i * 8);
             if ((int) commandWrite.invokeExact(word, count) != 0) throw new IllegalStateException("Event response too large");
+        }
+    }
+
+    private int recipePredicate(int length) throws Throwable {
+        if (length <= Long.BYTES || length > PluginMenus.LIMIT || !scheduler.enter()) return 0;
+        try {
+            var input = new net.minecraft.network.RegistryFriendlyByteBuf(
+                io.netty.buffer.Unpooled.wrappedBuffer(commandBytes(length)),
+                org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+            try {
+                var predicate = recipePredicates.get(input.readLong());
+                if (predicate == null) return 0;
+                var stack = net.minecraft.world.item.ItemStack.STREAM_CODEC.decode(input);
+                if (input.isReadable()) return 0;
+                return predicate.test(org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(stack)) ? 1 : 0;
+            } finally {
+                input.release();
+            }
+        } catch (RuntimeException error) {
+            org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.WARNING, "Recipe predicate failed", error);
+            return 0;
+        } finally {
+            scheduler.leave();
         }
     }
 

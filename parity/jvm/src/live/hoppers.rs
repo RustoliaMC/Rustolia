@@ -388,7 +388,7 @@ fn pickup(event: InventoryPickupEvent, callback: Dispatch) -> Option<String> {
     frame.event_reply(&live.players, callback, -1, 43, input)
 }
 
-fn encode_inventory(
+pub(super) fn encode_inventory(
     input: &mut Vec<u8>,
     frame: &Frame,
     live: &super::LiveAccess,

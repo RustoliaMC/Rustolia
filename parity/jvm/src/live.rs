@@ -299,11 +299,22 @@ impl Frame {
         owner: &Arc<TickWorld>,
         chunk: Arc<ChunkData>,
     ) -> Option<(i32, Self)> {
+        if FRAME.with_borrow(Option::is_some) {
+            return None;
+        }
+        Self::player_scoped(live, uuid, owner, chunk)
+    }
+
+    fn player_scoped(
+        live: &LiveAccess,
+        uuid: [u8; 16],
+        owner: &Arc<TickWorld>,
+        chunk: Arc<ChunkData>,
+    ) -> Option<(i32, Self)> {
         let player = live.players.get(uuid)?;
         let id = i32::try_from(player.id()).ok()?;
         let dimension = i32::from(dimensions::code(live.players.dimension(id)?));
-        if FRAME.with_borrow(Option::is_some)
-            || !Arc::ptr_eq(owner, &live.dimension(dimension)?.scheduler())
+        if !Arc::ptr_eq(owner, &live.dimension(dimension)?.scheduler())
             || !owner.owns(chunk.pos())
             || !live.players.owns_entity(id)
         {
@@ -357,7 +368,14 @@ impl Frame {
     }
 
     fn local(live: &LiveAccess, owner: &Arc<TickWorld>, chunk: Arc<ChunkData>) -> Option<Self> {
-        if !owner.owns(chunk.pos()) || FRAME.with_borrow(Option::is_some) {
+        if FRAME.with_borrow(Option::is_some) {
+            return None;
+        }
+        Self::local_scoped(live, owner, chunk)
+    }
+
+    fn local_scoped(live: &LiveAccess, owner: &Arc<TickWorld>, chunk: Arc<ChunkData>) -> Option<Self> {
+        if !owner.owns(chunk.pos()) {
             return None;
         }
         let dimension = live.world_index(owner)?;
@@ -384,6 +402,17 @@ impl Frame {
         }
     }
 
+    fn scoped<T>(self, callback: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Frame>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                FRAME.set(self.0.take());
+            }
+        }
+        let _restore = Restore(FRAME.replace(Some(self)));
+        callback()
+    }
+
     // Owner callbacks end with one decision. Only the acting
     // player's callback can precede it with sendMessage lines, even on veto.
     fn event_reply(
@@ -394,11 +423,7 @@ impl Frame {
         action: i32,
         input: Vec<u8>,
     ) -> Option<String> {
-        let mut lines = {
-            FRAME.set(Some(self));
-            let _frame = ScopedFrame;
-            crate::commands::exchange_bytes(callback, sender, action, input)?
-        };
+        let mut lines = self.scoped(|| crate::commands::exchange_bytes(callback, sender, action, input))?;
         let decision = lines.pop()?;
         if !lines.is_empty() {
             if sender < 0 {

@@ -1825,6 +1825,7 @@ dependencies = [
  "rustolia-runtime-models",
  "rustolia-wasm-host",
  "rustolia-world-models",
+ "scoped-tls-hkt",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -1980,6 +1981,12 @@ dependencies = [
  "salsa20",
  "sha2 0.11.3",
 ]
+
+[[package]]
+name = "scoped-tls-hkt"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9603871ffe5df3ac39cb624790c296dbd47a400d202f56bf3e414045099524d"
 
 [[package]]
 name = "semver"

@@ -76,7 +76,7 @@ impl<'a> Actor<'a> {
         actor
     }
 
-    fn from_player(player: &LootPlayer) -> Self {
+    pub(super) fn from_player(player: &LootPlayer) -> Self {
         let mut actor = Self::new(DamageActor {
             id: player.id,
             kind: "minecraft:player",

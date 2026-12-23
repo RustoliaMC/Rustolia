@@ -70,6 +70,8 @@ struct Snapshot {
 pub(crate) struct Rule {
     name: String,
     inputs: [Vec<String>; 3],
+    #[serde(skip)]
+    constraints: [Option<crate::crafting::StackChoice>; 3],
     pattern: Option<String>,
     transform: Option<String>,
     #[serde(skip)]
@@ -182,7 +184,11 @@ impl Smithing {
     }
 
     pub fn may_place(&self, slot: usize, item: &Item) -> bool {
-        self.accepted(slot).contains(&item.id)
+        self.0.rules.iter().any(|rule| {
+            rule.inputs.get(slot).is_some_and(|items| {
+                rule.constraints[slot].as_ref().map_or_else(|| items.contains(&item.id), |choice| choice.test(item))
+            })
+        })
     }
 
     /// Resolve a smithing input without spending it. Vanilla transform
@@ -195,33 +201,41 @@ impl Smithing {
         registry: &RegistrySnapshot,
     ) -> io::Result<Option<Item>> {
         Ok(self
-            .resolve_named(template, base, addition, registry)?
+            .resolve_named(Some(template), base, Some(addition), registry)?
             .map(|(_, output)| output))
     }
 
     pub(crate) fn resolve_named(
         &self,
-        template: &Item,
+        template: Option<&Item>,
         base: &Item,
-        addition: &Item,
+        addition: Option<&Item>,
         registry: &RegistrySnapshot,
     ) -> io::Result<Option<(&str, Item)>> {
-        let inputs = [template, base, addition];
-        for item in inputs {
+        let inputs = [template, Some(base), addition];
+        for item in inputs.into_iter().flatten() {
             menu::metadata(registry, item)?;
         }
-        let Some(rule) = self.0.rules.iter().find(|rule| {
+        let matches = |rule: &&Rule| {
             rule.inputs
                 .iter()
+                .zip(&rule.constraints)
                 .zip(inputs)
-                .all(|(set, item)| set.contains(&item.id))
-        }) else {
+                .all(|((set, choice), item)| {
+                    item.map_or_else(|| set.is_empty(), |item| {
+                        choice.as_ref().map_or_else(|| set.contains(&item.id), |choice| choice.test(item))
+                    })
+                })
+        };
+        let Some(rule) = self.0.rules.iter().rev().filter(|rule| rule.constraints.iter().any(Option::is_some))
+            .find(matches).or_else(|| self.0.rules.iter().filter(|rule| rule.constraints.iter().all(Option::is_none)).find(matches))
+        else {
             return Ok(None);
         };
         let mut output = base.clone();
         output.count = rule.count.unwrap_or(1);
         if let Some(pattern) = &rule.pattern {
-            let Some(material) = self.0.materials.get(&addition.id) else {
+            let Some(material) = addition.and_then(|item| self.0.materials.get(&item.id)) else {
                 return Ok(None);
             };
             if base
@@ -248,12 +262,14 @@ impl Rule {
     pub(crate) fn active(
         name: String,
         inputs: [Vec<String>; 3],
+        constraints: [Option<crate::crafting::StackChoice>; 3],
         pattern: Option<String>,
         result: Option<Item>,
     ) -> Self {
         Self {
             name,
             inputs,
+            constraints,
             pattern,
             count: result.as_ref().map(|item| item.count),
             transform: result.as_ref().map(|item| item.id.clone()),

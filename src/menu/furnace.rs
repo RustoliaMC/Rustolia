@@ -50,6 +50,7 @@ impl Menu {
             self.selected,
             use_max,
             registry,
+            tables.stack_sensitive(*kind, recipe),
             |item| {
                 tables
                     .recipe(*kind, item)

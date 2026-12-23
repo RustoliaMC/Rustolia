@@ -787,7 +787,7 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> player.getRespawnLocation()).when(player).getPotentialBedLocation();
         doAnswer(call -> {
             var hook = FishingEvents.current.get();
-            if (hook != null && hook.getShooter() == player) return hook;
+            if (hook != null && hook.getShooter() == player) return hook.isDead() ? null : hook;
             var world = player.getWorld();
             if (world == null) return null;
             for (var entity : world.getEntities()) {

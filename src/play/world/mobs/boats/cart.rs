@@ -143,13 +143,13 @@ impl Simulation {
         self.detector_cart(pos, |_| true).is_some()
     }
 
-    pub(in crate::play::world) fn rail_signal(&self, pos: Pos) -> u8 {
+    pub(in crate::play::world) fn rail_signal(&self, chunks: &Chunks, pos: Pos) -> u8 {
         if let Some(cart) = self.detector_cart(pos, |cart| cart.kind == Boat::COMMAND_CART) {
             return cart.command_success();
         }
         self.detector_cart(pos, |cart| cart.chest.is_some())
             .and_then(|mut cart| {
-                if self.unpack_cart(&mut cart).ok()? {
+                if self.unpack_cart(chunks, &mut cart).ok()? {
                     cart.chest
                 } else {
                     None

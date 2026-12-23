@@ -120,7 +120,7 @@ impl<'a> Exposure<'a> {
                 if boat.ignite_on_destroy(self.sim, chunk, None)? {
                     self.sim.play_tnt(self.chunks, boat.pose.pos);
                 }
-            } else if self.sim.unpack_cart(boat)? {
+            } else if self.sim.prepare_cargo_drop(self.chunks, boat)? {
                 self.drops.extend(boat.destruction_drops(
                     self.ground,
                     self.chunks,

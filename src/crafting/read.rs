@@ -53,6 +53,7 @@ impl RecipeBook {
             registry,
             tags: HashMap::new(),
             overlay: None,
+            predicate: None,
         };
         for (name, items) in dump.item_tags {
             let tag = name
@@ -128,6 +129,7 @@ pub(super) struct Parser<'a> {
     pub(super) registry: &'a RegistrySnapshot,
     pub(super) tags: HashMap<String, Ingredient>,
     pub(super) overlay: Option<&'a crate::datapack::DataPackOverlay>,
+    pub(super) predicate: Option<&'a RecipePredicate>,
 }
 
 fn text(value: &Value) -> io::Result<&str> {
@@ -179,16 +181,16 @@ impl Parser<'_> {
             sorted,
             tag: tag.map(str::to_owned),
             exact: Vec::new(),
+            constraint: None,
         })))
     }
 
     fn ingredient(&self, value: &Value) -> io::Result<Ingredient> {
-        if let Some(stacks) = value.get("rustolia_exact") {
-            let exact = array(stacks)?.iter()
-                .map(|stack| datapack::recipe_result(stack, self.registry))
-                .collect::<io::Result<Vec<_>>>()?;
-            let mut ingredient = self.choices(exact.iter().map(|stack| stack.id.as_str()), None)?;
-            Arc::make_mut(&mut ingredient.0).exact = exact;
+        if let Some(choice) = StackChoice::read(value, self.registry, self.predicate)? {
+            let mut ingredient = self.choices(choice.examples.iter().map(|stack| stack.id.as_str()), None)?;
+            let entries = Arc::make_mut(&mut ingredient.0);
+            entries.exact = choice.examples.to_vec();
+            entries.constraint = Some(choice);
             return Ok(ingredient);
         }
         if let Some(overlay) = self.overlay {
@@ -233,11 +235,17 @@ impl Parser<'_> {
             datapack::recipe_result(&raw["result"], self.registry)
         };
         let smithing = || -> io::Result<[Ingredient; 3]> {
-            Ok([
-                self.ingredient(&raw["template"])?,
-                self.ingredient(&raw["base"])?,
-                self.ingredient(&raw["addition"])?,
-            ])
+            let transform = raw["type"] == "minecraft:smithing_transform";
+            let optional = |field| {
+                if transform && raw.get(field).is_none_or(Value::is_null) {
+                    Ok(Ingredient(Arc::new(Choices {
+                        ids: Vec::new(), sorted: Vec::new(), tag: None, exact: Vec::new(), constraint: None,
+                    })))
+                } else {
+                    self.ingredient(&raw[field])
+                }
+            };
+            Ok([optional("template")?, self.ingredient(&raw["base"])?, optional("addition")?])
         };
         match text(&raw["type"])? {
             "minecraft:stonecutting" => Ok(Station::Stonecut(
@@ -524,5 +532,40 @@ impl Parser<'_> {
             _ => return Err(invalid("unsupported recipe serializer")),
         };
         Ok(Some(rule))
+    }
+}
+
+
+impl StackChoice {
+    pub(crate) fn read(
+        value: &Value,
+        registry: &RegistrySnapshot,
+        callback: Option<&RecipePredicate>,
+    ) -> io::Result<Option<Self>> {
+        let (stacks, predicate) = if let Some(id) = value.get("rustolia_predicate") {
+            let id = id.as_u64().filter(|&id| id > 0).ok_or_else(|| invalid("invalid recipe predicate"))?;
+            let test = callback.ok_or_else(|| invalid("recipe predicate bridge is unavailable"))?;
+            (std::slice::from_ref(&value["example"]), Some((id, test.clone())))
+        } else if let Some(stacks) = value.get("rustolia_exact") {
+            (array(stacks)?, None)
+        } else {
+            return Ok(None);
+        };
+        let examples = stacks.iter().map(|stack| datapack::recipe_result(stack, registry))
+            .collect::<io::Result<Vec<_>>>()?;
+        if examples.is_empty() || examples.iter().any(|item| item.id == "minecraft:air") {
+            return Err(invalid("empty stack-sensitive recipe ingredient"));
+        }
+        Ok(Some(Self { examples: examples.into(), predicate }))
+    }
+
+    pub(crate) fn input_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for item in self.examples.iter() {
+            if !names.contains(&item.id) {
+                names.push(item.id.clone());
+            }
+        }
+        names
     }
 }

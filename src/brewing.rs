@@ -248,10 +248,18 @@ impl Brewing {
         self.potions.get(potion).map(Vec::as_slice)
     }
     pub fn is_bottle(&self, item: &Item) -> bool {
-        self.active().as_deref().unwrap_or(self).bottles.contains(&item.id)
+        let active = self.active();
+        let table = active.as_deref().unwrap_or(self);
+        table.bottles.contains(&item.id) || table.rules.iter().flatten().any(|rule| {
+            rule.input.choice.as_ref().is_some_and(|choice| choice.test(item))
+        })
     }
     pub fn is_reagent(&self, item: &Item) -> bool {
-        self.active().as_deref().unwrap_or(self).reagents.contains(&item.id)
+        let active = self.active();
+        let table = active.as_deref().unwrap_or(self);
+        table.reagents.contains(&item.id) || table.rules.iter().flatten().any(|rule| {
+            rule.reagent.choice.as_ref().is_some_and(|choice| choice.test(item))
+        })
     }
     pub fn is_fuel(&self, item: &Item) -> bool {
         self.fuel(item, None, &[]).is_some()
@@ -287,7 +295,9 @@ impl Brewing {
     /// BrewingRecipe creates its output template without copying an input patch.
     pub fn resolve(&self, bottle: &Item, reagent: &Item) -> Option<&Item> {
         if let Some(rules) = &self.rules {
-            return rules.iter()
+            let customized = |rule: &&BrewingRule| rule.input.choice.is_some() || rule.reagent.choice.is_some();
+            return rules.iter().rev().filter(customized)
+                .chain(rules.iter().filter(|rule| !customized(rule)))
                 .find(|rule| rule.input.matches(bottle, self) && rule.reagent.matches(reagent, self))
                 .map(|rule| &rule.output);
         }
@@ -310,10 +320,11 @@ impl BrewingRule {
         raw: &serde_json::Value,
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
+        choice: Option<&crate::crafting::RecipePredicate>,
     ) -> io::Result<Self> {
         Ok(Self {
-            input: PotionIngredient::parse(&raw["input"], overlay, registry)?,
-            reagent: PotionIngredient::parse(&raw["reagent"], overlay, registry)?,
+            input: PotionIngredient::parse(&raw["input"], overlay, registry, choice)?,
+            reagent: PotionIngredient::parse(&raw["reagent"], overlay, registry, choice)?,
             output: crate::crafting::recipe_result(&raw["output"], registry)?,
         })
     }
@@ -329,7 +340,7 @@ impl BrewingRule {
                 if !matches!(raw["type"].as_str(), Some("minecraft:brewing" | "brewing")) {
                     return None;
                 }
-                match Self::parse(raw, overlay, registry) {
+                match Self::parse(raw, overlay, registry, None) {
                     Ok(rule) => Some(rule),
                     Err(error) => {
                         eprintln!("Ignoring recipe {id}: {error}");
@@ -344,17 +355,27 @@ impl BrewingRule {
 #[derive(Clone, Debug)]
 pub(crate) struct PotionIngredient {
     pub items: Vec<String>,
+    choice: Option<crate::crafting::StackChoice>,
     predicate: Option<crate::components::predicates::DataComponentPredicate>,
 }
 
 impl PotionIngredient {
+    pub(crate) fn has_predicate(&self) -> bool {
+        self.choice.as_ref().is_some_and(crate::crafting::StackChoice::is_predicate)
+    }
+
     fn parse(
         raw: &serde_json::Value,
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
+        callback: Option<&crate::crafting::RecipePredicate>,
     ) -> io::Result<Self> {
         use crate::components::predicates::{DataComponentPredicate, HolderSet};
-        let items = crate::crafting::ingredient_names(&raw["item"], overlay, registry)?;
+        let choice = crate::crafting::StackChoice::read(&raw["item"], registry, callback)?;
+        let items = match &choice {
+            Some(choice) => choice.input_names(),
+            None => crate::crafting::ingredient_names(&raw["item"], overlay, registry)?,
+        };
         let mut predicate = raw.get("potion_contents")
             .map(|value| DataComponentPredicate::from_json(CONTENTS, value, registry))
             .transpose()?;
@@ -368,11 +389,12 @@ impl PotionIngredient {
                 .collect();
             potions.potions = Some(HolderSet::Direct(names));
         }
-        Ok(Self { items, predicate })
+        Ok(Self { items, choice, predicate })
     }
 
     fn matches(&self, item: &Item, brewing: &Brewing) -> bool {
-        self.items.contains(&item.id) && self.predicate.as_ref().is_none_or(|test| {
+        self.choice.as_ref().map_or_else(|| self.items.contains(&item.id), |choice| choice.test(item))
+            && self.predicate.as_ref().is_none_or(|test| {
             let components = item.components();
             if components.get(CONTENTS).is_none()
                 && components.get("!minecraft:potion_contents").is_none()

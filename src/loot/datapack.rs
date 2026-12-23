@@ -713,6 +713,37 @@ impl LootTables {
         generate_items(table, &params, registry, random)
     }
 
+    pub(crate) fn roll_vehicle_datapack(
+        &self,
+        table: &str,
+        registry: &RegistrySnapshot,
+        random: &mut impl RandomSource,
+        origin: Position,
+        location: LiveLootLocation<'_>,
+        player: Option<&crate::mobs::LootPlayer>,
+    ) -> Option<io::Result<Vec<Item>>> {
+        let active = self.live.as_ref().and_then(|live| live.get());
+        let tables = active.as_deref().unwrap_or(self).datapacks.as_ref()?;
+        if !tables.has_table(table) {
+            return None;
+        }
+        Some((|| {
+            if !tables.data.tables.contains_key(table) {
+                return Ok(Vec::new());
+            }
+            let world = Context { data: tables, registry, state: None, location: Some(location) };
+            let actor = player.map(entity::Actor::from_player);
+            let mut builder = LootParams::builder(&world, &tables.data)
+                .with(LootParam::Origin(origin))
+                .with_luck(player.map_or(0., |player| player.luck));
+            if let Some(actor) = &actor {
+                builder = builder.with(LootParam::Entity(crate::triggers::loot::EntityTarget::This, actor));
+            }
+            let params = builder.build(Sets::CHEST)?;
+            generate_items(table, &params, registry, random)
+        })())
+    }
+
     pub fn roll_datapack(
         &self,
         table: &str,

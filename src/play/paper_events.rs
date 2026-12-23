@@ -30,6 +30,7 @@ pub struct PaperEvents {
     pub conduct: Option<ConductEvents>,
     pub dragon_flame: Option<DragonFlameEvents>,
     pub loot_generate: Option<LootGenerateEvents>,
+    pub recipe_predicate: Option<crate::crafting::RecipePredicate>,
     pub lunge: Option<LungeEvents>,
     pub natural_spawn: Option<NaturalSpawnEvents>,
     pub criterion_revoke: Option<CriterionRevokeEvents>,
@@ -162,6 +163,7 @@ pub struct LootGenerate<'a> {
     pub table: &'a str,
     pub definition: Option<serde_json::Value>,
     pub source: Option<(i32, f32)>,
+    pub vehicle: Option<&'a super::MoveInventory>,
     pub owner: &'a Arc<TickWorld>,
     pub chunk: &'a ChunkData,
 }

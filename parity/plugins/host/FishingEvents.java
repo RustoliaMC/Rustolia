@@ -42,11 +42,19 @@ final class FishingEvents {
     }
 
     static String dispatch(LiveHost host, Player player, byte[] data, int length) {
-        if (!host.ownsEntity(player) || MobSnapshot.current.get() != null || current.get() != null || HopperEvents.current.get() != null) return "cancel";
+        if (!host.ownsEntity(player)) return "cancel";
+        var previousHook = current.get();
+        var previousPreview = snapshot.get();
+        var previousMob = MobSnapshot.current.get();
+        var previousItem = HopperEvents.current.get();
+        if (previousHook == null && (previousMob != null || previousItem != null)) return "cancel";
         var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length), CraftRegistry.getMinecraftRegistry());
         try {
             int id = input.readInt();
             var uuid = input.readUUID();
+            if (previousHook != null && previousHook.getEntityId() != id) return "cancel";
+            MobSnapshot.current.remove();
+            HopperEvents.current.remove();
             var world = player.getWorld();
             var at = new Location(world, input.readDouble(), input.readDouble(), input.readDouble());
             var motion = new Vector(input.readDouble(), input.readDouble(), input.readDouble());
@@ -109,9 +117,21 @@ final class FishingEvents {
                         yield loc.set(at.getX(), at.getY(), at.getZ());
                     }
                     case "getVelocity" -> motion.clone();
-                    case "isInWorld", "isValid" -> kind >= 2 && previewActive(proxy);
-                    case "isDead" -> !previewActive(proxy);
-                    case "retrieve" -> throw new IllegalStateException("Cannot retrieve a hook during its own fishing event");
+                    case "isInWorld", "isValid" -> kind >= 2 && previewActive(proxy) && !settings.retrieved;
+                    case "isDead" -> !previewActive(proxy) || settings.retrieved;
+                    case "retrieve" -> {
+                        var requested = args[0];
+                        Preconditions.checkArgument(requested == EquipmentSlot.HAND || requested == EquipmentSlot.OFF_HAND,
+                            "Equipment slot must be HAND or OFF_HAND");
+                        Preconditions.checkState(level != null && previewActive(proxy), "Fishing hook is no longer available");
+                        int status = level.retrieveFishingDuringEvent(id,
+                            "event_retrieve " + (requested == EquipmentSlot.HAND ? 0 : 1)
+                                + (settings.changed ? " " + settings.edits() : ""));
+                        Preconditions.checkState(status > 0, "Fishing hook owner must hold a fishing rod in the requested slot");
+                        if (status >= 2) settings.refreshAfterRetrieval(level.fishingState(id));
+                        if (status >= 3) settings.retrieved = true;
+                        yield Math.max(0, status - 3);
+                    }
                     default -> {
                         if (!HookSettings.supports(method.getName())) yield EntityAdapterDefaults.read(proxy, method, args);
                         if (!previewActive(proxy)) throw new IllegalStateException("Fishing hook is no longer available");
@@ -152,10 +172,10 @@ final class FishingEvents {
             boolean allowed = kind == 4 || !event.isCancelled() && (item == null || item.change() == 0);
             return settings.reply(allowed, kind == 5 ? event.getExpToDrop() : 0);
         } finally {
-            current.remove();
-            snapshot.remove();
-            MobSnapshot.current.remove();
-            HopperEvents.current.remove();
+            current.set(previousHook);
+            snapshot.set(previousPreview);
+            MobSnapshot.current.set(previousMob);
+            HopperEvents.current.set(previousItem);
             input.release();
         }
     }
@@ -167,7 +187,7 @@ final class FishingEvents {
         final int[] values = new int[12];
         final ArrayList<Integer> pulls = new ArrayList<>();
         int target, targetEdit = -1, transition;
-        boolean changed;
+        boolean changed, retrieved;
         Entity replacement;
 
         HookSettings(int target, int flags, ByteBuffer input) {
@@ -315,6 +335,20 @@ final class FishingEvents {
 
         String reply(boolean allowed, int xp) {
             return (allowed ? "allow " : "cancel ") + xp + (changed ? " " + edits() : "");
+        }
+
+        void refreshAfterRetrieval(ByteBuffer state) {
+            if (state != null) {
+                state.getInt(); // Owner
+                state.getInt(); // Open-water and bobbing flags
+                target = state.getInt();
+                if (replacement != null && replacement.getEntityId() != target) replacement = null;
+                for (int i = 0; i < values.length; ++i) values[i] = state.getInt();
+            }
+            changed = false;
+            targetEdit = -1;
+            transition = 0;
+            pulls.clear();
         }
 
         String edits() {

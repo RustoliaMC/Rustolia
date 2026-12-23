@@ -39,7 +39,7 @@ impl World {
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
             let recipe = cooking
                 .get()
-                .and_then(|recipes| recipes.get(&stack.id).cloned());
+                .and_then(|recipes| recipes.resolve(&stack));
             if recipe.is_none() && !(Campfire::lit(&expected) && Campfire::douses(&stack)) {
                 return claim.respond(Pass);
             }
@@ -157,7 +157,7 @@ fn advance(
     chunks: &mut Chunks,
     ground: &ground::Ground,
     power: Option<&circuit::Simulation>,
-    recipes: &HashMap<String, crate::furnace::Recipe>,
+    recipes: &crate::furnace::CampfireRecipes,
     pos @ [x, y, z]: Pos,
 ) -> io::Result<bool> {
     let key = ChunkPos::new(x >> 4, z >> 4);
@@ -189,8 +189,8 @@ fn advance(
         if fire.progress[index] < fire.total[index] {
             continue;
         }
-        let recipe = recipes.get(&source.id);
-        let result = recipe.map_or_else(|| source.clone(), |recipe| recipe.output.clone());
+        let recipe = recipes.resolve(source);
+        let result = recipe.as_ref().map_or_else(|| source.clone(), |recipe| recipe.output.clone());
         if crate::menu::metadata(&ground.registry, &result).is_err() {
             continue;
         }

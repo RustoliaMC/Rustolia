@@ -117,6 +117,7 @@ impl Furnaces {
                     ticks: entry.ticks,
                     experience: entry.experience,
                     limit,
+                    choice: None,
                 };
                 if let Some(header) = entry.display {
                     displays.push(header.encode(registry, machine, &recipe, &entry.input)?);

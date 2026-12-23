@@ -70,6 +70,7 @@ struct Choices {
     sorted: Vec<u32>,
     tag: Option<String>,
     exact: Vec<Item>,
+    constraint: Option<StackChoice>,
 }
 
 /// An omitted result ID keeps the input type, including in the composite
@@ -103,11 +104,38 @@ impl Ingredient {
     }
 
     fn test_stack(&self, id: u32, stack: &Item) -> bool {
-        if self.0.exact.is_empty() {
-            self.test(id)
+        self.0.constraint.as_ref().map_or_else(|| self.test(id), |choice| choice.test(stack))
+    }
+}
+
+pub type RecipePredicate = Arc<dyn Fn(u64, &Item) -> bool + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct StackChoice {
+    pub(crate) examples: Arc<[Item]>,
+    predicate: Option<(u64, RecipePredicate)>,
+}
+
+impl std::fmt::Debug for StackChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StackChoice")
+            .field("examples", &self.examples)
+            .field("predicate_id", &self.predicate.as_ref().map(|(id, _)| id))
+            .finish()
+    }
+}
+
+impl StackChoice {
+    pub(crate) fn test(&self, stack: &Item) -> bool {
+        if let Some((id, predicate)) = &self.predicate {
+            predicate(*id, stack)
         } else {
-            self.0.exact.iter().any(|choice| same(choice, stack))
+            self.examples.iter().any(|example| same(example, stack))
         }
+    }
+
+    pub(crate) fn is_predicate(&self) -> bool {
+        self.predicate.is_some()
     }
 }
 
@@ -513,11 +541,11 @@ impl Rule {
             } => {
                 let mut source = None;
                 for (id, stack) in grid.occupied() {
-                    if input.test(id) {
+                    if input.test_stack(id, stack) {
                         if source.replace(stack).is_some() {
                             return None;
                         }
-                    } else if !material.test(id) {
+                    } else if !material.test_stack(id, stack) {
                         return None;
                     }
                 }

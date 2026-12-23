@@ -43,8 +43,8 @@ impl Menu {
 
     fn smithing_offer(&self, registry: &RegistrySnapshot) -> io::Result<Option<(&str, Item)>> {
         match (&self.smithing, self.top.as_slice()) {
-            (Some(tables), [Some(template), Some(base), Some(addition), _]) => {
-                tables.resolve_named(template, base, addition, registry)
+            (Some(tables), [template, Some(base), addition, _]) => {
+                tables.resolve_named(template.as_ref(), base, addition.as_ref(), registry)
             }
             _ => Ok(None),
         }
@@ -78,10 +78,11 @@ impl Menu {
             // All vanilla bases are unstackable. Templates and additions
             // can have leftovers even after a shift-click on the result.
             for stack in &mut self.top[..3] {
-                let item = stack.as_mut().expect("complete smithing input");
-                item.count -= 1;
-                if item.count == 0 {
-                    *stack = None;
+                if let Some(item) = stack {
+                    item.count -= 1;
+                    if item.count == 0 {
+                        *stack = None;
+                    }
                 }
             }
         }
