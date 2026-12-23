@@ -23,6 +23,14 @@ final class LightningEvents {
 
     static boolean validLength(int action, int length) {
         if (action == 134) return length > LENGTH + 72 && length <= HopperEvents.MAX_BYTES;
+        if (action == 240) {
+            int payload = length - LENGTH;
+            int vehicle = 8 + Integer.BYTES + MobSnapshot.LENGTH;
+            return payload == 5 + CrystalEvents.LENGTH || payload == vehicle
+                || payload == vehicle + 4 || payload == vehicle + 8
+                || payload == vehicle + 4 + MobSnapshot.LENGTH
+                || payload == vehicle + 8 + MobSnapshot.LENGTH;
+        }
         return length - LENGTH == switch (action) {
             case 124 -> 1;
             case 125 -> Integer.BYTES + MobSnapshot.LENGTH;
@@ -90,6 +98,7 @@ final class LightningEvents {
                 host.manager.callEvent(event);
                 return event.isCancelled() ? "cancel" : "allow";
             }
+            if (action == 240) return fixture(host, bolt, input);
             if (action == 134) return item(host, bolt, input);
             if (action == 129) return player == null || !host.ownsEntity(player) ? "cancel" : combust(host, bolt, player);
             if (action == 128) return EnvironmentEvents.change(host, bolt, input);
@@ -112,13 +121,22 @@ final class LightningEvents {
                 }
                 var next = MobSnapshot.read(host, bytes.readInt(), bytes, 0,
                     CreatureSpawnEvent.SpawnReason.LIGHTNING, null, world);
-                if (!(victim instanceof org.bukkit.entity.Pig pig)
-                    || !(next instanceof org.bukkit.entity.PigZombie piglin)) return "cancel";
-                MobSnapshot.current.set(victim);
-                ConversionEvents.candidate.set(next);
-                var event = new org.bukkit.event.entity.PigZapEvent(pig, bolt, piglin);
-                host.manager.callEvent(event);
-                return event.isCancelled() ? "cancel" : "allow";
+                if (victim instanceof org.bukkit.entity.Pig pig
+                        && next instanceof org.bukkit.entity.PigZombie piglin) {
+                    MobSnapshot.current.set(pig);
+                    ConversionEvents.candidate.set(piglin);
+                    var event = new org.bukkit.event.entity.PigZapEvent(pig, bolt, piglin);
+                    host.manager.callEvent(event);
+                    return event.isCancelled() ? "cancel" : "allow";
+                }
+                if (victim instanceof org.bukkit.entity.Villager
+                        && next instanceof org.bukkit.entity.Witch) {
+                    MobSnapshot.current.set(victim);
+                    ConversionEvents.candidate.set(next);
+                    var event = PaperExtraEvents.entityZap(host.manager, victim, bolt, next);
+                    return event == null || !event.isCancelled() ? "allow" : "cancel";
+                }
+                return "cancel";
             } finally {
                 ConversionEvents.candidate.remove();
                 MobSnapshot.current.remove();
@@ -126,6 +144,46 @@ final class LightningEvents {
             }
         } finally {
             current.remove();
+        }
+    }
+
+    private static String fixture(LiveHost host, CraftLightningStrike bolt, ByteBuffer input) {
+        int action = input.get();
+        float amount = input.getFloat();
+        if (!Float.isFinite(amount)) return "cancel";
+        var cause = LifeEvents.source("lightning_bolt").eventEntityDamager(bolt.getHandle());
+        if (action == 3 || action == 4) {
+            if (CrystalEvents.current.get() != null || input.remaining() != CrystalEvents.LENGTH) return "cancel";
+            var crystal = CrystalEvents.read(host, bolt.getWorld(), input, true, false);
+            CrystalEvents.current.set(crystal);
+            try {
+                if (action == 4) return combust(host, bolt, crystal);
+                return org.bukkit.craftbukkit.event.CraftEventFactory.handleNonLivingEntityDamageEvent(
+                    crystal.getHandle(), cause, amount, false) ? "cancel" : "allow";
+            } finally {
+                CrystalEvents.current.remove();
+            }
+        }
+        if (action < 0 || action > 2 || BoatEvents.current.get() != null) return "cancel";
+        int fire = input.getShort();
+        var bytes = Unpooled.wrappedBuffer(input);
+        try {
+            var vehicle = BoatEvents.contact(host, bytes, fire);
+            if (bytes.isReadable()) return "cancel";
+            BoatEvents.current.set(vehicle);
+            if (action == 0) return combust(host, bolt, vehicle);
+            var source = new org.bukkit.craftbukkit.damage.CraftDamageSource(cause);
+            if (action == 2) {
+                var event = new org.bukkit.event.vehicle.VehicleDestroyEvent(vehicle, source, bolt);
+                host.manager.callEvent(event);
+                return event.isCancelled() ? "cancel" : "allow";
+            }
+            var event = new org.bukkit.event.vehicle.VehicleDamageEvent(vehicle, source, bolt, amount);
+            host.manager.callEvent(event);
+            return event.isCancelled() ? "cancel" : "damage " + (float) event.getDamage();
+        } finally {
+            BoatEvents.current.remove();
+            bytes.release();
         }
     }
 

@@ -2,6 +2,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.StringReader;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.tree.ArgumentCommandNode;
@@ -60,6 +61,7 @@ import net.minecraft.tags.TagLoader;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.util.Mth;
+import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.Level;
@@ -92,9 +94,38 @@ public final class CommandTrace {
         return scoreboard.build();
     }
 
+    private static void timeChildren(ArgumentBuilder<CommandSourceStack, ?> branch,
+            CommandNode<CommandSourceStack> source, String mode, HolderLookup.Provider lookup, boolean selected) {
+        if (!mode.equals("query")) {
+            var set = source.getChild("set");
+            // The compilation source has no level or live clock manager.
+            branch.then(set.createBuilder().then(set.getChild("time"))
+                .then(Commands.argument("timemarker", IdentifierArgument.id()).suggests((ctx, builder) -> {
+                    var clock = selected ? ResourceArgument.getClock(ctx, "clock").key() : WorldClocks.OVERWORLD;
+                    var markers = MARKERS.keySet().stream().filter(id -> clock.equals(WorldClocks.OVERWORLD));
+                    return SharedSuggestionProvider.suggestResource(markers.map(Identifier::parse), builder);
+                }).executes(c -> 1)));
+            for (String verb : List.of("add", "pause", "resume", "rate")) branch.then(source.getChild(verb));
+        }
+        if (!mode.equals("set")) {
+            var query = source.getChild("query");
+            var timeline = (ArgumentCommandNode<CommandSourceStack, ?>) query.getChild("timeline");
+            var queryBranch = query.createBuilder().then(query.getChild("time"))
+                .then(timeline.createBuilder().suggests((ctx, builder) -> {
+                    var clock = selected ? ResourceArgument.getClock(ctx, "clock").key() : WorldClocks.OVERWORLD;
+                    var timelines = lookup.lookupOrThrow(Registries.TIMELINE).listElements()
+                        .filter(entry -> entry.value().clock().is(clock))
+                        .map(entry -> entry.key().identifier());
+                    return SharedSuggestionProvider.suggestResource(timelines, builder);
+                }).then(timeline.getChild("repetition")));
+            if (!selected) queryBranch.then(query.getChild("gametime"));
+            branch.then(queryBranch);
+        }
+    }
+
     // Clone only the branches implemented by the local creative world. Keep
     // each actual command's requirements, argument types and executable flags.
-    private static CommandDispatcher<CommandSourceStack> filter(RootCommandNode<CommandSourceStack> source, String mode, List<String> summonable) {
+    private static CommandDispatcher<CommandSourceStack> filter(RootCommandNode<CommandSourceStack> source, String mode, List<String> summonable, HolderLookup.Provider lookup) {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
         if (mode.equals("empty")) return dispatcher;
         var root = dispatcher.getRoot();
@@ -179,21 +210,12 @@ public final class CommandTrace {
         if (!mode.equals("travel")) {
             var time = source.getChild("time");
             var filtered = time.createBuilder();
-            if (!mode.equals("query")) {
-                var set = time.getChild("set");
-                // Use the four vanilla markers without constructing a live world's clock manager.
-                filtered.then(set.createBuilder().then(set.getChild("time"))
-                    .then(Commands.argument("timemarker", IdentifierArgument.id()).suggests((ctx, builder) ->
-                        SharedSuggestionProvider.suggestResource(MARKERS.keySet().stream().map(Identifier::parse), builder))
-                        .executes(c -> 1)));
-            }
-            if (!mode.equals("set")) {
-                var query = time.getChild("query");
-                // Restrict the timeline argument to the single available day timeline.
-                filtered.then(query.createBuilder().then(query.getChild("time"))
-                    .then(Commands.literal("day").executes(c -> 1).then(Commands.literal("repetition").executes(c -> 1)))
-                    .then(query.getChild("gametime")));
-            }
+            timeChildren(filtered, time, mode, lookup, false);
+            var of = time.getChild("of");
+            var clock = of.getChild("clock");
+            var selected = clock.createBuilder();
+            timeChildren(selected, clock, mode, lookup, true);
+            filtered.then(of.createBuilder().then(selected));
             root.addChild(filtered.build());
         }
         if (mode.equals("all")) {
@@ -552,10 +574,29 @@ public final class CommandTrace {
                 yield "gamerule " + id + (end.equals("value") ? " " + context.getArgument("value", Object.class) : "");
             }
             case "time" -> {
-                if (last.getNodes().get(1).getNode().getName().equals("query")) yield "query " + end;
-                if (end.equals("time")) yield "set " + context.getArgument("time", Integer.class);
-                var ticks = MARKERS.get(IdentifierArgument.getId(context, "timemarker").toString());
-                yield ticks == null ? "invalid" : "set " + ticks;
+                boolean selected = last.getNodes().get(1).getNode().getName().equals("of");
+                String prefix = selected ? "of " + ResourceArgument.getClock(context, "clock").getRegisteredName() + " " : "";
+                String verb = last.getNodes().get(selected ? 3 : 1).getNode().getName();
+                yield prefix + switch (verb) {
+                    case "query" -> {
+                        if (end.equals("time") || end.equals("gametime")) yield "query " + end;
+                        var id = ResourceArgument.getTimeline(context, "timeline").getRegisteredName();
+                        if (!selected && id.equals("minecraft:day")) {
+                            yield end.equals("repetition") ? "query repetition" : "query day";
+                        }
+                        yield "query " + id + (end.equals("repetition") ? " repetition" : "");
+                    }
+                    case "add" -> "add " + context.getArgument("time", Integer.class);
+                    case "rate" -> "rate " + context.getArgument("rate", Float.class);
+                    case "set" -> {
+                        if (end.equals("time")) yield "set " + context.getArgument("time", Integer.class);
+                        String id = IdentifierArgument.getId(context, "timemarker").toString();
+                        if (id.matches("minecraft:-[0-9]+(\\.[0-9]+)?[dst]?")) yield "invalid";
+                        Integer ticks = selected ? null : MARKERS.get(id);
+                        yield ticks == null ? "marker " + id : "set " + ticks;
+                    }
+                    default -> verb;
+                };
             }
             default -> name;
         };
@@ -622,11 +663,11 @@ public final class CommandTrace {
         WeatherCommand.register(vanilla);
         var dir = Path.of(args[0]);
         var summonable = Files.readAllLines(dir.resolve("summonable"));
-        var dispatcher = filter(vanilla.getRoot(), "all", summonable);
+        var dispatcher = filter(vanilla.getRoot(), "all", summonable, lookup);
         var guest = Commands.createCompilationContext(PermissionSet.NO_PERMISSIONS);
         var gamemaster = Commands.createCompilationContext(LevelBasedPermissionSet.GAMEMASTER);
         var admin = Commands.createCompilationContext(LevelBasedPermissionSet.ADMIN);
-        for (var node : filter(vanilla.getRoot(), "regionbar", summonable).getRoot().getChildren()) {
+        for (var node : filter(vanilla.getRoot(), "regionbar", summonable, lookup).getRoot().getChildren()) {
             if (node.canUse(guest) || node.canUse(gamemaster) || !node.canUse(admin)) {
                 throw new AssertionError("Unexpected Canvas permission for " + node.getName());
             }
@@ -650,7 +691,7 @@ public final class CommandTrace {
         operations(dir);
         for (String mode : List.of("all", "travel", "empty", "set", "query", "bossbar", "regionbar", "stopwatch", "difficulty", "team",
                 "spawnpoint", "scoreboard", "trigger", "setworldspawn", "effect", "enchant", "experience", "clear", "give")) {
-            var packet = new ClientboundCommandsPacket(filter(vanilla.getRoot(), mode, summonable).getRoot(), inspector);
+            var packet = new ClientboundCommandsPacket(filter(vanilla.getRoot(), mode, summonable, lookup).getRoot(), inspector);
             Files.write(dir.resolve("tree_" + mode), encode(client, packet));
         }
         int i = 0;
@@ -667,7 +708,7 @@ public final class CommandTrace {
         var players = Files.readAllLines(dir.resolve("players"));
         var bars = Files.readAllLines(dir.resolve("bossbars"));
         names.getRoot().addChild(nameSuggestions(vanilla.getRoot().getChild("bossbar"), bars, players, context));
-        for (var node : filter(vanilla.getRoot(), "regionbar", summonable).getRoot().getChildren()) {
+        for (var node : filter(vanilla.getRoot(), "regionbar", summonable, lookup).getRoot().getChildren()) {
             names.getRoot().addChild(nameSuggestions(node, List.of(), players, context));
         }
         for (String name : List.of("team", "spawnpoint", "effect", "enchant", "experience", "clear", "give")) {

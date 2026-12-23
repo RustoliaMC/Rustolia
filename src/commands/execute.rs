@@ -952,6 +952,50 @@ mod tests {
     }
 
     #[test]
+    fn biome_conditions_keep_the_execute_continuation() {
+        let registry =
+            super::super::RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
+        for (biome, unless) in [
+            ("minecraft:plains", false),
+            ("#minecraft:is_overworld", true),
+        ] {
+            let branch = if unless { "unless" } else { "if" };
+            let prefix = format!("execute {branch} biome ~ ~ ~ {biome}");
+            for suffix in [
+                "",
+                " run say plains",
+                " positioned ~ ~1 ~ if loaded ~ ~ ~ run say plains",
+            ] {
+                let input = format!("{prefix}{suffix}");
+                let Command::Execute(command) =
+                    CommandSet::all().parse(&input, [0.; 3], &registry).unwrap()
+                else {
+                    panic!("expected execute");
+                };
+                assert!(matches!(
+                    command.contexts.first(),
+                    Some(Context::Check { unless: actual, condition: Condition::Biome(..) })
+                        if *actual == unless
+                ));
+                assert_eq!(
+                    command.contexts.len(),
+                    if suffix.starts_with(" positioned") {
+                        3
+                    } else {
+                        1
+                    }
+                );
+                if suffix.is_empty() {
+                    assert_eq!(command.run, Run::Test);
+                } else {
+                    assert!(matches!(command.run, Run::Command { parsed, .. }
+                        if *parsed == Command::Say("plains".into())));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rejects_unknown_biomes_and_summon_entities() {
         for input in [
             "execute if biome ~ ~ ~ minecraft:not_a_biome",

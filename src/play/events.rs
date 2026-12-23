@@ -1680,6 +1680,7 @@ pub enum ConversionReason {
     Cured,
     Infection,
     Metamorphosis,
+    Lightning,
 }
 
 /// A transform veto retains the original. A subsequent spawn veto only
@@ -1875,7 +1876,8 @@ pub struct GroundDamageEvent {
     pub chunk: Arc<ChunkData>,
 }
 
-/// None vetoes the action. Only combust uses the returned duration in seconds.
+/// None vetoes the action. Combust returns seconds, and vehicle damage
+/// returns the accepted damage amount.
 pub type LightningEvents = Arc<dyn Fn(LightningEvent) -> Option<f32> + Send + Sync>;
 
 pub type SkeletonTrapEvents = Arc<dyn Fn(SkeletonTrapEvent) -> bool + Send + Sync>;
@@ -1909,6 +1911,32 @@ pub enum LightningAction {
         piglin_id: i32,
         piglin: HitMob,
     },
+    VillagerZap {
+        villager_id: i32,
+        villager: HitMob,
+        witch_id: i32,
+        witch: HitMob,
+    },
+    Vehicle {
+        vehicle: Box<VehicleSnapshot>,
+        fire_ticks: i16,
+        action: LightningVehicleAction,
+    },
+    Crystal {
+        id: i32,
+        uuid: [u8; 16],
+        pose: crate::auxiliary::EntityPose,
+        showing_base: bool,
+        /// None is the combustion check before damage.
+        damage: Option<f32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightningVehicleAction {
+    Combust,
+    Damage(f32),
+    Destroy(f32),
 }
 
 pub type CreatureSpawnEvents = Arc<dyn Fn(CreatureSpawnEvent) -> bool + Send + Sync>;

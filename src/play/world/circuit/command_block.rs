@@ -242,6 +242,11 @@ impl Command {
         use crate::commands::{ScoreboardCommand, TeamCommand, tags};
         match self {
             Self::Data(request) => request.writable(),
+            Self::Clock { action, .. } => !matches!(
+                action,
+                crate::commands::ClockAction::QueryTime
+                    | crate::commands::ClockAction::QueryTimeline { .. }
+            ),
             Self::Attribute(request) => request.action.writes(),
             Self::EntityTag(request) => !matches!(request.action, tags::Action::List),
             Self::Scoreboard(

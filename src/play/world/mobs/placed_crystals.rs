@@ -19,6 +19,17 @@ pub(super) struct Placed {
 }
 
 impl Placed {
+    pub(super) fn get(&self, id: i32) -> Option<Crystal> {
+        self.by_id.get(&id).copied()
+    }
+
+    pub(super) fn set_fire_ticks(&mut self, id: i32, ticks: i16) {
+        if let Some(crystal) = self.by_id.get_mut(&id) {
+            self.changed |= crystal.fire_ticks != ticks;
+            crystal.fire_ticks = ticks;
+        }
+    }
+
     pub(super) fn entities(&self) -> impl Iterator<Item = &Crystal> {
         self.by_id.values()
     }
@@ -81,6 +92,9 @@ pub(super) fn beam(fields: &Compound) -> io::Result<Option<[i32; 3]>> {
 fn record(crystal: &Crystal) -> io::Result<Compound> {
     let mut data = EntityRecord::create(ID, crystal.uuid, crystal.pose)?;
     data.insert("ShowBottom", Tag::Byte(crystal.showing_base.into()));
+    if crystal.fire_ticks != 0 {
+        data.insert("Fire", Tag::Short(crystal.fire_ticks));
+    }
     if crystal.invulnerable {
         data.insert("Invulnerable", Tag::Byte(1));
     }
@@ -163,6 +177,7 @@ impl Simulation {
                 showing_base: fields.get("ShowBottom") == Some(&Tag::Byte(1)),
                 beam: beam(fields)?,
                 invulnerable: entity.state.invulnerable,
+                fire_ticks: entity.state.fire_ticks as i16,
             };
             if record(&crystal)? != *fields {
                 return Err(invalid("noncanonical placed crystal"));
@@ -520,6 +535,7 @@ impl World {
                     showing_base: false,
                     beam: None,
                     invulnerable: false,
+                    fire_ticks: 0,
                 });
                 placed.changed = true;
                 inserted = true;

@@ -129,6 +129,51 @@ struct Node<'a> {
     bounds: Option<(i32, i32)>,
 }
 
+fn time_child(nodes: &mut Vec<Node<'_>>, index: usize, commands: CommandSet) {
+    match nodes[index].name {
+        "clock" | "time" if nodes[index].flags & EXEC == 0 => {
+            if commands.contains(CommandKind::TimeSet) {
+                add(nodes, index, "set", 0, None);
+                add(nodes, index, "add", 0, None);
+                add(nodes, index, "pause", EXEC, None);
+                add(nodes, index, "resume", EXEC, None);
+                add(nodes, index, "rate", 0, None);
+            }
+            if commands.contains(CommandKind::TimeQuery) {
+                add(nodes, index, "query", 0, None);
+            }
+            if nodes[index].root == index {
+                add(nodes, index, "of", 0, None);
+            }
+        }
+        "of" => {
+            add(nodes, index, "clock", 0, Some(46));
+        }
+        "set" => {
+            add(nodes, index, "time", EXEC, Some(43));
+            add(nodes, index, "timemarker", EXEC | CUSTOM, Some(36));
+        }
+        "add" => {
+            let time = add(nodes, index, "time", EXEC, Some(43));
+            nodes[time].bounds = Some((i32::MIN, i32::MAX));
+        }
+        "rate" if nodes[index].parser.is_none() => {
+            add(nodes, index, "rate", EXEC, Some(1));
+        }
+        "query" => {
+            add(nodes, index, "time", EXEC, None);
+            add(nodes, index, "timeline", EXEC | CUSTOM, Some(46));
+            if nodes[index].root == nodes[index].parent {
+                add(nodes, index, "gametime", EXEC, None);
+            }
+        }
+        "timeline" => {
+            add(nodes, index, "repetition", EXEC, None);
+        }
+        _ => {}
+    }
+}
+
 fn add<'a>(
     nodes: &mut Vec<Node<'a>>,
     parent: usize,
@@ -1082,6 +1127,11 @@ impl CommandSet {
                 continue;
             }
             match nodes[nodes[index].root].name {
+                "time" => {
+                    time_child(&mut nodes, index, self);
+                    index += 1;
+                    continue;
+                }
                 "execute" | "teleport" | "setblock" => {
                     if nodes[index].root == index {
                         match nodes[index].name {
@@ -1942,26 +1992,6 @@ impl CommandSet {
                     add(&mut nodes, index, "nbt", EXEC, Some(21));
                 }
 
-                "time" if nodes[index].flags & EXEC == 0 => {
-                    if self.contains(CommandKind::TimeSet) {
-                        add(&mut nodes, index, "set", 0, None);
-                    }
-                    if self.contains(CommandKind::TimeQuery) {
-                        add(&mut nodes, index, "query", 0, None);
-                    }
-                }
-                "set" => {
-                    add(&mut nodes, index, "time", EXEC, Some(43));
-                    add(&mut nodes, index, "timemarker", EXEC | CUSTOM, Some(36));
-                }
-                "query" => {
-                    add(&mut nodes, index, "time", EXEC, None);
-                    add(&mut nodes, index, "day", EXEC, None);
-                    add(&mut nodes, index, "gametime", EXEC, None);
-                }
-                "day" => {
-                    add(&mut nodes, index, "repetition", EXEC, None);
-                }
                 "weather" => {
                     for (name, _) in WEATHER {
                         add(&mut nodes, index, name, EXEC, None);
@@ -2002,6 +2032,11 @@ impl CommandSet {
                         bytes.push(3);
                         bytes.extend(0i64.to_be_bytes());
                         bytes.extend(100000i64.to_be_bytes());
+                    }
+                    1 if node.name == "rate" && nodes[node.root].name == "time" => {
+                        bytes.push(3);
+                        bytes.extend(1.0e-5f32.to_be_bytes());
+                        bytes.extend(1000f32.to_be_bytes());
                     }
                     1 if matches!(node.name, "pitch" | "minVolume" | "integrity") => {
                         bytes.push(3);
@@ -2085,6 +2120,10 @@ impl CommandSet {
                     44 if node.name == "poi" => put_string(&mut bytes, super::locate::POI),
                     44 => put_string(&mut bytes, super::locate::BIOME),
                     45 => put_string(&mut bytes, "minecraft:worldgen/structure"),
+                    46 if node.name == "clock" => put_string(&mut bytes, crate::clocks::CLOCKS),
+                    46 if node.name == "timeline" => {
+                        put_string(&mut bytes, crate::clocks::TIMELINES)
+                    }
                     46 if node.name == "biome" => put_string(&mut bytes, super::locate::BIOME),
                     46 if node.name == "damageType" => {
                         put_string(&mut bytes, super::harm::REGISTRY)

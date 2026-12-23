@@ -116,6 +116,7 @@ impl Boat {
             && current.name_visible == self.name_visible
             && current.ticks == self.ticks
             && current.damage == self.damage
+            && current.invulnerable == self.invulnerable
             && current.loot == self.loot
             && current.chest == self.chest
             && current.leash.map(|l| (l.uuid, l.post, l.holder))
@@ -338,7 +339,7 @@ impl World {
 
 impl Simulation {
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::play::world::mobs) fn hit_projectile_vehicle(
+    pub(in crate::play::world::mobs) fn hit_direct_vehicle(
         &self,
         chunks: &mut Chunks,
         live: &TickWorld,
@@ -347,6 +348,7 @@ impl Simulation {
         damage: f32,
         player: i32,
         shooter: [u8; 16],
+        bolt: Option<crate::play::LightningSource>,
     ) -> io::Result<bool> {
         let key = boat.pose.chunk();
         let Some(cell) = chunks.get(&key).filter(|cell| {
@@ -359,7 +361,49 @@ impl Simulation {
         };
         let chunk = cell.chunk.read().unwrap().clone();
         let original = boat.clone();
+        let lightning_event = |action, fire_ticks| {
+            self.bolt_event(
+                &owner,
+                cell,
+                bolt?,
+                crate::play::LightningAction::Vehicle {
+                    vehicle: Box::new(crate::play::VehicleSnapshot {
+                        id: original.id,
+                        uuid: original.uuid,
+                        kind: original.kind,
+                        pose: original.pose,
+                        passengers: original.passengers(),
+                        occupant: original.occupant_snapshot(),
+                    }),
+                    fire_ticks,
+                    action,
+                },
+            )
+        };
+        use crate::play::LightningVehicleAction::{Combust, Damage, Destroy};
+        if bolt.is_some() {
+            boat.fire_ticks = boat.fire_ticks.saturating_add(1);
+            if boat.fire_ticks == 0 {
+                boat.fire_ticks = lightning_event(Combust, 0)
+                    .filter(|seconds| seconds.is_finite())
+                    .map_or(-1, |seconds| (seconds.max(0.) * 20.).floor() as i16);
+            }
+        }
+        let fire_ticks = boat.fire_ticks;
         let event = |damage, destroy| {
+            let damage = if bolt.is_some() && self.lightning_events.is_some() {
+                let accepted = lightning_event(
+                    if destroy {
+                        Destroy(damage)
+                    } else {
+                        Damage(damage)
+                    },
+                    fire_ticks,
+                )?;
+                if destroy { damage } else { accepted }
+            } else {
+                damage
+            };
             self.boat_damage_events
                 .as_ref()
                 .map_or(Some(damage), |listener| {
@@ -381,16 +425,21 @@ impl Simulation {
                     })
                 })
         };
-        let Some(amount) = event(damage, false).filter(|amount| amount.is_finite()) else {
+        let accepted = (bolt.is_none() || !boat.invulnerable)
+            .then(|| event(damage, false))
+            .flatten()
+            .filter(|amount| amount.is_finite());
+        if let Some(amount) = accepted {
+            boat.damage = (boat.damage + amount * 10.).clamp(-f32::MAX, f32::MAX);
+        } else if bolt.is_none() {
             return Ok(false);
-        };
-        boat.damage = (boat.damage + amount * 10.).clamp(-f32::MAX, f32::MAX);
+        }
         let creative = player > 0
             && self
                 .players
                 .state(player)
                 .is_some_and(|p| p.mode == GameMode::Creative);
-        let mut destroy = creative || boat.damage > 40.;
+        let mut destroy = accepted.is_some() && (creative || boat.damage > 40.);
         if destroy && event(boat.damage, true).is_none() {
             boat.damage = 40.;
             destroy = false;
@@ -414,7 +463,7 @@ impl Simulation {
             None
         };
         {
-            // tick_shots holds the checkpoint guard across projectile damage.
+            // The caller holds the checkpoint guard across damage publication.
             let mut groups = self.boats.lock().unwrap();
             let Some(group) = groups.get_mut(&key) else {
                 return Ok(false);
@@ -430,13 +479,17 @@ impl Simulation {
                 drop(groups);
                 removal.publish(self, ground);
             } else {
-                boat.hurt_dir = -boat.hurt_dir;
-                boat.hurt_time = 10;
+                if accepted.is_some() {
+                    boat.hurt_dir = -boat.hurt_dir;
+                    boat.hurt_time = 10;
+                }
                 group[index] = boat;
             }
         }
-        Feedback::hit(&original, player, destroy && !discard).send(self, chunks);
-        Ok(true)
+        if accepted.is_some() {
+            Feedback::hit(&original, player, destroy && !discard).send(self, chunks);
+        }
+        Ok(accepted.is_some())
     }
 
     pub(in crate::play::world::mobs) fn command_vehicle(

@@ -2,8 +2,8 @@
 //! bytes with the pinned Brigadier dispatcher and Canvas game codecs.
 use rustolia::chunk_wire::ChunkIds;
 use rustolia::commands::{
-    BossBarCommand, BossBarOption, BossBarQuery, Command, CommandKind, CommandSet, EffectAction,
-    ExperienceAction, ExperienceUnit, GameMode, ScoreOperation, ScoreSuggestions,
+    BossBarCommand, BossBarOption, BossBarQuery, ClockAction, Command, CommandKind, CommandSet,
+    EffectAction, ExperienceAction, ExperienceUnit, GameMode, ScoreOperation, ScoreSuggestions,
     ScoreboardCommand, StopwatchCommand, TeamCommand, TeamOption, TimeQuery, TriggerAction,
 };
 use rustolia::nbt::Tag;
@@ -164,6 +164,16 @@ const PARSE: &[&str] = &[
     "time query daytime",
     "time query",
     "time add 1",
+    "time add -1.25s",
+    "time pause",
+    "time resume",
+    "time rate 2.5",
+    "time rate 0",
+    "time of the_end set 5t",
+    "time of the_end pause",
+    "time of minecraft:overworld query minecraft:moon repetition",
+    "time of the_end query gametime",
+    "time query moon",
     "time set day",
     "time set minecraft:midnight",
     "time set noon",
@@ -1427,6 +1437,23 @@ fn parse(input: &str, registry: &RegistrySnapshot) -> String {
             }
         ),
         Command::TimeSet(ticks) => format!("set {ticks}"),
+        Command::Clock { clock, action } => {
+            let prefix = clock.map_or_else(String::new, |id| format!("of {id} "));
+            let action = match action {
+                ClockAction::QueryTime => "query time".into(),
+                ClockAction::QueryTimeline { id, repetition } => {
+                    let suffix = if repetition { " repetition" } else { "" };
+                    format!("query {id}{suffix}")
+                }
+                ClockAction::Set(ticks) => format!("set {ticks}"),
+                ClockAction::SetMarker(id) => format!("marker {id}"),
+                ClockAction::Add(ticks) => format!("add {ticks}"),
+                ClockAction::Pause(true) => "pause".into(),
+                ClockAction::Pause(false) => "resume".into(),
+                ClockAction::Rate(rate) => format!("rate {rate}"),
+            };
+            format!("{prefix}{action}")
+        }
         Command::Weather(_, _) => "weather".into(),
         Command::TimeQuery(query) => format!(
             "query {}",

@@ -930,7 +930,7 @@ abstract class LiveHost {
                 case 89 -> EnvironmentEvents.egg(this, ByteBuffer.wrap(data, 0, length));
                 case 84 -> ExplosionEvents.dispatch(this, data, length);
                 case 130, 131, 132 -> ArrowEvents.dispatch(this, null, action, data, length);
-                case 124, 125, 126, 127, 128, 134 -> LightningEvents.dispatch(this, null, action, data, length);
+                case 124, 125, 126, 127, 128, 134, 240 -> LightningEvents.dispatch(this, null, action, data, length);
                 case 120, 121, 122, 123 -> CreeperEvents.dispatch(this, action, data, length);
                 case 99 -> ExplosionEvents.dragon(this, data, length);
                 case 35 -> FireEvents.dispatch(this, data, length);

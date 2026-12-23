@@ -73,6 +73,7 @@ impl Simulation {
             showing_base: true,
             beam: Some(FOCUS),
             invulnerable: true,
+            fire_ticks: 0,
             pose: EntityPose {
                 pos: [
                     f64::from(x) + 0.5,

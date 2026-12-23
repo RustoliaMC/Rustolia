@@ -244,6 +244,7 @@ impl Resident {
                     beam,
                     showing_base: flag(fields, "ShowBottom", true)?,
                     invulnerable: record.state.invulnerable,
+                    fire_ticks: record.state.fire_ticks as i16,
                 })
             }
             "minecraft:shulker_bullet" => {
@@ -448,6 +449,9 @@ impl Resident {
                 let mut fields = EntityRecord::create("minecraft:end_crystal", uuid, pose)?;
                 fields.insert("ShowBottom", Tag::Byte(v.showing_base.into()));
                 fields.insert("Invulnerable", Tag::Byte(v.invulnerable.into()));
+                if v.fire_ticks != 0 {
+                    fields.insert("Fire", Tag::Short(v.fire_ticks));
+                }
                 if let Some(beam) = v.beam {
                     fields.insert("beam_target", Tag::IntArray(beam.to_vec()));
                 }

@@ -41,7 +41,6 @@ fn transfer_lightning_conversion(from: &Mob, to: &mut Mob) {
     let piglin = to.kind == Kind::ZombifiedPiglin;
     from.transfer_single_conversion(to, false, piglin);
     to.pose = from.pose;
-    to.persistent = true;
     to.invisible_tag = from.invisible_tag;
     to.brain.unaware = from.brain.unaware;
     to.brain.head_yaw = from.brain.head_yaw;
@@ -325,7 +324,7 @@ impl Simulation {
         Ok(id)
     }
 
-    fn bolt_event(
+    pub(in crate::play::world::mobs) fn bolt_event(
         &self,
         live: &Arc<TickWorld>,
         loaded: &Loaded,
@@ -404,7 +403,7 @@ impl Simulation {
                 }
             }
             if !bolt.visual_only {
-                self.lightning_contacts(chunks, ground, bolt.source)?;
+                self.lightning_contacts(chunks, ground, flow, bolt.source)?;
             }
         }
         let mut bolts = self.lightning.lock().unwrap();
@@ -429,6 +428,7 @@ impl Simulation {
         &self,
         chunks: &mut Chunks,
         ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
         bolt: LightningSource,
     ) -> io::Result<()> {
         let Some(live) = self.owner.upgrade() else {
@@ -439,6 +439,17 @@ impl Simulation {
             min: [x - 3., y - 3., z - 3.],
             max: [x + 3., y + 9., z + 3.],
         };
+        let center = bolt.2.chunk();
+        let vehicles = self
+            .projectile_vehicles(chunks, &live, center)
+            .into_iter()
+            .filter(|boat| bounds.intersects_entity(&boat.body()))
+            .collect::<Vec<_>>();
+        let crystals = self
+            .projectile_crystals(chunks, &live, center)
+            .into_iter()
+            .filter(|crystal| bounds.intersects_entity(&crystal.bounds()))
+            .collect::<Vec<_>>();
         // Use the pre-hit item/orb set. Newly spilled contents and
         // loot from a casualty participate only on a subsequent pulse.
         ground.lightning(chunks, &live, bounds, |loaded, item| {
@@ -460,7 +471,7 @@ impl Simulation {
             }
         }
         let mut victims = Vec::new();
-        self.area_targets(chunks, &live, bolt.2.chunk(), |pos, index, mob| {
+        self.area_targets(chunks, &live, center, |pos, index, mob| {
             if bounds.intersects_entity(&mob.body(mob.pose.pos)) {
                 victims.push((pos, index, mob.clone()));
             }
@@ -519,18 +530,47 @@ impl Simulation {
                 continue;
             }
             if mob.kind == Kind::Villager && self.difficulty() != Difficulty::Peaceful {
-                let mut witch = self.spawn_at(Kind::Witch, mob.pose, true)?;
+                let mut witch = self.spawn_at(Kind::Witch, mob.pose, false)?;
                 transfer_lightning_conversion(&mob, &mut witch);
-                let spawn = self.approve_creature(&witch, CreatureSpawnReason::Lightning, || {
-                    loaded.chunk.read().unwrap().clone()
-                });
-                // A spawn veto leaves the villager untouched.
-                if spawn {
-                    conversions.push((pos, (mob.id, mob.uuid), Some(witch)));
+                let action = LightningAction::VillagerZap {
+                    villager_id: mob.id,
+                    villager: hit(&mob),
+                    witch_id: witch.id,
+                    witch: hit(&witch),
+                };
+                if self.bolt_event(&live, loaded, bolt, action).is_some() {
+                    farming::precipitation::with_level_random(|random| {
+                        witch.spawn_traits(random);
+                        Ok(())
+                    })?;
+                    witch.persistent = true;
+                    self.release_lightning_pois(chunks, &live, &mut mob);
+                    let loaded = &chunks[&pos];
+                    let transform = self.conversion_events.as_ref().is_none_or(|event| {
+                        let chunk = loaded.chunk.read().unwrap().clone();
+                        event(crate::play::ConversionEvent {
+                            stage: crate::play::ConversionStage::Transform,
+                            reason: crate::play::ConversionReason::Lightning,
+                            original_id: mob.id,
+                            original: hit(&mob),
+                            converted_id: witch.id,
+                            converted: hit(&witch),
+                            chunk,
+                            owner: live.clone(),
+                        })
+                    });
+                    if transform {
+                        let spawn =
+                            self.approve_creature(&witch, CreatureSpawnReason::Lightning, || {
+                                loaded.chunk.read().unwrap().clone()
+                            });
+                        conversions.push((pos, (mob.id, mob.uuid), spawn.then_some(witch)));
+                        continue;
+                    }
                 }
-                continue;
             }
 
+            let loaded = &chunks[&pos];
             mob.fire_ticks = mob.fire_ticks.saturating_add(1);
             if mob.fire_ticks == 0 {
                 let action = LightningAction::Combust(mob.id, hit(&mob));
@@ -551,19 +591,128 @@ impl Simulation {
                 sequence,
             });
         }
-        if impacts.is_empty() && conversions.is_empty() {
-            return Ok(());
-        }
-        // The owner retains these cells through both event stages. Publish
-        // indexed hits before removals, which could shift a later victim.
-        {
+        // Publish indexed mob hits before conversions can shift a later victim.
+        if !impacts.is_empty() {
             let _guard = self.rewards.read().unwrap();
             self.publish_area_impacts(chunks, ground, impacts)?;
         }
         if !conversions.is_empty() {
             self.publish_lightning_conversions(chunks, &live, conversions);
         }
+        for boat in vehicles {
+            let current = self
+                .boats
+                .lock()
+                .unwrap()
+                .get(&boat.pose.chunk())
+                .and_then(|group| {
+                    group
+                        .iter()
+                        .find(|b| b.id == boat.id && b.uuid == boat.uuid)
+                        .cloned()
+                });
+            if let Some(current) = current {
+                let _guard = self.rewards.read().unwrap();
+                self.hit_direct_vehicle(
+                    chunks,
+                    &live,
+                    ground,
+                    current,
+                    5.,
+                    -1,
+                    [0; 16],
+                    Some(bolt),
+                )?;
+            }
+        }
+        for crystal in crystals {
+            let prime = {
+                let _guard = self.rewards.read().unwrap();
+                self.hit_direct_crystal(chunks, &live, crystal, 5., -1, Some(bolt))
+            };
+            if let Some(prime) = prime {
+                let result = farming::blast::crystal(
+                    self,
+                    chunks,
+                    ground,
+                    flow,
+                    crystal.pose.pos,
+                    &crystal,
+                    -1,
+                    prime,
+                );
+                self.dragon_crystal_destroyed(crystal.id, crystal.pose.pos, -1);
+                result?;
+            }
+        }
         Ok(())
+    }
+
+    fn release_lightning_pois(&self, chunks: &mut Chunks, live: &TickWorld, mob: &mut Mob) {
+        let clear = |mob: &mut Mob| {
+            let v = &mut mob.villager;
+            [
+                (v.home.take(), Some("minecraft:home")),
+                (v.job.take(), Some(v.profession)),
+                (v.potential_job.take(), None),
+                (v.meeting.take(), Some("minecraft:meeting")),
+            ]
+        };
+        let pois = clear(mob);
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(group) = state.by_chunk.get_mut(&mob.pose.chunk())
+                && let Some(current) = Arc::make_mut(group)
+                    .iter_mut()
+                    .find(|m| m.id == mob.id && m.uuid == mob.uuid)
+            {
+                clear(current);
+            }
+        }
+        // Saved Java tickets can overlap the live memory reservation. Drop
+        // the saved ticket on its owner before leaving a stale claim behind.
+        for (pos, expected) in pois {
+            let Some(pos @ [x, y, z]) = pos else {
+                continue;
+            };
+            let key = ChunkPos::new(x >> 4, z >> 4);
+            let release = move |chunks: &mut Chunks| {
+                let Some(loaded) = chunks.get_mut(&key).filter(|l| l.editable && !l.copied) else {
+                    return;
+                };
+                let site = loaded
+                    .chunk
+                    .read()
+                    .unwrap()
+                    .block(x, y, z)
+                    .and_then(crate::auxiliary::PoiType::for_block);
+                if let Some(kind) = site.filter(|kind| match expected {
+                    Some(id) => kind.id == id,
+                    None => {
+                        kind.max_tickets != 0
+                            && !matches!(kind.id, "minecraft:home" | "minecraft:meeting")
+                    }
+                }) && let Some(claim) = loaded
+                    .village_claims
+                    .iter_mut()
+                    .find(|c| c.pos == pos && c.kind == kind)
+                {
+                    claim.count -= 1;
+                    loaded.village_claims.retain(|c| c.count > 0);
+                }
+            };
+            if live.owns(key) {
+                release(chunks);
+            } else if let Some(world) = self.gateway_world.get().and_then(Weak::upgrade) {
+                let data_key = world.data_key.clone();
+                let _ = live.queue_task_with_data(
+                    key,
+                    crate::queue::QueueKind::Chunk,
+                    crate::queue::Priority::Normal,
+                    move |mut data| release(&mut data.get_or_create(&data_key).lock()),
+                );
+            }
+        }
     }
 
     fn publish_lightning_conversions(
@@ -591,7 +740,11 @@ impl Simulation {
                     replacement.as_ref().map(|mob| (mob.id, mob.uuid)),
                 );
                 if let Some(mut mob) = replacement.take() {
+                    let left_handed = mob.gear.left;
                     transfer_lightning_conversion(current, &mut mob);
+                    if mob.kind == Kind::Witch {
+                        mob.gear.left = left_handed;
+                    }
                     if let Some(rider) = current
                         .front_rider()
                         .filter(|_| current.mob_passenger().is_none())
@@ -678,8 +831,11 @@ fn lightning_converts_motion_effects_and_both_sides_of_passenger_links() -> io::
     use crate::play::CENTER;
 
     let root = tempfile::tempdir()?;
-    let (world, executor, _) =
-        super::live_loot_tests::world(root.path(), &[], PlaySettings::default())?;
+    let settings = PlaySettings {
+        boat_damage_events: Some(Arc::new(|_| None)),
+        ..PlaySettings::default()
+    };
+    let (world, executor, _) = super::live_loot_tests::world(root.path(), &[], settings)?;
     let (_view, _) = world.watch(CENTER)?;
     let residents = world.mobs.clone();
     let ground = world.ground.clone();
@@ -738,6 +894,7 @@ fn lightning_converts_motion_effects_and_both_sides_of_passenger_links() -> io::
         sim.lightning_contacts(
             chunks,
             ground.get().unwrap(),
+            None,
             (sim.allocate()?, [4; 16], pose),
         )?;
 
@@ -781,6 +938,259 @@ fn lightning_converts_motion_effects_and_both_sides_of_passenger_links() -> io::
                     && mob.invisible_tag
             );
         }
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn villager_lightning_respects_zap_transform_and_spawn_vetoes() -> io::Result<()> {
+    use crate::play::{CENTER, ConversionReason, ConversionStage};
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let zap_calls = calls.clone();
+    let transform_calls = calls.clone();
+    let spawn_calls = calls.clone();
+    let settings = PlaySettings {
+        lightning_events: Some(Arc::new(move |event| match event.action {
+            LightningAction::VillagerZap {
+                villager, witch, ..
+            } => {
+                assert_eq!(witch.kind, "minecraft:witch");
+                zap_calls.lock().unwrap().push("zap");
+                (villager.pose.pos[1] != 94.).then_some(0.)
+            }
+            LightningAction::Combust(_, _) => {
+                zap_calls.lock().unwrap().push("combust");
+                Some(3.)
+            }
+            _ => Some(0.),
+        })),
+        conversion_events: Some(Arc::new(move |event| {
+            assert_eq!(event.reason, ConversionReason::Lightning);
+            assert_eq!(event.stage, ConversionStage::Transform);
+            assert_eq!(event.original.kind, "minecraft:villager");
+            assert_eq!(event.converted.kind, "minecraft:witch");
+            transform_calls.lock().unwrap().push("transform");
+            event.original.pose.pos[1] != 114.
+        })),
+        creature_spawn_events: Some(Arc::new(move |event| {
+            assert_eq!(event.reason, CreatureSpawnReason::Lightning);
+            assert_eq!(event.kind, "minecraft:witch");
+            spawn_calls.lock().unwrap().push("spawn");
+            event.pose.pos[1] != 134.
+        })),
+        ..PlaySettings::default()
+    };
+    let root = tempfile::tempdir()?;
+    let (world, executor, _) = super::live_loot_tests::world(root.path(), &[], settings)?;
+    let (view, _) = world.watch(CENTER)?;
+    let poi = [41, 92, 40];
+    let registry = world.registry.as_ref().unwrap();
+    let composter = registry
+        .block_state(registry.default_block_state("minecraft:composter").unwrap())
+        .unwrap()
+        .pairs()
+        .fold(
+            crate::chunk::BlockState::new("minecraft:composter"),
+            |state, (key, value)| state.with_property(key, value),
+        );
+    world.set_block(&view, poi, composter)?;
+    let residents = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        for (y, stages, outcome) in [
+            (94., &["zap", "combust"][..], Some(Kind::Villager)),
+            (
+                114.,
+                &["zap", "transform", "combust"][..],
+                Some(Kind::Villager),
+            ),
+            (134., &["zap", "transform", "spawn"][..], None),
+            (154., &["zap", "transform", "spawn"][..], Some(Kind::Witch)),
+        ] {
+            let pose = EntityPose {
+                pos: [40.5, y, 40.5],
+                ..Default::default()
+            };
+            let mut mob = sim.spawn_at(Kind::Villager, pose, false)?;
+            let health = mob.health;
+            mob.villager.job = Some(poi);
+            mob.villager.profession = "minecraft:farmer";
+            chunks.get_mut(&CENTER).unwrap().village_claims = vec![Claim {
+                pos: poi,
+                kind: crate::auxiliary::PoiType::get("minecraft:farmer").unwrap(),
+                count: 1,
+            }];
+            mob.fire_ticks = -1;
+            sim.state.lock().unwrap().insert(mob);
+            sim.lightning_contacts(
+                chunks,
+                ground.get().unwrap(),
+                None,
+                (sim.allocate()?, [4; 16], pose),
+            )?;
+            assert_eq!(chunks[&CENTER].village_claims.len(), usize::from(y == 94.));
+            assert_eq!(&*calls.lock().unwrap(), stages);
+            calls.lock().unwrap().clear();
+            let state = sim.state.lock().unwrap();
+            let mob = state
+                .by_chunk
+                .get(&CENTER)
+                .into_iter()
+                .flat_map(|group| group.iter())
+                .find(|mob| mob.pose == pose);
+            assert_eq!(mob.map(|mob| mob.kind), outcome);
+            if let Some(mob) = mob {
+                if mob.kind == Kind::Villager {
+                    assert_eq!(mob.health, health - 5.);
+                    assert_eq!(mob.fire_ticks, 60);
+                    assert_eq!(mob.villager.job.is_some(), y == 94.);
+                } else {
+                    assert!(mob.persistent);
+                }
+            }
+        }
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn lightning_hurts_vehicles_and_primes_crystals_with_independent_vetoes() -> io::Result<()> {
+    use crate::play::{CENTER, LightningVehicleAction};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let prime_count = Arc::new(AtomicUsize::new(0));
+    let primes = prime_count.clone();
+    let combust_count = Arc::new(AtomicUsize::new(0));
+    let combusts = combust_count.clone();
+    let settings = PlaySettings {
+        lightning_events: Some(Arc::new(move |event| match event.action {
+            LightningAction::Vehicle {
+                vehicle, action, ..
+            } => match action {
+                LightningVehicleAction::Combust => Some(2.),
+                LightningVehicleAction::Damage(amount) => {
+                    assert_eq!(amount, 5.);
+                    assert_ne!(vehicle.uuid, [9; 16]);
+                    (vehicle.uuid != [2; 16]).then_some(amount)
+                }
+                LightningVehicleAction::Destroy(amount) => {
+                    assert_eq!(amount, 50.);
+                    (vehicle.uuid != [3; 16]).then_some(0.)
+                }
+            },
+            LightningAction::Crystal {
+                uuid,
+                damage: Some(damage),
+                ..
+            } => {
+                assert_eq!(damage, 5.);
+                (uuid != [5; 16]).then_some(0.)
+            }
+            LightningAction::Crystal {
+                uuid, damage: None, ..
+            } => {
+                assert_eq!(uuid, [4; 16]);
+                combusts.fetch_add(1, Ordering::Relaxed);
+                Some(2.)
+            }
+            _ => Some(0.),
+        })),
+        crystal_prime_events: Some(Arc::new(move |event| {
+            primes.fetch_add(1, Ordering::Relaxed);
+            (event.uuid != [6; 16]).then_some((6., false))
+        })),
+        ..PlaySettings::default()
+    };
+    let root = tempfile::tempdir()?;
+    let (world, executor, _) = super::live_loot_tests::world(root.path(), &[], settings)?;
+    let (_view, _) = world.watch(CENTER)?;
+    let residents = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        let pose = |x, y| EntityPose {
+            pos: [x, y, 40.5],
+            ..Default::default()
+        };
+        let boat_pos = pose(40.5, 94.);
+        let boats = [
+            (1, boat_pos, "minecraft:oak_boat"),
+            (2, boat_pos, "minecraft:oak_boat"),
+            (3, boat_pos, "minecraft:minecart"),
+            (8, pose(46.5, 94.), "minecraft:oak_boat"),
+            (9, boat_pos, "minecraft:oak_boat"),
+        ];
+        for (tag, pose, kind) in boats {
+            let mut boat = Boat::new(sim.allocate()?, [tag; 16], kind, pose);
+            boat.fire_ticks = -1;
+            boat.invulnerable = tag == 9;
+            sim.boats
+                .lock()
+                .unwrap()
+                .entry(CENTER)
+                .or_default()
+                .push(boat);
+        }
+        sim.lightning_contacts(
+            chunks,
+            ground.get().unwrap(),
+            None,
+            (sim.allocate()?, [0; 16], boat_pos),
+        )?;
+        {
+            let all = sim.boats.lock().unwrap();
+            let boats = &all[&CENTER];
+            assert_eq!(boats.len(), 4);
+            for (tag, damage, fire) in [(2, 0., 40), (3, 40., 40), (8, 0., -1), (9, 0., 40)] {
+                let boat = boats.iter().find(|boat| boat.uuid == [tag; 16]).unwrap();
+                assert_eq!((boat.damage, boat.fire_ticks), (damage, fire));
+            }
+        }
+
+        for tag in 4..=7u8 {
+            let strike = pose(40.5, 114. + f64::from(tag - 4) * 20.);
+            // The center is outside the strike. The crystal's AABB overlaps it.
+            let crystal = Crystal {
+                id: sim.allocate()?,
+                uuid: [tag; 16],
+                pose: pose(44., strike.pos[1]),
+                showing_base: false,
+                beam: None,
+                invulnerable: tag == 7,
+                fire_ticks: if tag == 4 { -1 } else { 0 },
+            };
+            sim.placed_crystals.lock().unwrap().publish(crystal);
+            let mut cow = sim.spawn_at(Kind::Cow, pose(46., strike.pos[1]), false)?;
+            cow.no_ai = true;
+            let cow_id = cow.id;
+            sim.state.lock().unwrap().insert(cow);
+            sim.lightning_contacts(
+                chunks,
+                ground.get().unwrap(),
+                None,
+                (sim.allocate()?, [0; 16], strike),
+            )?;
+            assert_eq!(
+                sim.all_crystals().iter().any(|c| c.id == crystal.id),
+                tag != 4
+            );
+            let state = sim.state.lock().unwrap();
+            let cow = state
+                .by_chunk
+                .get(&CENTER)
+                .into_iter()
+                .flat_map(|mobs| mobs.iter())
+                .find(|mob| mob.id == cow_id);
+            assert_eq!(cow.is_none_or(|cow| cow.health < 10.), tag == 4);
+        }
+        assert_eq!(prime_count.load(Ordering::Relaxed), 2);
+        assert_eq!(combust_count.load(Ordering::Relaxed), 1);
         Ok(())
     })??;
     executor.shutdown().unwrap();

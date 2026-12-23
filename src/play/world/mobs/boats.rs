@@ -63,6 +63,7 @@ pub(in crate::play) struct Boat {
     pub(super) name_component: Option<(String, crate::nbt::Tag)>,
     pub name_visible: bool,
     pub fire_ticks: i16,
+    pub(super) invulnerable: bool,
     pub chest: Option<Arc<Vec<Option<Item>>>>,
     pub loot: Option<crate::loot::treasure::ChestRoll>,
     pub(super) loot_refill: Option<(crate::loot::treasure::ChestRoll, Arc<crate::nbt::Compound>)>,
@@ -118,6 +119,7 @@ impl Boat {
         self.name_component = loaded.name_component;
         self.name_visible = loaded.name_visible;
         self.fire_ticks = loaded.fire_ticks;
+        self.invulnerable = loaded.invulnerable;
         self.chest = loaded.chest;
         self.loot = loaded.loot;
         self.loot_refill = loaded.loot_refill;
@@ -197,6 +199,7 @@ impl Boat {
             name_component: None,
             name_visible: false,
             fire_ticks: 0,
+            invulnerable: false,
             chest: Self::container_size(kind).map(|n| Arc::new(vec![None; n])),
             loot: None,
             loot_refill: None,
@@ -246,6 +249,7 @@ impl Boat {
         boat.name_component = self.name_component.clone();
         boat.name_visible = self.name_visible;
         boat.fire_ticks = self.fire_ticks;
+        boat.invulnerable = self.invulnerable;
         boat.scoreboard_tags = self.scoreboard_tags.clone();
         boat.persistent_data = self.persistent_data.clone();
         boat.portal_cooldown = self.portal_cooldown;

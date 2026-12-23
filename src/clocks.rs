@@ -20,8 +20,8 @@ use std::sync::{
 pub const OVERWORLD: &str = "minecraft:overworld";
 pub const THE_END: &str = "minecraft:the_end";
 pub const DAY: &str = "minecraft:day";
-const CLOCKS: &str = "minecraft:world_clock";
-const TIMELINES: &str = "minecraft:timeline";
+pub(crate) const CLOCKS: &str = "minecraft:world_clock";
+pub(crate) const TIMELINES: &str = "minecraft:timeline";
 
 fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, reason.into())

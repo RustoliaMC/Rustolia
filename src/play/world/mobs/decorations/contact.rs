@@ -87,38 +87,18 @@ impl Simulation {
                 return Ok(Some(false));
             };
             return self
-                .hit_projectile_vehicle(chunks, live, ground, vehicle, damage, attacker, shooter)
+                .hit_direct_vehicle(
+                    chunks, live, ground, vehicle, damage, attacker, shooter, None,
+                )
                 .map(Some);
         }
         let Some(c) = crystal else {
             return Ok(None);
         };
-        if c.invulnerable
-            || self.crystal_hit_events.as_ref().is_some_and(|event| {
-                self.owner.upgrade().is_none_or(|owner| {
-                    !event(crate::play::CrystalHitEvent {
-                        entity: c.id,
-                        uuid: c.uuid,
-                        attacker,
-                        center: c.pose.pos,
-                        dimension: self.dimension,
-                        showing_base: c.showing_base,
-                        damage,
-                        owner,
-                    })
-                })
-            })
-        {
-            return Ok(Some(false));
-        }
-        let Some((radius, fire)) =
-            self.prime_crystal(chunks, c, (attacker > 0).then_some((attacker, damage)))
+        let Some((radius, fire)) = self.hit_direct_crystal(chunks, live, c, damage, attacker, None)
         else {
             return Ok(Some(false));
         };
-        if !self.remove_crystal(c.id) {
-            return Ok(Some(false));
-        }
         pending.push((
             c.pose.pos,
             BlastSource::Crystal {

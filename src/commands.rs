@@ -4,8 +4,8 @@
 //! world bounds and effects. Parsing does not touch live world state.
 //!
 //! This is a subset of the pinned command tree. It uses an unsigned greedy
-//! string for local /say and a literal day timeline. /team and /scoreboard
-//! accept @s. Player and entity arguments use the shared selector parser.
+//! string for local /say. /team and /scoreboard accept @s. Player and entity
+//! arguments use the shared selector parser.
 
 use crate::command_args::coordinates::CoordinateSource;
 
@@ -204,6 +204,17 @@ pub enum TimeQuery {
     DayRepetition,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClockAction {
+    QueryTime,
+    QueryTimeline { id: String, repetition: bool },
+    Set(i32),
+    SetMarker(String),
+    Add(i32),
+    Pause(bool),
+    Rate(f32),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PackPosition {
     First,
@@ -288,6 +299,10 @@ pub enum Command {
     TimeQuery(TimeQuery),
     TimeSet(i32),
     TimeMarker(&'static str),
+    Clock {
+        clock: Option<String>,
+        action: ClockAction,
+    },
     Sound {
         target: Option<String>,
         action: SoundAction,
@@ -643,8 +658,11 @@ impl CommandSet {
             (Teleport, "/tp [player] <x> <y> <z>"),
             (Teleport, "/tp [player] <destination>"),
             (TellRaw, "/tellraw <@s|@a|player> <message>"),
-            (TimeSet, "/time set <time>"),
-            (TimeQuery, "/time query <time|gametime|day [repetition]>"),
+            (TimeSet, "/time [of <clock>] set <time|timemarker>"),
+            (TimeSet, "/time [of <clock>] add <time>"),
+            (TimeSet, "/time [of <clock>] <pause|resume|rate <rate>>"),
+            (TimeQuery, "/time query gametime"),
+            (TimeQuery, "/time [of <clock>] query <time|timeline [repetition]>"),
             (Title, "/title <@s|@a|player> <clear|reset|title|subtitle|actionbar|times> ..."),
             (Trigger, "/trigger <objective> [add|set <value>]"),
             (Weather, "/weather <clear|rain|thunder> [duration]"),
@@ -902,7 +920,7 @@ impl CommandSet {
             }
             CommandKind::Teleport => execute::teleport(args, origin),
             CommandKind::SetBlock => block::set(args, source, registry),
-            CommandKind::TimeQuery | CommandKind::TimeSet => self.parse_time(args),
+            CommandKind::TimeQuery | CommandKind::TimeSet => self.parse_time(args, registry),
             CommandKind::Stopwatch => parse_stopwatch(args),
             CommandKind::Trigger => scoreboard::trigger(args),
             CommandKind::Weather => parse_weather(args),
@@ -1059,33 +1077,87 @@ impl CommandSet {
         self.contains(kind).then_some(kind)
     }
 
-    fn parse_time(self, args: &str) -> Result<Command, CommandError> {
-        match args.split_once(' ') {
-            Some(("query", target)) if self.contains(CommandKind::TimeQuery) => {
-                Ok(Command::TimeQuery(match target {
-                    "gametime" => TimeQuery::GameTime,
-                    "time" => TimeQuery::Time,
-                    "day" => TimeQuery::Day,
-                    "day repetition" => TimeQuery::DayRepetition,
-                    _ => return Err(UNKNOWN),
-                }))
-            }
-            Some(("set", value)) if self.contains(CommandKind::TimeSet) => {
-                if let Some((marker, _)) = MARKERS.iter().find(|(name, _)| {
-                    *name == value || name.strip_prefix("minecraft:") == Some(value)
-                }) {
-                    return Ok(Command::TimeMarker(marker));
+    fn parse_time(self, args: &str, registry: &RegistrySnapshot) -> Result<Command, CommandError> {
+        use crate::clocks::{CLOCKS, DAY, TIMELINES};
+
+        let resource = |kind, raw| {
+            let id = block::qualified(raw);
+            registry
+                .id(kind, &id)
+                .is_some()
+                .then_some(id)
+                .ok_or(UNKNOWN)
+        };
+        let (clock, args) = if let Some(args) = args.strip_prefix("of ") {
+            let (clock, args) = args.split_once(' ').ok_or(UNKNOWN)?;
+            (Some(resource(CLOCKS, clock)?), args)
+        } else {
+            (None, args)
+        };
+        let (verb, value) = args.split_once(' ').unwrap_or((args, ""));
+        let action = match verb {
+            "query" if self.contains(CommandKind::TimeQuery) => match value {
+                "gametime" if clock.is_none() => {
+                    return Ok(Command::TimeQuery(TimeQuery::GameTime));
                 }
-                let (number, unit) =
-                    time_number(value).ok_or(CommandError("Expected a time or marker"))?;
-                let ticks = time_ticks(number, unit)?;
-                if ticks < 0 {
-                    return Err(CommandError("Time cannot be negative"));
+                "time" if clock.is_none() => return Ok(Command::TimeQuery(TimeQuery::Time)),
+                "time" => ClockAction::QueryTime,
+                _ => {
+                    let (raw, repetition) = match value.split_once(' ') {
+                        Some((raw, "repetition")) => (raw, true),
+                        None => (value, false),
+                        _ => return Err(UNKNOWN),
+                    };
+                    let id = resource(TIMELINES, raw)?;
+                    if clock.is_none() && id == DAY {
+                        return Ok(Command::TimeQuery(if repetition {
+                            TimeQuery::DayRepetition
+                        } else {
+                            TimeQuery::Day
+                        }));
+                    }
+                    ClockAction::QueryTimeline { id, repetition }
                 }
-                Ok(Command::TimeSet(ticks))
+            },
+            _ if !self.contains(CommandKind::TimeSet) => return Err(UNKNOWN),
+            "set" => {
+                if let Some(ticks) =
+                    time_number(value).and_then(|(number, unit)| time_ticks(number, unit).ok())
+                {
+                    if ticks < 0 {
+                        return Err(CommandError("Time cannot be negative"));
+                    }
+                    if clock.is_none() {
+                        return Ok(Command::TimeSet(ticks));
+                    }
+                    ClockAction::Set(ticks)
+                } else {
+                    let id = stopwatch_id(value)
+                        .filter(|_| !value.is_empty())
+                        .ok_or(UNKNOWN)?;
+                    if clock.is_none()
+                        && let Some((marker, _)) = MARKERS.iter().find(|(name, _)| *name == id)
+                    {
+                        return Ok(Command::TimeMarker(marker));
+                    }
+                    ClockAction::SetMarker(id)
+                }
             }
-            _ => Err(UNKNOWN),
-        }
+            "add" => {
+                let (number, unit) = time_number(value).ok_or(UNKNOWN)?;
+                ClockAction::Add(time_ticks(number, unit)?)
+            }
+            "pause" | "resume" if args == verb => ClockAction::Pause(verb == "pause"),
+            "rate" if value.chars().all(numeric) => ClockAction::Rate(
+                value
+                    .parse()
+                    .ok()
+                    .filter(|value| (1.0e-5..=1000.).contains(value))
+                    .ok_or(UNKNOWN)?,
+            ),
+            _ => return Err(UNKNOWN),
+        };
+        Ok(Command::Clock { clock, action })
     }
 }
 
@@ -1527,10 +1599,11 @@ mod tests {
     #[test]
     fn marker_values_and_java_tick_rounding() {
         let set = CommandSet::all();
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
         for &(marker, _) in MARKERS {
             for input in [marker, marker.strip_prefix("minecraft:").unwrap()] {
                 assert_eq!(
-                    set.parse_time(&format!("set {input}")),
+                    set.parse_time(&format!("set {input}"), &registry),
                     Ok(Command::TimeMarker(marker))
                 );
             }
@@ -1543,20 +1616,26 @@ mod tests {
             ("2.49t", 2),
         ] {
             assert_eq!(
-                set.parse_time(&format!("set {input}")),
+                set.parse_time(&format!("set {input}"), &registry),
                 Ok(Command::TimeSet(expected))
             );
         }
-        for invalid in ["set 1m", "set -1", "set 1e2", "set dawn", "query daytime"] {
-            assert!(set.parse_time(invalid).is_err(), "{invalid}");
+        for invalid in [
+            "add 1m",
+            "set -1",
+            "add 1e2",
+            "set dawn extra",
+            "query daytime",
+        ] {
+            assert!(set.parse_time(invalid, &registry).is_err(), "{invalid}");
         }
         assert!(
             set.without(CommandKind::TimeSet)
-                .parse_time("set noon")
+                .parse_time("set noon", &registry)
                 .is_err()
         );
         assert_eq!(
-            set.parse_time("query day repetition"),
+            set.parse_time("query day repetition", &registry),
             Ok(Command::TimeQuery(TimeQuery::DayRepetition))
         );
     }

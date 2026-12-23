@@ -187,7 +187,16 @@ final class ConversionEvents {
                 case SKELETON -> new Conversion(EntityType.STRAY, SpawnReason.FROZEN, EntityTransformEvent.TransformReason.FROZEN);
                 case HUSK -> new Conversion(EntityType.ZOMBIE, SpawnReason.DROWNED, EntityTransformEvent.TransformReason.DROWNED);
                 case ZOMBIE -> new Conversion(EntityType.DROWNED, SpawnReason.DROWNED, EntityTransformEvent.TransformReason.DROWNED);
-                case VILLAGER -> new Conversion(EntityType.ZOMBIE_VILLAGER, SpawnReason.INFECTION, EntityTransformEvent.TransformReason.INFECTION);
+                case VILLAGER -> {
+                    int id = input.getInt(input.readerIndex() + Integer.BYTES + 16);
+                    var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.get(id).orElse(null);
+                    if (type != null && type.value() == net.minecraft.world.entity.EntityTypes.WITCH) {
+                        yield new Conversion(EntityType.WITCH, SpawnReason.LIGHTNING,
+                            EntityTransformEvent.TransformReason.LIGHTNING);
+                    }
+                    yield new Conversion(EntityType.ZOMBIE_VILLAGER, SpawnReason.INFECTION,
+                        EntityTransformEvent.TransformReason.INFECTION);
+                }
                 case ZOMBIE_VILLAGER -> new Conversion(EntityType.VILLAGER, SpawnReason.CURED, EntityTransformEvent.TransformReason.CURED);
                 default -> null;
             };

@@ -19,6 +19,7 @@ pub(in crate::play) struct Crystal {
     pub showing_base: bool,
     pub beam: Option<[i32; 3]>,
     pub invulnerable: bool,
+    pub fire_ticks: i16,
 }
 
 impl Crystal {
@@ -240,6 +241,93 @@ impl Simulation {
         }
     }
 
+    pub(super) fn hit_direct_crystal(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        target: Crystal,
+        damage: f32,
+        attacker: i32,
+        bolt: Option<LightningSource>,
+    ) -> Option<(f32, bool)> {
+        let key = target.pose.chunk();
+        let cell = chunks.get(&key).filter(|cell| {
+            live.owns(key) && self.gameplay_editable(cell) && cell.writing.strong_count() == 0
+        })?;
+        let spike = self.spikes.lock().unwrap().as_ref().and_then(|spikes| {
+            spikes
+                .live
+                .iter()
+                .flatten()
+                .find(|c| c.id == target.id)
+                .copied()
+        });
+        let c = spike.or_else(|| self.placed_crystals.lock().unwrap().get(target.id))?;
+        if c.uuid != target.uuid || c.pose.chunk() != key {
+            return None;
+        }
+        let owner = self.owner.upgrade()?;
+        if let Some(bolt) = bolt {
+            let event = |damage| {
+                self.bolt_event(
+                    &owner,
+                    cell,
+                    bolt,
+                    LightningAction::Crystal {
+                        id: c.id,
+                        uuid: c.uuid,
+                        pose: c.pose,
+                        showing_base: c.showing_base,
+                        damage,
+                    },
+                )
+            };
+            let mut ticks = c.fire_ticks.saturating_add(1);
+            if ticks == 0 {
+                ticks = event(None)
+                    .filter(|seconds| seconds.is_finite())
+                    .map_or(-1, |seconds| (seconds.max(0.) * 20.).floor() as i16);
+            }
+            let mut guard = self.spikes.lock().unwrap();
+            if let Some(spike) = guard.as_mut().and_then(|s| {
+                s.live
+                    .iter_mut()
+                    .flatten()
+                    .find(|crystal| crystal.id == c.id)
+            }) {
+                spike.fire_ticks = ticks;
+            } else {
+                drop(guard);
+                self.placed_crystals
+                    .lock()
+                    .unwrap()
+                    .set_fire_ticks(c.id, ticks);
+            }
+            if !c.invulnerable {
+                event(Some(damage))?;
+            }
+        }
+        if c.invulnerable {
+            return None;
+        }
+        if self.crystal_hit_events.as_ref().is_some_and(|event| {
+            !event(crate::play::CrystalHitEvent {
+                entity: c.id,
+                uuid: c.uuid,
+                attacker,
+                center: c.pose.pos,
+                dimension: self.dimension,
+                showing_base: c.showing_base,
+                damage,
+                owner: owner.clone(),
+            })
+        }) {
+            return None;
+        }
+        let prime = self.prime_crystal(chunks, c, (attacker > 0).then_some((attacker, damage)))?;
+        self.remove_crystal(c.id).then_some(prime)
+    }
+
     pub(super) fn prime_crystal(
         &self,
         chunks: &Chunks,
@@ -363,6 +451,7 @@ impl World {
                     showing_base: true,
                     beam: None,
                     invulnerable: false,
+                    fire_ticks: 0,
                     pose: EntityPose {
                         pos: [
                             f64::from(x) + 0.5,

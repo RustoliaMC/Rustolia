@@ -115,7 +115,9 @@ pub use events::{GroundDamageEvent, GroundDamageEvents};
 pub use events::{HorseEvent, HorseEvents};
 pub use events::{ItemFrameAction, ItemFrameEvent, ItemFrameEvents};
 pub use events::{KnotEvent, KnotEvents, LeashEvent, LeashEvents, LeashKnot};
-pub use events::{LightningAction, LightningEvent, LightningEvents, LightningSource};
+pub use events::{
+    LightningAction, LightningEvent, LightningEvents, LightningSource, LightningVehicleAction,
+};
 pub use events::{MobDeathDecision, MobDeathEvent, MobDeathEvents, TargetEvent, TargetEvents};
 pub use events::{
     MobPortalAction, MobPortalDecision, MobPortalEvent, MobPortalEvents, PortalActor,

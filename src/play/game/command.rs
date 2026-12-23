@@ -1751,43 +1751,27 @@ impl Player {
                 session.command_result = Some(ticks.rem_euclid(i64::from(i32::MAX)) as i32);
                 session.success(&format!("The time is {ticks}"))
             }
-            Command::TimeQuery(_) | Command::TimeSet(_) | Command::TimeMarker(_) => {
-                let dimension = source.level;
-                let Some(clock) = dimension.default_clock() else {
-                    let id = dimension.id();
-                    let error = team::argument_error(
-                        "commands.time.no_default_clock",
-                        vec![team::string(id)],
-                        format!("There is no default clock in dimension {id}"),
-                    );
-                    return session.system_message(error.component);
+            Command::TimeQuery(_)
+            | Command::TimeSet(_)
+            | Command::TimeMarker(_)
+            | Command::Clock { .. } => {
+                let owner = if world.shared_time {
+                    session
+                        .resolve_world(OVERWORLD)
+                        .ok_or_else(|| invalid("shared clock owner is unavailable"))?
+                } else {
+                    world
                 };
-                // Use the sender's dimension to select the clock, even
-                // when the global owner stores and ticks that clock.
-                let (manager, owner) = match session.cursor.manager.as_ref() {
-                    Some(server) => (
-                        server,
-                        session
-                            .resolve_world(OVERWORLD)
-                            .ok_or_else(|| invalid("shared clock owner is unavailable"))?,
-                    ),
-                    None => (world.time.as_ref().unwrap_or(session.level_time), world),
-                };
-                if let Command::TimeQuery(kind) = command {
-                    return match manager.query_clock(clock, kind) {
-                        Ok(ticks) => {
-                            session.command_result = Some(ticks as i32);
-                            session.success(&format!("The time is {ticks}"))
+                let manager = owner.time.as_ref().unwrap_or(session.level_time);
+                match manager.clock_command(owner, source.level, command) {
+                    Ok((message, result, edited)) => {
+                        if edited {
+                            session.sync_time()?;
                         }
-                        Err(error) => session.command_reply(team::failure(error.to_string())),
-                    };
-                }
-                match manager.set_clock(owner, clock, command) {
-                    Ok(ticks) => {
-                        session.sync_time()?;
-                        session.success(&format!("Set the time to {ticks}"))
+                        session.command_result = Some(result);
+                        session.success(&message)
                     }
-                    Err(error) => session.system_message(time::global_failure(error.to_string())),
+                    Err(error) => session.command_reply(team::failure(error.to_string())),
                 }
             }
             Command::Weather(weather, duration) => {

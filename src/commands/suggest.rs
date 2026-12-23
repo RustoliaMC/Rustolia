@@ -1,6 +1,6 @@
 use super::tree::ROOTS;
 use super::{
-    CommandKind, CommandSet, DIFFICULTIES, MARKERS, MODES, RegistrySnapshot, STOPWATCH_ACTIONS,
+    CommandKind, CommandSet, DIFFICULTIES, MODES, RegistrySnapshot, STOPWATCH_ACTIONS,
     ScoreSuggestions, TEAM_COLLISION, TEAM_COLORS, TEAM_VISIBILITY, WEATHER, block, bossbar, clear,
     coordinates, effect, experience, scoreboard, team, time_number,
 };
@@ -824,7 +824,9 @@ impl CommandSet {
             Some(CommandKind::DefaultGameMode | CommandKind::GameMode) => {
                 Candidates::prefix(input, args, MODES.iter().map(|&(name, _)| name))
             }
-            Some(CommandKind::TimeSet | CommandKind::TimeQuery) => self.suggest_time(input, args),
+            Some(CommandKind::TimeSet | CommandKind::TimeQuery) => {
+                self.suggest_time(input, args, registry)
+            }
             Some(CommandKind::Stopwatch) => match args.split_once(' ') {
                 None => Candidates::prefix(input, args, STOPWATCH_ACTIONS),
                 Some(("query" | "restart" | "remove", name)) if !name.contains(' ') => {
@@ -1143,30 +1145,85 @@ impl CommandSet {
         Candidates::default()
     }
 
-    fn suggest_time(self, input: &str, args: &str) -> Candidates {
+    fn suggest_time(self, input: &str, mut args: &str, registry: &RegistrySnapshot) -> Candidates {
+        use crate::clocks::{CLOCKS, OVERWORLD, TIMELINES, WorldClocks};
+
+        let clocks = registry.entries(CLOCKS).unwrap_or_default();
+        let clock = if let Some(rest) = args.strip_prefix("of ") {
+            let Some((clock, tail)) = rest.split_once(' ') else {
+                return Candidates::resources(input, rest, clocks.iter().map(String::as_str));
+            };
+            let clock = super::block::qualified(clock);
+            if !clocks.contains(&clock) {
+                return Candidates::default();
+            }
+            args = tail;
+            Some(clock)
+        } else {
+            None
+        };
+        let effective = clock.as_deref().unwrap_or(OVERWORLD);
         match args.split_once(' ') {
             None => Candidates::prefix(
                 input,
                 args,
                 [
-                    ("query", CommandKind::TimeQuery),
-                    ("set", CommandKind::TimeSet),
+                    ("query", self.contains(CommandKind::TimeQuery)),
+                    ("set", self.contains(CommandKind::TimeSet)),
+                    ("add", self.contains(CommandKind::TimeSet)),
+                    ("pause", self.contains(CommandKind::TimeSet)),
+                    ("resume", self.contains(CommandKind::TimeSet)),
+                    ("rate", self.contains(CommandKind::TimeSet)),
+                    ("of", clock.is_none()),
                 ]
                 .into_iter()
-                .filter_map(|(name, kind)| self.contains(kind).then_some(name)),
+                .filter_map(|(name, enabled)| enabled.then_some(name)),
             ),
             Some(("query", value)) if self.contains(CommandKind::TimeQuery) => {
-                if let Some(rest) = value.strip_prefix("day ") {
-                    Candidates::prefix(input, rest, ["repetition"])
+                let definitions = WorldClocks::from_registry(registry).ok();
+                let valid = |id: &str| {
+                    definitions
+                        .as_ref()
+                        .is_some_and(|clocks| clocks.clock_timeline(effective, id).is_ok())
+                };
+                if let Some((id, rest)) = value.split_once(' ') {
+                    if valid(id) {
+                        Candidates::prefix(input, rest, ["repetition"])
+                    } else {
+                        Candidates::default()
+                    }
                 } else {
-                    Candidates::prefix(input, value, ["day", "gametime", "time"])
+                    let timelines = registry
+                        .entries(TIMELINES)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|id| valid(id));
+                    let mut candidates = Candidates::resources(input, value, timelines);
+                    candidates.values.extend(
+                        Candidates::prefix(
+                            input,
+                            value,
+                            ["time"]
+                                .into_iter()
+                                .chain(clock.is_none().then_some("gametime")),
+                        )
+                        .values,
+                    );
+                    candidates
                 }
             }
-            Some(("set", value)) if self.contains(CommandKind::TimeSet) => {
+            Some((action @ ("set" | "add"), value)) if self.contains(CommandKind::TimeSet) => {
                 if let Some((_, unit)) = time_number(value) {
                     Candidates::prefix(input, unit, ["d", "s", "t"])
+                } else if action == "set" {
+                    let definitions = WorldClocks::from_registry(registry).ok();
+                    let markers = definitions
+                        .as_ref()
+                        .and_then(|clocks| clocks.command_markers(effective).ok());
+                    Candidates::resources(input, value, markers.into_iter().flatten())
                 } else {
-                    Candidates::resources(input, value, MARKERS.iter().map(|&(name, _)| name))
+                    Candidates::default()
                 }
             }
             _ => Candidates::default(),

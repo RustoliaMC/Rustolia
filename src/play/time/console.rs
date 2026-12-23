@@ -1060,37 +1060,19 @@ impl ConsoleSource<'_> {
                 run.result = Some(ticks.rem_euclid(i64::from(i32::MAX)) as i32);
                 Ok(format!("The time is {ticks}"))
             }
-            Command::TimeQuery(kind) if std::ptr::eq(world, self.world.as_ref()) => {
-                let ticks = self.time.query(kind);
-                run.result = Some(ticks as i32);
-                Ok(format!("The time is {ticks}"))
-            }
-            Command::TimeSet(_) | Command::TimeMarker(_)
-                if std::ptr::eq(world, self.world.as_ref()) =>
-            {
-                let ticks = self.time.set(world, command)?;
-                Ok(format!("Set the time to {ticks}"))
-            }
-            Command::TimeQuery(_) | Command::TimeSet(_) | Command::TimeMarker(_) => {
-                let clock = dimension.default_clock().ok_or_else(|| {
-                    io::Error::other(format!(
-                        "There is no default clock in dimension {}",
-                        dimension.id()
-                    ))
-                })?;
-                let (manager, owner) = if world.shared_time {
-                    (self.time, self.world.as_ref())
+            Command::TimeQuery(_)
+            | Command::TimeSet(_)
+            | Command::TimeMarker(_)
+            | Command::Clock { .. } => {
+                let owner = if world.shared_time {
+                    self.worlds.primary().as_ref()
                 } else {
-                    (local, world)
+                    world
                 };
-                if let Command::TimeQuery(kind) = command {
-                    let ticks = manager.query_clock(clock, kind)?;
-                    run.result = Some(ticks as i32);
-                    Ok(format!("The time is {ticks}"))
-                } else {
-                    let ticks = manager.set_clock(owner, clock, command)?;
-                    Ok(format!("Set the time to {ticks}"))
-                }
+                let manager = owner.time.as_ref().unwrap_or(local);
+                let (message, result, _) = manager.clock_command(owner, dimension, command)?;
+                run.result = Some(result);
+                Ok(message)
             }
             Command::Weather(target, duration) => {
                 local.set_weather(world, target, duration)?;
@@ -1250,7 +1232,139 @@ mod tests {
         run(
             "execute store result storage demo:store pigs int 1 if entity @e[type=pig,nbt={Silent:1b}]",
         )?;
-        assert_eq!(server.command_storage("demo:store")?.get("pigs"), Some(&Tag::Int(2)));
+        assert_eq!(
+            server.command_storage("demo:store")?.get("pigs"),
+            Some(&Tag::Int(2))
+        );
+        server.shutdown()
+    }
+
+    #[test]
+    fn time_commands_select_clocks_and_query_registry_timelines() -> io::Result<()> {
+        use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir()?;
+        let server = LocalServer::start(
+            root.path(),
+            0,
+            Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?),
+        )?;
+        let run = |command| server.world_command(command);
+
+        run("time pause")?;
+        assert!(
+            run("time pause")
+                .unwrap_err()
+                .to_string()
+                .contains("already paused")
+        );
+        run("time of minecraft:the_end pause")?;
+        run("time set 1d")?;
+        run("time of the_end set 700t")?;
+        run("time add -2.5t")?;
+        run("time add 1s")?;
+        assert_eq!(run("time query time")?, "The time is 24018");
+        assert_eq!(run("time of the_end query time")?, "The time is 700");
+        let query = Command::TimeQuery(crate::commands::TimeQuery::Time);
+        assert_eq!(
+            server
+                .time
+                .clock_command(
+                    &server.world,
+                    crate::level::BuiltinDimension::End,
+                    query.clone()
+                )?
+                .1,
+            700
+        );
+        assert!(
+            server
+                .time
+                .clock_command(&server.world, crate::level::BuiltinDimension::Nether, query)
+                .unwrap_err()
+                .to_string()
+                .contains("no default clock")
+        );
+        assert_eq!(
+            server
+                .time
+                .clock_command(
+                    &server.world,
+                    crate::level::BuiltinDimension::Nether,
+                    Command::Clock {
+                        clock: Some(crate::clocks::OVERWORLD.into()),
+                        action: crate::commands::ClockAction::QueryTime,
+                    }
+                )?
+                .1,
+            24018
+        );
+        assert_eq!(run("time query minecraft:day repetition")?, "The time is 1");
+        assert_eq!(
+            run("time of overworld query minecraft:moon")?,
+            "The time is 24018"
+        );
+        assert_eq!(run("time query moon repetition")?, "The time is 0");
+        assert!(run("time of the_end query moon").is_err());
+        assert!(run("time of overworld query gametime").is_err());
+        assert!(run("time of missing pause").is_err());
+        assert!(run("time rate 0").is_err());
+
+        run("time rate 2")?;
+        assert!(
+            run("time rate 2")
+                .unwrap_err()
+                .to_string()
+                .contains("already has rate")
+        );
+        run("time resume")?;
+        assert!(
+            run("time resume")
+                .unwrap_err()
+                .to_string()
+                .contains("already running")
+        );
+        run("execute store result storage demo:clock ticks int 1 run time of the_end add -1000")?;
+        assert_eq!(
+            server.command_storage("demo:clock")?.get("ticks"),
+            Some(&crate::nbt::Tag::Int(0))
+        );
+        run("time of the_end set 2147483647t")?;
+        run("execute store result storage demo:clock ticks int 1 run time of the_end add 5")?;
+        assert_eq!(
+            server.command_storage("demo:clock")?.get("ticks"),
+            Some(&crate::nbt::Tag::Int(5))
+        );
+        server.shutdown()
+    }
+
+    #[test]
+    fn execute_biome_conditions_run_and_chain_on_the_effective_position() -> io::Result<()> {
+        use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir()?;
+        let server = LocalServer::start(
+            root.path(),
+            0,
+            Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?),
+        )?;
+        let (_view, _) = server.world.watch(crate::play::CENTER)?;
+        let run = |command| server.world_command(command);
+        run("fillbiome 40 100 40 40 100 40 minecraft:desert")?;
+        run(
+            "execute positioned 40 100 40 store success storage demo:biome terminal int 1 \
+             if biome ~ ~ ~ minecraft:desert",
+        )?;
+        run(
+            "execute positioned 40 100 40 if biome ~ ~ ~ #minecraft:is_overworld \
+             unless biome ~ ~ ~ minecraft:plains store result storage demo:biome chained int 1 \
+             run setblock ~ ~ ~ glass",
+        )?;
+        let results = server.command_storage("demo:biome")?;
+        assert_eq!(results.get("terminal"), Some(&crate::nbt::Tag::Int(1)));
+        assert_eq!(results.get("chained"), Some(&crate::nbt::Tag::Int(1)));
         server.shutdown()
     }
 

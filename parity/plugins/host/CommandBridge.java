@@ -1243,7 +1243,7 @@ final class CommandBridge {
                 line(host.environment(action, rawInput(length), length));
                 return 1;
             }
-            if ((action >= 124 && action <= 128) || action == 134) {
+            if ((action >= 124 && action <= 128) || action == 134 || action == 240) {
                 if (id != -1 || !LightningEvents.validLength(action, length)) return 0;
                 line(host.environment(action, rawInput(length), length));
                 return 1;

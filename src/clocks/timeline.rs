@@ -167,16 +167,31 @@ impl WorldClocks {
         Ok(())
     }
 
-    pub fn timeline(&self, id: &str) -> io::Result<TimelineTime> {
-        let timeline = if named(DAY, id) {
+    fn timeline_entry(&self, id: &str) -> io::Result<&Timeline> {
+        if named(DAY, id) {
             self.timelines.get(DAY)
         } else {
             self.timelines
                 .iter()
                 .find_map(|(key, item)| named(key, id).then_some(item))
         }
-        .ok_or_else(|| invalid(format!("unknown timeline {id}")))?;
+        .ok_or_else(|| invalid(format!("unknown timeline {id}")))
+    }
+
+    pub fn timeline(&self, id: &str) -> io::Result<TimelineTime> {
+        let timeline = self.timeline_entry(id)?;
         Ok(timeline.time(self.clocks[timeline.clock].state.total_ticks))
+    }
+
+    pub(crate) fn clock_timeline(&self, clock: &str, id: &str) -> io::Result<TimelineTime> {
+        let timeline = self.timeline_entry(id)?;
+        let index = self.index(clock)?;
+        if index != timeline.clock {
+            return Err(invalid(format!(
+                "Timeline {id} is not valid for clock {clock}"
+            )));
+        }
+        Ok(timeline.time(self.clocks[index].state.total_ticks))
     }
 
     pub fn marker(&self, clock: &str, id: &str) -> io::Result<TimeMarker> {

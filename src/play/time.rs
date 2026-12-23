@@ -12,7 +12,7 @@ pub use weather::{WeatherCause, WeatherEvents};
 
 use super::*;
 use crate::clocks::{OVERWORLD, WorldClocks};
-use crate::commands::{Command, TimeQuery};
+use crate::commands::{ClockAction, Command, TimeQuery};
 use crate::gamerules::{GameRules, Rule, SavedRules, Value};
 use crate::level::BuiltinDimension;
 use crate::properties::Difficulty;
@@ -544,53 +544,118 @@ impl Time {
         self.0.lock().unwrap().clocks.game_time()
     }
 
-    pub fn set(&self, world: &World, command: Command) -> io::Result<i64> {
-        let clock = world
-            .dimension()
-            .default_clock()
-            .ok_or_else(|| invalid("No default clock"))?;
-        self.set_clock(world, clock, command)
+    fn clock_action(command: Command) -> (Option<String>, ClockAction) {
+        let action = match command {
+            Command::Clock { clock, action } => return (clock, action),
+            Command::TimeSet(ticks) => ClockAction::Set(ticks),
+            Command::TimeMarker(marker) => ClockAction::SetMarker(marker.into()),
+            Command::TimeQuery(TimeQuery::Time) => ClockAction::QueryTime,
+            Command::TimeQuery(kind @ (TimeQuery::Day | TimeQuery::DayRepetition)) => {
+                ClockAction::QueryTimeline {
+                    id: crate::clocks::DAY.into(),
+                    repetition: kind == TimeQuery::DayRepetition,
+                }
+            }
+            _ => unreachable!(),
+        };
+        (None, action)
     }
 
-    pub(super) fn set_clock(
+    pub(super) fn clock_command(
         &self,
-        world: &World,
-        clock: &'static str,
+        owner: &World,
+        dimension: BuiltinDimension,
         command: Command,
-    ) -> io::Result<i64> {
+    ) -> io::Result<(String, i32, bool)> {
+        let (clock, action) = Self::clock_action(command);
+        let clock = clock
+            .or_else(|| dimension.default_clock().map(str::to_owned))
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "There is no default clock in dimension {}",
+                    dimension.id()
+                ))
+            })?;
+        let wrap = |ticks: i64| (ticks % i64::from(i32::MAX)) as i32;
+        match action {
+            ClockAction::QueryTime | ClockAction::QueryTimeline { .. } => {
+                let ticks = self.on_global(owner, move |time| {
+                    let state = time.0.lock().unwrap();
+                    match &action {
+                        ClockAction::QueryTimeline { id, repetition } => {
+                            let value = state.clocks.clock_timeline(&clock, id)?;
+                            Ok(if *repetition {
+                                i64::from(value.period_count)
+                            } else {
+                                value.current_ticks
+                            })
+                        }
+                        _ => Ok(state.clocks.state(&clock)?.total_ticks),
+                    }
+                })?;
+                Ok((format!("The time is {ticks}"), wrap(ticks), false))
+            }
+            ClockAction::Pause(paused) => {
+                self.edit_clock(owner, clock.clone(), action)?;
+                let status = if paused { "Paused" } else { "Resumed" };
+                Ok((format!("{status} clock {clock}"), 1, true))
+            }
+            ClockAction::Rate(rate) => {
+                self.edit_clock(owner, clock.clone(), action)?;
+                Ok((format!("Set clock {clock} rate to {rate}"), 1, true))
+            }
+            _ => {
+                let ticks = self.edit_clock(owner, clock, action)?;
+                Ok((format!("Set the time to {ticks}"), wrap(ticks), true))
+            }
+        }
+    }
+
+    fn edit_clock(&self, world: &World, clock: String, action: ClockAction) -> io::Result<i64> {
         self.on_global(world, move |time| {
             let mut state = time.0.lock().unwrap();
-            let target = match command {
-                Command::TimeSet(ticks) => {
-                    let ticks = i64::from(ticks).max(0);
-                    if state.clocks.state(clock)?.total_ticks == ticks {
+            let current = state.clocks.state(&clock)?;
+            match &action {
+                ClockAction::Set(ticks) => {
+                    let target = i64::from(*ticks).max(0);
+                    if current.total_ticks == target {
                         return Err(io::Error::other(format!(
-                            "Clock {clock} is already set to {ticks} tick(s)"
+                            "Clock {clock} is already set to {target} tick(s)"
                         )));
                     }
-                    ticks
+                    state.clocks.set_total_ticks(&clock, target)?;
                 }
-                Command::TimeMarker(marker) => {
-                    let next = state
-                        .clocks
-                        .resolve_timer_move(clock, marker)
-                        .map_err(|_| {
-                            io::Error::other(format!(
-                                "Time marker {marker} does not exist for clock {clock}"
-                            ))
-                        })?;
+                ClockAction::SetMarker(marker) => {
+                    let next = state.clocks.resolve_timer_move(&clock, marker)?;
                     if next.target_time == next.current_time {
                         return Err(io::Error::other(format!(
                             "Clock {clock} is already at time marker {marker}"
                         )));
                     }
-                    next.target_time
+                    state.clocks.set_total_ticks(&clock, next.target_time)?;
+                }
+                ClockAction::Add(delta) => state.clocks.add_ticks(&clock, i64::from(*delta))?,
+                ClockAction::Pause(paused) => {
+                    if current.paused == *paused {
+                        let status = if *paused { "paused" } else { "running" };
+                        return Err(io::Error::other(format!(
+                            "Clock {clock} is already {status}"
+                        )));
+                    }
+                    state.clocks.set_paused(&clock, *paused)?;
+                }
+                ClockAction::Rate(rate) => {
+                    if current.rate == *rate {
+                        return Err(io::Error::other(format!(
+                            "Clock {clock} already has rate {rate}"
+                        )));
+                    }
+                    state.clocks.set_rate(&clock, *rate)?;
                 }
                 _ => unreachable!(),
-            };
-            state.clocks.set_total_ticks(clock, target)?;
+            }
             state.revision = state.revision.wrapping_add(1);
-            Ok(target)
+            Ok(state.clocks.state(&clock)?.total_ticks)
         })
     }
 

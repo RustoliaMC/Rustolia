@@ -1,6 +1,6 @@
 use super::{Frame, entity_pose, live_access, write_mob};
 use crate::commands::Dispatch;
-use rustolia::play::{HitMob, LightningAction, LightningEvents};
+use rustolia::play::{HitMob, LightningAction, LightningEvents, LightningVehicleAction};
 use std::sync::Arc;
 
 pub(super) fn traps(callback: Dispatch) -> rustolia::play::SkeletonTrapEvents {
@@ -52,6 +52,9 @@ pub(super) fn provider(callback: Dispatch) -> LightningEvents {
             LightningAction::Combust(_, target) => target.pose.chunk(),
             LightningAction::Item(item) => item.chunk(),
             LightningAction::PigZap { pig, .. } => pig.pose.chunk(),
+            LightningAction::VillagerZap { villager, .. } => villager.pose.chunk(),
+            LightningAction::Vehicle { vehicle, .. } => vehicle.pose.chunk(),
+            LightningAction::Crystal { pose, .. } => pose.chunk(),
         };
         if anchor != event.chunk.pos() || !event.owner.owns(event.bolt.2.chunk()) {
             return None;
@@ -73,6 +76,7 @@ pub(super) fn provider(callback: Dispatch) -> LightningEvents {
                 actor.health,
             )
         };
+        let mut reply_prefix = None;
         let action = match event.action {
             LightningAction::Command => {
                 data.push(0);
@@ -96,6 +100,7 @@ pub(super) fn provider(callback: Dispatch) -> LightningEvents {
             }
             LightningAction::Combust(id, actor) => {
                 mob(&mut data, id, actor)?;
+                reply_prefix = Some("combust ");
                 125
             }
             LightningAction::PigZap {
@@ -103,6 +108,12 @@ pub(super) fn provider(callback: Dispatch) -> LightningEvents {
                 pig,
                 piglin_id,
                 piglin,
+            }
+            | LightningAction::VillagerZap {
+                villager_id: pig_id,
+                villager: pig,
+                witch_id: piglin_id,
+                witch: piglin,
             } => {
                 if pig_id == piglin_id {
                     return None;
@@ -111,11 +122,48 @@ pub(super) fn provider(callback: Dispatch) -> LightningEvents {
                 mob(&mut data, piglin_id, piglin)?;
                 126
             }
+            LightningAction::Vehicle {
+                vehicle,
+                fire_ticks,
+                action,
+            } => {
+                let (kind, amount) = match action {
+                    LightningVehicleAction::Combust => {
+                        reply_prefix = Some("combust ");
+                        (0, 8.)
+                    }
+                    LightningVehicleAction::Damage(amount) => {
+                        reply_prefix = Some("damage ");
+                        (1, amount)
+                    }
+                    LightningVehicleAction::Destroy(amount) => (2, amount),
+                };
+                data.push(kind);
+                data.extend(amount.to_be_bytes());
+                data.extend(fire_ticks.to_be_bytes());
+                super::boats::encode(&mut data, &live, *vehicle)?;
+                240
+            }
+            LightningAction::Crystal {
+                id,
+                uuid,
+                pose,
+                showing_base,
+                damage,
+            } => {
+                if damage.is_none() {
+                    reply_prefix = Some("combust ");
+                }
+                data.push(if damage.is_some() { 3 } else { 4 });
+                data.extend(damage.unwrap_or(8.).to_be_bytes());
+                super::crystals::actor(&mut data, id, uuid, pose.pos, showing_base);
+                240
+            }
         };
         let result = frame.event_reply(&live.players, callback, -1, action, data)?;
-        if action == 125 {
-            let seconds = result.strip_prefix("combust ")?.parse::<f32>().ok()?;
-            seconds.is_finite().then_some(seconds)
+        if let Some(prefix) = reply_prefix {
+            let value = result.strip_prefix(prefix)?.parse::<f32>().ok()?;
+            value.is_finite().then_some(value)
         } else {
             (result == "allow").then_some(0.)
         }

@@ -29,6 +29,7 @@ fn dispatch(event: ConversionEvent, callback: Dispatch) -> Option<String> {
         }
         ConversionReason::Drowned => ("minecraft:husk", "minecraft:zombie"),
         ConversionReason::Cured => ("minecraft:zombie_villager", "minecraft:villager"),
+        ConversionReason::Lightning => ("minecraft:villager", "minecraft:witch"),
         ConversionReason::Infection => ("minecraft:villager", "minecraft:zombie_villager"),
     };
     if (event.original.kind, event.converted.kind) != pair {

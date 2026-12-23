@@ -62,6 +62,7 @@ impl Boat {
             boat.load_spawner_cart(&mut special)?;
         }
         boat.name_visible = record.state.custom_name_visible;
+        boat.invulnerable = record.state.invulnerable;
         boat.fire_ticks = i16::try_from(record.state.fire_ticks)
             .map_err(|_| invalid("invalid vehicle fire ticks"))?;
         if fields.get("LootTable").is_some() {
@@ -167,6 +168,9 @@ fn save(boat: &Boat) -> io::Result<Compound> {
     }
     if boat.fire_ticks != 0 {
         fields.insert("Fire", Tag::Short(boat.fire_ticks));
+    }
+    if boat.invulnerable {
+        fields.insert("Invulnerable", Tag::Byte(1));
     }
     fields.insert("Spigot.ticksLived", Tag::Int(boat.ticks));
     if boat.portal_cooldown != 0 {
