@@ -25,7 +25,7 @@ const CENTER: ChunkPos = ChunkPos::new(0, 0);
 const ENTITY: &str = "rustolia:dragon";
 const FILE: &str = "ender_dragon_fight.dat";
 pub(super) enum Scan {
-    Active,
+    Active([i32; 3]),
     Podium([i32; 3]),
 }
 
@@ -113,6 +113,24 @@ impl Fight {
         })
     }
 
+    fn apply_scan(&mut self, scan: Scan, recover_killed: bool) {
+        match scan {
+            Scan::Active(pos) => {
+                self.location = Some(pos);
+                if !recover_killed {
+                    self.killed = self.external_uuid().is_none();
+                    self.previously_killed = true;
+                }
+            }
+            Scan::Podium(pos) => {
+                self.location = Some(pos);
+                self.killed = false;
+                self.previously_killed = false;
+            }
+        }
+        self.needs_scan = false;
+    }
+
     fn external_uuid(&self) -> Option<[u8; 16]> {
         let root = self.document.as_ref()?;
         // A killed fight retains the previous dragon's UUID as history.
@@ -186,20 +204,12 @@ impl World {
         {
             ground.activate_java_entities(sim)?;
         }
-        if fight.needs_scan || (fight.location.is_none() && !fight.killed) {
-            match self.scan_end_arena(fight.location)? {
-                None => return Ok(()),
-                Some(Scan::Active) => {
-                    fight.killed = fight.external_uuid().is_none();
-                    fight.previously_killed = true;
-                }
-                Some(Scan::Podium(pos)) => {
-                    fight.location = Some(pos);
-                    fight.killed = false;
-                    fight.previously_killed = false;
-                }
-            }
-            fight.needs_scan = false;
+        if fight.needs_scan || fight.location.is_none() {
+            let recover_killed = !fight.needs_scan && fight.killed;
+            let Some(scan) = self.scan_end_arena(fight.location, recover_killed)? else {
+                return Ok(());
+            };
+            fight.apply_scan(scan, recover_killed);
             // Mark scanned only after the grouped terrain receipt. A crash
             // in between is recoverable by detecting the existing pattern.
             if saved::read_saved(root, FILE)? != previous {
@@ -455,4 +465,19 @@ impl Fight {
         }
         Ok(())
     }
+}
+
+#[test]
+fn legacy_active_fight_remembers_recovered_podium_across_loading() {
+    let data: Compound = [("needs_state_scanning", Tag::Byte(1))].into_iter().collect();
+    let root: Compound = [("DataVersion", Tag::Int(DATA_VERSION)), ("data", Tag::Compound(data))]
+        .into_iter().collect();
+    let mut fight = Fight::open(Some(&root), 4).unwrap();
+    let anchor = [-14, 72, 3];
+    fight.apply_scan(Scan::Active(anchor), false);
+    let saved = fight.store(Some(&root));
+    let reopened = Fight::open(Some(&saved), 4).unwrap();
+    assert_eq!(reopened.location, Some(anchor));
+    assert!(reopened.killed && reopened.previously_killed);
+    assert!(!reopened.needs_scan);
 }

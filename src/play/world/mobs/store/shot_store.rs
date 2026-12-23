@@ -61,7 +61,7 @@ impl Store {
                     Compression::Gzip.decode(&bytes, Limits::uncompressed().max_bytes as usize)?;
                 nbt::read_file(&raw, Limits::uncompressed()).map_err(invalid)
             }
-            None => checkpoint(&[], &HashSet::new(), &HashSet::new(), &[], &[]),
+            None => checkpoint(&[], 0, &[], &[]),
         }
     }
 
@@ -141,23 +141,21 @@ mod tests {
             b"Rustolia disposable flat world v1\n",
         )?;
         let store = Store::open(dir.path())?;
-        let (_, processed, populated, empty, _) = store.load(|| unreachable!())?;
+        let (_, empty, _) = store.load(|| unreachable!())?;
         assert!(empty.is_empty());
         let shot = launch("blue_egg")?;
         let mut retired = launch("snowball")?;
         retired.hit = Some(Hit::Entity(3));
-        store.save(&[], &processed, &populated, &[(&retired, SHOOTER)], &[])?;
+        store.save(&[], &[(&retired, SHOOTER)], &[])?;
         assert!(!path.exists());
         store.save(
             &[],
-            &processed,
-            &populated,
             &[(&shot, SHOOTER), (&retired, SHOOTER)],
             &[],
         )?;
         let bytes = fs::read(&path)?;
         let reopened = Store::open(dir.path())?;
-        let (_, _, _, shots, _) = reopened.load(|| Ok(15))?;
+        let (_, shots, _) = reopened.load(|| Ok(15))?;
         let [(active, shooter)] = shots.as_slice() else {
             panic!("expected one live shot")
         };
@@ -166,16 +164,16 @@ mod tests {
         let dup = [(&shot, SHOOTER), (&shot, SHOOTER)];
         assert!(
             reopened
-                .save(&[], &processed, &populated, &dup, &[])
+                .save(&[], &dup, &[])
                 .is_err()
         );
         assert_eq!(fs::read(&path)?, bytes);
-        reopened.save(&[], &processed, &populated, &[], &[])?;
-        assert!(reopened.load(|| unreachable!())?.3.is_empty());
+        reopened.save(&[], &[], &[])?;
+        assert!(reopened.load(|| unreachable!())?.1.is_empty());
         // A stale store cannot put a retired egg back after a hatch.
         assert!(
             store
-                .save(&[], &processed, &populated, &[(&shot, SHOOTER)], &[])
+                .save(&[], &[(&shot, SHOOTER)], &[])
                 .is_err()
         );
         Ok(())
@@ -204,11 +202,11 @@ mod tests {
             b"Rustolia disposable flat world v1\n",
         )?;
         let store = Store::open(dir.path())?;
-        let (_, huts, animals, _, _) = store.load(|| unreachable!())?;
+        store.load(|| unreachable!())?;
         let egg = launch("egg")?;
         let cloud = cloud()?;
         let pearl = launch("ender_pearl")?;
-        store.save(&[], &huts, &animals, &[(&egg, SHOOTER)], &[&cloud])?;
+        store.save(&[], &[(&egg, SHOOTER)], &[&cloud])?;
         let path = dir.path().join(FILE);
         let before = fs::read(&path)?;
         for uuid in [egg.uuid, cloud.uuid] {
@@ -219,12 +217,12 @@ mod tests {
         }
         store.save_pearls(&[(&pearl, SHOOTER)])?;
         let older = Store::open(dir.path())?;
-        let (_, _, _, shots, clouds) = older.load(|| Ok(22))?;
+        let (_, shots, clouds) = older.load(|| Ok(22))?;
         assert_eq!(shots.len(), 2);
         assert_eq!(clouds[0].save()?, cloud.save()?);
         store.save_pearls(&[])?;
         assert!(older.save_pearls(&[(&pearl, SHOOTER)]).is_err());
-        let (_, _, _, shots, clouds) = store.load(|| Ok(23))?;
+        let (_, shots, clouds) = store.load(|| Ok(23))?;
         assert_eq!(shots.len(), 1);
         assert_eq!(shots[0].0.save(SHOOTER)?, egg.save(SHOOTER)?);
         assert_eq!(clouds[0].save()?, cloud.save()?);
@@ -245,7 +243,7 @@ mod tests {
         let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
         LocalServer::start(root.path(), 0, registry.clone())?.shutdown()?;
         let store = Store::open(root.path())?;
-        let (_, huts, animals, _, _) = store.load(|| unreachable!())?;
+        store.load(|| unreachable!())?;
         // Keep the shots in an unloaded chunk, independent of wall-clock ticks.
         let mut egg = launch("egg")?;
         egg.pose.pos = [4000., 70., -7000.];
@@ -254,13 +252,11 @@ mod tests {
         let cloud = cloud()?;
         store.save(
             &[],
-            &huts,
-            &animals,
             &[(&egg, SHOOTER), (&pearl, SHOOTER)],
             &[&cloud],
         )?;
         let check = |has_pearl: bool| -> io::Result<()> {
-            let (_, _, _, shots, clouds) = store.load(|| Ok(9))?;
+            let (_, shots, clouds) = store.load(|| Ok(9))?;
             assert_eq!(shots.len(), 1 + usize::from(has_pearl));
             for (shot, owner) in shots {
                 assert_eq!(owner, SHOOTER);

@@ -197,6 +197,77 @@ class MenuSmoke {
         return out.toByteArray();
     }
     static void check(boolean ok) { if (!ok) throw new AssertionError(); }
+    static void eventMenuViews(PluginLauncher host, Player player,
+                               io.papermc.paper.plugin.manager.PaperPluginManagerImpl manager) {
+        var empty = net.minecraft.world.item.ItemStack.EMPTY;
+        var stone = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE, 2);
+        var bottom = new net.minecraft.world.item.ItemStack[41];
+        java.util.Arrays.fill(bottom, empty);
+        bottom[9] = stone;
+        var crafting = new EventMenu.State(
+            new net.minecraft.world.item.ItemStack[]{empty, empty, stone, empty, empty}, bottom, empty, 0);
+        var bundleView = EventMenu.create(player, InventoryType.CRAFTING, 46, crafting);
+        check(bundleView.getItem(2).getAmount() == 2 && bundleView.convertSlot(45) == 40);
+        check(bundleView.getItem(9).getAmount() == 2 && bundleView.getInventory(9) == bundleView.getBottomInventory());
+        bundleView.setItem(3, ItemStack.of(org.bukkit.Material.STONE));
+        bundleView.getBottomInventory().setItemInOffHand(ItemStack.of(org.bukkit.Material.STONE));
+        bundleView.setCursor(ItemStack.of(org.bukkit.Material.STONE));
+        var edits = bundleView.edits("allow");
+        check(edits.contains(" 3=") && edits.contains(" 140=") && edits.contains(" -1="));
+
+        var block = mock(org.bukkit.block.Block.class);
+        when(block.getLocation()).thenReturn(new org.bukkit.Location(null, 1, 2, 3));
+        var anvilState = new EventMenu.State(new net.minecraft.world.item.ItemStack[]{empty, stone, empty},
+            bottom, empty, 0);
+        var anvil = RepairEvents.create(player, block, anvilState, "repair", 2, -1, 40, false);
+        check(anvil.getItem(3).getAmount() == 2 && anvil.getTopInventory().getSecondItem().getAmount() == 2);
+        check(anvil.getTopInventory().getLocation().getBlockY() == 2);
+        anvil.setRepairItemCountCost(1);
+        anvil.getTopInventory().setRepairCost(7);
+        anvil.setMaximumRepairCost(80);
+        anvil.bypassEnchantmentLevelRestriction(true);
+        check(anvil.getTopInventory().getRepairCostAmount() == 1 && anvil.getRepairCost() == 7
+            && anvil.getTopInventory().getMaximumRepairCost() == 80 && anvil.bypassesEnchantmentLevelRestriction());
+
+        var trader = mock(org.bukkit.entity.AbstractVillager.class);
+        when(trader.getTrader()).thenReturn(player);
+        var tradeEvent = new java.util.concurrent.atomic.AtomicBoolean();
+        doAnswer(call -> {
+            var event = (TradeSelectEvent) call.getArgument(0);
+            var view = (org.bukkit.inventory.view.MerchantView) event.getView();
+            check(view.getMerchant() == trader && view.getTopInventory().getHolder() == trader);
+            check(view.getTopInventory().getSelectedRecipeIndex() == 0);
+            check(view.getTopInventory().getSelectedRecipe() == TradeSelection.recipe(trader, "getRecipe", new Object[]{0}));
+            check((int) TradeSelection.recipe(trader, "getRecipeCount", null) == 2);
+            var other = (MerchantRecipe) TradeSelection.recipe(trader, "getRecipe", new Object[]{1});
+            other.setUses(1);
+            view.setItem(1, ItemStack.of(org.bukkit.Material.STONE));
+            view.updateRecipes();
+            event.setCancelled(true);
+            tradeEvent.set(true);
+            return null;
+        }).when(manager).callEvent(any(TradeSelectEvent.class));
+        var input = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(),
+            org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+        try {
+            input.writeInt(1).writeInt(0).writeInt(0).writeByte(2);
+            var codec = net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC;
+            for (int i = 0; i < 2; i++) {
+                input.writeInt(0).writeInt(10).writeInt(1).writeInt(0).writeInt(0).writeFloat(0).writeByte(1);
+                codec.encode(input, stone);
+                codec.encode(input, empty);
+                codec.encode(input, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STICK));
+            }
+            for (var stack : anvilState.top()) codec.encode(input, stack);
+            for (var stack : bottom) codec.encode(input, stack);
+            codec.encode(input, empty);
+            input.writeByte(0);
+            var reply = TradeSelection.call(host, player, trader, input);
+            check(tradeEvent.get() && reply.startsWith("trade 4") && reply.contains(" 1=") && reply.contains("|"));
+        } finally {
+            input.release();
+        }
+    }
     static void run() throws Exception {
         var constructor = PluginProbe.class.getDeclaredConstructor();
         constructor.setAccessible(true);
@@ -231,6 +302,7 @@ class MenuSmoke {
             else if (e instanceof InventoryCreativeEvent creative) creative.setCursor(ItemStack.empty());
             return null;
         }).when(manager).callEvent(any(InventoryInteractEvent.class));
+        eventMenuViews(host, p, manager);
         when(api.menuSnapshot(42, false)).thenReturn(snapshot(7, "CHEST", 9));
         for (int slot : new int[]{0, -999}) {
             var data = java.nio.ByteBuffer.allocate(16).putLong(7).putInt(slot).array();

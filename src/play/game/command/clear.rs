@@ -2,6 +2,7 @@
 //! one proposal so an expired request cannot consume a cursor or advance
 //! a remote slot state ID.
 use super::{Player, Session, mailbox::Receipt, team};
+use crate::command_args::item::ItemPredicate;
 use crate::crafting::RecipeBook;
 use crate::menu::{self, Inventory, Menu};
 use crate::player_data::Item;
@@ -9,47 +10,13 @@ use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
 
-const ITEMS: &str = "minecraft:item";
-
-enum Predicate {
-    Ids(Vec<u32>),
-    Components(Item),
-}
-
-impl Predicate {
-    fn matches(&self, registry: &RegistrySnapshot, stack: &Item) -> bool {
-        match self {
-            Self::Ids(ids) => registry
-                .id(ITEMS, &stack.id)
-                .is_some_and(|id| ids.contains(&id)),
-            Self::Components(expected) => {
-                stack.id == expected.id
-                    && expected.components().iter().all(|(key, value)| {
-                        stack.components().get(&key.to_string_lossy()) == Some(value)
-                    })
-            }
-        }
+fn predicate(registry: &RegistrySnapshot, item: &str) -> io::Result<ItemPredicate> {
+    let (predicate, tail) = crate::commands::read_clear_predicate(item, registry)
+        .map_err(|_| invalid("invalid item predicate"))?;
+    if !tail.is_empty() {
+        return Err(invalid("trailing item predicate input"));
     }
-}
-
-fn members(registry: &RegistrySnapshot, item: &str) -> io::Result<Predicate> {
-    if item.contains('[') {
-        let stack = crate::commands::component_target(item, registry)
-            .map_err(|_| invalid("unsupported item predicate"))?;
-        return Ok(Predicate::Components(stack));
-    }
-    let ids = if let Some(tag) = item.strip_prefix('#') {
-        registry
-            .tag_ids(ITEMS, tag)?
-            .ok_or_else(|| invalid("unknown item tag"))?
-    } else {
-        vec![
-            registry
-                .id(ITEMS, item)
-                .ok_or_else(|| invalid("unknown item"))?,
-        ]
-    };
-    Ok(Predicate::Ids(ids))
+    Ok(predicate)
 }
 
 struct Edit {
@@ -62,10 +29,11 @@ struct Edit {
 impl Edit {
     fn clear(
         &mut self,
-        filter: Option<&Predicate>,
+        filter: Option<&ItemPredicate>,
         max_count: i32,
         recipes: Option<&RecipeBook>,
         registry: &RegistrySnapshot,
+        brewing: Option<&crate::brewing::Brewing>,
     ) -> io::Result<()> {
         if max_count < -1 {
             return Err(invalid("invalid item limit"));
@@ -73,7 +41,7 @@ impl Edit {
         let mut count = 0;
         let mut remove = |slot: &mut Option<Item>| {
             let Some(stack) = slot else { return false };
-            if filter.is_some_and(|f| !f.matches(registry, stack)) {
+            if filter.is_some_and(|f| !f.matches_stack(stack, registry, brewing)) {
                 return false;
             }
             let mut amount = usize::from(stack.count);
@@ -160,10 +128,11 @@ impl Player {
         let at = session.view.center;
         let registry = session.world.registry.clone();
         let recipes = session.world.recipes.clone();
-        // Resolve the synced tag off the region thread.
-        let ids = item
+        let brewing = session.world.brewing().cloned();
+        // Resolve and decode the predicate off the region thread.
+        let filter = item
             .as_deref()
-            .map(|id| members(session.registry, id))
+            .map(|item| predicate(session.registry, item))
             .transpose();
         let mut edit = Box::new(Edit {
             inventory: self.inventory.clone(),
@@ -176,7 +145,13 @@ impl Player {
                 let registry = registry
                     .as_deref()
                     .ok_or_else(|| invalid("missing item registry"))?;
-                edit.clear(ids?.as_ref(), max_count, recipes.as_deref(), registry)?;
+                edit.clear(
+                    filter?.as_ref(),
+                    max_count,
+                    recipes.as_deref(),
+                    registry,
+                    brewing.as_deref(),
+                )?;
                 Ok::<_, io::Error>(edit)
             })
         })?;
@@ -278,14 +253,14 @@ fn clear_personal_grid_before_cursor_and_restore_on_rollback() -> io::Result<()>
             count: 0,
             packets: Vec::new(),
         };
-        edit.clear(None, 0, recipes, registry)?;
+        edit.clear(None, 0, recipes, registry, None)?;
         assert_eq!(edit.count, if bench { 5 } else { 7 });
         assert!(edit.packets.is_empty());
         assert_eq!(
             edit.menu.slot(0, &edit.inventory).unwrap(),
             &Some(Item::new("oak_planks", 4)?)
         );
-        edit.clear(None, 4, recipes, registry)?;
+        edit.clear(None, 4, recipes, registry, None)?;
         assert_eq!(edit.packets.len(), usize::from(!bench));
         edit.stage(&mut player, registry)?;
         assert!(player.inventory.iter().all(Option::is_none));
@@ -298,5 +273,43 @@ fn clear_personal_grid_before_cursor_and_restore_on_rollback() -> io::Result<()>
         assert_eq!(player.menus.active.cursor().unwrap().count, 3);
         assert_eq!(player.settled_inventory(registry)?, original);
     }
+    Ok(())
+}
+
+#[test]
+fn clear_predicate_queries_original_counts_and_effective_components() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let mut inventory: Inventory = std::array::from_fn(|_| None);
+    let sword = Item::new("diamond_sword", 1)?;
+    let mut damaged = sword.clone();
+    damaged.set_damage(7)?;
+    inventory[0] = Some(sword);
+    inventory[1] = Some(damaged);
+    inventory[2] = Some(Item::new("stone", 2)?);
+    let mut edit = Edit {
+        inventory: inventory.clone(),
+        menu: Menu::inventory(),
+        count: 0,
+        packets: Vec::new(),
+    };
+    for (input, count) in [
+        ("*[count=1]", 2),
+        ("*[count~{min:2},!damage]", 2),
+        ("*[damage]", 2),
+        ("*[damage=0]", 1),
+        ("*[!damage|damage~{damage:{min:5}}]", 3),
+        ("minecraft:stone[max_stack_size~{},!damage,count=2]", 2),
+    ] {
+        let filter = predicate(&registry, input)?;
+        edit.clear(Some(&filter), 0, None, &registry, None)?;
+        assert_eq!(edit.count, count, "{input}");
+        assert_eq!(edit.inventory, inventory);
+        assert!(edit.packets.is_empty());
+    }
+    let filter = predicate(&registry, "*[count=2,!damage]")?;
+    edit.clear(Some(&filter), 1, None, &registry, None)?;
+    assert_eq!(edit.count, 1);
+    assert_eq!(edit.inventory[2].as_ref().unwrap().count, 1);
+    assert_eq!(edit.inventory[..2], inventory[..2]);
     Ok(())
 }

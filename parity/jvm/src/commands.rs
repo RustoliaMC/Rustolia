@@ -33,6 +33,7 @@ struct Exchange {
     command_output: bool,
     packed_limit: usize,
     explosion_reply_limit: usize,
+    menu_reply_limit: usize,
     menu_reply: Option<Vec<u8>>,
 }
 
@@ -518,8 +519,12 @@ fn bed(
 }
 
 pub(super) fn decode_hex(encoded: &str) -> Option<Vec<u8>> {
+    decode_hex_bounded(encoded, 4090)
+}
+
+pub(crate) fn decode_hex_bounded(encoded: &str, limit: usize) -> Option<Vec<u8>> {
     let (pairs, rest) = encoded.as_bytes().as_chunks::<2>();
-    if !rest.is_empty() || pairs.len() > 4090 {
+    if !rest.is_empty() || pairs.len() > limit {
         return None;
     }
     pairs
@@ -663,6 +668,7 @@ pub(super) fn exchange_bytes(
         } else {
             0
         },
+        menu_reply_limit: if matches!(kind, 93 | 154 | 187) { 524288 } else { 0 },
         explosion_reply_limit: if matches!(kind, 204 | 231) && id == -1 {
             // Edited lists use at most eight bytes per twelve-byte input cell.
             // The input also includes the actor and explosion fields.
@@ -1556,8 +1562,8 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
                 (COMMAND_BYTES, COMMAND_BYTES + 65536)
             } else {
                 (
-                    8192.max(frame.explosion_reply_limit),
-                    65536.max(frame.explosion_reply_limit),
+                    8192.max(frame.explosion_reply_limit).max(frame.menu_reply_limit),
+                    65536.max(frame.explosion_reply_limit).max(frame.menu_reply_limit + 8192),
                 )
             };
             // A packed growth decision may exceed the line limit if it is last.

@@ -230,26 +230,51 @@ impl Player {
         if self.abilities.mode == GameMode::Spectator || index as usize >= merchant.offers.len() {
             return self.sync_contents(session);
         }
+        let hero = self.life.effects.level(crate::effects::Kind::HeroOfTheVillage);
         let action = TradeAction::Select {
             merchant: Box::new(merchant.clone()),
-            selection: Box::new((
-                index,
-                screen.trade_hint(),
-                std::array::from_fn(|i| screen.container()[i].clone()),
-            )),
+            selection: Box::new(menu::TradeSelection {
+                requested: index,
+                previous: screen.trade_hint(),
+                active: screen.active_trade(session.registry)?,
+                top: std::array::from_fn(|i| screen.container()[i].clone()),
+                inventory: Box::new(self.inventory.clone()),
+                cursor: screen.cursor().cloned(),
+                selected: self.selected,
+                offers: merchant.offers.clone(),
+            }),
+            hero,
         };
-        if !matches!(
-            session
-                .world
-                .trade_villager(&session.view, session.slot, action)?,
-            TradeOutcome::Selected
-        ) {
+        let TradeOutcome::Selection(merchant, approved, edits) = session
+            .world
+            .trade_villager(&session.view, session.slot, action)?
+        else {
             self.sync_contents(session)?;
             return self.send_trades(session);
-        }
+        };
         let mut active = screen.clone();
         let mut inventory = self.inventory.clone();
-        let changed = active.select_trade(&mut inventory, index, session.registry)?;
+        let stock_changed = !Arc::ptr_eq(&screen.trader().unwrap().stock, &merchant.stock);
+        if stock_changed {
+            active.update_merchant(*merchant, session.registry)?;
+        }
+        let mut full_sync = stock_changed || !approved;
+        if !edits.is_empty() {
+            let mut edited = active.clone();
+            let mut items = inventory.clone();
+            if edited.apply_event_edits(&mut items, edits, false, None, session.registry).is_ok()
+                && settle(edited.clone(), items.clone(), self.selected, session.registry, |_, _| {})?.is_some()
+            {
+                active = edited;
+                inventory = items;
+                full_sync = true;
+            }
+        }
+        let changed = if approved {
+            active.select_trade(&mut inventory, index, session.registry)?
+        } else {
+            Vec::new()
+        };
         if settle(
             active.clone(),
             inventory.clone(),
@@ -261,8 +286,19 @@ impl Player {
         {
             return self.sync_contents(session);
         }
+        let personal = self.hidden_event_slots(&inventory);
+        self.menus.queue_equipment(&self.inventory, &inventory);
         self.inventory = inventory;
         self.menus.active = active;
+        if full_sync {
+            self.sync_contents(session)?;
+            self.sync_hidden_event_slots(session, personal)?;
+            self.send_trades(session)?;
+            if approved {
+                self.trade_feedback(session)?;
+            }
+            return Ok(());
+        }
         let blocking = self.blocking_sword();
         for slot in changed {
             let packet = self.menus.active.slot_sync_blocking(

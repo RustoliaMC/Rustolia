@@ -52,6 +52,30 @@ pub(crate) fn component_test_registry() -> RegistrySnapshot {
     registry
 }
 
+#[cfg(test)]
+impl RegistrySnapshot {
+    pub(crate) fn set_test_item_tags(&mut self, key: &str, members: &[u32]) {
+        use crate::protocol::{put_string, put_varint};
+
+        // Tag packets require both block and item registry sections.
+        std::sync::Arc::make_mut(&mut self.tables)
+            .entry("minecraft:block".into())
+            .or_default();
+        let mut payload = vec![2];
+        put_string(&mut payload, "minecraft:block");
+        payload.push(0);
+        put_string(&mut payload, "minecraft:item");
+        payload.push(1);
+        put_string(&mut payload, key);
+        put_varint(&mut payload, members.len());
+        for &id in members {
+            put_varint(&mut payload, id as usize);
+        }
+        self.packets.retain(|packet| packet.id != 14);
+        self.packets.push(ConfigPacket { id: 14, payload });
+    }
+}
+
 /// A clientbound configuration packet. The payload excludes the packet ID,
 /// length prefix and any compression envelope.
 #[derive(Clone, Debug, PartialEq, Eq)]

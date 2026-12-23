@@ -63,7 +63,7 @@ final class VillagerEvents {
         return villager;
     }
 
-    private static MerchantRecipe recipe(RegistryFriendlyByteBuf input) {
+    static MerchantRecipe recipe(RegistryFriendlyByteBuf input) {
         int uses = input.readInt(), maxUses = input.readInt(), xp = input.readInt();
         int demand = input.readInt(), special = input.readInt();
         float multiplier = input.readFloat();
@@ -107,7 +107,7 @@ final class VillagerEvents {
             var before = recipe(input);
             if (action != 2 && input.isReadable()) return "cancel";
             MobSnapshot.current.set(villager);
-            if (action == 2) return TradeSelection.call(host, player, villager, before, input);
+            if (action == 2) return TradeSelection.call(host, player, villager, input);
             var offer = new MerchantRecipe(before);
             if (action == 3) {
                 var event = new VillagerReplenishTradeEvent(villager, offer);

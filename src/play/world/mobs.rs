@@ -246,8 +246,7 @@ struct State {
     charge_columns: Option<HashSet<ChunkPos>>,
     portal_arrivals: HashMap<ChunkPos, (u16, Arc<Subscribers>)>,
     parked: HashMap<[u8; 16], Parked>,
-    processed: HashSet<ChunkPos>,
-    populated: HashSet<ChunkPos>,
+    mounted_generation: store::Mounted,
     // Retain terminal metadata briefly for observers that missed the
     // death tick, particularly with remove-red-death-animation enabled.
     removed: VecDeque<Mob>,
@@ -1082,13 +1081,12 @@ impl Simulation {
             if !markers && (!chunk.generated || generator.is_none()) {
                 continue;
             }
-            let (structure, generate) = {
-                let state = self.state.lock().unwrap();
-                (
-                    markers && !state.processed.contains(&cell),
-                    generator.filter(|_| chunk.generated && !state.populated.contains(&cell)),
-                )
+            let history = match self.store.lock().unwrap().as_ref() {
+                Some(store) => store.generation_flags(cell)?,
+                None => self.state.lock().unwrap().mounted_generation.flags(cell),
             };
+            let structure = markers && history & store::STRUCTURE == 0;
+            let generate = generator.filter(|_| chunk.generated && history & store::ANIMALS == 0);
             if !structure && generate.is_none() {
                 continue;
             }
@@ -1164,19 +1162,20 @@ impl Simulation {
     }
 
     // A competing loader may have already installed some chunks. Only
-    // the region owner can commit a generation pass, with no fallible steps
-    // between updating the markers and inserting the corresponding residents.
+    // the region owner can commit a generation pass. Each successful marker
+    // update and its residents enter the next checkpoint together.
     pub(super) fn activate(
         &self,
         chunks: &Chunks,
         plan: Vec<Population>,
         prepared: &[save::Prepared],
-    ) {
+    ) -> io::Result<()> {
         let peaceful = self.difficulty() == Difficulty::Peaceful;
         if plan.is_empty() && !peaceful {
-            return;
+            return Ok(());
         }
         let spawn_mobs = !plan.is_empty() && self.clock.rules().spawn_mobs;
+        let store = (!plan.is_empty()).then(|| self.store.lock().unwrap());
         // The checkpoint collects stand, vehicle and processed marker
         // snapshots separately. Publish every part of the group together
         // even if a cart leaves its original chunk by the next save.
@@ -1203,6 +1202,7 @@ impl Simulation {
                 }
             }
         }
+        let mut result = Ok(());
         for Population {
             cell,
             structure,
@@ -1214,8 +1214,20 @@ impl Simulation {
             if chunks.contains_key(&cell) {
                 continue;
             }
+            let flags = u8::from(structure.is_some()) * store::STRUCTURE
+                | u8::from(animals.is_some()) * store::ANIMALS;
+            let fresh = match store.as_deref().and_then(Option::as_ref) {
+                Some(store) => match store.record_generation(cell, flags) {
+                    Ok(fresh) => fresh,
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                },
+                None => state.mounted_generation.record(cell, flags),
+            };
             if let Some(mobs) = structure
-                && state.processed.insert(cell)
+                && fresh & store::STRUCTURE != 0
             {
                 if !carts.is_empty() {
                     vehicles.push((cell, carts));
@@ -1231,7 +1243,7 @@ impl Simulation {
                 }
             }
             if let Some(mobs) = animals
-                && state.populated.insert(cell)
+                && fresh & store::ANIMALS != 0
                 && spawn_mobs
             {
                 for mob in mobs {
@@ -1252,6 +1264,7 @@ impl Simulation {
                 active.entry(cell).or_default().extend(stands);
             }
         }
+        result
     }
 
     pub(super) fn capture_java_mobs<T>(
@@ -1307,8 +1320,6 @@ impl Simulation {
             raids,
             groups,
             mut parked,
-            processed,
-            populated,
             flights,
             owners,
             clouds,
@@ -1337,8 +1348,6 @@ impl Simulation {
                 raids,
                 groups,
                 state.parked.clone(),
-                state.processed.clone(),
-                state.populated.clone(),
                 self.checkpoint_flights(),
                 owners,
                 self.clouds
@@ -1429,7 +1438,7 @@ impl Simulation {
             .collect::<Vec<_>>();
         self.save_raids(save, raids)?;
         store.stage_residents(residents);
-        store.save(&mobs, &processed, &populated, &shots, &clouds)?;
+        store.save(&mobs, &shots, &clouds)?;
         save.record_tickets(tickets);
         Ok(snapshot)
     }
@@ -4046,7 +4055,7 @@ impl World {
                 .set(sim)
                 .map_err(|_| invalid("mob simulation already installed"));
         }
-        let (mut mobs, processed, populated, shots, clouds) = sim
+        let (mut mobs, shots, clouds) = sim
             .store
             .lock()
             .unwrap()
@@ -4215,8 +4224,6 @@ impl World {
                 .or_default();
             Arc::make_mut(flights).push(thrown::Flight::new(shot, shooter));
         }
-        sim.state.get_mut().unwrap().processed = processed;
-        sim.state.get_mut().unwrap().populated = populated;
         for mut mob in mobs {
             mob.baby_speed = sim.baby_zombie_movement_modifier;
             prepare_saved_mob(&mut mob, &sim.registry, sim.dimension)?;

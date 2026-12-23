@@ -5,7 +5,6 @@ use super::*;
 use crate::menu::Merchant;
 use crate::play::events::{TradeAction, TradeOutcome};
 use crate::play::{TradeEvent, TradeReply};
-use crate::player_data::Item;
 use crate::random::RandomSource;
 use crate::trading::{Customer, Offer};
 use TradeOutcome::{Rejected, Selected, Stock, Unhappy};
@@ -105,12 +104,13 @@ impl Simulation {
         player: i32,
         action: u8,
         offer: &Offer,
-        selection: Option<(i32, i32, [Option<Item>; 3])>,
+        selection: Option<Box<crate::menu::TradeSelection>>,
     ) -> Option<TradeReply> {
         let Some(callback) = &self.trade_events else {
             return Some(TradeReply {
                 increase_uses: true,
                 reward_exp: true,
+                ..Default::default()
             });
         };
         let key = mob.pose.chunk();
@@ -308,26 +308,33 @@ impl World {
                     });
                     Selected
                 }
-                TradeAction::Select {
-                    merchant,
-                    selection,
-                } => {
+                TradeAction::Select { mut merchant, selection, hero } => {
                     if !current(&merchant, &mob, player, profile) {
                         return claim.respond(Rejected);
                     }
-                    let Some(offer) = merchant.offers.get(selection.0 as usize) else {
+                    let Some(offer) = merchant.offers.get(selection.requested as usize) else {
                         return claim.respond(Rejected);
                     };
-                    return claim.respond(
-                        if sim
-                            .trade_event(&mob, chunks, player, 2, offer, Some(*selection))
-                            .is_some()
-                        {
-                            Selected
-                        } else {
-                            Rejected
-                        },
-                    );
+                    let Some(reply) = sim.trade_event(&mob, chunks, player, 2, offer, Some(selection)) else {
+                        return claim.respond(Rejected);
+                    };
+                    if let Some(mut offers) = reply.offers {
+                        if offers.len() > 255 || offers.iter().any(|offer| offer.validate(&sim.registry).is_err()) {
+                            return claim.respond(Rejected);
+                        }
+                        // The event sees the customer's prices. Undo this
+                        // customer's adjustment before storing shared stock.
+                        let priced = Merchant::prices(&offers.clone().into(), merchant.reputation, hero);
+                        for (offer, adjusted) in offers.iter_mut().zip(priced.iter()) {
+                            let discount = adjusted.special.wrapping_sub(offer.special);
+                            offer.special = offer.special.wrapping_sub(discount);
+                        }
+                        let stock: Arc<[Offer]> = offers.into();
+                        mob.villager.trades.offers = Some(stock.clone());
+                        merchant.offers = Merchant::prices(&stock, merchant.reputation, hero);
+                        merchant.stock = stock;
+                    }
+                    TradeOutcome::Selection(merchant, !reply.selection_cancelled, reply.menu)
                 }
                 TradeAction::Buy {
                     mut merchant,

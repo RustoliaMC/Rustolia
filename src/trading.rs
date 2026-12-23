@@ -49,7 +49,7 @@ pub struct Offer {
 }
 
 impl Offer {
-    fn validate(&self, registry: &RegistrySnapshot) -> io::Result<()> {
+    pub(crate) fn validate(&self, registry: &RegistrySnapshot) -> io::Result<()> {
         for item in std::iter::once(&self.buy).chain(&self.buy_b) {
             menu::metadata(registry, item)?;
         }

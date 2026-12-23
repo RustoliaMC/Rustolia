@@ -732,7 +732,7 @@ fn natural_strider_passengers_are_mutually_exclusive_and_babies_do_not_roll() ->
             let store = store::Store::open(root.path())?;
             store.load(|| unreachable!())?;
             let equipment = rider.equipped_item(0);
-            store.save(&[mount, rider], &HashSet::new(), &HashSet::new(), &[], &[])?;
+            store.save(&[mount, rider], &[], &[])?;
             let (loaded, ..) = store.load(|| sim.allocate())?;
             assert_eq!(loaded.len(), 2);
             assert_eq!(loaded[0].mob_passenger(), Some(loaded[1].id));

@@ -357,7 +357,8 @@ final class MobSnapshot {
                 case "getPersistentDataContainer", "getPersistentDataView" ->
                     EntityAdapterDefaults.eventPersistentData(host, (Mob) proxy);
                 case "getType" -> type;
-                case "getRecipe" -> TradeSelection.recipe(proxy, (int) args[0]);
+                case "getRecipe", "getRecipes", "getRecipeCount", "setRecipe", "setRecipes" ->
+                    TradeSelection.recipe(proxy, method.getName(), args);
                 case "getWorld" -> world;
                 case "isTamed", "getDomestication", "getMaxDomestication", "getOwnerUniqueId", "getOwner" -> {
                     if (details != null || ride == null || ride.horse() == null)

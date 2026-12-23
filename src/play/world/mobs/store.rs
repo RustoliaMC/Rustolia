@@ -1,4 +1,4 @@
-//! Checkpoint residents and both independent generation histories together.
+//! Checkpoint residents and commit region-local generation marker pages.
 //! Only UUIDs survive a restart. The live entity allocator supplies fresh IDs.
 use crate::chunk::DATA_VERSION;
 use crate::crypto::sha256;
@@ -19,6 +19,8 @@ mod java_entities;
 pub(super) use java_entities::Resident as ObjectRecord;
 pub(in crate::play::world) use java_entities::JavaTree;
 mod java_nbt;
+mod markers;
+pub(super) use markers::{Mounted, POPULATION as ANIMALS, STRUCTURE};
 pub(super) use java_nbt::JavaNbt;
 mod ravagers;
 mod shot_store;
@@ -29,17 +31,20 @@ use crate::play::world::Boat;
 const FILE: &str = "rustolia.mobs.dat";
 const FORMAT: &str = "Rustolia mobs v1";
 const POPULATION: &str = "PopulatedChunks";
+const HUTS: &str = "ProcessedHuts";
+const MARKER_SEQUENCE: &str = "GenerationMarkerSequence";
 
 const PROJECTILES: &str = "Projectiles";
 
 type SavedShot = (Thrown, [u8; 16]);
-type Snapshot = (
-    Vec<Mob>,
-    HashSet<ChunkPos>,
-    HashSet<ChunkPos>,
-    Vec<SavedShot>,
-    Vec<Resident>,
-);
+type Snapshot = (Vec<Mob>, Vec<SavedShot>, Vec<Resident>);
+
+#[derive(Default)]
+struct Generation {
+    sequence: i64,
+    structures: Vec<i64>,
+    population: Vec<i64>,
+}
 
 struct Source {
     digest: Option<[u8; 32]>,
@@ -49,6 +54,7 @@ struct Source {
 pub(super) struct Store {
     root: PathBuf,
     source: Mutex<Option<Source>>,
+    markers: Mutex<markers::Index>,
     // Checkpoint handoff, serialized with the other groups by Simulation::store.
     residents: Mutex<ResidentGroups>,
 }
@@ -86,25 +92,44 @@ fn check_world(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn read_chunks(chunks: &[i64], kind: &str) -> io::Result<HashSet<ChunkPos>> {
-    let mut processed = HashSet::new();
-    for &packed in chunks {
+fn read_legacy_chunks(tag: Option<Tag>) -> io::Result<Vec<i64>> {
+    let Some(tag) = tag else {
+        return Ok(Vec::new());
+    };
+    let Tag::LongArray(mut chunks) = tag else {
+        return Err(invalid("invalid legacy generation markers"));
+    };
+    chunks.sort_unstable();
+    if chunks.windows(2).any(|pair| pair[0] == pair[1]) || chunks.iter().any(|&packed| {
         let chunk = ChunkPos::from_packed(packed);
-        // Match the generation bounds, including the edge of a player view.
-        if chunk.x.unsigned_abs() > 1_875_002 || chunk.z.unsigned_abs() > 1_875_002 {
-            return Err(invalid(format!("{kind} chunk outside world bounds")));
-        }
-        if !processed.insert(chunk) {
-            return Err(invalid(format!("duplicate {kind} chunk")));
-        }
+        chunk.x.unsigned_abs() > 1_875_002 || chunk.z.unsigned_abs() > 1_875_002
+    }) {
+        return Err(invalid("duplicate or out-of-bounds legacy generation markers"));
     }
-    Ok(processed)
+    Ok(chunks)
 }
 
 fn decode(
-    root: Compound,
+    mut root: Compound,
     mut allocate: impl FnMut() -> io::Result<i32>,
-) -> io::Result<(Snapshot, ResidentGroups)> {
+) -> io::Result<(Snapshot, ResidentGroups, Generation)> {
+    let sequence = match root.remove(MARKER_SEQUENCE) {
+        Some(Tag::Long(sequence @ 0..)) => Some(sequence),
+        None => None,
+        _ => return Err(invalid("invalid generation marker sequence")),
+    };
+    let huts = root.remove(HUTS);
+    let population = root.remove(POPULATION);
+    if (sequence.is_none() && huts.is_none())
+        || (sequence.is_some() && (huts.is_some() || population.is_some()))
+    {
+        return Err(invalid("incompatible generation markers"));
+    }
+    let generation = Generation {
+        sequence: sequence.unwrap_or(0),
+        structures: read_legacy_chunks(huts)?,
+        population: read_legacy_chunks(population)?,
+    };
     let mut object_tags = ObjectTags::new();
     if let Some(tag) = root.get("ObjectTags") {
         let Tag::Compound(entries) = tag else {
@@ -127,7 +152,6 @@ fn decode(
             }
         }
     }
-    let population = root.get(POPULATION);
     let projectiles = root.get(PROJECTILES);
     let clouds = root.get("Clouds");
     let falls = root.get("FallingBlocks");
@@ -144,8 +168,7 @@ fn decode(
     let ominous = root.get("OminousItemSpawners");
     let mounts = root.get("Mounts");
     if root.len()
-        != 4 + usize::from(root.get("ObjectTags").is_some())
-            + usize::from(population.is_some())
+        != 3 + usize::from(root.get("ObjectTags").is_some())
             + usize::from(projectiles.is_some())
             + usize::from(clouds.is_some())
             + usize::from(falls.is_some())
@@ -166,17 +189,6 @@ fn decode(
     {
         return Err(invalid("incompatible mob checkpoint"));
     }
-    let Some(Tag::LongArray(chunks)) = root.get("ProcessedHuts") else {
-        return Err(invalid("missing or invalid processed hut chunks"));
-    };
-    let processed = read_chunks(chunks, "processed hut")?;
-    // Early v1 files only recorded huts. A hut chunk is independently
-    // eligible for animal generation, including when it has no residents.
-    let population = match population {
-        None => HashSet::new(),
-        Some(Tag::LongArray(chunks)) => read_chunks(chunks, "populated")?,
-        Some(_) => return Err(invalid("invalid populated chunks")),
-    };
     let Some(Tag::List(entities)) = root.get("Entities") else {
         return Err(invalid("missing or invalid mob list"));
     };
@@ -317,7 +329,7 @@ fn decode(
         vec![Arc::new(falling)]
     };
     Ok((
-        (mobs, processed, population, shots, active),
+        (mobs, shots, active),
         ResidentGroups {
             object_tags,
             tnt,
@@ -334,19 +346,13 @@ fn decode(
             fangs,
             ominous,
         },
+        generation,
     ))
-}
-
-fn write_chunks(processed: &HashSet<ChunkPos>) -> Tag {
-    let mut chunks: Vec<_> = processed.iter().map(|pos| pos.packed()).collect();
-    chunks.sort_unstable();
-    Tag::LongArray(chunks)
 }
 
 fn checkpoint(
     mobs: &[Mob],
-    processed: &HashSet<ChunkPos>,
-    population: &HashSet<ChunkPos>,
+    sequence: i64,
     shots: &[(&Thrown, [u8; 16])],
     clouds: &[&Resident],
 ) -> io::Result<Compound> {
@@ -362,13 +368,10 @@ fn checkpoint(
         ("DataVersion", Tag::Int(DATA_VERSION)),
         ("Format", Tag::String(FORMAT.into())),
         ("Entities", Tag::List(entities)),
-        ("ProcessedHuts", write_chunks(processed)),
+        (MARKER_SEQUENCE, Tag::Long(sequence)),
     ]
     .into_iter()
     .collect();
-    if !population.is_empty() {
-        root.insert(POPULATION, write_chunks(population));
-    }
     shot_store::write(&mut root, shots)?;
     if !clouds.is_empty() {
         let mut active = clouds.to_vec();
@@ -394,7 +397,7 @@ fn encode(root: Compound) -> io::Result<(Vec<u8>, bool)> {
     let checked = nbt::read_file(&raw, Limits::uncompressed()).map_err(invalid)?;
     let has_pearls = decode(checked, || Ok(1))?
         .0
-        .3
+        .1
         .iter()
         .any(|(shot, _)| shot.kind == ShotKind::Pearl);
     let bytes = Compression::Gzip.encode(&raw)?;
@@ -414,11 +417,21 @@ impl Store {
 
     pub(super) fn open(root: &Path) -> io::Result<Self> {
         check_world(root)?;
+        let root = root.canonicalize()?;
         Ok(Self {
-            root: root.canonicalize()?,
+            markers: Mutex::new(markers::Index::new(&root)),
+            root,
             source: Mutex::new(None),
             residents: Mutex::default(),
         })
+    }
+
+    pub(super) fn generation_flags(&self, chunk: ChunkPos) -> io::Result<u8> {
+        self.markers.lock().unwrap().flags(chunk)
+    }
+
+    pub(super) fn record_generation(&self, chunk: ChunkPos, flags: u8) -> io::Result<u8> {
+        self.markers.lock().unwrap().record(chunk, flags)
     }
 
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
@@ -447,7 +460,7 @@ impl Store {
         let mut source = self.source.lock().unwrap();
         *source = None;
         let bytes = self.read()?;
-        let (snapshot, residents) = match &bytes {
+        let (snapshot, residents, generation) = match &bytes {
             None => Default::default(),
             Some(bytes) => {
                 let raw =
@@ -462,10 +475,15 @@ impl Store {
                 decode(root, allocate)?
             }
         };
+        self.markers.lock().unwrap().load(
+            generation.sequence,
+            generation.structures,
+            generation.population,
+        )?;
         *source = Some(Source {
             digest: bytes.as_deref().map(sha256),
             has_pearls: snapshot
-                .3
+                .1
                 .iter()
                 .any(|(shot, _)| shot.kind == ShotKind::Pearl),
         });
@@ -476,8 +494,6 @@ impl Store {
     pub(super) fn save(
         &self,
         mobs: &[Mob],
-        processed: &HashSet<ChunkPos>,
-        population: &HashSet<ChunkPos>,
         shots: &[(&Thrown, [u8; 16])],
         clouds: &[&Resident],
     ) -> io::Result<()> {
@@ -485,6 +501,10 @@ impl Store {
         let Some(previous) = &mut *source else {
             return Err(invalid("mob checkpoint has not been loaded"));
         };
+        if self.read()?.as_deref().map(sha256) != previous.digest {
+            return Err(invalid("mob checkpoint changed outside the server"));
+        }
+        let sequence = self.markers.lock().unwrap().stage()?;
         let ResidentGroups {
             object_tags,
             tnt,
@@ -516,15 +536,14 @@ impl Store {
             && ominous.is_empty()
             && previous.digest.is_none()
             && mobs.is_empty()
-            && processed.is_empty()
-            && population.is_empty()
+            && sequence == 0
             && clouds.is_empty()
             && shots.iter().all(|(shot, _)| shot.hit.is_some())
             && self.read()?.is_none()
         {
             return Ok(());
         }
-        let mut root = checkpoint(mobs, processed, population, shots, clouds)?;
+        let mut root = checkpoint(mobs, sequence, shots, clouds)?;
         let mut entries = Compound::new();
         for (uuid, tags) in object_tags {
             let mut fields = Compound::new();
@@ -573,6 +592,10 @@ impl Store {
     }
 
     fn commit(&self, previous: &mut Source, root: Compound) -> io::Result<()> {
+        let sequence = match root.get(MARKER_SEQUENCE) {
+            Some(Tag::Long(sequence)) => *sequence,
+            _ => 0,
+        };
         let (bytes, has_pearls) = encode(root)?;
         let digest = sha256(&bytes);
         check_world(&self.root)?;
@@ -588,12 +611,69 @@ impl Store {
         } else {
             stage.persist_noclobber(path)?;
         }
+        self.markers.lock().unwrap().committed(sequence);
         *previous = Source {
             digest: Some(digest),
             has_pearls,
         };
         #[cfg(unix)]
         std::fs::File::open(&self.root)?.sync_all()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+
+    #[test]
+    fn generation_migrates_legacy_bookkeeping_and_replays_committed_pages() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        std::fs::write(root.join("rustolia.flat"), b"Rustolia disposable flat world v1\n")?;
+        let hut = ChunkPos::new(-32, 31);
+        let both = ChunkPos::new(-33, 32);
+        let animals = ChunkPos::new(0, -1);
+        let mut legacy = checkpoint(&[], 0, &[], &[])?;
+        legacy.remove(MARKER_SEQUENCE);
+        legacy.insert(HUTS, Tag::LongArray(vec![hut.packed(), both.packed()]));
+        legacy.insert(POPULATION, Tag::LongArray(vec![both.packed(), animals.packed()]));
+        let path = root.join(FILE);
+        std::fs::write(&path, encode(legacy)?.0)?;
+
+        let fresh = ChunkPos::new(320, -640);
+        let interrupted = ChunkPos::new(321, -640);
+        let store = Store::open(root)?;
+        store.load(|| unreachable!())?;
+        assert_eq!(store.generation_flags(hut)?, STRUCTURE);
+        assert_eq!(store.generation_flags(animals)?, ANIMALS);
+        assert_eq!(store.record_generation(both, STRUCTURE | ANIMALS)?, 0);
+        assert_eq!(store.record_generation(fresh, ANIMALS)?, ANIMALS);
+        store.save(&[], &[], &[])?;
+
+        // This update reaches the overlay after the last resident checkpoint.
+        assert_eq!(store.record_generation(interrupted, STRUCTURE)?, STRUCTURE);
+        drop(store);
+        let raw = Compression::Gzip.decode(&std::fs::read(path)?, 4096)?;
+        let checkpoint = nbt::read_file(&raw, Limits::uncompressed()).map_err(invalid)?;
+        assert!(checkpoint.get(HUTS).is_none());
+        assert!(checkpoint.get(POPULATION).is_none());
+        assert_eq!(checkpoint.get(MARKER_SEQUENCE), Some(&Tag::Long(1)));
+
+        let store = Store::open(root)?;
+        store.load(|| unreachable!())?;
+        assert_eq!(store.generation_flags(interrupted)?, 0);
+        assert_eq!(store.generation_flags(fresh)?, ANIMALS);
+        assert_eq!(store.generation_flags(both)?, STRUCTURE | ANIMALS);
+        assert_eq!(store.record_generation(fresh, STRUCTURE | ANIMALS)?, STRUCTURE);
+        store.save(&[], &[], &[])?;
+        drop(store);
+
+        let store = Store::open(root)?;
+        store.load(|| unreachable!())?;
+        assert_eq!(store.generation_flags(fresh)?, STRUCTURE | ANIMALS);
+        assert_eq!(store.generation_flags(hut)?, STRUCTURE);
+        assert_eq!(store.generation_flags(animals)?, ANIMALS);
         Ok(())
     }
 }

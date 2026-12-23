@@ -3977,7 +3977,7 @@ impl World {
         let events = self.region_events.clone();
         self.dispatch(center, mode, move |chunks| {
             if let Some(sim) = residents.get() {
-                sim.activate(chunks, population, &prepared);
+                sim.activate(chunks, population, &prepared)?;
                 sim.activate_frames(frames, chunks);
             }
             let mut index = index.lock().unwrap();

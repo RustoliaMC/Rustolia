@@ -60,36 +60,34 @@ final class RecipeEvents {
         var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length),
             CraftRegistry.getMinecraftRegistry());
         try {
-            int slot = input.readInt(), converted = input.readInt(), size = input.readInt();
+            int slot = input.readInt(), slots = input.readInt(), size = input.readInt();
             int previous = input.readInt(), index = input.readInt();
-            var item = ItemStack.STREAM_CODEC.decode(input);
+            var kind = input.readCharSequence(input.readUnsignedByte(), java.nio.charset.StandardCharsets.US_ASCII).toString();
+            var type = kind.equals("CUSTOM") ? player.getOpenInventory().getType()
+                : org.bukkit.event.inventory.InventoryType.valueOf(kind);
+            if (size < 1 || size > 54 || slots < size || slots > 90 || slot < 0 || slot >= slots) return "cancel";
+            var snapshot = EventMenu.State.read(input, size);
+            var view = EventMenu.create(player, type, slots, snapshot);
+            var stack = view.getItem(slot);
+            if (stack == null) return "cancel";
+            var item = CraftItemStack.unwrap(stack);
             var contents = item.get(DataComponents.BUNDLE_CONTENTS);
-            if (input.isReadable() || !item.is(net.minecraft.tags.ItemTags.BUNDLES) || contents == null
-                || size < 1 || size > 54 || slot < 0 || slot >= size + 41 || converted < 0
+            if (!item.is(net.minecraft.tags.ItemTags.BUNDLES) || contents == null
                 || previous < -1 || previous >= contents.size() || previous == index
                 || index < 0 || index >= contents.size()) return "cancel";
-            // The bundle codec omits the transient selection.
+            // The wire codec omits the transient selection.
             if (previous >= 0) {
                 var mutable = contents.asMutable();
                 mutable.toggleSelectedItem(previous);
                 item.set(DataComponents.BUNDLE_CONTENTS, mutable.toImmutable());
             }
-            var top = RustWorld.adapter(Inventory.class, (proxy, method, args) -> switch (method.getName()) {
-                case "getSize" -> size;
-                case "getItem" -> {
-                    if (slot >= size || (int) args[0] != slot) throw new UnsupportedOperationException(method.toString());
-                    yield CraftItemStack.asBukkitCopy(item);
-                }
-                default -> throw new UnsupportedOperationException(method.toString());
-            });
-            var view = view(player, slot, converted, top);
             current.set(new Entry(player, view));
             var before = previous < 0 ? org.bukkit.inventory.ItemStack.empty()
                 : CraftItemStack.asBukkitMirror(contents.items().get(previous).create());
             var selected = CraftItemStack.asBukkitMirror(contents.items().get(index).create());
-            host.manager.callEvent(new PlayerBundleItemSelectEvent(view, CraftItemStack.asBukkitMirror(item),
+            host.manager.callEvent(new PlayerBundleItemSelectEvent(view, stack,
                 slot, before, selected, previous, index, direction(contents.size(), previous, index)));
-            return "allow";
+            return view.edits("allow");
         } finally {
             current.remove();
             input.release();

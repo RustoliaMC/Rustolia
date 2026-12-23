@@ -97,6 +97,9 @@ pub(crate) struct AnvilUse {
     pub slots: [Option<Item>; 3],
     pub name: Option<String>,
     pub repair_items: i32,
+    pub cost: i32,
+    pub maximum_cost: i32,
+    pub bypass_levels: bool,
 }
 
 impl Repair {
@@ -216,6 +219,18 @@ impl Anvils {
         creative: bool,
         registry: &RegistrySnapshot,
     ) -> io::Result<Repair> {
+        self.resolve_with_limits(input, addition, name, creative, registry, (MAX_REPAIR_COST, false))
+    }
+
+    pub(crate) fn resolve_with_limits(
+        &self,
+        input: &Item,
+        addition: Option<&Item>,
+        name: Option<&str>,
+        creative: bool,
+        registry: &RegistrySnapshot,
+        (maximum_cost, bypass_levels): (i32, bool),
+    ) -> io::Result<Repair> {
         let input_meta = menu::metadata(registry, input)?;
         let other_meta = addition
             .map(|other| menu::metadata(registry, other))
@@ -330,7 +345,7 @@ impl Anvils {
                     } else {
                         current.max(incoming)
                     }
-                    .min(max);
+                    .min(if bypass_levels { u8::MAX } else { max });
                     present.set(id, i32::from(new))?;
                     let fee = if book { (fee / 2).max(1) } else { fee };
                     price = price.saturating_add(fee.saturating_mul(i32::from(new)));
@@ -371,9 +386,9 @@ impl Anvils {
             .saturating_add(input.repair_cost())
             .saturating_add(other_cost);
         if only_rename {
-            cost = cost.min(MAX_REPAIR_COST - 1);
+            cost = cost.min(maximum_cost.saturating_sub(1));
         }
-        if cost >= MAX_REPAIR_COST && !creative {
+        if cost >= maximum_cost && !creative {
             return Ok(Repair::empty(cost));
         }
         let base = input.repair_cost().max(other_cost);

@@ -55,7 +55,7 @@ mod tree;
 
 pub use advancement::AdvancementScope;
 pub use bossbar::{BossBarCommand, BossBarOption, BossBarQuery};
-pub(crate) use clear::component_target;
+pub(crate) use clear::read_predicate as read_clear_predicate;
 pub use effect::EffectAction;
 pub use experience::{ExperienceAction, ExperienceUnit};
 pub use fill::{CloneBlocks, CloneMode, Fill, FillMode};
@@ -334,7 +334,7 @@ pub enum Command {
     Difficulty(Option<Difficulty>),
     Clear {
         target: String,
-        /// A qualified item ID, a #prefixed tag, or None for any item.
+        /// The item predicate expression. None matches any stack.
         item: Option<String>,
         /// -1 means unlimited. Zero counts matches without removing them.
         max_count: i32,

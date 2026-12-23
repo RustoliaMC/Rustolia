@@ -29,7 +29,7 @@ impl World {
         if TickWorld::is_worker()
             || self.dimension() != BuiltinDimension::End
             || (self.copied() && !self.in_place_java())
-            || !matches!(anchor, [0, 1..=252, 0])
+            || !(1..=252).contains(&anchor[1])
             || index.is_some_and(|i| !(0..20).contains(&i))
         {
             return Ok(false);
@@ -38,12 +38,7 @@ impl World {
         let gate = index.map(gateway);
         let _arena = self.window(center, None)?;
         let _outer = gate.map(|g| self.window(cell(g.pos), None)).transpose()?;
-        let mut columns = vec![
-            center,
-            ChunkPos::new(-1, 0),
-            ChunkPos::new(0, -1),
-            ChunkPos::new(-1, -1),
-        ];
+        let mut columns = podium_columns(anchor);
         if let Some(gate) = gate {
             for (p, _) in gate.blocks((), (), ()) {
                 let key = cell(p);
@@ -63,7 +58,7 @@ impl World {
             }
             // A durable terrain commit may have preceded a failed fight
             // save. Do not repeat the drops, animation or egg in that case.
-            let active = active_ring(patch, anchor[1])?;
+            let active = active_ring(patch, anchor)?;
             if !active && !place_podium(patch, anchor)? {
                 return defer();
             }
@@ -84,7 +79,7 @@ impl World {
             // MOTION_BLOCKING after the pillar, including player builds.
             if !active
                 && (egg || handler.is_some())
-                && let Some((pos, old)) = egg_cell(patch)?
+                && let Some((pos, old)) = egg_cell(patch, anchor)?
             {
                 let new = BlockState::new("minecraft:dragon_egg");
                 let approved = match handler {
@@ -112,11 +107,19 @@ impl World {
     }
 }
 
-fn active_ring(patch: &Patch<'_>, y: i32) -> io::Result<bool> {
+fn podium_columns([x, _, z]: Pos) -> Vec<ChunkPos> {
+    let x_chunks = ((x - 3) >> 4)..=((x + 3) >> 4);
+    let z_chunks = ((z - 3) >> 4)..=((z + 3) >> 4);
+    x_chunks
+        .flat_map(|cx| z_chunks.clone().map(move |cz| ChunkPos::new(cx, cz)))
+        .collect()
+}
+
+fn active_ring(patch: &Patch<'_>, [cx, y, cz]: Pos) -> io::Result<bool> {
     for x in -2..=2 {
         for z in -2..=2 {
             if (1..=6).contains(&(x * x + z * z)) {
-                let pos = [x, y, z];
+                let pos = [cx + x, y, cz + z];
                 if !patch.terrain[&cell(pos)].has_end_exit(pos, false)? {
                     return Ok(false);
                 }
@@ -126,7 +129,7 @@ fn active_ring(patch: &Patch<'_>, y: i32) -> io::Result<bool> {
     Ok(true)
 }
 
-fn place_podium(patch: &mut Patch<'_>, anchor: Pos) -> io::Result<bool> {
+pub(super) fn place_podium(patch: &mut Patch<'_>, anchor: Pos) -> io::Result<bool> {
     let Ok(steps) = podium::plan(anchor, true, |pos| patch.block(pos)) else {
         return Ok(false);
     };
@@ -141,6 +144,12 @@ fn place_podium(patch: &mut Patch<'_>, anchor: Pos) -> io::Result<bool> {
                 return Ok(false);
             }
             end::destroy(patch, anchor, &old)?;
+        } else if *step.state.name() != "minecraft:end_portal"
+            && patch.block(step.pos).is_some_and(|old| *old.name() == "minecraft:end_portal")
+        {
+            if !remove_portal(patch, step.pos, step.state)? {
+                return Ok(false);
+            }
         } else if !place(patch, step.pos, step.state, step.destroy)? {
             return Ok(false);
         }
@@ -192,11 +201,11 @@ pub(super) fn place(
     Ok(true)
 }
 
-fn egg_cell(patch: &Patch<'_>) -> io::Result<Option<(Pos, BlockState)>> {
+fn egg_cell(patch: &Patch<'_>, [x, _, z]: Pos) -> io::Result<Option<(Pos, BlockState)>> {
     let range = BuiltinDimension::End.build_range();
     for y in range.clone().rev() {
         let state = patch
-            .block([0, y, 0])
+            .block([x, y, z])
             .ok_or_else(|| invalid("missing End podium column"))?;
         if patch
             .registry
@@ -207,7 +216,7 @@ fn egg_cell(patch: &Patch<'_>) -> io::Result<Option<(Pos, BlockState)>> {
             if y + 1 == range.end {
                 return Ok(None);
             }
-            let pos = [0, y + 1, 0];
+            let pos = [x, y + 1, z];
             return Ok(patch.block(pos).map(|old| (pos, old)));
         }
     }
@@ -224,19 +233,15 @@ impl World {
     ) -> io::Result<bool> {
         if (self.copied() && !self.in_place_java())
             || self.dimension() != BuiltinDimension::End
-            || !matches!(anchor, [0, 1..=252, 0])
+            || !(1..=252).contains(&anchor[1])
         {
             return Ok(false);
         }
         let center = cell(anchor);
-        let keys = [
-            center,
-            ChunkPos::new(-1, 0),
-            ChunkPos::new(0, -1),
-            ChunkPos::new(-1, -1),
-        ];
+        let _arena = self.window(center, None)?;
+        let keys = podium_columns(anchor);
         let live = self.live.clone();
-        self.apply_player_patch(center, keys.to_vec(), false, move |patch, _| {
+        self.apply_player_patch(center, keys.clone(), false, move |patch, _| {
             let defer = || Ok(Decision::Return(false));
             if keys.iter().any(|key| {
                 !live.owns(*key) || patch.writing.contains(key) || !patch.terrain.contains_key(key)
@@ -244,7 +249,7 @@ impl World {
                 return defer();
             }
             if active {
-                if !active_ring(patch, anchor[1])? && !place_podium(patch, anchor)? {
+                if !active_ring(patch, anchor)? && !place_podium(patch, anchor)? {
                     return defer();
                 }
             } else {
@@ -274,11 +279,12 @@ fn unlight(patch: &mut Patch<'_>, anchor: Pos) -> io::Result<bool> {
                 .is_some_and(|b| *b.name() == "minecraft:bedrock")
         });
     if matched {
+        let [cx, cy, cz] = anchor;
         // EnderDragonFight.respawnDragon clears only bedrock and portal
         // cells in the 7 by 7 by 5 upright BlockPattern.
-        for y in anchor[1] - 1..=anchor[1] + 3 {
-            for z in -3..=3 {
-                for x in -3..=3 {
+        for y in cy - 1..=cy + 3 {
+            for z in cz - 3..=cz + 3 {
+                for x in cx - 3..=cx + 3 {
                     let pos = [x, y, z];
                     let Some(old) = patch.block(pos) else {
                         return Ok(false);
@@ -288,21 +294,9 @@ fn unlight(patch: &mut Patch<'_>, anchor: Pos) -> io::Result<bool> {
                     }
                     let new = BlockState::new("minecraft:end_stone");
                     if *old.name() == "minecraft:end_portal" {
-                        let data = Arc::make_mut(patch.terrain.get_mut(&cell(pos)).unwrap());
-                        if !data.has_end_exit(pos, false)? {
+                        if !remove_portal(patch, pos, new)? {
                             return Ok(false);
                         }
-                        data.remove_end_portal(pos)?;
-                        data.set_block(x, y, z, new.clone())
-                            .map_err(io::Error::other)?;
-                        patch.batch.edits.push(Edit {
-                            pos,
-                            old,
-                            new,
-                            revision: data.block_revision(),
-                            fire_delay: None,
-                            thawed: false,
-                        });
                     } else if !place(patch, pos, new, false)? {
                         return Ok(false);
                     }
@@ -315,5 +309,23 @@ fn unlight(patch: &mut Patch<'_>, anchor: Pos) -> io::Result<bool> {
             return Ok(false);
         }
     }
+    Ok(true)
+}
+
+fn remove_portal(patch: &mut Patch<'_>, pos @ [x, y, z]: Pos, new: BlockState) -> io::Result<bool> {
+    let data = Arc::make_mut(patch.terrain.get_mut(&cell(pos)).unwrap());
+    if !data.has_end_exit(pos, false)? {
+        return Ok(false);
+    }
+    data.remove_end_portal(pos)?;
+    data.set_block(x, y, z, new.clone()).map_err(io::Error::other)?;
+    patch.batch.edits.push(Edit {
+        pos,
+        old: BlockState::new("minecraft:end_portal"),
+        new,
+        revision: data.block_revision(),
+        fire_delay: None,
+        thawed: false,
+    });
     Ok(true)
 }

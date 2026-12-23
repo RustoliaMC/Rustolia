@@ -71,10 +71,13 @@ impl World {
         pos @ [x, y, z]: [i32; 3],
         damage: bool,
         anvil: crate::anvil::AnvilUse,
-    ) -> io::Result<bool> {
+        inventory: Box<crate::menu::Inventory>,
+        cursor: Option<crate::player_data::Item>,
+        selected: usize,
+    ) -> io::Result<Option<crate::menu::AnvilDamageReply>> {
         let key = ChunkPos::new(x >> 4, z >> 4);
         if !visible(view.center, key) || self.ground.get().is_none() {
-            return Ok(false);
+            return Ok(None);
         }
         let player = slot.id;
         let owner = self.live.clone();
@@ -87,44 +90,49 @@ impl World {
                 .get(&key)
                 .filter(|c| c.editable && c.writing.strong_count() == 0)
             else {
-                return claim.respond(false);
+                return claim.respond(None);
             };
             let mut chunk = loaded.chunk.read().unwrap().clone();
             let Some(old) = chunk.block(x, y, z).cloned() else {
-                return claim.respond(false);
+                return claim.respond(None);
             };
             let proposed = match old.name().to_string_lossy().as_str() {
                 "minecraft:anvil" => 1,
                 "minecraft:chipped_anvil" => 2,
                 "minecraft:damaged_anvil" => 3,
-                _ => return claim.respond(false),
+                _ => return claim.respond(None),
             };
             if !owner.owns(key) || !chunk.bed_space(pos) {
-                return claim.respond(false);
+                return claim.respond(None);
             }
             if !damage {
-                claim.respond(true)?;
+                claim.respond(Some(Default::default()))?;
                 loaded.effects.level_event(pos, 1030);
                 return Ok(());
             }
-            let wear = if let Some(handler) = hook {
-                let Some(new) = handler(AnvilDamageEvent {
+            let reply = if let Some(handler) = hook {
+                handler(AnvilDamageEvent {
                     player,
                     pos,
                     proposed,
                     slots: anvil.slots,
                     name: anvil.name,
                     repair_items: anvil.repair_items,
+                    cost: anvil.cost,
+                    maximum_cost: anvil.maximum_cost,
+                    bypass_levels: anvil.bypass_levels,
+                    inventory,
+                    cursor,
+                    selected,
                     owner,
                     chunk: chunk.clone(),
-                }) else {
-                    // AnvilMenu.onTake pays before AnvilDamagedEvent. A
-                    // veto suppresses the state change and both sounds.
-                    return claim.respond(true);
-                };
-                new
+                }).unwrap_or_default()
             } else {
-                proposed
+                crate::menu::AnvilDamageReply { damage: Some(proposed), ..Default::default() }
+            };
+            let Some(wear @ 0..=3) = reply.damage else {
+                // A damage veto does not undo the paid repair or other listener edits.
+                return claim.respond(Some(reply));
             };
             let state = match wear {
                 0..=2 => {
@@ -140,7 +148,7 @@ impl World {
                     BlockState::new(kind).with_property("facing", facing)
                 }
                 3 => BlockState::new("minecraft:air"),
-                _ => return claim.respond(true),
+                _ => unreachable!("checked anvil damage"),
             };
             if state != old {
                 Arc::make_mut(&mut chunk)
@@ -150,7 +158,7 @@ impl World {
                 claim.commit(|| {
                     *loaded.chunk.write().unwrap() = chunk;
                     dirty.mark(key, loaded);
-                    Ok(true)
+                    Ok(Some(reply))
                 })?;
                 loaded.publish(pos, &old, &state);
                 if let Some(power) = circuit.get() {
@@ -168,7 +176,7 @@ impl World {
                     flow.notify(chunks, ground, pos)?;
                 }
             } else {
-                claim.respond(true)?;
+                claim.respond(Some(reply))?;
             }
             chunks[&key]
                 .effects

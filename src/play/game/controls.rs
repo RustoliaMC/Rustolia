@@ -335,9 +335,12 @@ pub enum PlayerControl {
     /// before the menu toggles the selected index.
     BundleSelect {
         slot: i32,
-        converted: i32,
-        top: i32,
-        bundle: Item,
+        kind: &'static str,
+        slots: usize,
+        top: Vec<Option<Item>>,
+        inventory: Box<crate::menu::Inventory>,
+        cursor: Option<Item>,
+        selected: usize,
         previous: i32,
         index: i32,
     },
@@ -764,6 +767,7 @@ pub struct ControlReply {
     pub ground_item: Option<Item>,
     /// Collection animation for a pickup attempt.
     pub fly_at_player: Option<bool>,
+    pub menu_edits: crate::menu::EventMenuEdits,
     pub messages: Vec<String>,
 }
 

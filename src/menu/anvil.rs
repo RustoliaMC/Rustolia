@@ -21,6 +21,9 @@ pub(super) struct Station {
     cost: i32,
     original_cost: i32,
     repair_items: i32,
+    repair_override: Option<i32>,
+    maximum_cost: i32,
+    bypass_levels: bool,
 }
 
 impl Menu {
@@ -37,6 +40,9 @@ impl Menu {
                 cost: 0,
                 original_cost: 0,
                 repair_items: 0,
+                repair_override: None,
+                maximum_cost: crate::anvil::MAX_REPAIR_COST,
+                bypass_levels: false,
             })),
             ..Self::inventory()
         })
@@ -54,6 +60,9 @@ impl Menu {
             slots: std::array::from_fn(|i| self.top[i].clone()),
             name: anvil.name.clone(),
             repair_items: anvil.repair_items,
+            cost: anvil.cost,
+            maximum_cost: anvil.maximum_cost,
+            bypass_levels: anvil.bypass_levels,
         }
     }
 
@@ -79,12 +88,13 @@ impl Menu {
             .as_ref()
             .ok_or_else(|| invalid("expected anvil menu"))?;
         if let Some(input) = self.top[0].as_ref() {
-            station.tables.resolve(
+            station.tables.resolve_with_limits(
                 input,
                 self.top[1].as_ref(),
                 station.name.as_deref(),
                 creative,
                 registry,
+                (station.maximum_cost, station.bypass_levels),
             )
         } else {
             Ok(Repair {
@@ -107,6 +117,36 @@ impl Menu {
             let station = self.anvil.as_mut().unwrap();
             station.original_cost = result.cost;
             station.cost = result.cost;
+            station.repair_override = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_anvil_event(
+        &mut self,
+        inventory: &mut Inventory,
+        reply: AnvilDamageReply,
+        creative: bool,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        let station = self.anvil.as_mut().expect("active anvil");
+        if let Some(maximum) = reply.maximum_cost {
+            station.maximum_cost = maximum;
+        }
+        if let Some(bypass) = reply.bypass_levels {
+            station.bypass_levels = bypass;
+        }
+        if reply.maximum_cost.is_some() || reply.bypass_levels.is_some() {
+            self.refresh_anvil(creative, registry)?;
+        }
+        self.apply_event_edits(inventory, reply.menu, creative, None, registry)?;
+        let station = self.anvil.as_mut().unwrap();
+        if let Some(cost) = reply.cost {
+            station.cost = cost;
+        }
+        if let Some(amount) = reply.repair_items {
+            station.repair_items = amount;
+            station.repair_override = Some(amount);
         }
         Ok(())
     }
@@ -181,11 +221,14 @@ impl Menu {
         let station = self.anvil.as_mut().unwrap();
         station.repair_items = 0;
         if let Some(other) = self.top[1].as_mut() {
-            other.count -= offer.consumed;
+            let used = station.repair_override.take().map_or(offer.consumed, |count| {
+                u8::try_from(count).unwrap_or(u8::MAX).min(other.count)
+            });
+            other.count -= used;
             // AnvilMenu writes the remainder first. The intermediate
             // createResult recomputes material cost against that stack
             // before removing the original input for AnvilDamagedEvent.
-            station.repair_items = i32::from(other.count.min(offer.consumed));
+            station.repair_items = i32::from(other.count.min(used));
             if other.count == 0 {
                 self.top[1] = None;
             }

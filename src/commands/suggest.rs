@@ -1504,19 +1504,38 @@ fn suggest_clear(
     if !super::give::target_name(target) {
         return Candidates::default();
     }
-    if raw.contains('[') && !raw.starts_with(['#', '*']) {
-        return item_components(input, raw, registry);
+    if let Some((base, raw_term)) = raw.split_once('[') {
+        if clear::predicate(base, registry).is_err() {
+            return Candidates::default();
+        }
+        let term = raw_term.trim_start();
+        if term.is_empty() {
+            return Candidates::at(
+                input,
+                "",
+                ["]", "!", "minecraft:count"].into_iter().chain(
+                    crate::components::BUILTIN_TYPES.iter().filter(|ty| ty.persistent).map(|ty| ty.id),
+                ),
+            );
+        }
+        let key = term.strip_prefix('!').unwrap_or(term).trim_start();
+        if key.is_empty() || key.chars().all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '_' | ':' | '/' | '.' | '-')
+        }) {
+            let full = block::qualified(key);
+            if full == "minecraft:count"
+                || crate::components::builtin_type(&full).is_some_and(|ty| ty.persistent)
+            {
+                return Candidates::at(input, "", ["=", "~", ",", "|", "]"]);
+            }
+            return Candidates::resources(input, key, std::iter::once("minecraft:count").chain(
+                crate::components::BUILTIN_TYPES.iter().filter(|ty| ty.persistent).map(|ty| ty.id),
+            ));
+        }
+        return Candidates::default();
     }
     if raw.contains(' ') {
         return Candidates::default();
-    }
-    // Tags and wildcard predicates only admit an empty condition list.
-    if let Some(base) = raw.strip_suffix('[') {
-        return if clear::predicate(base, registry).is_ok() {
-            Candidates::at(input, "", ["]"])
-        } else {
-            Candidates::default()
-        };
     }
     if let Some(tag) = raw.strip_prefix('#') {
         let Ok(tags) = registry.selected_tag_ids(|table, _| table == clear::ITEMS) else {

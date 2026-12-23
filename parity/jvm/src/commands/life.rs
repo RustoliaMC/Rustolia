@@ -352,18 +352,17 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             76
         }
         PlayerControl::BundleSelect {
-            slot,
-            converted,
-            top,
-            bundle,
-            previous,
-            index,
+            slot, kind, slots, top, inventory, cursor, selected, previous, index,
         } => {
             let live = crate::plugins::live_access()?;
-            for value in [slot, converted, top, previous, index] {
+            for value in [slot, i32::try_from(slots).ok()?, i32::try_from(top.len()).ok()?, previous, index] {
                 payload.extend(value.to_be_bytes());
             }
-            rustolia::menu::write_stack(&mut payload, &live.registry, Some(&bundle)).ok()?;
+            payload.push(u8::try_from(kind.len()).ok()?);
+            payload.extend(kind.as_bytes());
+            crate::live::repairs::write_menu(
+                &mut payload, &live.registry, &top, &inventory, cursor.as_ref(), selected,
+            )?;
             93
         }
         PlayerControl::InventorySlotChange {
@@ -1102,6 +1101,14 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             consume: decision == "consume",
         }),
         text => Some(match kind {
+            93 => {
+                let live = crate::plugins::live_access()?;
+                reply.menu_edits = crate::live::repairs::menu_edits(
+                    &live.registry,
+                    text.strip_prefix("allow ")?,
+                )?;
+                return Some(reply);
+            }
             76 if discovery => {
                 LifeChange::RecipeNotification(text.strip_prefix("notify ")?.parse().ok()?)
             }

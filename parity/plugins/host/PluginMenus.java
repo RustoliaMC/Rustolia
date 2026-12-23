@@ -361,12 +361,18 @@ final class PluginMenus {
             new NativeTop(player, InventoryType.CRAFTING, 5), Component.translatable("container.crafting")));
         doAnswer(call -> {
             var eventView = RecipeEvents.view(player);
-            if (eventView != null && !active.containsKey(player.getEntityId()) && dispatchView.get() == null) return eventView;
+            if (eventView instanceof EventMenu || (eventView != null
+                && !active.containsKey(player.getEntityId()) && dispatchView.get() == null)) return eventView;
             return current(player);
         }).when(player).getOpenInventory();
-        doAnswer(call -> current(player).getCursor()).when(player).getItemOnCursor();
         doAnswer(call -> {
-            current(player).setCursor(call.getArgument(0));
+            var scoped = RecipeEvents.view(player);
+            return scoped instanceof EventMenu event ? event.getCursor() : current(player).getCursor();
+        }).when(player).getItemOnCursor();
+        doAnswer(call -> {
+            var scoped = RecipeEvents.view(player);
+            var view = scoped instanceof EventMenu event ? event : current(player);
+            view.setCursor(call.getArgument(0));
             return null;
         }).when(player).setItemOnCursor(nullable(org.bukkit.inventory.ItemStack.class));
         doAnswer(call -> open(player, call.getArgument(0))).when(player).openInventory(nullable(Inventory.class));

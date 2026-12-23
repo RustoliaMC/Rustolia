@@ -296,7 +296,7 @@ fn five_slot_inventory_round_trips_components_and_rejects_overflow() -> io::Resu
     )?;
     let store = store::Store::open(root.path())?;
     store.load(|| unreachable!())?;
-    store.save(&[mob], &HashSet::new(), &HashSet::new(), &[], &[])?;
+    store.save(&[mob], &[], &[])?;
     let (loaded, ..) = store.load(|| Ok(3))?;
     assert_eq!(loaded[0].save_resident(), fields);
     entries.push(entries[0].clone());

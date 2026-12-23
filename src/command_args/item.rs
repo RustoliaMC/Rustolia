@@ -5,16 +5,18 @@ use super::{
 };
 use crate::{
     components::{
-        ComponentValueCodec, DataComponentExactPredicate, DataComponentGetter,
+        BUILTIN_TYPES, ComponentValueCodec, DataComponentExactPredicate, DataComponentGetter,
+        DataComponentMap, NbtValues, SavedComponents,
         predicates::{
             Bounds, CONCRETE_TYPES, CustomDataPredicate, DataComponentPredicate, PredicateContext,
+            RegistryContext,
         },
     },
     nbt::Tag,
     registry::RegistrySnapshot,
 };
 use serde_json::{Map, Value};
-use std::io;
+use std::{io, sync::OnceLock};
 
 const ITEMS: &str = "minecraft:item";
 const COUNT: &str = "minecraft:count";
@@ -106,7 +108,47 @@ pub struct ItemPredicate {
     groups: Vec<Vec<Term>>,
 }
 
+fn prototype(item: &str) -> Option<&'static DataComponentMap> {
+    use crate::item_behaviors_inventory::Items;
+
+    static DEFAULTS: OnceLock<Vec<OnceLock<DataComponentMap>>> = OnceLock::new();
+    let item = Items::by_name(item)?;
+    let defaults = DEFAULTS.get_or_init(|| Items::all().iter().map(|_| OnceLock::new()).collect());
+    Some(defaults[usize::from(item.id.protocol_id())].get_or_init(|| {
+        let mut builder = DataComponentMap::builder();
+        for ty in BUILTIN_TYPES {
+            if let Some(value) = item
+                .component(ty.id)
+                .and_then(|json| serde_json::from_str::<Value>(json).ok())
+                .and_then(|value| NbtValues.decode_json(ty.id, &value).ok())
+            {
+                builder.set(ty.id, Some(value));
+            }
+        }
+        builder.build().expect("item defaults have no validators")
+    }))
+}
+
 impl ItemPredicate {
+    pub(crate) fn matches_stack(
+        &self,
+        stack: &crate::player_data::Item,
+        registry: &RegistrySnapshot,
+        brewing: Option<&crate::brewing::Brewing>,
+    ) -> bool {
+        let empty = DataComponentMap::default();
+        let components = SavedComponents::new(
+            stack.components(),
+            prototype(&stack.id).unwrap_or(&empty),
+        );
+        let context = RegistryContext {
+            registry,
+            brewing,
+            prototypes: &|id| prototype(id).map(|value| value as &dyn DataComponentGetter),
+        };
+        self.matches(&stack.id, i32::from(stack.count), &components, &context)
+    }
+
     pub fn matches(
         &self,
         item: &str,
@@ -163,7 +205,9 @@ impl<C: ComponentValueCodec> ComponentPredicateParser<'_, C> {
             )
         } else {
             let id = IdentifierArgument::read_nonempty(reader)?;
-            if self.registry.id(ITEMS, &id).is_none() {
+            if !self.registry.id(ITEMS, &id).is_some_and(|id| {
+                self.registry.item_metadata(id).is_none_or(|item| item.enabled)
+            }) {
                 return Err(reader.error("argument.item.id.invalid", vec![id]));
             }
             ItemType::Item(id)

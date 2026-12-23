@@ -68,6 +68,47 @@ pub(super) fn career(callback: Dispatch) -> rustolia::play::CareerEvents {
     })
 }
 
+fn write_offer(
+    data: &mut Vec<u8>,
+    registry: &rustolia::registry::RegistrySnapshot,
+    offer: &rustolia::trading::Offer,
+) -> Option<()> {
+    for value in [offer.uses, offer.max_uses, offer.xp, offer.demand, offer.special] {
+        data.extend(value.to_be_bytes());
+    }
+    data.extend(offer.multiplier.to_be_bytes());
+    data.push(u8::from(offer.reward_exp) | (u8::from(offer.ignore_discounts) << 1));
+    for item in [Some(&offer.buy), offer.buy_b.as_ref(), Some(&offer.sell)] {
+        rustolia::menu::write_stack(data, registry, item).ok()?;
+    }
+    Some(())
+}
+
+fn read_offer(
+    word: &str,
+    registry: &rustolia::registry::RegistrySnapshot,
+) -> Option<rustolia::trading::Offer> {
+    let data = crate::commands::decode_hex_bounded(word, MAX_TRADE_BYTES)?;
+    let (header, stacks) = data.split_at_checked(25)?;
+    let mut fields = header[..24].chunks_exact(4);
+    let mut next = || Some(i32::from_be_bytes(fields.next()?.try_into().ok()?));
+    let uses = next()?;
+    let max_uses = next()?;
+    let xp = next()?;
+    let demand = next()?;
+    let special = next()?;
+    let multiplier = f32::from_bits(next()? as u32);
+    let flags = header[24];
+    if flags > 3 {
+        return None;
+    }
+    let [buy, buy_b, sell]: [_; 3] = rustolia::menu::read_plugin_stacks(stacks, 3, registry).ok()?.try_into().ok()?;
+    Some(rustolia::trading::Offer {
+        buy: buy?, buy_b, sell: sell?, uses, max_uses, xp, demand, special, multiplier,
+        reward_exp: flags & 1 != 0, ignore_discounts: flags & 2 != 0,
+    })
+}
+
 pub(super) fn trade(callback: Dispatch) -> rustolia::play::TradeEvents {
     Arc::new(move |event| {
         let live = live_access()?;
@@ -99,7 +140,7 @@ pub(super) fn trade(callback: Dispatch) -> rustolia::play::TradeEvents {
             event.profession,
             event.level,
         )?;
-        let offer = event.offer;
+
         if let Some((delay, target)) = event.wandering {
             // The high bit distinguishes a trader's extended header from a villager level.
             data[0] |= 0x80;
@@ -113,41 +154,43 @@ pub(super) fn trade(callback: Dispatch) -> rustolia::play::TradeEvents {
             data.splice(1..1, extra);
         }
         data.insert(0, event.action);
-        for value in [
-            offer.uses,
-            offer.max_uses,
-            offer.xp,
-            offer.demand,
-            offer.special,
-        ] {
-            data.extend(value.to_be_bytes());
-        }
-        data.extend(offer.multiplier.to_be_bytes());
-        data.push(u8::from(offer.reward_exp) | (u8::from(offer.ignore_discounts) << 1));
-        for item in [Some(&offer.buy), offer.buy_b.as_ref(), Some(&offer.sell)] {
-            rustolia::menu::write_stack(&mut data, &live.registry, item).ok()?;
-        }
-        if let Some((requested, previous, slots)) = event.selection {
-            data.extend(requested.to_be_bytes());
-            data.extend(previous.to_be_bytes());
-            for item in &slots {
-                rustolia::menu::write_stack(&mut data, &live.registry, item.as_ref()).ok()?;
+        write_offer(&mut data, &live.registry, &event.offer)?;
+        if let Some(selection) = event.selection {
+            data.extend(selection.requested.to_be_bytes());
+            data.extend(selection.previous.to_be_bytes());
+            let active = selection.active.map_or(-1, |active| active as i32);
+            data.extend(active.to_be_bytes());
+            data.push(u8::try_from(selection.offers.len()).ok()?);
+            for offer in selection.offers.iter() {
+                write_offer(&mut data, &live.registry, offer)?;
             }
+            super::repairs::write_menu(
+                &mut data, &live.registry, &selection.top, &selection.inventory,
+                selection.cursor.as_ref(), selection.selected,
+            )?;
         }
         if data.len() > MAX_TRADE_BYTES {
             return None;
         }
         let decision = frame.event_reply(&live.players, callback, event.player, 154, data)?;
-        let flags = match decision.as_str() {
-            "trade 0" => 0,
-            "trade 1" => 1,
-            "trade 2" => 2,
-            "trade 3" => 3,
-            _ => return None,
-        };
+        let (decision, offers) = decision.split_once('|').map_or((decision.as_str(), None), |(decision, offers)| {
+            (decision, Some(offers))
+        });
+        let decision = decision.strip_prefix("trade ")?;
+        let (flags, edits) = decision.split_once(' ').unwrap_or((decision, ""));
+        let flags = flags.parse::<u8>().ok()?;
+        if flags > 4 || (event.action != 2 && (flags > 3 || !edits.is_empty() || offers.is_some())) {
+            return None;
+        }
+        let offers = offers.map(|offers| {
+            offers.split_ascii_whitespace().map(|word| read_offer(word, &live.registry)).collect::<Option<Vec<_>>>()
+        });
         Some(rustolia::play::TradeReply {
             increase_uses: flags & 1 != 0,
             reward_exp: flags & 2 != 0,
+            selection_cancelled: flags == 4,
+            menu: super::repairs::menu_edits(&live.registry, edits)?,
+            offers: match offers { Some(offers) => Some(offers?), None => None },
         })
     })
 }

@@ -5,21 +5,21 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.level.block.AnvilBlock;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
-import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.craftbukkit.inventory.CraftInventoryAnvil;
+import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.BlockExpEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.AnvilInventory;
-import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.view.AnvilView;
 
-/** Views are scoped to onTake. Only the event outcome can change native state. */
+/** The anvil damage callback runs after the repair has been paid. */
 final class RepairEvents {
     private static final ThreadLocal<AnvilView> current = new ThreadLocal<>();
 
@@ -41,58 +41,71 @@ final class RepairEvents {
         return "xp " + event.getExpToDrop();
     }
 
-    private static ItemStack item(ItemStack[] slots, int index) {
-        return slots[index] == null ? null : slots[index].clone();
+    private static final class RepairData {
+        final String name;
+        int amount, cost, maximum;
+        boolean bypass;
+
+        RepairData(String name, int amount, int cost, int maximum, boolean bypass) {
+            this.name = name;
+            this.amount = amount;
+            this.cost = cost;
+            this.maximum = maximum;
+            this.bypass = bypass;
+        }
     }
 
-    private static int convert(int slot) {
-        if (slot < 0 || slot >= 39) throw new IndexOutOfBoundsException(slot);
-        if (slot < 3) return slot;
-        return slot < 30 ? slot + 6 : slot - 30;
+    @SuppressWarnings("removal")
+    private static AnvilInventory inventory(Player player, Block block, EventMenu.State state, RepairData data) {
+        var inputs = new SimpleContainer(2);
+        var result = new SimpleContainer(1);
+        state.fill(inputs, 0, 2);
+        state.fill(result, 2, 1);
+        return new CraftInventoryAnvil(block.getLocation(), inputs, result) {
+            @Override public List<HumanEntity> getViewers() { return List.of(player); }
+            @Override public String getRenameText() { return data.name; }
+            @Override public int getRepairCostAmount() { return data.amount; }
+            @Override public void setRepairCostAmount(int value) { data.amount = value; }
+            @Override public int getRepairCost() { return data.cost; }
+            @Override public void setRepairCost(int value) { data.cost = value; }
+            @Override public int getMaximumRepairCost() { return data.maximum; }
+            @Override public void setMaximumRepairCost(int value) {
+                if (value < 0) throw new IllegalArgumentException("Negative maximum repair cost");
+                data.maximum = value;
+            }
+        };
     }
 
-    private static AnvilView create(Player player, Block block, ItemStack[] slots, String name, int amount) {
-        var inventory = RustWorld.adapter(AnvilInventory.class, (proxy, method, args) -> switch (method.getName()) {
-            case "getType" -> InventoryType.ANVIL;
-            case "getLocation" -> block.getLocation();
-            case "getViewers" -> List.of(player);
-            case "getHolder" -> null;
-            case "getSize" -> slots.length;
-            case "getMaxStackSize" -> net.minecraft.world.Container.MAX_STACK;
-            case "getItem" -> item(slots, (int) args[0]);
-            case "getFirstItem" -> item(slots, 0);
-            case "getSecondItem" -> item(slots, 1);
-            case "getResult" -> item(slots, 2);
-            case "getContents", "getStorageContents" -> new ItemStack[]{item(slots, 0), item(slots, 1), item(slots, 2)};
-            case "isEmpty" -> slots[0] == null && slots[1] == null && slots[2] == null;
-            case "getRenameText" -> name;
-            case "getRepairCostAmount" -> amount;
-            case "getRepairCost" -> AnvilMenu.DEFAULT_DENIED_COST;
-            case "getMaximumRepairCost" -> 40;
-            default -> throw new UnsupportedOperationException(method.toString());
-        });
-        return RustWorld.adapter(AnvilView.class, (proxy, method, args) -> switch (method.getName()) {
-            case "getType" -> InventoryType.ANVIL;
-            case "getPlayer" -> player;
-            case "getTopInventory" -> inventory;
-            case "getBottomInventory" -> player.getInventory();
-            case "getRenameText" -> name;
-            case "getRepairItemCountCost" -> amount;
-            case "getRepairCost" -> AnvilMenu.DEFAULT_DENIED_COST;
-            case "getMaximumRepairCost" -> 40;
-            case "bypassesEnchantmentLevelRestriction" -> false;
-            case "countSlots" -> 39;
-            case "convertSlot" -> convert((int) args[0]);
-            case "getInventory" -> {
-                int raw = (int) args[0];
-                yield raw < 0 ? null : raw < 3 ? inventory : player.getInventory();
-            }
-            case "getItem" -> {
-                int raw = (int) args[0];
-                yield raw < 0 ? null : raw < 3 ? item(slots, raw) : player.getInventory().getItem(convert(raw));
-            }
-            default -> throw new UnsupportedOperationException(method.toString());
-        });
+    private static final class View extends EventMenu implements AnvilView {
+        private final RepairData repair;
+
+        View(Player player, Block block, EventMenu.State state, RepairData repair) {
+            super(player, inventory(player, block, state, repair), InventoryType.ANVIL, 39, state);
+            this.repair = repair;
+        }
+
+        @Override public AnvilInventory getTopInventory() { return (AnvilInventory) super.getTopInventory(); }
+        @Override public String getRenameText() { return repair.name; }
+        @Override public int getRepairItemCountCost() { return repair.amount; }
+        @Override public void setRepairItemCountCost(int value) { repair.amount = value; }
+        @Override public int getRepairCost() { return repair.cost; }
+        @Override public void setRepairCost(int value) { repair.cost = value; }
+        @Override public int getMaximumRepairCost() { return repair.maximum; }
+        @Override public void setMaximumRepairCost(int value) {
+            if (value < 0) throw new IllegalArgumentException("Negative maximum repair cost");
+            repair.maximum = value;
+        }
+        @Override public boolean bypassesEnchantmentLevelRestriction() { return repair.bypass; }
+        @Override public void bypassEnchantmentLevelRestriction(boolean value) { repair.bypass = value; }
+    }
+
+    static AnvilView create(Player player, Block block, EventMenu.State state, String name,
+                            int amount, int cost, int maximum, boolean bypass) {
+        return new View(player, block, state, new RepairData(name, amount, cost, maximum, bypass));
+    }
+
+    private static String change(int original, int value) {
+        return original == value ? "-" : Integer.toString(value);
     }
 
     static String anvil(LiveHost host, Player player, byte[] data, int length) {
@@ -108,22 +121,23 @@ final class RepairEvents {
             var state = ((CraftBlockData) block.getBlockData()).getState();
             if (!(state.getBlock() instanceof AnvilBlock)) return "cancel";
             var damaged = AnvilBlock.damage(state);
-            int proposed = input.readUnsignedByte(), amount = input.readInt(), size = input.readInt();
-            if (amount < 0 || size < -1 || size > input.readableBytes()) return "cancel";
+            int proposed = input.readUnsignedByte();
+            int amount = input.readInt(), cost = input.readInt(), maximum = input.readInt();
+            boolean bypass = input.readBoolean();
+            int size = input.readInt();
+            if (size < -1 || size > input.readableBytes()) return "cancel";
             String name = size < 0 ? null : input.readCharSequence(size, StandardCharsets.UTF_8).toString();
-            var slots = new ItemStack[3];
-            for (int i = 0; i < slots.length; i++) {
-                var stack = net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
-                if (!stack.isEmpty()) slots[i] = CraftItemStack.asBukkitCopy(stack);
-            }
-            if (input.isReadable()) return "cancel";
-            var view = create(player, block, slots, name, amount);
+            var snapshot = EventMenu.State.read(input, 3);
+            var view = (View) create(player, block, snapshot, name, amount, cost, maximum, bypass);
+            var repair = view.repair;
             var event = new AnvilDamagedEvent(view, damaged == null ? null : damaged.asBlockData());
             if (event.getDamageState().ordinal() != proposed) return "cancel";
             current.set(view);
             host.manager.callEvent(event);
-            return event.isCancelled() || event.getDamageState() == null
-                ? "cancel" : "damage " + event.getDamageState().ordinal();
+            int wear = event.isCancelled() || event.getDamageState() == null ? -1 : event.getDamageState().ordinal();
+            return view.edits("damage " + wear + " " + change(amount, repair.amount) + " "
+                + change(cost, repair.cost) + " " + change(maximum, repair.maximum) + " "
+                + change(bypass ? 1 : 0, repair.bypass ? 1 : 0));
         } catch (IndexOutOfBoundsException | IllegalArgumentException | DecoderException malformed) {
             return "cancel";
         } finally {

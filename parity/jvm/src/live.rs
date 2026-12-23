@@ -150,7 +150,7 @@ mod plates;
 pub(super) mod portal_creation;
 mod raid;
 mod regions;
-mod repairs;
+pub(crate) mod repairs;
 pub(super) mod signs;
 mod slime;
 mod stands;

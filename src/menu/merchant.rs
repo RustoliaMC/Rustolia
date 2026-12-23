@@ -191,6 +191,10 @@ impl Menu {
         Ok(None)
     }
 
+    pub(crate) fn active_trade(&self, registry: &RegistrySnapshot) -> io::Result<Option<usize>> {
+        Ok(self.payment(registry)?.map(|payment| payment.index))
+    }
+
     pub(super) fn refresh_trade(&mut self, registry: &RegistrySnapshot) -> io::Result<()> {
         self.top[2] = self
             .payment(registry)?

@@ -12,6 +12,8 @@ mod combine;
 mod craft;
 mod crafter;
 mod enchanting;
+mod event;
+pub use event::{AnvilDamageReply, EVENT_PLAYER_SLOT, EventMenuEdits, TradeSelection};
 mod grindstone;
 mod horse;
 mod loom;

@@ -1,5 +1,5 @@
 //! Initial EnderDragonFight scan. Check persisted and currently published
-//! arena columns, then install an inactive podium in one owner transaction.
+//! arena columns and recover or install the exit podium in one transaction.
 use super::*;
 use crate::nbt::Tag;
 use crate::play::world::dragon::Scan;
@@ -10,6 +10,7 @@ impl World {
     pub(in crate::play::world) fn scan_end_arena(
         &self,
         saved: Option<Pos>,
+        recover_killed: bool,
     ) -> io::Result<Option<Scan>> {
         let center = ChunkPos::new(0, 0);
         let mut columns = Vec::with_capacity(17 * 17);
@@ -43,6 +44,8 @@ impl World {
             if !owner.owns_portal_columns(&area) {
                 return defer();
             }
+            let mut active = recover_killed;
+            let mut exits = Vec::new();
             for &(key, _) in area.iter() {
                 if patch.writing.contains(&key) {
                     return defer();
@@ -61,20 +64,48 @@ impl World {
                     };
                     chunk
                 };
-                match has_exit(chunk) {
-                    Some(true) => return Ok(Decision::Return(Some(Scan::Active))),
-                    Some(false) => {}
-                    None => return defer(),
+                if !find_exits(chunk, |pos| {
+                    active = true;
+                    if saved.is_none() {
+                        exits.push(pos);
+                    }
+                }) {
+                    return defer();
                 }
             }
-            if let Some(pos) = existing(patch) {
-                return Ok(Decision::Return(Some(Scan::Podium(pos))));
+            let bedrock = |pos @ [x, y, z]: [i32; 3]| {
+                let key = cell(pos);
+                patch
+                    .terrain
+                    .get(&key)
+                    .or_else(|| prior.get(&key))
+                    .and_then(|chunk| chunk.block(x, y, z))
+                    .is_some_and(|s| *s.name() == "minecraft:bedrock")
+            };
+            let found = active
+                .then_some(saved)
+                .flatten()
+                .or_else(|| exits.into_iter().find_map(|pos| near_exit(pos, &bedrock)))
+                .or_else(|| existing(bedrock));
+            if let Some(pos) = found {
+                let scan = if active {
+                    Scan::Active(pos)
+                } else {
+                    Scan::Podium(pos)
+                };
+                return Ok(Decision::Return(Some(scan)));
             }
             let Ok(at) = podium::location(saved, patch.registry, |p| patch.block(p)) else {
                 return defer();
             };
             if at[1] > 252 {
                 return defer();
+            }
+            if active {
+                if !super::defeat::place_podium(patch, at)? {
+                    return defer();
+                }
+                return Ok(Decision::Publish(Some(Scan::Active(at))));
             }
             let Ok(steps) = podium::plan(at, false, |p| patch.block(p)) else {
                 return defer();
@@ -98,42 +129,75 @@ impl World {
     }
 }
 
-fn has_exit(chunk: &ChunkData) -> Option<bool> {
-    for tag in chunk.block_entities().ok()? {
+fn find_exits(chunk: &ChunkData, mut visit: impl FnMut(Pos)) -> bool {
+    let Ok(entries) = chunk.block_entities() else {
+        return false;
+    };
+    for tag in entries {
         let Tag::Compound(entity) = tag else {
-            return None;
+            return false;
         };
-        let Tag::String(id) = entity.get("id")? else {
-            return None;
+        let Some(Tag::String(id)) = entity.get("id") else {
+            return false;
         };
         // TheEndGatewayBlockEntity extends TheEndPortalBlockEntity.
         if *id == "minecraft:end_portal" || *id == "minecraft:end_gateway" {
-            return Some(true);
+            let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))) =
+                (entity.get("x"), entity.get("y"), entity.get("z"))
+            else {
+                return false;
+            };
+            visit([*x, *y, *z]);
         }
     }
-    Some(false)
+    true
+}
+
+fn near_exit([x, y, z]: Pos, bedrock: &impl Fn(Pos) -> bool) -> Option<Pos> {
+    for y in y.saturating_sub(3).max(1)..=y.saturating_add(1).min(252) {
+        for dx in -3..=3 {
+            for dz in -3..=3 {
+                let at = [x.saturating_add(dx), y, z.saturating_add(dz)];
+                if matches_podium(at, bedrock) {
+                    return Some(at);
+                }
+            }
+        }
+    }
+    None
 }
 
 // Find the canonical, upright pattern in the origin column. As in the
 // fight's BlockPattern, only the bedrock cells constrain a match.
-fn existing(patch: &Patch<'_>) -> Option<Pos> {
-    let bedrock = |pos| {
-        patch
-            .block(pos)
-            .is_some_and(|s| *s.name() == "minecraft:bedrock")
-    };
-    for y in (1..=252).rev() {
-        let at = [0, y, 0];
-        if bedrock(at)
-            && (1..4).all(|n| bedrock([0, y + n, 0]))
-            && podium::plan(at, false, |_| None)
-                .ok()?
-                .iter()
+fn existing(bedrock: impl Fn(Pos) -> bool) -> Option<Pos> {
+    (1..=252)
+        .rev()
+        .map(|y| [0, y, 0])
+        .find(|&at| matches_podium(at, &bedrock))
+}
+
+fn matches_podium(at @ [x, y, z]: Pos, bedrock: &impl Fn(Pos) -> bool) -> bool {
+    x.unsigned_abs() <= 29_999_996
+        && z.unsigned_abs() <= 29_999_996
+        && bedrock(at)
+        && (1..4).all(|n| bedrock([x, y + n, z]))
+        && podium::plan(at, false, |_| None).is_ok_and(|steps| {
+            steps.iter()
                 .filter(|step| *step.state.name() == "minecraft:bedrock")
                 .all(|step| bedrock(step.pos))
-        {
-            return Some(at);
-        }
-    }
-    None
+        })
+}
+
+#[test]
+fn active_pattern_search_finds_the_podium_from_an_exit_cell() {
+    let anchor = [-14, 72, 3];
+    let bedrock: HashSet<_> = podium::plan(anchor, false, |_| None)
+        .unwrap()
+        .into_iter()
+        .filter(|step| *step.state.name() == "minecraft:bedrock")
+        .map(|step| step.pos)
+        .collect();
+    let portal = [-16, 72, 4];
+    assert_eq!(near_exit(portal, &|pos| bedrock.contains(&pos)), Some(anchor));
+    assert_eq!(near_exit([5, 70, 3], &|pos| bedrock.contains(&pos)), None);
 }

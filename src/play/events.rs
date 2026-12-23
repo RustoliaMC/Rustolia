@@ -696,15 +696,18 @@ pub struct TradeEvent {
     pub offer: crate::trading::Offer,
     /// Wandering trader's despawn delay and optional navigation target.
     pub wandering: Option<(i32, Option<[i32; 3]>)>,
-    pub selection: Option<(i32, i32, [Option<Item>; 3])>,
+    pub selection: Option<Box<crate::menu::TradeSelection>>,
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Default)]
 pub struct TradeReply {
     pub increase_uses: bool,
     pub reward_exp: bool,
+    pub selection_cancelled: bool,
+    pub menu: crate::menu::EventMenuEdits,
+    pub offers: Option<Vec<crate::trading::Offer>>,
 }
 
 pub type TradeEvents = Arc<dyn Fn(TradeEvent) -> Option<TradeReply> + Send + Sync>;
@@ -722,7 +725,8 @@ pub(super) enum TradeAction {
     },
     Select {
         merchant: Box<crate::menu::Merchant>,
-        selection: Box<(i32, i32, [Option<Item>; 3])>,
+        selection: Box<crate::menu::TradeSelection>,
+        hero: i32,
     },
     Buy {
         merchant: Box<crate::menu::Merchant>,
@@ -735,6 +739,7 @@ pub(super) enum TradeOutcome {
     Rejected,
     Unhappy,
     Selected,
+    Selection(Box<crate::menu::Merchant>, bool, crate::menu::EventMenuEdits),
     Stock(Box<crate::menu::Merchant>, usize),
 }
 
@@ -2764,9 +2769,16 @@ pub struct FlowerPotEvent {
     pub owner: Arc<TickWorld>,
 }
 
-pub type AnvilDamageEvents = Arc<dyn Fn(AnvilDamageEvent) -> Option<u8> + Send + Sync>;
+pub type AnvilDamageEvents =
+    Arc<dyn Fn(AnvilDamageEvent) -> Option<crate::menu::AnvilDamageReply> + Send + Sync>;
 pub struct AnvilDamageEvent {
     pub repair_items: i32,
+    pub cost: i32,
+    pub maximum_cost: i32,
+    pub bypass_levels: bool,
+    pub inventory: Box<crate::menu::Inventory>,
+    pub cursor: Option<Item>,
+    pub selected: usize,
     pub player: i32,
     pub pos: [i32; 3],
     pub proposed: u8,

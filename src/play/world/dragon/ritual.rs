@@ -273,18 +273,23 @@ impl Ritual {
     }
 }
 
+fn near_podium([cx, h, cz]: Pos, [x, y, z]: Pos) -> bool {
+    let dx = x.abs_diff(cx);
+    let dz = z.abs_diff(cz);
+    (h..=h + 1).contains(&y) && (dx <= 1 && dz <= 4 || dz <= 1 && dx <= 4)
+}
+
 impl mobs::Simulation {
     pub(in crate::play::world) fn try_respawn_dragon(&self, [x, y, z]: Pos) {
         let Some(runtime) = self.dragon.upgrade() else {
             return;
         };
         let mut state = runtime.ritual.0.lock().unwrap();
-        let Some(anchor @ [_, h, _]) = state.anchor else {
+        let Some([cx, h, cz]) = state.anchor else {
             return;
         };
         if state.sequence.is_some()
-            || !(0..=1).contains(&(y - h))
-            || !(x.abs() <= 1 && z.abs() <= 4 || z.abs() <= 1 && x.abs() <= 4)
+            || !near_podium([cx, h, cz], [x, y, z])
             || !self.owner.upgrade().is_some_and(|live| live.owns(CENTER))
         {
             return;
@@ -294,7 +299,7 @@ impl mobs::Simulation {
         let mut entities = Vec::new();
         // Direction.Plane.HORIZONTAL order. A crystal is two blocks wide.
         for [x, z] in [[0, -3], [3, 0], [0, 3], [-3, 0]] {
-            let min = [x, anchor[1] + 1, z].map(f64::from);
+            let min = [cx + x, h + 1, cz + z].map(f64::from);
             let n = ids.len();
             for crystal in &crystals {
                 let b = crystal.bounds();
@@ -540,6 +545,17 @@ mod tests {
         ]
         .into_iter()
         .collect()
+    }
+
+    #[test]
+    fn crystal_range_follows_a_recovered_off_center_fountain() {
+        let at = [-14, 72, 3];
+        for pos in [[-14, 73, 0], [-11, 72, 3], [-14, 73, 6], [-17, 73, 3]] {
+            assert!(near_podium(at, pos));
+        }
+        for pos in [[0, 73, 3], [-14, 74, 0], [-12, 72, 5]] {
+            assert!(!near_podium(at, pos));
+        }
     }
 
     #[test]

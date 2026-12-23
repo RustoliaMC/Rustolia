@@ -512,7 +512,7 @@ fn native_checkpoint_relinks_frame_tags_by_uuid() -> io::Result<()> {
     groups.object_tags.entry(uuid).or_default().add("protected");
     groups.frames.insert((frame.pos, frame.face), Some(frame));
     store.stage_residents(groups);
-    store.save(&[], &HashSet::new(), &HashSet::new(), &[], &[])?;
+    store.save(&[], &[], &[])?;
     store.load(|| Ok(17))?;
     let reloaded = store.take_residents();
     let frame = reloaded.frames.values().flatten().next().unwrap();

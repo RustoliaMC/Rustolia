@@ -866,27 +866,130 @@ impl Player {
                 .bundle_contents()
                 .is_some_and(|entries| (index as usize) < entries.len())
         {
-            let top = if menu.id() == 0 {
-                5
-            } else if menu.is_lectern() {
-                1
-            } else {
-                menu.slot_count() as i32 - 36
-            };
+            let window = menu.id();
             let event = PlayerControl::BundleSelect {
                 slot,
-                converted: menu.player_index(raw).unwrap_or(raw) as i32,
-                top,
-                bundle: item.clone(),
+                kind: if menu.event_has_crafter_result() { "CRAFTER" } else { self.menus.kind },
+                slots: menu.slot_count(),
+                top: menu.event_top(&self.inventory),
+                inventory: Box::new(self.inventory.clone()),
+                cursor: menu.cursor().cloned(),
+                selected: self.selected,
                 previous: item.bundle_selection(),
                 index,
             };
-            self.life_event(session, event)?;
+            let reply = self.life_event(session, event)?;
+            if !reply.menu_edits.is_empty() {
+                self.apply_bundle_menu_edits(session, reply.menu_edits)?;
+                if self.menus.active.id() != window {
+                    return Ok(());
+                }
+            }
         }
         self.menus
             .active
             .select_bundle(&mut self.inventory, slot, index);
         Ok(())
+    }
+
+    fn hidden_event_slots(&self, proposed: &Inventory) -> Vec<usize> {
+        if self.menus.active.id() == 0 {
+            return Vec::new();
+        }
+        (36..=40)
+            .filter(|&slot| proposed[slot] != self.inventory[slot])
+            .map(|slot| if slot == 40 { 45 } else { 44 - slot })
+            .collect()
+    }
+
+    fn sync_hidden_event_slots(
+        &mut self,
+        session: &mut Session<'_>,
+        slots: Vec<usize>,
+    ) -> io::Result<()> {
+        for slot in slots {
+            let blocking = self.blocking_sword().filter(|&hand| slot == 45 && hand == 40);
+            self.sync_inventory_slot(session, slot, blocking)?;
+        }
+        Ok(())
+    }
+
+    fn apply_event_title(&mut self, session: &mut Session<'_>, title: String) -> io::Result<()> {
+        // The horse screen uses its own open packet and has no title field.
+        if self.menus.active.id() == 0 || self.menus.horse.is_some() {
+            return Ok(());
+        }
+        let packet = self.menus.active.event_title_packet(self.menus.kind, &title, session.registry)?;
+        session.conn.send(menu::OPEN_SCREEN, &packet)?;
+        if let Some((_, current)) = &mut self.menus.event_menu {
+            *current = title;
+        }
+        Ok(())
+    }
+
+    fn apply_bundle_menu_edits(
+        &mut self,
+        session: &mut Session<'_>,
+        mut edits: menu::EventMenuEdits,
+    ) -> io::Result<()> {
+        let title = edits.title.take();
+        let mut active = self.menus.active.clone();
+        let mut inventory = self.inventory.clone();
+        let creative = self.abilities.mode == GameMode::Creative;
+        if active.apply_event_edits(
+            &mut inventory, edits, creative, session.world.recipes.as_deref(), session.registry,
+        ).is_err() || settle(active.clone(), inventory.clone(), self.selected, session.registry, |_, _| {})?.is_none() {
+            return Ok(());
+        }
+        if active.container() != self.menus.active.container() {
+            if let Some(screen) = self.menus.horse
+                && !self.write_horse(session, screen, &active)?
+            {
+                return self.poll_menu(session);
+            }
+            if let Some(boat) = &self.menus.boat
+                && !session.world.write_boat_contents(
+                    &session.view, session.slot, boat.id, self.mount_menu_reach(), boat.uuid,
+                    self.menus.active.container().to_vec(), active.container().to_vec(),
+                )?
+            {
+                return self.poll_menu(session);
+            }
+            if let Some(combined) = &self.menus.double {
+                let Some(updated) = session.world.write_double_chest(
+                    &session.view, combined, active.container().to_vec(),
+                )? else {
+                    return self.poll_menu(session);
+                };
+                self.menus.double = Some(updated);
+            }
+            if let Some(shared) = &mut self.menus.shared {
+                let Some((updated, _)) = session.world.write_container(
+                    &session.view, shared.pos, shared.snapshot.clone(), active.container().to_vec(), false,
+                )? else {
+                    return self.poll_menu(session);
+                };
+                shared.snapshot = updated;
+            }
+            if let Some(screen) = &mut self.menus.ender {
+                let Some(revision) = self.ender.commit(screen.revision, active.container()) else {
+                    return self.poll_menu(session);
+                };
+                screen.revision = revision;
+            }
+        }
+        if self.menus.plugin.is_some() && !self.commit_plugin_click(session, &active)? {
+            return self.poll_plugin_menu(session);
+        }
+        let personal = self.hidden_event_slots(&inventory);
+        self.menus.queue_equipment(&self.inventory, &inventory);
+        self.inventory = inventory;
+        self.menus.active = active;
+        if let Some(title) = title {
+            self.apply_event_title(session, title)?;
+        }
+        self.sync_contents(session)?;
+        self.sync_hidden_event_slots(session, personal)
     }
 
     pub(super) fn handle_close(
@@ -2515,20 +2618,36 @@ impl Player {
                 return self.close_screen(session, true);
             }
         }
+        let mut event_title = None;
+        let mut event_slots = Vec::new();
         if changes.anvil_taken {
             use crate::random::RandomSource;
             let pos = self.menus.station.expect("active anvil");
             let mut random = self.random.clone();
             let damage = !creative && random.next_float() < 0.12;
-            if !self.menus.virtual_station && !session.world.wear_anvil(
-                &session.view,
-                session.slot,
-                pos,
-                damage,
-                active.anvil_use(),
-            )? {
-                self.poll_menu(session)?;
-                return self.resync_click(session, &click);
+            if !self.menus.virtual_station {
+                let Some(reply) = session.world.wear_anvil(
+                    &session.view, session.slot, pos, damage, active.anvil_use(),
+                    Box::new(inventory.clone()), active.cursor().cloned(), self.selected,
+                )? else {
+                    self.poll_menu(session)?;
+                    return self.resync_click(session, &click);
+                };
+                if !reply.menu.is_empty() || reply.cost.is_some() || reply.repair_items.is_some()
+                    || reply.maximum_cost.is_some() || reply.bypass_levels.is_some() {
+                    let title = reply.menu.title.clone();
+                    let mut edited = active.clone();
+                    let mut items = inventory.clone();
+                    if edited.apply_anvil_event(&mut items, reply, creative, session.registry).is_ok()
+                        && settle(edited.clone(), items.clone(), self.selected, session.registry, |_, _| {})?.is_some()
+                    {
+                        active = edited;
+                        event_slots = self.hidden_event_slots(&items);
+                        inventory = items;
+                        changes.resync = true;
+                        event_title = title;
+                    }
+                }
             }
             self.random = random;
             self.experience = xp;
@@ -2565,6 +2684,9 @@ impl Player {
             .filter(|_| !changes.traded.is_empty())
             .map(|m| (m.offers.clone(), self.menus.active.cursor().is_none()));
         self.menus.active = active;
+        if let Some(title) = event_title {
+            self.apply_event_title(session, title)?;
+        }
         if session.player_details {
             session.publish(self);
         }
@@ -2725,6 +2847,7 @@ impl Player {
                 )?;
             }
         }
+        self.sync_hidden_event_slots(session, event_slots)?;
         if click.button == 40 && self.menus.active.id() != 0 {
             // ServerGamePacketListenerImpl.handleContainerClick sends
             // InventoryMenu slot 45 after corrections even if F did nothing.
