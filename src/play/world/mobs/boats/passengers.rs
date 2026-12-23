@@ -1,6 +1,5 @@
 //! Minecart and boat automatic pickup. Keep only collision and seat data
 //! while callbacks run, then apply the changes to owner-local residents.
-use super::collisions::MAX_VEHICLE_COLLISIONS;
 use super::*;
 use crate::play::{HitMob, RideAction, VehicleAction};
 
@@ -192,8 +191,7 @@ impl Riders {
                         can_board: mob.brain.boarding_cooldown == 0,
                         changed: false,
                         landing: None,
-                        collisions: mob.brain.collisions.clamp(0, MAX_VEHICLE_COLLISIONS as i32)
-                            as usize,
+                        collisions: mob.brain.collisions as usize,
                     },
                 );
             }
@@ -218,13 +216,13 @@ impl Riders {
             .filter_map(|k| self.nearby.get(&k))
             .flatten()
         {
-            if *collisions == MAX_VEHICLE_COLLISIONS {
+            if *collisions >= sim.player_cramming.collision_limit as usize {
                 break;
             }
             let Some(rider) = self.actors.get_mut(id) else {
                 continue;
             };
-            if rider.collisions == MAX_VEHICLE_COLLISIONS
+            if rider.collisions >= sim.player_cramming.collision_limit as usize
                 || rider.cart.is_some()
                 || !area.intersects_entity(&rider.bounds)
                 || !allowed(rider.mob.uuid)
@@ -288,13 +286,13 @@ impl Riders {
             .filter_map(|k| self.nearby.get(&k))
             .flatten()
         {
-            if *collisions == MAX_VEHICLE_COLLISIONS {
+            if *collisions >= sim.player_cramming.collision_limit as usize {
                 break;
             }
             let Some(m) = self.actors.get_mut(id) else {
                 continue;
             };
-            if m.collisions == MAX_VEHICLE_COLLISIONS
+            if m.collisions >= sim.player_cramming.collision_limit as usize
                 || m.cart.is_some()
                 || !area.intersects_entity(&m.bounds)
                 || !allowed(m.mob.uuid)

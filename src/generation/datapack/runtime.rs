@@ -154,6 +154,7 @@ pub struct CustomGenerator {
     islands: Option<EndIslands>,
     noises: HashMap<String, Arc<NoiseStack>>,
     decorate: bool,
+    flat_bedrock: std::sync::atomic::AtomicBool,
     staged: std::sync::OnceLock<io::Result<Generator>>,
 }
 
@@ -268,8 +269,17 @@ impl CustomGenerator {
             islands,
             noises,
             decorate,
+            flat_bedrock: Default::default(),
             staged: std::sync::OnceLock::new(),
         })
+    }
+
+    pub(in crate::generation) fn set_flat_bedrock(&self, enabled: bool) {
+        self.flat_bedrock
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        if let Engine::Vanilla(sampler) = &self.engine {
+            sampler.set_flat_bedrock(enabled);
+        }
     }
 
     pub(super) fn staged_preset(&self) -> Option<BiomePreset> {
@@ -738,6 +748,10 @@ impl QuartBiomeSource for CustomGenerator {
 }
 
 impl MaterialEnvironment for CustomGenerator {
+    fn flat_bedrock(&self) -> bool {
+        self.flat_bedrock.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn ore_veins_enabled(&self) -> bool {
         matches!(&self.engine,Engine::Noise{settings,..} if settings.ore_veins_enabled)
     }

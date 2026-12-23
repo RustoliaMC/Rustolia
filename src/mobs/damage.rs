@@ -409,7 +409,15 @@ impl Mob {
 
     /// out_of_world bypasses armor and knockback but shares the normal cooldown.
     pub fn hurt_void(&mut self, registry: &RegistrySnapshot) -> bool {
-        self.hazard(registry, 4., "minecraft:out_of_world")
+        self.hurt_void_with_amount(registry, 4.)
+    }
+
+    pub(crate) fn hurt_void_with_amount(
+        &mut self,
+        registry: &RegistrySnapshot,
+        amount: f32,
+    ) -> bool {
+        self.hazard(registry, amount, "minecraft:out_of_world")
     }
 
     pub(crate) fn hurt_arrow(

@@ -838,7 +838,11 @@ impl Session<'_> {
 }
 
 fn function_commands(world: &World, session: &Session<'_>) -> CommandSet {
-    for_mounts(available(world, Some(2), false), session.worlds).without(CommandKind::Reload)
+    for_mounts(
+        available(world, Some(world.function_permission_level), false),
+        session.worlds,
+    )
+    .without(CommandKind::Reload)
 }
 
 impl Player {

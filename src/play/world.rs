@@ -2394,6 +2394,10 @@ fn with_sulfur_swallow<T>(
 }
 
 pub(super) struct World {
+    pub function_permission_level: u8,
+    pub environment: crate::config::EnvironmentSettings,
+    pub command_block_permissions: crate::config::CommandBlockPermissions,
+    pub send_full_position_for_hard_colliders: bool,
     pub lights: super::game::ViewLights,
     pub anti_xray: Option<Arc<super::ChunkPacketBlockControllerAntiXray>>,
     pub(super) live_anti_xray: Arc<LiveAntiXray>,
@@ -2733,7 +2737,16 @@ impl World {
         } else {
             crate::player_data::PlayerStore::open_disposable(directory)?
         };
+        let gameplay = crate::config::GameplaySettings::load(
+            settings.paper.as_deref(),
+            save.root(),
+            save.dimension(),
+        )?;
+        if let Some(generator) = save.generator() {
+            generator.set_flat_bedrock(gameplay.environment.flat_bedrock);
+        }
         let treasure = Arc::new(treasure::Treasure::open(save.root(), &save)?);
+        treasure.configure(gameplay.lootables);
         let effects = Arc::new(openers::Effects::new()?);
         let mut scheduler = Scheduler::default();
         let rate = settings.rate;
@@ -3202,6 +3215,21 @@ impl World {
                 datapack_reload: Mutex::new(()),
                 function_wake: OnceLock::new(),
                 schedule_runtime: OnceLock::new(),
+                function_permission_level: settings.function_permission_level,
+                environment: gameplay.environment,
+                command_block_permissions: gameplay.command_blocks,
+                send_full_position_for_hard_colliders: settings
+                    .paper
+                    .as_ref()
+                    .and_then(|paper| {
+                        paper
+                            .global
+                            .loaded
+                            .document
+                            .get(&["collisions", "send-full-pos-for-hard-colliding-entities"])
+                    })
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(true),
                 biome_updates: Default::default(),
                 stream_worker: Default::default(),
                 streaming_closed: AtomicBool::new(false),
@@ -3336,6 +3364,15 @@ impl World {
             },
             executor,
         ))
+    }
+
+    pub(super) fn configure_gameplay(&mut self, settings: crate::config::GameplaySettings) {
+        if let Some(generator) = self.save.generator() {
+            generator.set_flat_bedrock(settings.environment.flat_bedrock);
+        }
+        self.environment = settings.environment;
+        self.command_block_permissions = settings.command_blocks;
+        self.treasure.configure(settings.lootables);
     }
 
     pub(super) fn install_engine_events(&mut self, settings: &PlaySettings) {
@@ -5148,6 +5185,11 @@ impl World {
                     old,
                     edit.as_ref().map(|actor| &actor.action),
                     registry,
+                    &treasure,
+                    matches!(
+                        edit.as_ref().map(|actor| &actor.action),
+                        Some(events::Action::Harvest(_) | events::Action::Break)
+                    ),
                 ) else {
                     return Ok((Some(old.clone()), None));
                 };

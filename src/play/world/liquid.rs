@@ -16,7 +16,6 @@ mod form;
 mod order;
 mod post;
 
-const LIMIT: usize = 65_536;
 
 // LiquidBlockContainer.placeLiquid has block-specific effects.
 // Player buckets, dispensers and ordinary fluid ticks share the same cue.
@@ -127,6 +126,7 @@ impl FlowTables {
 }
 
 pub(super) struct Simulation {
+    environment: crate::config::EnvironmentSettings,
     pub(super) tables: FlowTables,
     post_mode: Option<crate::config::FluidPostProcessingMode>,
     reload: Arc<reload::LiveConfig>,
@@ -400,6 +400,7 @@ impl World {
     ) {
         if !self.save.is_copy() || self.in_place_java() {
             let _ = self.liquid.set(Simulation {
+                environment: self.environment,
                 tables: FlowTables {
                     tables: tables.for_dimension(self.dimension()),
                     world: self.dimension(),
@@ -432,6 +433,7 @@ impl Simulation {
                 fast_lava: self.tables.fast_lava(),
                 water_source_conversion: rules.water_source_conversion,
                 lava_source_conversion: rules.lava_source_conversion,
+                water_over_lava_delay: self.environment.water_over_lava_delay,
                 ..Default::default()
             },
         )
@@ -561,7 +563,7 @@ impl Simulation {
         ready: Ready,
         index: &mut TickIndex,
     ) -> io::Result<()> {
-        let due = ready.collect(chunks, index, LIMIT);
+        let due = ready.collect(chunks, index, self.environment.max_fluid_ticks);
         let mut touched = ready.0;
         if !due.is_empty() {
             // Collect before applying so a newly scheduled request cannot

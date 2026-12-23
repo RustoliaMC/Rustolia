@@ -5,6 +5,29 @@ use super::{Compound, Item, Tag, banner::DYE_COLORS, invalid};
 use std::io;
 
 impl Item {
+    pub(crate) const CONTAINER_LOOT: &'static str = "minecraft:container_loot";
+
+    pub(crate) fn container_loot(
+        &self,
+    ) -> io::Result<Option<crate::loot::treasure::ChestRoll<String>>> {
+        let Some(value) = self.components().get(Self::CONTAINER_LOOT) else {
+            return Ok(None);
+        };
+        let Tag::Compound(value) = value else {
+            return Err(invalid("invalid container loot component"));
+        };
+        let Some(Tag::String(table)) = value.get("loot_table") else {
+            return Err(invalid("missing container loot table"));
+        };
+        let table = crate::data_core::Identifier::parse(&table.to_string_lossy())?.to_string();
+        let seed = match value.get("seed") {
+            None => 0,
+            Some(Tag::Long(value)) => *value,
+            _ => return Err(invalid("invalid container loot seed")),
+        };
+        Ok(Some(crate::loot::treasure::ChestRoll { table, seed }))
+    }
+
     pub(crate) const CONTAINER: &str = "minecraft:container";
 
     pub fn shulker_box_id(id: &str) -> bool {

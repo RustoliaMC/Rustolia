@@ -1975,6 +1975,8 @@ impl Observed {
         }
         let pose = mob.pose;
         let force = teleported
+            || session.world.send_full_position_for_hard_colliders
+                && matches!(mob.kind, Kind::Shulker | Kind::HappyGhast)
             || self.delay > 400
             || self.base.grounded != pose.grounded
             || (mob.kind == Kind::HappyGhast

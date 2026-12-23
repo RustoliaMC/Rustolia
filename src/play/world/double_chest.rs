@@ -17,6 +17,7 @@ enum Edit {
         locks: [Option<Tag>; 2],
         treasure: Arc<treasure::Treasure>,
         source: Option<(i32, f32)>,
+        player: Option<[u8; 16]>,
     },
 }
 
@@ -90,6 +91,19 @@ impl DoubleChest {
         ])
     }
 
+    fn opening_rolls(
+        &self,
+        treasure: &treasure::Treasure,
+        player: Option<[u8; 16]>,
+    ) -> io::Result<Rolls> {
+        let [first, second] = self.pair.positions();
+        let grid = self.pair.grid(true);
+        Ok([
+            treasure.opening_roll(grid, &self.snapshots[0], first, player)?,
+            treasure.opening_roll(grid, &self.snapshots[1], second, player)?,
+        ])
+    }
+
     // ChestBlock.createMenu opens RIGHT first regardless of the clicked
     // half. Validate the non-deferred halves before consuming any sequence.
     fn generate(
@@ -98,6 +112,7 @@ impl DoubleChest {
         treasure: &treasure::Treasure,
         registry: &RegistrySnapshot,
         source: Option<(i32, f32)>,
+        player: Option<[u8; 16]>,
     ) -> io::Result<[bool; 2]> {
         let positions = self.pair.positions();
         for (i, pos) in positions.into_iter().enumerate() {
@@ -117,7 +132,7 @@ impl DoubleChest {
             if rolls[i].is_some() {
                 let target = if same { 0 } else { i };
                 let data = Arc::make_mut(&mut self.snapshots[target]);
-                if !treasure.unpack_for(data, pos, registry, source)? {
+                if !treasure.unpack_player(data, pos, registry, source, player)? {
                     return Err(invalid("missing double chest loot"));
                 }
                 changed[target] = true;
@@ -151,7 +166,7 @@ impl DoubleChest {
                 return Ok(false);
             }
         }
-        let changed = self.generate(&rolls, treasure, registry, None)?;
+        let changed = self.generate(&rolls, treasure, registry, None, None)?;
         for (i, data) in self.snapshots.iter().enumerate() {
             if changed[i] {
                 let loaded = &chunks[&data.pos()];
@@ -225,6 +240,14 @@ impl World {
             .map(|(chest, _)| chest))
     }
 
+    pub(in crate::play) fn opening_double_loot(
+        &self,
+        chest: &DoubleChest,
+        source: Option<(i32, f32)>,
+    ) -> io::Result<Rolls> {
+        chest.opening_rolls(&self.treasure, self.loot_player_uuid(source))
+    }
+
     pub(in crate::play) fn unpack_double_chest(
         &self,
         view: &View,
@@ -250,6 +273,7 @@ impl World {
                 locks,
                 treasure: self.treasure.clone(),
                 source,
+                player: self.loot_player_uuid(source),
             },
         )
     }
@@ -285,8 +309,9 @@ impl World {
                     locks,
                     treasure,
                     source,
+                    player,
                 } => {
-                    let Ok(rolls) = now.rolls() else {
+                    let Ok(rolls) = now.opening_rolls(&treasure, player) else {
                         return Ok(None);
                     };
                     for (i, roll) in rolls.iter().enumerate() {
@@ -302,7 +327,7 @@ impl World {
                             return Ok(None);
                         }
                     }
-                    let changed = match now.generate(&rolls, &treasure, &registry, source) {
+                    let changed = match now.generate(&rolls, &treasure, &registry, source, player) {
                         Ok(changed) => changed,
                         Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(None),
                         Err(e) => return Err(e),

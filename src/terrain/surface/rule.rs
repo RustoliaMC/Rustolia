@@ -29,6 +29,7 @@ pub(super) enum Condition {
         random: Family,
         low: i32,
         high: i32,
+        bedrock_roof: Option<bool>,
     },
     Noise {
         noise: usize,
@@ -74,7 +75,23 @@ impl Condition {
             Condition::Steep => c.steep,
             Condition::Not(condition) => !condition.test(c, owner, biome),
             Condition::Biome(biomes) => biomes.contains(&biome()),
-            Condition::Gradient { random, low, high } => {
+            Condition::Gradient {
+                random,
+                low,
+                high,
+                bedrock_roof,
+            } => {
+                if let Some(roof) = bedrock_roof
+                    && owner
+                        .flat_bedrock
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    return if *roof {
+                        y < *low.max(high)
+                    } else {
+                        y <= *low.min(high)
+                    };
+                }
                 if y <= *low {
                     return true;
                 }

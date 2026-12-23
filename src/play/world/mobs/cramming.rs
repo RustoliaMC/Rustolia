@@ -74,6 +74,9 @@ fn wide_contacts_across_negative_seams_count_once_and_stop_at_limit() {
 }
 
 pub(super) struct PlayerSettings {
+    pub(super) only_players: bool,
+    pub(super) allow_vehicles: bool,
+    pub(super) collision_limit: i32,
     pub(super) damage: bool,
     pub(super) player_collisions: bool,
     pub(super) ignore_climbing: bool,
@@ -98,6 +101,9 @@ impl PlayerSettings {
             }
             None => {
                 return Ok(Self {
+                    only_players: false,
+                    allow_vehicles: true,
+                    collision_limit: 8,
                     damage: false,
                     player_collisions: true,
                     ignore_climbing: false,
@@ -120,6 +126,15 @@ impl PlayerSettings {
                 .and_then(|v| v.as_bool())
         };
         Ok(Self {
+            only_players: setting("only-players-collide").unwrap_or(false),
+            allow_vehicles: setting("allow-vehicle-collisions").unwrap_or(true),
+            collision_limit: world
+                .loaded
+                .configuration
+                .setting(&["collisions", "max-entity-collisions"])
+                .and_then(|v| v.as_i64())
+                .unwrap_or(8)
+                .clamp(0, i64::from(i32::MAX)) as i32,
             damage: setting("allow-player-cramming-damage").unwrap_or(false),
             ignore_climbing: setting("fix-climbing-bypassing-cramming-rule").unwrap_or(false),
             player_collisions: paper

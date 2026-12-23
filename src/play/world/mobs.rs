@@ -374,7 +374,7 @@ type StriderTemperatureEvents =
 
 pub(super) struct Simulation {
     in_place_java: bool,
-    treasure: Arc<treasure::Treasure>,
+    pub(super) treasure: Arc<treasure::Treasure>,
     vaults_enabled: bool,
     pub(super) dimension: crate::level::BuiltinDimension,
     pub(super) border: Arc<super::border::Live>,
@@ -571,6 +571,7 @@ pub(super) struct Simulation {
     remove_red_death_animation: bool,
     collision_mode: crate::config::EntityCollisionMode,
     player_cramming: cramming::PlayerSettings,
+    pub(super) environment: crate::config::EnvironmentSettings,
     pub(super) vanilla_fixes: crate::config::VanillaFixes,
     pub(super) reload: Arc<super::reload::LiveConfig>,
     disable_signals: bool,
@@ -874,7 +875,8 @@ impl Simulation {
                         .map(|seat| seat.player),
                 );
                 if include
-                    && crate::mobs::cramming_candidate(mob)
+                    && !self.player_cramming.only_players
+                    && crate::mobs::cramming_candidate(mob, self.player_cramming.ignore_climbing)
                     && !(exclude_spawners && mob.from_spawner)
                 {
                     bodies.insert(key, mob.id, mob.body(mob.pose.pos));
@@ -886,7 +888,9 @@ impl Simulation {
             if let Some(group) = vehicles.get(key) {
                 for boat in group {
                     passenger_ids.extend(boat.driver_seats().map(|seat| seat.player));
-                    bodies.insert(*key, boat.id, boat.body());
+                    if !self.player_cramming.only_players || self.player_cramming.allow_vehicles {
+                        bodies.insert(*key, boat.id, boat.body());
+                    }
                 }
             }
         }
@@ -1473,13 +1477,22 @@ impl Simulation {
         }
         let teams = self.clock.teams();
         self.players.entity_pushes(live, &teams, |players| {
-            crate::mobs::push_players(players, mobs, mode, no_spawner_collision, ticking, |mob| {
-                if teams.all().is_empty() {
-                    return None;
-                }
-                let team = teams.by_member(&crate::play::operators::format_uuid(mob.uuid))?;
-                Some((team.name.as_str(), team.collision))
-            });
+            crate::mobs::push_players(
+                players,
+                mobs,
+                mode,
+                no_spawner_collision,
+                self.player_cramming.collision_limit,
+                self.player_cramming.player_collisions,
+                ticking,
+                |mob| {
+                    if teams.all().is_empty() {
+                        return None;
+                    }
+                    let team = teams.by_member(&crate::play::operators::format_uuid(mob.uuid))?;
+                    Some((team.name.as_str(), team.collision))
+                },
+            );
         });
     }
 
@@ -2861,8 +2874,14 @@ impl Simulation {
                                 ));
                             }
                         }
-                        if self.outside_world(mob.pose.pos[1]) {
+                        let y = mob.pose.pos[1];
+                        if self.above_ceiling(y) {
                             mob.hurt_void(&self.registry);
+                        } else if y < f64::from(self.dimension.build_range().start)
+                            + self.environment.void_offset
+                            && self.environment.void_damage > 0.
+                        {
+                            mob.hurt_void_with_amount(&self.registry, self.environment.void_damage);
                         }
                         self.hurt_effects(chunks, &mut mob, sequence, &mut silverfish)?;
                         if mob.health <= 0. {
@@ -3048,6 +3067,9 @@ impl Simulation {
             collision_mode,
             no_spawner_collision,
             max_cramming,
+            self.player_cramming.collision_limit,
+            self.player_cramming.only_players,
+            self.player_cramming.ignore_climbing,
             ticking,
             |key, bounds, limit| contacts.overlaps(key, bounds, None, limit),
             |mob, previous| {
@@ -4108,6 +4130,7 @@ impl World {
             remove_red_death_animation: settings.combat.remove_red_death_animation,
             collision_mode: settings.entity_collision_mode,
             player_cramming: cramming::PlayerSettings::load(settings, directory, dimension)?,
+            environment: self.environment,
             vanilla_fixes: settings.vanilla_fixes.clone(),
             reload: self.reload.clone(),
             disable_signals: settings.disable_signals,

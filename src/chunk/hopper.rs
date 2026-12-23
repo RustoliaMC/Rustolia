@@ -48,7 +48,9 @@ impl Hopper {
     pub fn from_nbt(root: &Compound, registry: &RegistrySnapshot) -> io::Result<Self> {
         let cooldown = Self::read_cooldown(root)?;
         chest::validate_access(root)?;
-        if root.get("LootTable").is_some() || root.get("LootTableSeed").is_some() {
+        if !chest::loot_was_filled(root)
+            && (root.get("LootTable").is_some() || root.get("LootTableSeed").is_some())
+        {
             return Err(invalid("unresolved hopper loot"));
         }
         let slots = match root.get("Items") {
@@ -224,6 +226,9 @@ impl ChunkData {
                     | "keepPacked"
                     | "components"
                     | "TransferCooldown"
+                    | "Paper.LootableData"
+                    | "LootTable"
+                    | "LootTableSeed"
                     | super::PUBLIC_BUKKIT_VALUES
             )
         }) || matches!(fields.get("components"), Some(Tag::Compound(values)) if !values.is_empty())

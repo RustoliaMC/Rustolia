@@ -194,7 +194,7 @@ impl World {
         generator.locate_checked(
             keys,
             origin,
-            border,
+            self.environment.structure_border(border),
             optimize,
             radius,
             |pos, names| {

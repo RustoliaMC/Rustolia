@@ -885,3 +885,249 @@ mod tests {
         assert!(base.for_overworld(root, &dim, "world").is_err());
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct EnvironmentSettings {
+    pub void_damage: f32,
+    pub void_offset: f64,
+    pub fire_tick_delay: i32,
+    pub max_fluid_ticks: usize,
+    pub max_block_ticks: usize,
+    pub disable_ice_and_snow: bool,
+    pub disable_explosion_knockback: bool,
+    pub optimize_explosions: bool,
+    pub flat_bedrock: bool,
+    pub water_over_lava_delay: i32,
+    pub locate_outside_border: bool,
+}
+
+impl Default for EnvironmentSettings {
+    fn default() -> Self {
+        Self {
+            void_damage: 4.,
+            void_offset: -64.,
+            fire_tick_delay: 30,
+            max_fluid_ticks: 65_536,
+            max_block_ticks: 65_536,
+            disable_ice_and_snow: false,
+            disable_explosion_knockback: false,
+            optimize_explosions: false,
+            flat_bedrock: false,
+            water_over_lava_delay: 5,
+            locate_outside_border: false,
+        }
+    }
+}
+
+impl EnvironmentSettings {
+    pub(crate) fn fire_delay(self, vanilla_delay: u8) -> i32 {
+        self.fire_tick_delay + i32::from(vanilla_delay - 30)
+    }
+
+    pub(crate) fn structure_border(
+        self,
+        border: crate::level::BorderState,
+    ) -> crate::level::BorderState {
+        if self.locate_outside_border {
+            crate::level::BorderState {
+                center_x: 0.,
+                center_z: 0.,
+                size: 60_000_000.,
+                ..border
+            }
+        } else {
+            border
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CommandBlockPermissions {
+    pub level: u8,
+    pub force_level: bool,
+}
+
+impl Default for CommandBlockPermissions {
+    fn default() -> Self {
+        Self {
+            level: 2,
+            force_level: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LootableSettings {
+    pub auto_replenish: bool,
+    pub restrict_reloot: bool,
+    pub reset_seed: bool,
+    pub max_refills: i64,
+    pub refresh_min: i64,
+    pub refresh_max: i64,
+    pub reloot_time: Option<i64>,
+    pub retain_shulker_table: bool,
+}
+
+impl Default for LootableSettings {
+    fn default() -> Self {
+        Self {
+            auto_replenish: false,
+            restrict_reloot: true,
+            reset_seed: true,
+            max_refills: -1,
+            refresh_min: 43_200_000,
+            refresh_max: 172_800_000,
+            reloot_time: None,
+            retain_shulker_table: true,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GameplaySettings {
+    pub environment: EnvironmentSettings,
+    pub command_blocks: CommandBlockPermissions,
+    pub lootables: LootableSettings,
+}
+
+impl GameplaySettings {
+    pub(crate) fn load(
+        paper: Option<&super::PaperConfig>,
+        directory: &Path,
+        dimension: crate::level::BuiltinDimension,
+    ) -> io::Result<Self> {
+        use crate::paper_config_runtime::{
+            Node,
+            configuration::{WORLD_CONFIG_FILE, WorldContext},
+            mapping::ConfigurationPart,
+        };
+        let defaults;
+        let paper = match paper {
+            Some(paper) => paper,
+            None if directory.join(WORLD_CONFIG_FILE).try_exists()? => {
+                defaults = super::PaperConfig::default();
+                &defaults
+            }
+            None => return Ok(Self::default()),
+        };
+        let world = paper.resolve_world(&WorldContext {
+            directory: directory.to_owned(),
+            key: dimension
+                .id()
+                .parse()
+                .expect("built-in dimension identifier"),
+            spigot: Default::default(),
+        })?;
+        let world = &world.loaded.configuration;
+        let value = |section, field| world.setting(&[section, field]);
+        let env = |field| value("environment", field);
+        let command = |field| value("command-blocks", field);
+        let loot = |field| value("lootables", field);
+        let duration = |field| {
+            loot(field)
+                .and_then(Node::as_str)
+                .filter(|text| !text.eq_ignore_ascii_case("disabled"))
+                .and_then(|text| crate::paper_config_runtime::types::Duration::of(text).ok())
+                .map(|duration| duration.seconds().max(0) * 1000)
+        };
+        let mut settings = Self::default();
+        let e = &mut settings.environment;
+        if let Some(amount) = env("void-damage-amount") {
+            e.void_damage = amount.as_f64().unwrap_or(0.).max(0.) as f32;
+        }
+        e.void_offset = env("void-damage-min-build-height-offset")
+            .and_then(Node::as_f64)
+            .unwrap_or(e.void_offset);
+        e.fire_tick_delay = env("fire-tick-delay")
+            .and_then(Node::as_i64)
+            .map_or(e.fire_tick_delay, |n| {
+                n.clamp(0, i64::from(i32::MAX) - 9) as i32
+            });
+        e.max_fluid_ticks = env("max-fluid-ticks")
+            .and_then(Node::as_i64)
+            .map_or(e.max_fluid_ticks, |n| n.max(0) as usize);
+        e.max_block_ticks = env("max-block-ticks")
+            .and_then(Node::as_i64)
+            .map_or(e.max_block_ticks, |n| n.max(0) as usize);
+        e.disable_ice_and_snow = env("disable-ice-and-snow")
+            .and_then(Node::as_bool)
+            .unwrap_or(e.disable_ice_and_snow);
+        e.disable_explosion_knockback = env("disable-explosion-knockback")
+            .and_then(Node::as_bool)
+            .unwrap_or(e.disable_explosion_knockback);
+        e.optimize_explosions = env("optimize-explosions")
+            .and_then(Node::as_bool)
+            .unwrap_or(e.optimize_explosions);
+        e.flat_bedrock = env("generate-flat-bedrock")
+            .and_then(Node::as_bool)
+            .unwrap_or(e.flat_bedrock);
+        e.water_over_lava_delay = env("water-over-lava-flow-speed")
+            .and_then(Node::as_i64)
+            .map_or(e.water_over_lava_delay, |n| {
+                n.clamp(0, i64::from(i32::MAX)) as i32
+            });
+        e.locate_outside_border = env("locate-structures-outside-world-border")
+            .and_then(Node::as_bool)
+            .unwrap_or(e.locate_outside_border);
+        settings.command_blocks.level = command("permissions-level")
+            .and_then(Node::as_i64)
+            .unwrap_or(2)
+            .clamp(0, 4) as u8;
+        settings.command_blocks.force_level = command("force-follow-perm-level")
+            .and_then(Node::as_bool)
+            .unwrap_or(true);
+        let l = &mut settings.lootables;
+        l.auto_replenish = loot("auto-replenish")
+            .and_then(Node::as_bool)
+            .unwrap_or(l.auto_replenish);
+        l.restrict_reloot = loot("restrict-player-reloot")
+            .and_then(Node::as_bool)
+            .unwrap_or(l.restrict_reloot);
+        l.reset_seed = loot("reset-seed-on-fill")
+            .and_then(Node::as_bool)
+            .unwrap_or(l.reset_seed);
+        l.max_refills = loot("max-refills")
+            .and_then(Node::as_i64)
+            .unwrap_or(l.max_refills);
+        l.refresh_min = duration("refresh-min").unwrap_or(l.refresh_min);
+        l.refresh_max = duration("refresh-max")
+            .unwrap_or(l.refresh_max)
+            .max(l.refresh_min);
+        l.reloot_time = duration("restrict-player-reloot-time");
+        l.retain_shulker_table = loot("retain-unlooted-shulker-box-loot-table-on-non-player-break")
+            .and_then(Node::as_bool)
+            .unwrap_or(l.retain_shulker_table);
+        Ok(settings)
+    }
+}
+
+#[test]
+fn environment_overrides_inherit_world_defaults_and_support_disabled_void_damage() -> io::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("paper-world.yml"),
+        "environment: {void-damage-amount: disabled, max-block-ticks: 0, disable-ice-and-snow: true}\n",
+    )?;
+    let paper = super::PaperConfig::from_yaml(
+        "",
+        "environment: {void-damage-amount: 9, void-damage-min-build-height-offset: -20, fire-tick-delay: 300, max-fluid-ticks: 1, max-block-ticks: 2, water-over-lava-flow-speed: 9}",
+        Default::default(),
+        &mut crate::paper_config_runtime::migrations::ServerProperties::new(),
+        None,
+    )?;
+    let settings = GameplaySettings::load(
+        Some(&paper),
+        dir.path(),
+        crate::level::BuiltinDimension::Overworld,
+    )?
+    .environment;
+    assert_eq!(settings.void_damage, 0.);
+    assert_eq!(settings.void_offset, -20.);
+    assert_eq!(settings.fire_tick_delay, 300);
+    assert_eq!(settings.max_fluid_ticks, 1);
+    assert_eq!(settings.max_block_ticks, 0);
+    assert_eq!(settings.water_over_lava_delay, 9);
+    assert!(settings.disable_ice_and_snow);
+    Ok(())
+}

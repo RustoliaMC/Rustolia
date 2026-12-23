@@ -431,6 +431,11 @@ impl PlayerEntities {
                     }
                     continue;
                 };
+                let velocity = if gust.disable_player_knockback {
+                    [0.; 3]
+                } else {
+                    velocity
+                };
                 let mut pending = inbox.1.blasts.lock().unwrap();
                 if impact_room(&pending, "explosion damage") {
                     pending.push(Blast {
@@ -459,7 +464,7 @@ impl PlayerEntities {
                 }
                 continue;
             }
-            let velocity = if flying {
+            let velocity = if flying || gust.disable_player_knockback {
                 Some([0.; 3])
             } else {
                 gust.scaled_impulse(pos, eye, stance.body(pos), factor * strength)

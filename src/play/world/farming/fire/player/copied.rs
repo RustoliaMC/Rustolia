@@ -69,6 +69,7 @@ pub(super) fn ignite(
     let place = world.events.clone();
     let create = world.portal_create_events.clone();
     let effects = world.effects.clone();
+    let environment = world.environment;
     let result = apply(world, center, touched.clone(), touched, move |chunks| {
         if entity.attached_chunk() != Some(center)
             || !terrain.iter().all(|(key, snapshot)| {
@@ -135,7 +136,9 @@ pub(super) fn ignite(
         } else {
             vec![(pos, flame)]
         };
-        let delay = precipitation::with_level_random(|random| Ok(schedule::delay(random)))?;
+        let delay = precipitation::with_level_random(|random| {
+            Ok(environment.fire_delay(schedule::delay(random)))
+        })?;
         Ok(Some(Plan {
             result: Ignition::Lit { pos, pitch },
             blocks,

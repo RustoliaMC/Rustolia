@@ -65,7 +65,14 @@ impl Boat {
         boat.fire_ticks = i16::try_from(record.state.fire_ticks)
             .map_err(|_| invalid("invalid vehicle fire ticks"))?;
         if fields.get("LootTable").is_some() {
-            boat.loot = Some(Boat::cart_loot(fields)?);
+            let roll = Boat::cart_loot(fields)?;
+            match fields.get("Paper.LootableData") {
+                Some(Tag::Compound(data)) if matches!(data.get("lastFill"), Some(Tag::Long(t)) if *t >= 0) =>
+                {
+                    boat.loot_refill = Some((roll, Arc::new(data.clone())));
+                }
+                _ => boat.loot = Some(roll),
+            }
         }
         boat.scoreboard_tags = crate::auxiliary::EntityTags::read(fields);
         boat.persistent_data = crate::auxiliary::PersistentData::read(fields, "BukkitValues");
@@ -191,14 +198,18 @@ fn save(boat: &Boat) -> io::Result<Compound> {
     boat.save_charge(&mut fields)?;
     boat.save_command_cart(&mut fields);
     boat.save_spawner_cart(&mut fields);
-    if let Some(loot) = boat.loot {
+    if let Some(loot) = boat
+        .loot
+        .or_else(|| boat.loot_refill.as_ref().map(|(roll, _)| *roll))
+    {
         if boat.kind != Boat::CHEST_CART
             || loot.table.key() != MINESHAFT
-            || boat
-                .chest
-                .iter()
-                .flat_map(|slots| slots.iter())
-                .any(Option::is_some)
+            || boat.loot.is_some()
+                && boat
+                    .chest
+                    .iter()
+                    .flat_map(|slots| slots.iter())
+                    .any(Option::is_some)
         {
             return Err(invalid("invalid unopened minecart"));
         }
@@ -206,6 +217,9 @@ fn save(boat: &Boat) -> io::Result<Compound> {
         if loot.seed != 0 {
             fields.insert("LootTableSeed", Tag::Long(loot.seed));
         }
+    }
+    if let Some((_, data)) = &boat.loot_refill {
+        fields.insert("Paper.LootableData", Tag::Compound((**data).clone()));
     }
     // Paper's ContainerEntity writes Items even with a deferred loot table.
     if let Some(chest) = &boat.chest {
@@ -428,4 +442,33 @@ impl super::super::World {
             ))
         })?
     }
+}
+
+#[test]
+fn filled_mineshaft_cart_keeps_its_refill_and_inventory_in_the_checkpoint() -> io::Result<()> {
+    let mut uuid = [1; 16];
+    uuid[6] = 0x40;
+    uuid[8] = 0x80;
+    let mut cart = Boat::new(1, uuid, Boat::CHEST_CART, Default::default());
+    let table = ChestTable::all()
+        .find(|table| table.key() == MINESHAFT)
+        .unwrap();
+    let roll = ChestRoll { table, seed: 123 };
+    let state: Compound = [
+        ("lastFill", Tag::Long(10)),
+        ("nextRefill", Tag::Long(20)),
+        ("numRefills", Tag::Int(1)),
+    ]
+    .into_iter()
+    .collect();
+    cart.loot_refill = Some((roll, Arc::new(state)));
+    Arc::make_mut(cart.chest.as_mut().unwrap())[1] = Some(Item::new("stone", 3)?);
+
+    let saved = cart.saved_vehicle()?;
+    let restored = Boat::from_record(2, &saved, false)?;
+    assert!(restored.loot.is_none());
+    assert_eq!(restored.loot_refill, cart.loot_refill);
+    assert_eq!(restored.chest, cart.chest);
+    assert_eq!(restored.saved_vehicle()?, saved);
+    Ok(())
 }

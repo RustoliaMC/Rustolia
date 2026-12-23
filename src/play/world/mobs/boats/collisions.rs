@@ -7,7 +7,6 @@ use crate::play::{VehicleAction, VehicleEvent, VehicleSnapshot};
 use std::collections::BTreeSet;
 use std::ops::Bound::{Excluded, Unbounded};
 
-pub(super) const MAX_VEHICLE_COLLISIONS: usize = 8; // Paper max-entity-collisions default
 const MAX_CART_PUSH_SPEED: f64 = 50.;
 
 pub(super) fn clamp_vehicle_motion(value: f64) -> f64 {
@@ -171,6 +170,9 @@ impl Simulation {
         if vehicles.is_empty() {
             return Ok(starts);
         }
+        let collisions = &self.player_cramming;
+        let vehicle_limit = collisions.collision_limit as usize;
+        let non_player_contacts = !collisions.only_players || collisions.allow_vehicles;
         let teams = self.clock.teams();
         let mut players = self.players.cart_contacts(
             live,
@@ -244,7 +246,7 @@ impl Simulation {
                     riders.release(self, terrain, cart, true)?;
                 } else if bubble != cart.bubble_event.0 && cart.bubble_event.1 == 71 {
                     riders.release(self, terrain, cart, false)?;
-                } else {
+                } else if non_player_contacts {
                     riders.boat_contacts(
                         self,
                         terrain,
@@ -254,15 +256,15 @@ impl Simulation {
                         &mut vehicle_hits[i],
                     );
                 }
-            } else if fast {
+            } else if fast && non_player_contacts {
                 riders.contacts(self, terrain, cart, nearby, allowed, &mut vehicle_hits[i]);
             }
             riders.position(cart);
             for player in &mut players {
-                if vehicle_hits[i] >= MAX_VEHICLE_COLLISIONS {
+                if vehicle_hits[i] >= vehicle_limit {
                     break;
                 }
-                if usize::from(player.hits) >= MAX_VEHICLE_COLLISIONS {
+                if player.hits >= vehicle_limit {
                     continue;
                 }
                 let same = rules[i].is_some_and(|t| player.team.as_ref() == Some(&t.name));
@@ -293,8 +295,8 @@ impl Simulation {
                     .reload
                     .get(self.collision_mode, |s| s.entity_collision_mode)
                     == crate::config::EntityCollisionMode::Vanilla
-                    && usize::from(player.hits) < MAX_VEHICLE_COLLISIONS
-                    && vehicle_hits[i] < MAX_VEHICLE_COLLISIONS
+                    && player.hits < vehicle_limit
+                    && vehicle_hits[i] < vehicle_limit
                     && cart.body().intersects_entity(&player.body)
                 {
                     player.hits += 1;
@@ -315,7 +317,7 @@ impl Simulation {
                 }
             }
             let center = old.chunk();
-            'vehicle_scan: for dz in -1..=1 {
+            'vehicle_scan: for dz in (-1..=1).filter(|_| non_player_contacts) {
                 for dx in -1..=1 {
                     let key = ChunkPos::new(center.x + dx, center.z + dz);
                     let Some(indices) = index.get_mut(&key) else {
@@ -323,7 +325,7 @@ impl Simulation {
                     };
                     let mut next = indices.first().copied();
                     while let Some(j) = next {
-                        if vehicle_hits[i] >= MAX_VEHICLE_COLLISIONS {
+                        if vehicle_hits[i] >= vehicle_limit {
                             break 'vehicle_scan;
                         }
                         next = indices.range((Excluded(j), Unbounded)).next().copied();
@@ -346,7 +348,7 @@ impl Simulation {
                         };
                         vehicle_hits[i] += 1;
                         vehicle_hits[j] += 1;
-                        if vehicle_hits[j] == MAX_VEHICLE_COLLISIONS {
+                        if vehicle_hits[j] == vehicle_limit {
                             indices.remove(&j);
                         }
                         if !rail {
@@ -389,7 +391,7 @@ impl Simulation {
                     }
                 }
             }
-            if vehicle_hits[i] == MAX_VEHICLE_COLLISIONS
+            if vehicle_hits[i] == vehicle_limit
                 && let Some(entries) = index.get_mut(&center)
             {
                 entries.remove(&i);

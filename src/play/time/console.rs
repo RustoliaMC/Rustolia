@@ -483,11 +483,26 @@ impl ConsoleSource<'_> {
             CommandKind::Ride,
             CommandKind::Test,
         ]);
-        let commands = if run.is_nested() || self.cart.is_some() {
+        let level = self.cart.as_ref().map(|_| {
+            let permissions = self.world.command_block_permissions;
+            if permissions.force_level {
+                permissions.level
+            } else {
+                // Native command senders have Bukkit's default operator grants.
+                4
+            }
+        });
+        let level = if run.is_nested() {
+            let configured = self.world.function_permission_level;
+            Some(level.map_or(configured, |level| level.min(configured)))
+        } else {
+            level
+        };
+        let commands = if let Some(level) = level {
             commands
                 .intersection(crate::play::game::command::available(
                     self.world,
-                    Some(2),
+                    Some(level),
                     false,
                 ))
                 .without(CommandKind::Reload)
@@ -1486,4 +1501,79 @@ mod dispatch_regressions {
         });
         server.shutdown()
     }
+}
+
+#[test]
+fn paper_script_permissions_gate_functions_and_command_devices() -> io::Result<()> {
+    use crate::nbt::Tag;
+    use std::sync::Arc;
+
+    for (function_level, force, function_allowed, device_allowed) in
+        [(1, true, false, false), (2, false, true, true)]
+    {
+        let root = tempfile::tempdir()?;
+        std::fs::write(
+            root.path().join("paper-world.yml"),
+            format!("command-blocks: {{permissions-level: 1, force-follow-perm-level: {force}}}\n"),
+        )?;
+        crate::datapack::tests::write_pack(
+            root.path(),
+            "permissions",
+            None,
+            &[(
+                "demo/function/limited.mcfunction",
+                "data merge storage demo:configured {function:1}\n",
+            )],
+        )?;
+        let registry = Arc::new(crate::registry::RegistrySnapshot::load(
+            crate::registry::VANILLA_SNAPSHOT,
+        )?);
+        let server = LocalServer::with_settings(
+            root.path(),
+            0,
+            registry,
+            crate::play::PlaySettings {
+                function_permission_level: function_level,
+                ..Default::default()
+            },
+        )?;
+        server.world_command("data merge storage demo:configured {baseline:1}")?;
+        let _ = server.world_command("function demo:limited");
+        let data = server.command_storage("demo:configured")?;
+        assert_eq!(
+            data.get("function"),
+            function_allowed.then_some(&Tag::Int(1))
+        );
+
+        for (block, input, field) in [
+            (
+                true,
+                "data merge storage demo:configured {block:1}",
+                "block",
+            ),
+            (
+                false,
+                "execute run data merge storage demo:configured {cart:1}",
+                "cart",
+            ),
+        ] {
+            let source = ConsoleSource {
+                world: &server.world,
+                worlds: &server.worlds,
+                roster: &server.roster,
+                time: &server.time,
+                cart: Some(CartSource {
+                    position: [40.5, 64.5, 40.5],
+                    rotation: [0.; 2],
+                    block,
+                    name: "Device",
+                }),
+            };
+            let _ = source.command(input, &mut functions::Run::default());
+            let data = server.command_storage("demo:configured")?;
+            assert_eq!(data.get(field), device_allowed.then_some(&Tag::Int(1)));
+        }
+        server.shutdown()?;
+    }
+    Ok(())
 }

@@ -5,6 +5,7 @@ use super::*;
 use crate::loot::treasure::{
     ChestRoll, ChestTable, buried, city_with_random, dungeon, stronghold_with_random,
 };
+use crate::nbt::Compound;
 use crate::play::{LootGenerate, LootGenerateEvents};
 use crate::player_data::Item;
 
@@ -24,7 +25,56 @@ struct LootEvent {
     dispatch: LootGenerateEvents,
 }
 
-pub(super) struct Treasure(sequence::Sequence, OnceLock<LootEvent>);
+pub(super) struct Treasure(
+    sequence::Sequence,
+    OnceLock<LootEvent>,
+    RwLock<crate::config::LootableSettings>,
+);
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn player_key(uuid: [u8; 16]) -> Tag {
+    Tag::IntArray(
+        uuid.chunks_exact(4)
+            .map(|word| i32::from_be_bytes(word.try_into().unwrap()))
+            .collect(),
+    )
+}
+
+fn refill_ready(
+    settings: crate::config::LootableSettings,
+    metadata: &Compound,
+    player: &Tag,
+    now: i64,
+) -> bool {
+    let hits_limit = matches!(metadata.get("numRefills"), Some(Tag::Int(count))
+        if settings.max_refills != -1 && i64::from(*count) >= settings.max_refills);
+    if hits_limit
+        || !matches!(metadata.get("nextRefill"), Some(Tag::Long(time)) if (0..=now).contains(time))
+    {
+        return false;
+    }
+    if settings.restrict_reloot
+        && let Some(Tag::List(players)) = metadata.get("lootedPlayers")
+    {
+        for entry in players {
+            if let Tag::Compound(entry) = entry
+                && entry.get("UUID") == Some(player)
+                && let Some(Tag::Long(time)) = entry.get("Time")
+            {
+                return settings
+                    .reloot_time
+                    .is_some_and(|delay| time.saturating_add(delay) < now);
+            }
+        }
+    }
+    true
+}
 
 impl Treasure {
     pub(super) fn open(root: &Path, save: &Save) -> io::Result<Self> {
@@ -33,7 +83,84 @@ impl Treasure {
             save.seed.unwrap_or_default(),
             save.is_copy() && !save.in_place_java(),
         )
-        .map(|sequence| Self(sequence, OnceLock::new()))
+        .map(|sequence| Self(sequence, OnceLock::new(), RwLock::default()))
+    }
+
+    pub(super) fn configure(&self, settings: crate::config::LootableSettings) {
+        *self.2.write().unwrap() = settings;
+    }
+
+    pub(super) fn retain_shulker_table(&self) -> bool {
+        self.2.read().unwrap().retain_shulker_table
+    }
+
+    pub(super) fn opening_roll(
+        &self,
+        grid: StorageGrid,
+        data: &ChunkData,
+        pos: [i32; 3],
+        player: Option<[u8; 16]>,
+    ) -> io::Result<Option<ChestRoll<String>>> {
+        if let Some(roll) = grid.pending_loot(data, pos)? {
+            return Ok(Some(roll));
+        }
+        let settings = *self.2.read().unwrap();
+        if settings.auto_replenish
+            && let Some(uuid) = player
+            && let Some(metadata) = grid.loot_metadata(data, pos)?
+            && refill_ready(settings, metadata, &player_key(uuid), now_millis())
+        {
+            return grid.saved_loot(data, pos);
+        }
+        Ok(None)
+    }
+
+    pub(super) fn lootable_settings(&self) -> crate::config::LootableSettings {
+        *self.2.read().unwrap()
+    }
+
+    pub(super) fn can_refill(&self, metadata: &Compound, player: [u8; 16]) -> bool {
+        let settings = self.lootable_settings();
+        settings.auto_replenish
+            && refill_ready(settings, metadata, &player_key(player), now_millis())
+    }
+
+    pub(super) fn record_fill(
+        &self,
+        settings: crate::config::LootableSettings,
+        previous: Option<Compound>,
+        player: Option<[u8; 16]>,
+    ) -> io::Result<Compound> {
+        use crate::random::RandomSource;
+        let now = now_millis();
+        let mut metadata = previous.unwrap_or_default();
+        let count = match metadata.get("numRefills") {
+            Some(Tag::Int(count)) => count.saturating_add(1),
+            _ => 1,
+        };
+        let range = (settings.refresh_max - settings.refresh_min) / 1000 + 1;
+        let sample = reward_random()?.next_long() as u64;
+        let delay = settings.refresh_min + (sample % range as u64) as i64 * 1000;
+        metadata.insert("lastFill", Tag::Long(now));
+        metadata.insert("nextRefill", Tag::Long(now.saturating_add(delay)));
+        metadata.insert("numRefills", Tag::Int(count));
+        if let Some(uuid) = player {
+            let uuid = player_key(uuid);
+            let mut players = match metadata.remove("lootedPlayers") {
+                Some(Tag::List(players)) => players,
+                _ => Vec::new(),
+            };
+            players.retain(
+                |entry| !matches!(entry, Tag::Compound(data) if data.get("UUID") == Some(&uuid)),
+            );
+            players.push(Tag::Compound(
+                [("UUID", uuid), ("Time", Tag::Long(now))]
+                    .into_iter()
+                    .collect(),
+            ));
+            metadata.insert("lootedPlayers", Tag::List(players));
+        }
+        Ok(metadata)
     }
 
     pub(super) fn install_loot_event(
@@ -334,6 +461,17 @@ impl Treasure {
         registry: &RegistrySnapshot,
         source: Option<(i32, f32)>,
     ) -> io::Result<bool> {
+        self.unpack_player(data, pos, registry, source, None)
+    }
+
+    pub(super) fn unpack_player(
+        &self,
+        data: &mut ChunkData,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+        source: Option<(i32, f32)>,
+        player: Option<[u8; 16]>,
+    ) -> io::Result<bool> {
         let [x, y, z] = pos;
         if data
             .block(x, y, z)
@@ -349,16 +487,43 @@ impl Treasure {
         let Some(grid) = data.block(x, y, z).and_then(StorageGrid::loot_grid) else {
             return Ok(false);
         };
-        let Some(roll) = grid.pending_loot(data, pos)? else {
-            return Ok(false);
-        };
         let grid = if grid.is_barrel() {
             StorageGrid::barrel(self.0.barrel_rows.get().copied().unwrap_or(3))?
         } else {
             grid
         };
-        let slots = self.container_slots(data, pos, grid.capacity(), &roll, registry, source)?;
-        grid.unpack_loot(data, pos, &roll, &slots, registry)
+        let Some(roll) = self.opening_roll(grid, data, pos, player)? else {
+            return Ok(false);
+        };
+        let initial = grid.pending_loot(data, pos)?.is_some();
+        let settings = *self.2.read().unwrap();
+        let mut generated = roll.clone();
+        if settings.auto_replenish && settings.reset_seed {
+            generated.seed = 0;
+        }
+        if initial {
+            let slots =
+                self.container_slots(data, pos, grid.capacity(), &generated, registry, source)?;
+            if !grid.unpack_loot(data, pos, &roll, &slots, registry)? {
+                return Ok(false);
+            }
+        } else {
+            let mut items = grid.read(data, pos, registry)?;
+            let empty = items.iter().filter(|item| item.is_none()).count();
+            if empty != 0 {
+                let slots = self.container_slots(data, pos, empty, &generated, registry, source)?;
+                for (old, fresh) in items.iter_mut().filter(|item| item.is_none()).zip(slots) {
+                    *old = fresh;
+                }
+                grid.write(data, pos, &items, registry)?;
+            }
+        }
+        if settings.auto_replenish {
+            let previous = grid.loot_metadata(data, pos)?.cloned();
+            let metadata = self.record_fill(settings, previous, player)?;
+            grid.record_loot_fill(data, pos, &generated, metadata)?;
+        }
+        Ok(true)
     }
 
     pub(super) fn roll_removal(
@@ -380,7 +545,7 @@ impl Treasure {
         self.container_slots(data, pos, capacity, &roll, registry, source)
     }
 
-    fn container_slots(
+    pub(super) fn container_slots(
         &self,
         data: &ChunkData,
         pos: [i32; 3],
@@ -584,6 +749,21 @@ impl World {
         Ok(())
     }
 
+    pub(super) fn loot_player_uuid(&self, source: Option<(i32, f32)>) -> Option<[u8; 16]> {
+        self.mobs.get()?.players.plugin_player_uuid(source?.0)
+    }
+
+    pub(in crate::play) fn opening_loot(
+        &self,
+        grid: StorageGrid,
+        snapshot: &ChunkData,
+        pos: [i32; 3],
+        source: Option<(i32, f32)>,
+    ) -> io::Result<Option<ChestRoll<String>>> {
+        self.treasure
+            .opening_roll(grid, snapshot, pos, self.loot_player_uuid(source))
+    }
+
     pub(in crate::play) fn unpack_loot(
         &self,
         view: &View,
@@ -605,7 +785,8 @@ impl World {
         {
             return Ok(None);
         }
-        let Ok(Some(roll)) = grid.pending_loot(&expected, pos) else {
+        let player = self.loot_player_uuid(source);
+        let Ok(Some(roll)) = self.treasure.opening_roll(grid, &expected, pos, player) else {
             return Ok(None);
         };
         // Serialize both racing visitors with the same file stripe as slot
@@ -628,7 +809,7 @@ impl World {
             if current.block(x, y, z) != expected.block(x, y, z) || lock != grid.lock(&expected, pos)? {
                 return Ok(None);
             }
-            match grid.pending_loot(&current, pos) {
+            match treasure.opening_roll(grid, &current, pos, player) {
                 Ok(Some(now)) if now == roll => {}
                 // A previous opener won the race. Always send the *current*
                 // slots, even if that player has already taken some items.
@@ -638,7 +819,7 @@ impl World {
                 _ => return Ok(None),
             }
             let mut edited = (*current).clone();
-            match treasure.unpack_for(&mut edited, pos, &registry, source) {
+            match treasure.unpack_player(&mut edited, pos, &registry, source, player) {
                 Ok(true) => Ok(Some((Arc::new(edited), Some(loaded.begin_write())))),
                 Ok(false) => Ok(None),
                 Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(None),
@@ -828,6 +1009,64 @@ fn deferred_loot_edits_before_slot_allocation_and_consumes_a_cancelled_roll() ->
         }
     }
     assert_eq!(*seen.lock().unwrap(), [[42, 64, 40], [43, 64, 40]]);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn paper_loot_refills_survive_chunk_reload_and_respect_player_history() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("paper-world.yml");
+    std::fs::write(
+        path,
+        "lootables: {auto-replenish: true, refresh-min: 0s, refresh-max: 0s, max-refills: 2}\n",
+    )?;
+    let (world, executor) = World::configured(dir.path(), &PlaySettings::default())?;
+    let registry = crate::registry::terrain_registry(&[]);
+    let pos = [42, 64, 40];
+    let grid = StorageGrid::SINGLE_CHEST;
+    let mut data = crate::storage::flat_chunk(CENTER);
+    data.set_block(pos[0], pos[1], pos[2], BlockState::new("minecraft:chest"))
+        .map_err(io::Error::other)?;
+    data.install_template_record(
+        pos,
+        [
+            ("id", Tag::String(grid.entity_id().into())),
+            ("Items", Tag::List(Vec::new())),
+            ("LootTable", Tag::String("minecraft:empty".into())),
+            ("LootTableSeed", Tag::Long(12)),
+        ]
+        .into_iter()
+        .collect(),
+    )?;
+    let first = Some([1; 16]);
+    let second = Some([2; 16]);
+    assert!(
+        world
+            .treasure
+            .unpack_player(&mut data, pos, &registry, None, first)?
+    );
+    assert!(grid.pending_loot(&data, pos)?.is_none());
+    assert_eq!(grid.saved_loot(&data, pos)?.unwrap().seed, 0);
+    let mut data = ChunkData::from_nbt(data.into_nbt()).map_err(io::Error::other)?;
+    assert!(!world.treasure.unpack(&mut data, pos, &registry)?);
+    assert!(
+        !world
+            .treasure
+            .unpack_player(&mut data, pos, &registry, None, first)?
+    );
+    assert!(
+        world
+            .treasure
+            .unpack_player(&mut data, pos, &registry, None, second)?
+    );
+    assert!(
+        !world
+            .treasure
+            .unpack_player(&mut data, pos, &registry, None, Some([3; 16]))?
+    );
+    let saved = grid.loot_metadata(&data, pos)?.unwrap();
+    assert_eq!(saved.get("numRefills"), Some(&Tag::Int(2)));
     executor.shutdown().unwrap();
     Ok(())
 }

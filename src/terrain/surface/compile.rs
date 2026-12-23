@@ -129,11 +129,25 @@ impl Compiler<'_> {
                 max: threshold(&v["max_threshold"])?,
                 three: v.get("is_3d").map(flag).transpose()?.unwrap_or(false),
             },
-            "minecraft:vertical_gradient" => Condition::Gradient {
-                random: self.world.derive(text(&v["random_name"])?),
-                low: self.anchor(&v["true_at_and_below"])?,
-                high: self.anchor(&v["false_at_and_above"])?,
-            },
+            "minecraft:vertical_gradient" | "paper:optionally_flat_bedrock_material_condition" => {
+                let name = text(&v["random_name"])?;
+                let bedrock_roof =
+                    if v["type"] == "paper:optionally_flat_bedrock_material_condition" {
+                        Some(flag(&v["is_roof"])?)
+                    } else {
+                        match name {
+                            "minecraft:bedrock_floor" | "bedrock_floor" => Some(false),
+                            "minecraft:bedrock_roof" | "bedrock_roof" => Some(true),
+                            _ => None,
+                        }
+                    };
+                Condition::Gradient {
+                    random: self.world.derive(name),
+                    low: self.anchor(&v["true_at_and_below"])?,
+                    high: self.anchor(&v["false_at_and_above"])?,
+                    bedrock_roof,
+                }
+            }
             other => return Err(invalid(format!("unsupported material condition {other}"))),
         })
     }
@@ -272,6 +286,7 @@ impl SurfaceSampler {
             biomes.push(Weather::read(meta)?);
         }
         Ok(Self {
+            flat_bedrock: Default::default(),
             aquifer_surface: crate::generation::InputCache::with_capacity(2048),
             rule,
             world,

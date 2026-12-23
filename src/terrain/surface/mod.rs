@@ -56,6 +56,7 @@ pub struct SurfaceSampler {
     world: Family,
     zoom: BiomeZoom,
     rule: Rule,
+    flat_bedrock: std::sync::atomic::AtomicBool,
     blocks: [u32; 6],
     noises: Vec<NoiseStack>,
     surface: usize,
@@ -81,6 +82,11 @@ pub struct SurfaceChunk {
 }
 
 impl SurfaceSampler {
+    pub(crate) fn set_flat_bedrock(&self, enabled: bool) {
+        self.flat_bedrock
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(crate) fn set_flat_column(&mut self, column: Vec<super::BaseCell>) {
         self.sampler.flat_column = Some(column);
     }

@@ -53,6 +53,7 @@ pub(super) enum RedstoneImplementation {
 }
 
 pub(super) struct Simulation {
+    pub(super) environment: crate::config::EnvironmentSettings,
     registry: Arc<RegistrySnapshot>,
     recipes: Option<Arc<crate::crafting::RecipeBook>>,
     maps: Option<Arc<crate::maps::MapStore>>,
@@ -219,6 +220,7 @@ impl World {
         if !self.save.is_copy() || in_place_java {
             self.sign_seams.install(self);
             let simulation = Simulation {
+                environment: self.environment,
                 registry: self.registry.clone().unwrap(),
                 recipes: self.recipes.clone(),
                 maps: self.maps.clone(),
@@ -1873,7 +1875,7 @@ impl Simulation {
     ) -> io::Result<()> {
         // Collect all due blocks before applying any. A lamp scheduled
         // by a button release must keep its full four ticks of delay.
-        let due = index.collect(chunks, self, keys, ticks::MAX_TICKS)?;
+        let due = index.collect(chunks, self, keys, self.environment.max_block_ticks)?;
         for tick in &due {
             if let Some(ty) = pending(&tick.name) {
                 chunks

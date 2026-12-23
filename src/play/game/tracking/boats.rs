@@ -19,6 +19,8 @@ struct Seen {
     frame: i32,
     data: Vehicle,
     movement: [f64; 3],
+    position: crate::auxiliary::EntityPose,
+    last_absolute: i32,
     seats: Vec<i32>,
     bubble_event: u32,
     activations: u32,
@@ -264,6 +266,8 @@ impl Tracker {
                         frame,
                         data,
                         movement: pose.motion,
+                        position: pose,
+                        last_absolute: frame,
                         seats,
                         bubble_event: boat.bubble_event.0,
                         activations: boat.activations,
@@ -311,9 +315,27 @@ impl Tracker {
                             conn.send(wire::SET_ENTITY_MOTION, &wire::motion(id, pose.motion))?;
                         }
                     }
-                    // Paper sets teleportDelay=9999 for every hard collider.
-                    // The three-tick or dirty-data pass always goes absolute.
-                    conn.send(wire::ENTITY_POSITION_SYNC, &wire::position(id, pose))?;
+                    let delta = super::movement::delta(seen.position.pos, pose.pos);
+                    if !session.world.send_full_position_for_hard_colliders
+                        && frame.wrapping_sub(seen.last_absolute) < 133
+                        && pose.grounded == seen.position.grounded
+                        && let Some(delta) = delta
+                    {
+                        let rotation = pose
+                            .rotation
+                            .map(|v| (v * 256. / 360.).floor() as i32 as u8);
+                        let (packet, bytes) = super::movement::relative(
+                            id,
+                            pose.grounded,
+                            Some(delta),
+                            Some(rotation),
+                        );
+                        conn.send(packet, &bytes)?;
+                    } else {
+                        conn.send(wire::ENTITY_POSITION_SYNC, &wire::position(id, pose))?;
+                        seen.last_absolute = frame;
+                    }
+                    seen.position = pose;
                     data.send(conn, id, &seen.data)?;
                     if data.direction != seen.data.direction {
                         // VehicleEntity.hurtServer also marks syncVelocity,

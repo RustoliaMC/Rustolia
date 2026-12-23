@@ -273,7 +273,7 @@ impl ChunkData {
     pub(in crate::play::world) fn schedule_copied_fire(
         &mut self,
         pos: Pos,
-        delay: u8,
+        delay: i32,
     ) -> io::Result<()> {
         let name = "minecraft:fire";
         if !self
@@ -282,7 +282,7 @@ impl ChunkData {
             .iter()
             .any(|entry| Tick::matches(entry, pos, name))
         {
-            self.push_block_tick(saved_tick(pos, name, i32::from(delay), 0));
+            self.push_block_tick(saved_tick(pos, name, delay, 0));
         }
         Ok(())
     }

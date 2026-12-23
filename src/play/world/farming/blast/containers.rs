@@ -82,7 +82,15 @@ fn take(
             // VanillaBlockLoot lists all shulker boxes as explosion-proof.
             // They always return a single packed stack before BLOCK_DROPS.
             let harvest = crate::play::events::Action::Harvest(None);
-            let Some((stack, _)) = shulker::remove(data, pos, state, Some(&harvest), registry)?
+            let Some((stack, _)) = shulker::remove(
+                data,
+                pos,
+                state,
+                Some(&harvest),
+                registry,
+                &patch.sim.treasure,
+                false,
+            )?
             else {
                 return Ok(None);
             };

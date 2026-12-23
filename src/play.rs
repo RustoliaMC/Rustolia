@@ -244,6 +244,7 @@ pub type DragonFireballEvents = Arc<dyn Fn(DragonFireballLaunch) -> bool + Send 
 /// Login policy and gameplay settings for a listening server.
 #[derive(Clone)]
 pub struct PlaySettings {
+    pub function_permission_level: u8,
     pub verifier: Option<Arc<dyn SessionVerifier + Send + Sync>>,
     pub profile_key_verifier: Option<Arc<dyn SessionVerifier + Send + Sync>>,
     pub effective_online_mode: bool,
@@ -556,6 +557,7 @@ pub struct PlaySettings {
 impl Default for PlaySettings {
     fn default() -> Self {
         Self {
+            function_permission_level: 2,
             verifier: None,
             profile_key_verifier: None,
             effective_online_mode: false,
@@ -1750,6 +1752,7 @@ impl LocalServer {
         } = world;
         let port = properties.port()?;
         settings.terrain_seed = seed;
+        settings.function_permission_level = properties.function_permission_level as u8;
         if settings.proxy_forwarding == ProxyForwarding::None
             && properties.online_mode != settings.verifier.is_some()
         {

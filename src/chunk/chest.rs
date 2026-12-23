@@ -152,6 +152,20 @@ fn lock_predicate(lock: &Tag, registry: &RegistrySnapshot) -> io::Result<ItemPre
     Ok(predicate)
 }
 
+fn store_loot_table(fields: &mut Compound, roll: &ChestRoll<String>) {
+    fields.insert("LootTable", Tag::String(roll.table.as_str().into()));
+    if roll.seed != 0 {
+        fields.insert("LootTableSeed", Tag::Long(roll.seed));
+    } else {
+        fields.remove("LootTableSeed");
+    }
+}
+
+pub(super) fn loot_was_filled(entity: &Compound) -> bool {
+    matches!(entity.get("Paper.LootableData"), Some(Tag::Compound(data))
+        if matches!(data.get("lastFill"), Some(Tag::Long(time)) if *time >= 0))
+}
+
 fn read_contents(
     entity: &Compound,
     capacity: usize,
@@ -159,7 +173,9 @@ fn read_contents(
     shulker: bool,
 ) -> io::Result<Vec<Option<Item>>> {
     validate_access(entity)?;
-    if entity.get("LootTable").is_some() || entity.get("LootTableSeed").is_some() {
+    if !loot_was_filled(entity)
+        && (entity.get("LootTable").is_some() || entity.get("LootTableSeed").is_some())
+    {
         return Err(invalid("unresolved container loot"));
     }
     let items = match entity.get("Items") {
@@ -348,6 +364,45 @@ impl StorageGrid {
         chunk.find_block_entity_id([x, y, z], self.kind)
     }
 
+    pub(crate) fn loot_metadata(
+        self,
+        chunk: &ChunkData,
+        pos: [i32; 3],
+    ) -> io::Result<Option<&Compound>> {
+        Ok(self.locate(chunk, pos)?.and_then(|(_, fields)| {
+            match fields.get("Paper.LootableData") {
+                Some(Tag::Compound(data)) => Some(data),
+                _ => None,
+            }
+        }))
+    }
+
+    pub(crate) fn record_loot_fill(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        roll: &ChestRoll<String>,
+        metadata: Compound,
+    ) -> io::Result<()> {
+        let (_, fields) = self.locate(chunk, pos)?.ok_or_else(missing)?;
+        let mut fields = fields.clone();
+        store_loot_table(&mut fields, roll);
+        fields.insert("Paper.LootableData", Tag::Compound(metadata));
+        chunk.replace_tile_record(pos, self.kind, fields)
+    }
+
+    pub(crate) fn set_pending_loot(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        roll: &ChestRoll<String>,
+    ) -> io::Result<()> {
+        let (_, fields) = self.locate(chunk, pos)?.ok_or_else(missing)?;
+        let mut fields = fields.clone();
+        store_loot_table(&mut fields, roll);
+        chunk.replace_tile_record(pos, self.kind, fields)
+    }
+
     pub(crate) fn lock<'a>(self, chunk: &'a ChunkData, pos: [i32; 3]) -> io::Result<Option<&'a Tag>> {
         let (_, entity) = self.locate(chunk, pos)?.ok_or_else(missing)?;
         lock_tag(entity)
@@ -438,9 +493,10 @@ impl StorageGrid {
         if self == Self::PLUGIN_HOPPER {
             super::Hopper::read_cooldown(fields)?;
         }
-        if fields
-            .get("Items")
-            .is_some_and(|items| !matches!(items, Tag::List(list) if list.is_empty()))
+        if !loot_was_filled(fields)
+            && fields
+                .get("Items")
+                .is_some_and(|items| !matches!(items, Tag::List(list) if list.is_empty()))
         {
             return Err(invalid("deferred container already has items"));
         }
@@ -448,6 +504,20 @@ impl StorageGrid {
     }
 
     pub(crate) fn pending_loot(
+        self,
+        chunk: &ChunkData,
+        pos: [i32; 3],
+    ) -> io::Result<Option<ChestRoll<String>>> {
+        if self
+            .locate(chunk, pos)?
+            .is_some_and(|(_, fields)| loot_was_filled(fields))
+        {
+            return Ok(None);
+        }
+        self.saved_loot(chunk, pos)
+    }
+
+    pub(crate) fn saved_loot(
         self,
         chunk: &ChunkData,
         pos: [i32; 3],
@@ -472,6 +542,9 @@ impl StorageGrid {
         chunk: &mut ChunkData,
         pos: [i32; 3],
     ) -> io::Result<Option<ChestRoll>> {
+        if self.pending_loot(chunk, pos)?.is_none() {
+            return Ok(None);
+        }
         let Some((index, roll)) = self.deferred(chunk, pos)? else {
             return Ok(None);
         };
@@ -782,7 +855,16 @@ impl StorageGrid {
                 }
                 !matches!(
                     key.to_string_lossy().as_str(),
-                    "Items" | "id" | "x" | "y" | "z" | "keepPacked" | "components"
+                    "Items"
+                        | "id"
+                        | "x"
+                        | "y"
+                        | "z"
+                        | "keepPacked"
+                        | "components"
+                        | "Paper.LootableData"
+                        | "LootTable"
+                        | "LootTableSeed"
                 )
             })
         {

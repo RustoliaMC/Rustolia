@@ -21,8 +21,8 @@ const STEP: f32 = 0.6;
 const DRAG: f32 = VERTICAL_DRAG as f32;
 type View<'a> = Blocks<'a, &'a dyn Fn(i32, i32, i32) -> Option<u32>>;
 
-pub(crate) fn cramming_candidate(mob: &Mob) -> bool {
-    mob.collidable && super::push::cramming_candidate(mob)
+pub(crate) fn cramming_candidate(mob: &Mob, count_climbing: bool) -> bool {
+    mob.collidable && super::push::cramming_candidate(mob, count_climbing)
 }
 
 /// Exclude both sides of disabled pairs before the collision budget is
@@ -33,6 +33,9 @@ pub(crate) fn push_groups(
     mode: crate::config::EntityCollisionMode,
     no_spawner_collision: bool,
     max_cramming: i32,
+    collision_limit: i32,
+    only_players: bool,
+    count_climbing: bool,
     ticking: impl Fn(ChunkPos) -> bool,
     contacts: impl Fn(ChunkPos, CollisionBox, usize) -> usize,
     crammed: impl FnMut(&mut Mob, u32) -> io::Result<()>,
@@ -52,6 +55,9 @@ pub(crate) fn push_groups(
         mode,
         no_spawner_collision,
         max_cramming,
+        collision_limit,
+        only_players,
+        count_climbing,
         ticking,
         contacts,
         crammed,
@@ -81,6 +87,9 @@ fn disabled_collision_excludes_both_directions_and_preserves_order() -> io::Resu
             crate::config::EntityCollisionMode::Vanilla,
             false,
             0,
+            8,
+            false,
+            false,
             |_| true,
             |_, _, _| 0,
             |_, _| Ok(()),

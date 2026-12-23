@@ -214,6 +214,9 @@ pub(super) fn tick<'a>(
     speed: i32,
     random: &mut FastRandom,
 ) -> io::Result<()> {
+    if sim.environment.disable_ice_and_snow {
+        return Ok(());
+    }
     let (x0, z0) = (key.x << 4, key.z << 4);
     let raining = sim.is_raining();
     let mut heights = [None; 256];

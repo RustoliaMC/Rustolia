@@ -26,37 +26,74 @@ impl Simulation {
     /// automatic access. Publish a fresh inventory even when the roll is
     /// empty so a transfer cannot commit against the unexpanded snapshot.
     pub(in crate::play::world) fn unpack_cart(&self, boat: &mut Boat) -> io::Result<bool> {
-        let Some(roll) = boat.loot else {
-            return Ok(true);
+        self.unpack_cart_for(boat, None).map(|(live, _)| live)
+    }
+
+    fn unpack_cart_for(
+        &self,
+        boat: &mut Boat,
+        player: Option<[u8; 16]>,
+    ) -> io::Result<(bool, Option<&'static str>)> {
+        let Some(roll) = boat.loot.or_else(|| {
+            let uuid = player?;
+            let (roll, data) = boat.loot_refill.as_ref()?;
+            self.treasure.can_refill(data, uuid).then_some(*roll)
+        }) else {
+            return Ok((true, None));
         };
         let key = boat.pose.chunk();
         if !self.owner.upgrade().is_some_and(|owner| owner.owns(key)) {
-            return Ok(false);
+            return Ok((false, None));
         }
-        // Only the cart owner can enter here. The template consumes no
-        // world reads or event callbacks. Check the id, seed and position
-        // before advancing even the rare zero-seed named sequence.
+        // Check the published revision before advancing a loot sequence.
         let mut groups = self.boats.lock().unwrap();
         let Some(cart) = groups.get_mut(&key).and_then(|group| {
             group.iter_mut().find(|b| {
                 b.id == boat.id
                     && b.uuid == boat.uuid
                     && b.pose == boat.pose
-                    && b.loot == Some(roll)
+                    && b.loot == boat.loot
+                    && b.loot_refill == boat.loot_refill
             })
         }) else {
-            return Ok(false);
+            return Ok((false, None));
+        };
+        let settings = self.treasure.lootable_settings();
+        let mut generated = roll;
+        let metadata = if settings.auto_replenish {
+            if settings.reset_seed {
+                generated.seed = 0;
+            }
+            let previous = cart.loot_refill.as_ref().map(|(_, data)| (**data).clone());
+            Some((
+                generated,
+                Arc::new(self.treasure.record_fill(settings, previous, player)?),
+            ))
+        } else {
+            None
         };
         let pos = cart.pose.pos.map(|c| c.floor() as i32);
-        let items = self.treasure.roll(roll, pos, &self.registry)?;
+        let items = self.treasure.roll(generated, pos, &self.registry)?;
         if items.len() != crate::chunk::CHEST_SLOTS {
             return Err(invalid("invalid minecart loot capacity"));
         }
-        cart.chest = Some(Arc::new(items));
+        if cart.loot.is_some() {
+            cart.chest = Some(Arc::new(items));
+        } else if let Some(chest) = &mut cart.chest {
+            for (slot, item) in Arc::make_mut(chest)
+                .iter_mut()
+                .filter(|slot| slot.is_none())
+                .zip(items.into_iter().flatten())
+            {
+                *slot = Some(item);
+            }
+        }
         cart.loot = None;
+        cart.loot_refill = metadata;
         boat.chest.clone_from(&cart.chest);
         boat.loot = None;
-        Ok(true)
+        boat.loot_refill.clone_from(&cart.loot_refill);
+        Ok((true, Some(roll.table.key())))
     }
 }
 
@@ -113,7 +150,7 @@ impl World {
     ) -> io::Result<Option<(Boat, Option<&'static str>)>> {
         let (id, uuid) = (expected.id, expected.uuid);
         let center = view.center;
-        if expected.loot.is_none() {
+        if expected.loot.is_none() && (spectator || expected.loot_refill.is_none()) {
             return Ok(self
                 .find_boat(center, id)
                 .filter(|boat| {
@@ -148,8 +185,8 @@ impl World {
                 return claim.respond(None);
             }
             claim.commit(|| {
-                let generated = boat.loot.map(|roll| roll.table.key());
-                Ok(sim.unpack_cart(&mut boat)?.then_some((boat, generated)))
+                let (live, generated) = sim.unpack_cart_for(&mut boat, Some(profile))?;
+                Ok(live.then_some((boat, generated)))
             })
         })
     }

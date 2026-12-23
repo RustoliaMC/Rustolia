@@ -169,6 +169,8 @@ fn ordinary_push_delivery_accumulates_and_discards_a_previous_life() -> io::Resu
                     &mut HashMap::new(),
                     EntityCollisionMode::Vanilla,
                     false,
+                    8,
+                    true,
                     |_| true,
                     |_| None,
                 );

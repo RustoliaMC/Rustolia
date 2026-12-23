@@ -571,6 +571,12 @@ impl Worlds {
             } else {
                 directory.as_path()
             };
+            let gameplay = crate::config::GameplaySettings::load(
+                settings.paper.as_deref(),
+                &directory,
+                world.dimension(),
+            )?;
+            world.configure_gameplay(gameplay);
             world.install_play(&settings, registry, store)?;
             world.install_minecart_rules(minecart_improvements);
             world.install_mobs(

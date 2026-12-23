@@ -473,15 +473,19 @@ impl Player {
         }
         let dimension = session.world.dimension();
         let y = self.pose.pos[1];
-        if y < f64::from(dimension.build_range().start - 64)
-            || self.vulnerable()
-                && session
-                    .world
-                    .portal_settings
-                    .ceiling(dimension)
-                    .is_some_and(|limit| y >= f64::from(limit))
+        let environment = session.world.environment;
+        if self.vulnerable()
+            && session
+                .world
+                .portal_settings
+                .ceiling(dimension)
+                .is_some_and(|limit| y >= f64::from(limit))
         {
             self.hurt(session, "out_of_world", 4.)?;
+        } else if environment.void_damage > 0.
+            && y < f64::from(dimension.build_range().start) + environment.void_offset
+        {
+            self.hurt(session, "out_of_world", environment.void_damage)?;
         }
         if c.wall {
             self.hurt(session, "in_wall", 1.)?;

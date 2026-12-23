@@ -1778,8 +1778,13 @@ impl Player {
             return Ok(true);
         }
         let staged_copy = session.world.copied() && !session.world.in_place_java();
+        let source = if self.abilities.mode == GameMode::Spectator {
+            None
+        } else {
+            self.container_loot_source(session)
+        };
         if !grid.is_half() && !staged_copy {
-            let Ok(roll) = grid.pending_loot(&snapshot, pos) else {
+            let Ok(roll) = session.world.opening_loot(grid, &snapshot, pos, source) else {
                 return Ok(false);
             };
             if roll.is_some() {
@@ -1813,7 +1818,7 @@ impl Player {
                 }
             }
             if !staged_copy {
-                let Ok(rolls) = combined.rolls() else {
+                let Ok(rolls) = session.world.opening_double_loot(&combined, source) else {
                     return Ok(false);
                 };
                 if rolls.iter().any(Option::is_some) {
@@ -1979,7 +1984,16 @@ impl Player {
         )? {
             return Ok(true);
         }
-        let Ok(roll) = StorageGrid::PLUGIN_HOPPER.pending_loot(&snapshot, pos) else {
+        let source = if self.abilities.mode == GameMode::Spectator {
+            None
+        } else {
+            self.container_loot_source(session)
+        };
+        let Ok(roll) =
+            session
+                .world
+                .opening_loot(StorageGrid::PLUGIN_HOPPER, &snapshot, pos, source)
+        else {
             return Ok(false);
         };
         if roll.is_some() {

@@ -131,9 +131,9 @@ pub(in crate::play::world::farming) fn flush(
     let mut checks = Vec::new();
     for (order, pos, request) in pending {
         let (name, ticks) = match request {
-            Request::Fire(delay) => ("minecraft:fire", delay?),
-            Request::Frost(delay) => (thaw::ICE, delay?),
-            Request::Drip(name, ticks) => (name, ticks),
+            Request::Fire(delay) => ("minecraft:fire", power.environment.fire_delay(delay?)),
+            Request::Frost(delay) => (thaw::ICE, i32::from(delay?)),
+            Request::Drip(name, ticks) => (name, i32::from(ticks)),
             Request::RemovedIce => {
                 checks.extend(thaw::adjacent(pos));
                 continue;
@@ -153,7 +153,7 @@ pub(in crate::play::world::farming) fn flush(
         chunks
             .get_mut(&cell(pos))
             .unwrap()
-            .schedule(pos, name, ticks, 0, power)?;
+            .schedule_block(pos, name, ticks, 0, power)?;
     }
     Ok(checks)
 }
@@ -201,4 +201,32 @@ fn fire_age_draws_once_before_publication_and_cardinal_rain_extinguishes() -> io
         assert_eq!(patch.block(pos), Some(BlockState::new("minecraft:air")));
         Ok(())
     })
+}
+
+#[test]
+fn configured_fire_delay_reaches_the_owner_queue_without_truncation() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("paper-world.yml"),
+        "environment: {fire-tick-delay: 300, max-block-ticks: 0}\n",
+    )?;
+    let (mut world, executor) = World::configured(dir.path(), &PlaySettings::default())?;
+    world.registry = Some(Arc::new(crate::registry::terrain_registry(&[])));
+    world.install_circuit(false, 1024, None);
+    let (_view, _) = world.watch(CENTER)?;
+    let power = world.circuit.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let pos = [42, 64, 40];
+        reschedule(chunks, pos)?;
+        flush(chunks, power.get().unwrap())?;
+        let data = chunks[&CENTER].chunk.read().unwrap();
+        let ticks = data.block_ticks().map_err(io::Error::other)?;
+        let [Tag::Compound(saved)] = ticks else {
+            panic!("expected one scheduled fire tick");
+        };
+        assert!(matches!(saved.get("t"), Some(Tag::Int(300..=309))));
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

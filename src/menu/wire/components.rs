@@ -258,6 +258,9 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (BANNER_PATTERNS, Tag::List(_)) => banner::valid(item, registry),
             (Item::BUNDLE_CONTENTS, Tag::List(_)) => item.is_bundle(),
             (Item::CONTAINER, Tag::List(_)) => item.container_capacity().is_some(),
+            (Item::CONTAINER_LOOT, Tag::Compound(_)) => {
+                item.is_shulker_box() && matches!(item.container_loot(), Ok(Some(_)))
+            }
             (BASE_COLOR, Tag::String(_)) => matches!(item.base_color(), Ok(Some(_))),
             (WRITABLE_CONTENT, tag) => books::valid(item, &name, tag),
             (WRITTEN_CONTENT, tag) => {
@@ -901,12 +904,13 @@ pub(super) fn write_patch_view(
     put_varint(
         bytes,
         item.components().len() - removed - usize::from(omit)
+            - usize::from(item.components().get(Item::CONTAINER_LOOT).is_some())
             + usize::from(debug_stick.is_some())
             + usize::from(sword_blocking),
     );
     put_varint(bytes, removed);
     for (key, tag) in item.components().iter() {
-        if omit && *key == Item::LORE {
+        if *key == Item::CONTAINER_LOOT || omit && *key == Item::LORE {
             continue;
         }
         let key = key.to_string_lossy();

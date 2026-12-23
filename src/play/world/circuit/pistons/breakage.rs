@@ -98,7 +98,15 @@ impl Broken {
                 self.pots.push((pos, pot));
             } else if Item::shulker_box_id(&state.name().to_string_lossy()) {
                 let harvest = crate::play::events::Action::Harvest(None);
-                let Some((item, _)) = shulker::remove(data, pos, state, Some(&harvest), registry)?
+                let Some((item, _)) = shulker::remove(
+                    data,
+                    pos,
+                    state,
+                    Some(&harvest),
+                    registry,
+                    &ctx.sim.treasure,
+                    false,
+                )?
                 else {
                     return Ok(false);
                 };

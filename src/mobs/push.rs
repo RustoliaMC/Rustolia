@@ -6,8 +6,6 @@ use crate::registry::CollisionBox;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Bound::{Excluded, Unbounded};
 
-const LIMIT: i32 = 8; // Paper maxEntityCollisions
-
 fn cell([x, y, z]: [f64; 3], scale: f64) -> [i32; 3] {
     [x, y * 0.5, z].map(|v| (v * scale).floor() as i32)
 }
@@ -91,6 +89,8 @@ pub(crate) fn push_players<'a>(
     groups: &mut HashMap<ChunkPos, Vec<Mob>>,
     mode: EntityCollisionMode,
     no_spawner_collision: bool,
+    collision_limit: i32,
+    player_pairs: bool,
     ticking: impl Fn(ChunkPos) -> bool,
     mob_team: impl Fn(&Mob) -> Option<(&'a str, u8)>,
 ) {
@@ -116,19 +116,19 @@ pub(crate) fn push_players<'a>(
             .copied()
     };
     let mut collisions = vec![0; players.len()];
-    for i in 0..players.len() {
+    for i in (0..players.len()).filter(|_| player_pairs) {
         // The lower ID's owner computes this pair once and delivers both sides.
         if !players[i].owned {
             continue;
         }
         for j in nearby(players[i].body).filter(|&j| j > i) {
-            if collisions[i] == LIMIT {
+            if collisions[i] == collision_limit {
                 break;
             }
             let Ok([a, b]) = players.get_disjoint_mut([i, j]) else {
                 unreachable!("player pair uses distinct indices")
             };
-            if collisions[j] == LIMIT
+            if collisions[j] == collision_limit
                 || (a.vehicle.is_some() && a.vehicle == b.vehicle)
                 || !teams_allow(a.rule, b.rule, a.team.is_some() && a.team == b.team)
                 || !a.body.intersects_entity(&b.body)
@@ -151,7 +151,8 @@ pub(crate) fn push_players<'a>(
         .filter(|(key, _)| ticking(**key))
         .flat_map(|(_, group)| group)
         .filter(|mob| {
-            player_pushable_mob(mob, no_spawner_collision, false) && mob.brain.collisions < LIMIT
+            player_pushable_mob(mob, no_spawner_collision, false)
+                && mob.brain.collisions < collision_limit
         })
         .collect();
     mobs.sort_unstable_by_key(|mob| mob.id);
@@ -162,11 +163,11 @@ pub(crate) fn push_players<'a>(
         let vehicle = mob.brain.cart.or(mob.brain.mob_mount).unwrap_or(mob.id);
         let moves = mob.passenger().is_none() && mob.brain.jockey_rider.is_none();
         for i in nearby(body) {
-            if mob.brain.collisions == LIMIT {
+            if mob.brain.collisions == collision_limit {
                 break;
             }
             let player = &mut players[i];
-            if collisions[i] == LIMIT
+            if collisions[i] == collision_limit
                 || player
                     .vehicle
                     .is_some_and(|id| id == vehicle || id == mob.id)
@@ -197,14 +198,14 @@ pub(crate) fn cramming_limit(max: i32) -> Option<usize> {
     usize::try_from(max).ok().filter(|&limit| limit > 0)
 }
 
-pub(crate) fn cramming_candidate(mob: &Mob) -> bool {
+pub(crate) fn cramming_candidate(mob: &Mob, count_climbing: bool) -> bool {
     mob.health > 0.
         && !mob.invulnerable
         && mob.brain.cart.is_none()
         && mob.brain.mob_mount.is_none()
         && !mob.warden.as_ref().is_some_and(|w| w.buried())
         && mob.kind != Kind::Shulker
-        && !mob.brain.climbing
+        && (count_climbing || !mob.brain.climbing)
 }
 
 pub(crate) fn push_groups(
@@ -213,6 +214,9 @@ pub(crate) fn push_groups(
     mode: EntityCollisionMode,
     spawned_entities_have_no_collision: bool,
     max_cramming: i32,
+    collision_limit: i32,
+    only_players: bool,
+    count_climbing: bool,
     ticking: impl Fn(ChunkPos) -> bool,
     other_overlaps: impl Fn(ChunkPos, CollisionBox, usize) -> usize,
     mut crammed: impl FnMut(&mut Mob, u32) -> std::io::Result<()>,
@@ -233,7 +237,7 @@ pub(crate) fn push_groups(
                 && m.brain.mob_mount.is_none()
                 && !m.warden.as_ref().is_some_and(|w| w.buried())
                 && m.kind != Kind::Shulker
-                && !m.brain.climbing
+                && (count_climbing || !m.brain.climbing)
                 && !(spawned_entities_have_no_collision && m.from_spawner)
         })
         .collect();
@@ -264,7 +268,10 @@ pub(crate) fn push_groups(
         3.
     };
     let mut dense = HashMap::<_, BTreeSet<usize>>::new();
-    for bin in bins.values().filter(|bin| bin.len() > LIMIT as usize) {
+    for bin in bins
+        .values()
+        .filter(|bin| bin.len() > collision_limit as usize)
+    {
         for &i in bin {
             dense
                 .entry(cell(mobs[i].pose.pos, subdivisions))
@@ -272,7 +279,7 @@ pub(crate) fn push_groups(
                 .insert(i);
         }
     }
-    dense.retain(|_, occupants| occupants.len() > LIMIT as usize);
+    dense.retain(|_, occupants| occupants.len() > collision_limit as usize);
     let mut available: HashMap<_, BTreeSet<_>> = bins
         .iter()
         .map(|(&key, indices)| (key, indices.iter().copied().collect()))
@@ -297,7 +304,12 @@ pub(crate) fn push_groups(
                 .clone()
                 .filter_map(|key| bins.get(&key))
                 .flatten()
-                .filter(|&&j| i != j && pushable[j] && bounds[i].intersects_entity(&bounds[j]))
+                .filter(|&&j| {
+                    !only_players
+                        && i != j
+                        && pushable[j]
+                        && bounds[i].intersects_entity(&bounds[j])
+                })
                 .take(limit)
                 .count();
             if overlaps == limit
@@ -311,7 +323,7 @@ pub(crate) fn push_groups(
                 }
             }
         }
-        if mobs[i].brain.collisions >= LIMIT {
+        if only_players || mobs[i].brain.climbing || mobs[i].brain.collisions >= collision_limit {
             continue;
         }
         let packed_key = cell(pos, subdivisions);
@@ -338,7 +350,7 @@ pub(crate) fn push_groups(
                 .range((Excluded(j), Unbounded))
                 .next()
                 .copied();
-                if i == j || !bounds[i].intersects_entity(&bounds[j]) {
+                if i == j || mobs[j].brain.climbing || !bounds[i].intersects_entity(&bounds[j]) {
                     continue;
                 }
                 let Ok([source, other]) = mobs.get_disjoint_mut([i, j]) else {
@@ -348,7 +360,7 @@ pub(crate) fn push_groups(
                 other.brain.collisions += 1;
                 push(source, other);
                 for (index, mob) in [(i, source), (j, other)] {
-                    if mob.brain.collisions == LIMIT {
+                    if mob.brain.collisions == collision_limit {
                         if let Some(bin) = available.get_mut(&cell(mob.pose.pos, 1.)) {
                             bin.remove(&index);
                         }
@@ -357,11 +369,11 @@ pub(crate) fn push_groups(
                         }
                     }
                 }
-                if mobs[i].brain.collisions == LIMIT {
+                if mobs[i].brain.collisions == collision_limit {
                     break;
                 }
             }
-            if mobs[i].brain.collisions == LIMIT {
+            if mobs[i].brain.collisions == collision_limit {
                 break;
             }
         }
@@ -390,12 +402,15 @@ fn cramming_counts_overlaps_before_the_push_limit() -> std::io::Result<()> {
             EntityCollisionMode::Vanilla,
             false,
             limit,
+            8,
+            false,
+            false,
             |_| true,
             |_, _, _| 0,
             |_, _| Ok(()),
         )?;
         for mob in &groups[&key] {
-            assert!(mob.brain.collisions <= LIMIT);
+            assert!(mob.brain.collisions <= 8);
             assert_eq!(mob.health, if mob.id >= 100 { 10. } else { health });
             if mob.health == 4. {
                 assert_eq!(mob.damage_type, "minecraft:cramming");
@@ -445,6 +460,8 @@ fn player_pairs_receive_reciprocal_pushes_and_respect_team_and_vehicle_rules() {
                 &mut HashMap::new(),
                 mode,
                 false,
+                8,
+                true,
                 |_| true,
                 |_| None,
             );
@@ -491,6 +508,8 @@ fn mob_pushes_player_even_across_owner_boundary_and_excludes_ineligible_pairs() 
             &mut groups,
             EntityCollisionMode::OnlyPushablePlayersLarge,
             true,
+            8,
+            true,
             |_| ticking,
             |_| Some(("red", rule)),
         );
@@ -498,4 +517,37 @@ fn mob_pushes_player_even_across_owner_boundary_and_excludes_ineligible_pairs() 
         assert_eq!(groups[&chunk][0].pose.motion, [-impulse, 0., 0.]);
         assert_eq!(player.impulse, [impulse, 0., 0.]);
     }
+}
+
+#[test]
+fn paper_collision_budget_and_player_only_mode_limit_live_pushes() -> std::io::Result<()> {
+    let key = ChunkPos::new(0, 0);
+    let registry = crate::registry::terrain_registry(&[]);
+    for (limit, only_players, expected) in [(0, false, 0), (1, false, 1), (8, true, 0)] {
+        let cows = (1..=2)
+            .map(|id| {
+                let mut mob =
+                    Mob::with_uuid(id, [id as u8; 16], Kind::Cow, Default::default(), false);
+                mob.pose.pos = [0.125 * f64::from(id), 64., 0.];
+                mob
+            })
+            .collect();
+        let mut groups = HashMap::from([(key, cows)]);
+        push_groups(
+            &registry,
+            &mut groups,
+            EntityCollisionMode::Vanilla,
+            false,
+            0,
+            limit,
+            only_players,
+            false,
+            |_| true,
+            |_, _, _| 0,
+            |_, _| Ok(()),
+        )?;
+        assert_eq!(groups[&key][0].brain.collisions, expected);
+        assert_eq!(groups[&key][0].pose.motion[0] < 0., expected != 0);
+    }
+    Ok(())
 }

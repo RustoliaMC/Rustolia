@@ -34,6 +34,8 @@ pub(in crate::play) struct Gust<'a> {
     pub count: usize,
     pub registry: &'a RegistrySnapshot,
     pub legacy_blast: bool,
+    pub disable_player_knockback: bool,
+    exposure_cache: Option<Mutex<HashMap<[u64; 6], Option<f32>>>>,
     terrain: HashMap<ChunkPos, Arc<ChunkData>>,
 }
 
@@ -59,6 +61,19 @@ impl Gust<'_> {
     // Moonrise's getSeenFraction accumulates each axis in double precision.
     // Missing terrain cannot authorize an impulse through an unloaded wall.
     fn exposure(&self, body: CollisionBox) -> Option<f32> {
+        let Some(cache) = &self.exposure_cache else {
+            return self.sample_exposure(body);
+        };
+        let key =
+            std::array::from_fn(|i| if i < 3 { body.min[i] } else { body.max[i - 3] }.to_bits());
+        *cache
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| self.sample_exposure(body))
+    }
+
+    fn sample_exposure(&self, body: CollisionBox) -> Option<f32> {
         let span: Point = std::array::from_fn(|i| body.max[i] - body.min[i]);
         if !span.into_iter().all(|d| d.is_finite() && d >= 0.) {
             return None;
@@ -379,6 +394,8 @@ impl Simulation {
             count,
             registry: &self.registry,
             legacy_blast: self.combat_settings().use_legacy_blast_protection,
+            disable_player_knockback: self.environment.disable_explosion_knockback,
+            exposure_cache: self.environment.optimize_explosions.then(Default::default),
             terrain,
         };
         if !gust.radius.is_finite() || gust.radius < 1e-5 {
@@ -703,6 +720,8 @@ impl Simulation {
             count: 0,
             registry: &self.registry,
             legacy_blast: self.combat_settings().use_legacy_blast_protection,
+            disable_player_knockback: self.environment.disable_explosion_knockback,
+            exposure_cache: self.environment.optimize_explosions.then(Default::default),
             terrain,
         }
     }
@@ -880,6 +899,8 @@ mod tests {
             count: 0,
             registry,
             legacy_blast: false,
+            disable_player_knockback: false,
+            exposure_cache: None,
             terrain: HashMap::from([(key, Arc::new(chunk))]),
         }
     }
@@ -957,6 +978,8 @@ mod tests {
                 count: 0,
                 registry: &registry,
                 legacy_blast: false,
+                disable_player_knockback: false,
+                exposure_cache: None,
                 terrain: terrain.clone(),
             };
             let mut body = crate::play::world::Dragon::test_body([8., 65., 8.]);

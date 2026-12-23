@@ -598,6 +598,13 @@ pub fn preview_seed_for(bytes: &[u8], requested: BiomePreset) -> io::Result<i64>
     Ok(seed)
 }
 
+fn structure_chunk_inside(border: crate::level::BorderState, pos: ChunkPos) -> bool {
+    let [[left, right], [bottom, top]] = border.edges(30_000_000);
+    let x = f64::from(pos.x) * 16.;
+    let z = f64::from(pos.z) * 16.;
+    x + 16. > left && x < right && z + 16. > bottom && z < top
+}
+
 pub struct Generator {
     registry: Arc<RegistrySnapshot>,
     sampler: SurfaceSampler,
@@ -625,6 +632,13 @@ pub struct Generator {
 }
 
 impl Generator {
+    pub(crate) fn set_flat_bedrock(&self, enabled: bool) {
+        self.sampler.set_flat_bedrock(enabled);
+        if let Some(custom) = &self.custom {
+            custom.set_flat_bedrock(enabled);
+        }
+    }
+
     pub(crate) fn uses_saved_blending(&self) -> bool {
         self.flat.is_none()
             && self.dimension() == crate::level::BuiltinDimension::Overworld
@@ -1211,17 +1225,11 @@ impl Generator {
         let Some(set) = plan.set("minecraft:strongholds") else {
             return Ok(None);
         };
-        let half = border.size * 0.5;
         let mut candidates: Vec<_> = self
             .ring_positions()
             .iter()
             .copied()
-            .filter(|pos| {
-                (border.center_x - half..border.center_x + half)
-                    .contains(&f64::from(pos.x * 16 + 15))
-                    && (border.center_z - half..border.center_z + half)
-                        .contains(&f64::from(pos.z * 16 + 15))
-            })
+            .filter(|&pos| structure_chunk_inside(border, pos))
             .collect();
         candidates.sort_by_key(|pos| {
             i64::from(pos.x * 16 + 8 - x).pow(2)
@@ -1304,7 +1312,13 @@ impl Generator {
             origin,
             Stage::HUT_STAGES.contains(&self.stage),
             (if optimize { radius } else { 0 })..=radius,
-            |pos, names| saved(pos, names),
+            |pos, names| {
+                if structure_chunk_inside(border, pos) {
+                    saved(pos, names)
+                } else {
+                    Ok(Some(None))
+                }
+            },
             |name, pos| !self.structure_replay.cancelled(pos, name),
             include,
         )?;

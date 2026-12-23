@@ -23,6 +23,7 @@ pub(in crate::play::world) struct LootMaps {
     world: WorldAccess,
     hook: Option<StructuresLocateEvents>,
     border: Arc<crate::play::world::border::Live>,
+    environment: crate::config::EnvironmentSettings,
     time: Option<Time>,
     optimize: bool,
     unexplored: bool,
@@ -54,6 +55,7 @@ impl LootMaps {
             world: world.access(),
             hook: world.structures_locate_events.clone(),
             border: world.border.clone(),
+            environment: world.environment,
             time: world.time.clone(),
             optimize: world.optimize_treasure_map_locating,
             unexplored: !world.map_settings.find_discovered_loot,
@@ -102,7 +104,7 @@ impl LootMaps {
                 let Some((_, pos)) = self.generator.locate_available(
                     &[target],
                     origin,
-                    border,
+                    self.environment.structure_border(border),
                     self.optimize,
                     radius,
                     |name, start, _| {

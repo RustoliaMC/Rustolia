@@ -15,7 +15,7 @@ pub(in crate::play) struct Contact {
     pub body: crate::registry::CollisionBox,
     pub collision: u8,
     pub team: Option<String>,
-    pub hits: u8,
+    pub hits: usize,
     pub velocity: [f64; 3],
     inbox: Arc<Inbox>,
     life: Arc<AtomicU64>,

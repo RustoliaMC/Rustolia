@@ -26,7 +26,8 @@ pub use drops::{
     WanderingTrader,
 };
 pub(crate) use drops::{
-    DEFAULT_SPAWN_CAPS, DEFAULT_SPAWN_TICKS, spawn_caps, time_affects_all_worlds,
+    CommandBlockPermissions, DEFAULT_SPAWN_CAPS, DEFAULT_SPAWN_TICKS, EnvironmentSettings,
+    GameplaySettings, LootableSettings, spawn_caps, time_affects_all_worlds,
 };
 pub use fields::*;
 pub use log_cleaner::{CleanReport, clean_startup_logs};

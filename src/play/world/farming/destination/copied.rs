@@ -4,7 +4,7 @@ use super::*;
 
 pub(in crate::play::world::farming) struct Plan<T> {
     pub blocks: Vec<(Pos, BlockState)>,
-    pub fire: Option<(Pos, u8)>,
+    pub fire: Option<(Pos, i32)>,
     pub result: T,
 }
 
