@@ -1482,6 +1482,11 @@ final class CommandBridge {
                 line(FishEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
+            if (action == 277) {
+                if (!host.ownsEntity(player) || length < 7 || length > 256 * 1024) return 0;
+                line(PaperExtraEvents.smashAttack(host, player, rawInput(length)));
+                return 1;
+            }
             if (action == 133 || action == 135 || action == 136 || action == 138
                 || action == 177 || action == 178 || action == 181 || action == 270 || action == 271) {
                 // Arrow count resets run on the detached pre-respawn owner.

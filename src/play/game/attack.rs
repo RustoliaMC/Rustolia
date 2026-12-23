@@ -14,6 +14,16 @@ mod swing;
 pub(super) mod weapon;
 use weapon::Weapon;
 
+impl Weapon {
+    fn mob_damage_type(&self) -> &'static str {
+        match self.damage_type() {
+            "mace_smash" => "minecraft:mace_smash",
+            "spear" => "minecraft:spear",
+            _ => "minecraft:player_attack",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct AttackState {
     since: Option<i64>,
@@ -24,6 +34,26 @@ pub(super) struct AttackState {
     received_movement: bool,
     pub(super) smash_particles: bool,
     pub(super) impulse: grace::Impulse,
+}
+
+struct MaceAttack {
+    item: Item,
+    original: bool,
+    distance: f64,
+}
+
+impl MaceAttack {
+    fn new(item: Item, distance: f64, gliding: bool) -> Self {
+        Self {
+            item,
+            original: distance > 1.5 && !gliding,
+            distance,
+        }
+    }
+
+    fn impact_effects(&self, result: Option<bool>) -> bool {
+        result.unwrap_or(self.original)
+    }
 }
 
 impl AttackState {
@@ -126,15 +156,6 @@ fn attack_range(creative: bool) -> f64 {
     player.entity_reach(3.)
 }
 
-fn arthropod(kind: crate::mobs::Kind) -> bool {
-    use crate::mobs::Kind;
-    // The arthropod entity type tag.
-    matches!(
-        kind,
-        Kind::Spider | Kind::CaveSpider | Kind::Silverfish | Kind::Endermite | Kind::Bee
-    )
-}
-
 fn sharpness_bonus(level: f32) -> f32 {
     if level > 0. { 0.5 + 0.5 * level } else { 0. }
 }
@@ -152,7 +173,7 @@ fn melee_enchantment_damage(
         if kind.undead() {
             bonus += 2.5 * level("smite");
         }
-        if arthropod(kind) {
+        if crate::mobs::Mob::bane_sensitive(kind) {
             bonus += 2.5 * level("bane_of_arthropods");
         }
         bonus
@@ -174,6 +195,26 @@ fn attack_scale(speed: f64, elapsed: i64, legacy: bool, partial_tick: f32) -> f3
     }
     let delay = (1. / speed * 20.) as f32;
     ((elapsed as f32 + partial_tick) / delay).clamp(0., 1.)
+}
+
+#[derive(Clone, Copy)]
+struct AttackCharge {
+    damage: f32,
+    cooled: f32,
+}
+
+impl AttackCharge {
+    fn sample(speed: f64, elapsed: i64, legacy: bool) -> Self {
+        Self {
+            damage: attack_scale(speed, elapsed, legacy, 0.5),
+            cooled: attack_scale(speed, elapsed, legacy, 0.),
+        }
+    }
+
+    fn jab(speed: f64, elapsed: i64, legacy: bool, minimum: f32) -> Option<Self> {
+        (attack_scale(speed, elapsed, legacy, 5.) >= minimum)
+            .then(|| Self::sample(speed, elapsed, legacy))
+    }
 }
 
 fn scaled_damage(base: f32, modifier: f64, charge: f32) -> f32 {
@@ -296,7 +337,7 @@ pub(super) fn climbable(view: &View, [x, y, z]: [i32; 3]) -> bool {
 }
 
 impl Player {
-    fn launch_wind_burst(&mut self, multiplier: f64, legacy_blast: bool) -> [f64; 3] {
+    fn launch_wind_burst(&mut self, multiplier: f64, legacy_blast: bool) -> ([f64; 3], f64) {
         let levels = self.passives().blast_protection;
         let resistance = if legacy_blast {
             (1. - f64::from(levels.into_iter().max().unwrap_or(0)) * 0.15).max(0.)
@@ -304,12 +345,13 @@ impl Player {
             self.attributes.explosion_multiplier(levels)
         };
         // The burst is centered at the attacker's feet, so its own eye
-        // vector points straight up. It adds to MaceItem's 0.01 Y motion.
-        let [x, _, z] = self.flight_motion();
-        let motion = [x, f64::from(0.01f32) + multiplier * resistance, z];
+        // vector points straight up.
+        let impulse = multiplier * resistance;
+        let [x, y, z] = self.flight_motion();
+        let motion = [x, y + impulse, z];
         self.set_flight_motion(motion);
         self.life.state.fall_distance = 0.;
-        motion
+        (motion, impulse)
     }
 
     fn mace_wind_burst(&mut self, session: &mut Session<'_>, multiplier: f64) -> io::Result<()> {
@@ -337,16 +379,11 @@ impl Player {
                 Some(session.slot.id),
             );
         }
-        let motion = self.launch_wind_burst(
+        let (motion, impulse) = self.launch_wind_burst(
             multiplier,
             session.world.combat_settings().use_legacy_blast_protection,
         );
-        let packet = wind_burst_packet(
-            center,
-            particle,
-            sound,
-            Some(motion[1] - f64::from(0.01f32)),
-        );
+        let packet = wind_burst_packet(center, particle, sound, Some(impulse));
         session.conn.send(packet.id, &packet.payload)?;
         session.tracked_motion(motion, false)
     }
@@ -432,18 +469,27 @@ impl Player {
         session: &mut Session<'_>,
         entity: i32,
     ) -> io::Result<()> {
-        self.strike(session, entity, false)
+        self.strike(session, entity, None)
     }
 
-    /// Resolve one melee hit. A spear stab is a full-strength strike that
-    /// never sprints, critically hits or sweeps.
-    fn strike(&mut self, session: &mut Session<'_>, entity: i32, stab: bool) -> io::Result<()> {
-        self.tick_attack(session)?;
+    /// Jab targets share the charge sampled before the piercing attack.
+    fn strike(
+        &mut self,
+        session: &mut Session<'_>,
+        entity: i32,
+        jab: Option<AttackCharge>,
+    ) -> io::Result<()> {
+        let stab = jab.is_some();
+        if !stab {
+            self.tick_attack(session)?;
+        }
         let tick = session.slot.tick();
         let combat = &session.world.combat_settings();
-        let spin_slot = self.spin_slot();
-        let slot = spin_slot.unwrap_or(self.selected);
-        let held = self.inventory[slot].as_ref();
+        let spin = self.spin_weapon().filter(|_| !stab);
+        let spinning = spin.is_some();
+        let held = spin
+            .map(|(weapon, _)| weapon)
+            .or(self.inventory[self.selected].as_ref());
         let id = held.map_or("", |item| item.id.as_str());
         let max_damage = if held.is_some() {
             let Some(meta) = session
@@ -464,31 +510,29 @@ impl Player {
         let elapsed = self.attack.elapsed(tick);
         let legacy = combat.restore_old_attack_delay_mechanics;
         let speed = self.attack_speed();
-        let charge = if stab {
-            1.
-        } else {
-            attack_scale(speed, elapsed, legacy, 0.5)
-        };
+        let charge_state = jab.unwrap_or_else(|| AttackCharge::sample(speed, elapsed, legacy));
+        let charge = charge_state.damage;
         let level = |name| held.map_or(0., |item| f32::from(item.enchantment(name)));
+        let bane = level("bane_of_arthropods") as u8;
         let player = session.slot.is_player(entity);
         // Look up the victim's species only for enchantments that need it.
-        let species =
-            if !player && level("smite") + level("bane_of_arthropods") + level("impaling") > 0. {
-                session
-                    .world
-                    .mob_snapshot(session.view.center)
-                    .iter()
-                    .flat_map(|group| group.iter())
-                    .find(|mob| mob.id == entity)
-                    .map(|mob| mob.kind)
-            } else {
-                None
-            };
-        let magic = charge * held.map_or(0., |item| {
-            melee_enchantment_damage(session.registry, item, player, species)
-        });
-        let mut base = if spin_slot.is_some() {
-            scaled_damage(8., 0., charge)
+        let species = if !player && level("smite") + f32::from(bane) + level("impaling") > 0. {
+            session
+                .world
+                .mob_snapshot(session.view.center)
+                .iter()
+                .flat_map(|group| group.iter())
+                .find(|mob| mob.id == entity)
+                .map(|mob| mob.kind)
+        } else {
+            None
+        };
+        let magic = charge
+            * held.map_or(0., |item| {
+                melee_enchantment_damage(session.registry, item, player, species)
+            });
+        let mut base = if let Some((_, spin_damage)) = spin {
+            scaled_damage(spin_damage, 0., charge)
         } else if self.attributes.has(crate::attributes::Key::AttackDamage)
             || self.equipment_affected(crate::attributes::Key::AttackDamage)
         {
@@ -511,7 +555,7 @@ impl Player {
             true,
             session.level_time.game_time(),
         ) {
-            if response {
+            if response && !stab {
                 self.swing_interaction(session, false, true)?;
             }
             return Ok(());
@@ -548,15 +592,10 @@ impl Player {
             return Ok(());
         }
         let can_damage = base > 0. || magic > 0.;
-        let smash = id == "minecraft:mace"
-            && can_damage
-            && !self.pose.grounded
-            && crate::living_combat::can_mace_smash(distance as f32, self.gliding());
-        let wind_burst = if smash && !self.abilities.flying {
-            wind_burst_multiplier(held.map_or(0, |item| item.enchantment("wind_burst")))
-        } else {
-            None
-        };
+        let mace = held
+            .filter(|item| item.id == "minecraft:mace")
+            .map(|item| MaceAttack::new(item.clone(), distance, self.gliding()));
+        let smash = can_damage && mace.as_ref().is_some_and(|mace| mace.original);
         if smash {
             // MaceItem modifies only the bonus (including Density). Eligibility
             // and the impact sound both use the actual fall distance.
@@ -572,6 +611,32 @@ impl Player {
         }
         let dragon = dragon::Target::select(session.world, entity);
         let boat = session.world.attackable_boat(&session.view, entity);
+        let mace_target = mace
+            .as_ref()
+            .filter(|_| can_damage && !player)
+            .and_then(|_| {
+                if dragon.is_some() {
+                    let dragon = session
+                        .world
+                        .dragons()
+                        .into_iter()
+                        .find(|dragon| (dragon.id..=dragon.id + 8).contains(&entity))?;
+                    return Some((
+                        dragon.id,
+                        crate::play::HitMob {
+                            uuid: dragon.uuid,
+                            kind: "minecraft:ender_dragon",
+                            pose: dragon.pose,
+                            health: dragon.health,
+                        },
+                    ));
+                }
+                let (mob, _, _) =
+                    session
+                        .world
+                        .camera_entity(Some(session.view.center), entity, None)?;
+                Some((entity, mob))
+            });
         if can_damage {
             let reply = session.world.use_stand(
                 &session.view,
@@ -587,7 +652,22 @@ impl Player {
             )?;
             if !matches!(reply, world::StandReply::Pass) {
                 if matches!(reply, world::StandReply::Handled) {
-                    self.attack.on_attack(tick);
+                    if !stab {
+                        self.attack.on_attack(tick);
+                    }
+                    if let (Some(mace), Some((id, stand))) = (&mace, mace_target)
+                        && stand.kind == "minecraft:armor_stand"
+                    {
+                        let pose = stand.pose;
+                        self.mace_hit_effects(
+                            session,
+                            mace,
+                            (id, Some(stand)),
+                            pose.pos,
+                            pose.grounded,
+                        )?;
+                        self.wear_equipment(session, self.selected, wear, max_damage)?;
+                    }
                     if self.vulnerable() {
                         self.exhaust(session, "ATTACK", 0.1)?;
                     }
@@ -604,7 +684,9 @@ impl Player {
             )?
         {
             if !matches!(reply, world::LeadUse::Denied(_)) {
-                self.attack.on_attack(tick);
+                if !stab {
+                    self.attack.on_attack(tick);
+                }
                 if self.vulnerable() {
                     self.exhaust(session, "ATTACK", 0.1)?;
                 }
@@ -645,7 +727,9 @@ impl Player {
                     base + magic,
                 )?
             {
-                self.attack.on_attack(tick);
+                if !stab {
+                    self.attack.on_attack(tick);
+                }
                 // Non-living targets do not trigger postHurtEnemy equipment wear.
                 if self.vulnerable() {
                     self.exhaust(session, "ATTACK", 0.1)?;
@@ -673,7 +757,7 @@ impl Player {
             reach,
             damage: base + magic,
             critical: attack.critical,
-            cooled: attack_scale(speed, elapsed, legacy, 0.),
+            cooled: charge_state.cooled,
             disable_shield: id.ends_with("_axe")
                 && self
                     .life
@@ -706,7 +790,7 @@ impl Player {
                 session.message(text)?;
             }
             if !reply.cancelled {
-                if !reply.keep_attack_charge {
+                if !stab && !reply.keep_attack_charge {
                     self.attack.on_attack(tick);
                 }
                 if redirected {
@@ -759,18 +843,14 @@ impl Player {
         } else if player {
             self.attack_peer(session, hit, weapon)?
         } else {
-            let result = if weapon.changes_damage() {
-                let cause = match weapon.damage_type() {
-                    "mace_smash" => "minecraft:mace_smash",
-                    "spear" => "minecraft:spear",
-                    _ => "minecraft:player_attack",
-                };
-                session.world.hit_mob_with_weapon(
+            let result = if bane > 0 || weapon.changes_damage() {
+                session.world.hit_mob_with_enchanted_weapon(
                     &session.view,
                     hit,
-                    cause,
+                    weapon.mob_damage_type(),
                     weapon.breach,
                     weapon.fire_aspect,
+                    bane,
                 )?
             } else {
                 session.world.hit_mob(&session.view, hit)?
@@ -787,7 +867,7 @@ impl Player {
         };
         // Player.onAttack precedes hurtOrSimulate. A valid target still
         // consumes the charge when its damage cooldown blocks this hit.
-        if !outcome.keep_charge {
+        if !stab && !outcome.keep_charge {
             self.attack.on_attack(tick);
         }
         if !can_damage {
@@ -823,18 +903,31 @@ impl Player {
         if magic > 0. {
             feedback::animate(session, entity, 2)?;
         }
-        if smash && living {
+        if living && let Some(mace) = &mace {
             let center = [outcome.center[0], outcome.bounds.min[1], outcome.center[2]];
-            self.smash_radial(session, entity, center, distance > 5.)?;
-            self.smash(session, outcome.grounded, distance)?;
-            if let Some(multiplier) = wind_burst {
-                self.mace_wind_burst(session, multiplier)?;
-            } else {
-                self.life.state.fall_distance = 0.;
-            }
+            let target = mace_target.map_or((entity, None), |(id, mut mob)| {
+                if session.controls.is_some() {
+                    if let Some((current, _, _)) =
+                        session
+                            .world
+                            .camera_entity(Some(session.view.center), id, Some(mob.uuid))
+                    {
+                        mob = current;
+                    } else {
+                        mob.health = (mob.health - outcome.lost).max(0.);
+                    }
+                }
+                (id, Some(mob))
+            });
+            self.mace_hit_effects(session, mace, target, center, outcome.grounded)?;
         }
         // Player.itemAttackInteraction calls hurtEnemy only for living targets.
-        if living {
+        let wear_slot = if spinning {
+            self.spin_weapon_slot()
+        } else {
+            Some(self.selected)
+        };
+        if living && let Some(slot) = wear_slot {
             self.wear_equipment(session, slot, wear, max_damage)?;
         }
         if outcome.lost > 0. && outcome.lost.is_finite() {
@@ -858,6 +951,48 @@ impl Player {
         }
         if player && session.flush_location_while_knockback {
             session.conn.flush_packets()?;
+        }
+        Ok(())
+    }
+
+    fn mace_hit_effects(
+        &mut self,
+        session: &mut Session<'_>,
+        mace: &MaceAttack,
+        (id, mob): (i32, Option<crate::play::HitMob>),
+        center: [f64; 3],
+        grounded: bool,
+    ) -> io::Result<()> {
+        let result = if session.controls.is_some() {
+            self.life_event(
+                session,
+                PlayerControl::SmashAttack {
+                    id,
+                    mob,
+                    weapon: mace.item.clone(),
+                    original: mace.original,
+                },
+            )?
+            .smash_attack
+        } else {
+            None
+        };
+        if mace.impact_effects(result) {
+            let [x, _, z] = self.flight_motion();
+            self.set_flight_motion([x, f64::from(0.01f32), z]);
+            self.smash_radial(session, id, center, mace.distance > 5.)?;
+            self.smash(session, grounded, mace.distance)?;
+        }
+        // Wind Burst and MaceItem.postHurtEnemy use the native attack state.
+        if mace.original {
+            let wind_burst = (!self.abilities.flying)
+                .then(|| wind_burst_multiplier(mace.item.enchantment("wind_burst")))
+                .flatten();
+            if let Some(multiplier) = wind_burst {
+                self.mace_wind_burst(session, multiplier)?;
+            } else {
+                self.life.state.fall_distance = 0.;
+            }
         }
         Ok(())
     }
@@ -908,11 +1043,19 @@ mod wind_burst_tests {
             let mut player = Player::default();
             player.life.state.fall_distance = 7.;
             player.attack.impulse.smash([0., 64., 0.]);
-            let motion = player.launch_wind_burst(multiplier, false);
-            assert_eq!(motion, [0., f64::from(0.01f32) + multiplier, 0.]);
+            let vertical = f64::from(0.01f32);
+            player.set_flight_motion([0., vertical, 0.]);
+            let (motion, impulse) = player.launch_wind_burst(multiplier, false);
+            assert_eq!(motion, [0., vertical + multiplier, 0.]);
+            assert_eq!(impulse, multiplier);
             assert_eq!(player.life.state.fall_distance, 0.);
             assert_eq!(player.attack.impulse.land(7., 65.), -1.);
         }
+        let mut player = Player::default();
+        player.set_flight_motion([0., -0.5, 0.]);
+        let (motion, impulse) = player.launch_wind_burst(1.75, false);
+        assert_eq!(motion, [0., 1.25, 0.]);
+        assert_eq!(impulse, 1.75);
     }
 
     #[test]
@@ -1015,9 +1158,44 @@ fn melee_trident_impaling_only_adds_damage_to_tagged_victims() -> io::Result<()>
         player
             .attack
             .on_attack(session.slot.tick().saturating_sub(100));
-        player.strike(&mut session, id, false)?;
+        player.attack_entity(&mut session, id)?;
         assert_eq!(before - health(id), 9. + bonus, "{kind}");
     }
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn early_spear_jab_preserves_partial_strength_across_pierced_targets() {
+    let mut attack = AttackState::default();
+    attack.on_attack(10);
+    assert!(AttackCharge::jab(1., attack.elapsed(24), false, 1.).is_none());
+
+    let jab = AttackCharge::jab(1., attack.elapsed(25), false, 1.).unwrap();
+    attack.on_attack(25);
+    for enchantment in [0., 2.5] {
+        let damage = scaled_damage(5., 0., jab.damage) + jab.damage * enchantment;
+        let expected = 5. * (0.2 + 0.8 * 0.775 * 0.775) + 0.775 * enchantment;
+        assert!((damage - expected).abs() < 1e-6);
+    }
+    assert_eq!(jab.cooled, 0.75);
+    assert_eq!(attack.elapsed(25), 0);
+    assert_eq!(AttackCharge::jab(1., 20, false, 1.).unwrap().damage, 1.);
+    assert_eq!(AttackCharge::jab(1., 0, true, 1.).unwrap().damage, 1.);
+}
+
+#[test]
+fn mace_attempt_result_only_overrides_impact_effects() -> io::Result<()> {
+    for (distance, gliding, original) in [
+        (1.5, false, false),
+        (1.500_000_01, false, true),
+        (6., true, false),
+    ] {
+        let mace = MaceAttack::new(Item::new("mace", 1)?, distance, gliding);
+        assert_eq!(mace.impact_effects(None), original);
+        assert!(mace.impact_effects(Some(true)));
+        assert!(!mace.impact_effects(Some(false)));
+        assert_eq!(mace.original, original);
+    }
     Ok(())
 }

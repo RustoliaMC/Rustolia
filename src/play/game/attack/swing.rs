@@ -193,21 +193,25 @@ impl Player {
             .world
             .combat_settings()
             .restore_old_attack_delay_mechanics;
-        if attack_scale(speed, self.attack.elapsed(tick), legacy, 5.) >= minimum {
+        if let Some(charge) = AttackCharge::jab(speed, self.attack.elapsed(tick), legacy, minimum) {
+            let animation = self.held_swing(false);
             let lunge = self
                 .selected_spear()
                 .map_or(0, |item| item.enchantment("lunge"));
             let targets = self.stab_targets(session);
-            self.swing_animation(session, self.held_swing(false), true, true)?;
-            // PiercingWeapon.attack hits every entity along the look ray.
+            // PiercingWeapon.attack hits every entity before resetting strength.
             for target in targets {
                 if self.dead() || self.waiting || self.selected_spear().is_none() {
                     break;
                 }
-                self.strike(session, target.id, true)?;
+                self.strike(session, target.id, Some(charge))?;
             }
-            if !self.dead() && !self.waiting && self.selected_spear().is_some() {
-                self.spear_lunge(session, lunge)?;
+            if !self.dead() && !self.waiting {
+                self.attack.on_attack(tick);
+                if self.selected_spear().is_some() {
+                    self.spear_lunge(session, lunge)?;
+                }
+                self.swing_animation(session, animation, true, false)?;
             }
         }
         Ok(())
@@ -437,12 +441,13 @@ impl Player {
                 hit.damage += melee_enchantment_damage(session.registry, item, false, Some(species));
                 Ok(session
                     .world
-                    .hit_mob_with_weapon(
+                    .hit_mob_with_enchanted_weapon(
                         &session.view,
                         hit,
                         "minecraft:spear",
                         item.enchantment("breach"),
                         item.enchantment("fire_aspect"),
+                        item.enchantment("bane_of_arthropods"),
                     )?
                     .map(|(outcome, kills)| {
                         for _ in 0..kills {

@@ -5,10 +5,29 @@ use super::*;
 
 const SPIN_FLAG: u8 = 4;
 
-#[derive(Clone, Copy)]
 pub(super) struct Spin {
-    slot: usize,
+    weapon: Item,
+    damage: f32,
     remaining: u8,
+}
+
+impl Spin {
+    fn start(mut weapon: Item, held: Option<&mut Item>) -> Self {
+        weapon.mark_riptide_launch();
+        if let Some(held) = held.filter(|held| **held == weapon) {
+            *held = weapon.clone();
+        }
+        Self {
+            weapon,
+            damage: 8.,
+            remaining: 20,
+        }
+    }
+
+    fn advance(&mut self) -> bool {
+        self.remaining -= 1;
+        self.remaining == 0
+    }
 }
 
 fn impulse([yaw, pitch]: [f32; 2], level: u8) -> [f64; 3] {
@@ -25,10 +44,21 @@ impl Player {
         self.motion.spin.is_some()
     }
 
-    pub(in crate::play::game) fn spin_slot(&self) -> Option<usize> {
-        let slot = self.motion.spin.as_ref()?.slot;
-        let stack = self.inventory[slot].as_ref()?;
-        (stack.id == "minecraft:trident" && stack.enchantment("riptide") > 0).then_some(slot)
+    pub(in crate::play::game) fn spin_weapon(&self) -> Option<(&Item, f32)> {
+        let spin = self.motion.spin.as_ref()?;
+        let weapon = self
+            .spin_weapon_slot()
+            .and_then(|slot| self.inventory[slot].as_ref());
+        Some((weapon.unwrap_or(&spin.weapon), spin.damage))
+    }
+
+    pub(in crate::play::game) fn spin_weapon_slot(&self) -> Option<usize> {
+        let spin = self.motion.spin.as_ref()?;
+        self.inventory.iter().position(|stack| {
+            stack
+                .as_ref()
+                .is_some_and(|stack| stack.same_riptide_launch(&spin.weapon))
+        })
     }
 
     pub(in crate::play::game) fn start_riptide(
@@ -79,10 +109,7 @@ impl Player {
             self.apply_riptide_lift(dy);
         }
         self.release_shoulders(session)?;
-        self.motion.spin = Some(Spin {
-            slot,
-            remaining: 20,
-        });
+        self.motion.spin = Some(Spin::start(item, self.inventory[slot].as_mut()));
         // finish_use clears only the use bit and sends the resulting
         // flags to the user. The roster carries the same flags to peers.
         self.life.flags |= SPIN_FLAG;
@@ -108,13 +135,14 @@ impl Player {
         if self.ride.is_some()
             || self.life.sleeping.is_some()
             || self.abilities.mode == GameMode::Spectator
-            || self.spin_slot().is_none()
+            || self.dead()
+            || self.waiting
         {
             return self.end_riptide(session);
         }
-        let Some(mut spin) = self.motion.spin else {
+        if !self.spinning() {
             return Ok(());
-        };
+        }
         // LivingEntity sweeps the pre- and post-travel boxes from this
         // tick. Reuse the step if an Elytra already integrated the impulse.
         let step = if self.gliding() {
@@ -125,10 +153,10 @@ impl Player {
         let Some(step) = step else {
             return self.end_riptide(session);
         };
-        spin.remaining -= 1;
+        let expired = self.motion.spin.as_mut().unwrap().advance();
         self.velocity = step.velocity;
-        self.motion.spin = Some(spin);
         let bounds = self.geometry().body(self.pose.pos).swept(step.displacement);
+        let viewers = session.slot.roster.entities_for(session.slot.dimension());
         let contacts = if session
             .world
             .visual_settings()
@@ -138,11 +166,19 @@ impl Player {
         } else {
             session.slot.spin_contacts(bounds)
         };
+        let contacts = contacts
+            .into_iter()
+            .filter(|&id| viewers.can_see(session.slot.id, id));
+        let hidden_mobs = session.slot.visibility.hidden_mobs();
         let mobs = session.world.mob_snapshot(session.view.center);
         let living = mobs
             .iter()
             .flat_map(|group| group.iter())
-            .filter(|m| m.health > 0. && bounds.intersects_entity(&m.body(m.pose.pos)))
+            .filter(|m| {
+                m.health > 0.
+                    && !hidden_mobs.contains(&m.uuid)
+                    && bounds.intersects_entity(&m.body(m.pose.pos))
+            })
             .map(|m| {
                 (
                     m.id,
@@ -154,7 +190,7 @@ impl Player {
                     }),
                 )
             });
-        for (id, mob) in contacts.into_iter().map(|id| (id, None)).chain(living) {
+        for (id, mob) in contacts.map(|id| (id, None)).chain(living) {
             if session.controls.is_some()
                 && self
                     .life_event(session, PlayerControl::SpinAttack { id, mob })?
@@ -172,7 +208,7 @@ impl Player {
             }
             return self.end_riptide(session);
         }
-        if spin.remaining == 0 || step.horizontal {
+        if expired || step.horizontal {
             self.end_riptide(session)?;
         }
         Ok(())
@@ -210,4 +246,38 @@ fn riptide_lifts_above_the_old_ceiling_and_respects_entity_bounds() {
         assert_eq!(player.pose.pos[1], expected);
         assert!(!player.pose.grounded);
     }
+}
+
+#[test]
+fn riptide_retains_its_weapon_and_damage_after_relocation_or_removal() -> io::Result<()> {
+    let mut player = Player::default();
+    let mut launch = Item::new("trident", 1)?;
+    launch.set_number("minecraft:damage", 5)?;
+    let mut levels = crate::nbt::Compound::new();
+    levels.insert("minecraft:riptide", crate::nbt::Tag::Int(3));
+    launch.set_levels("minecraft:enchantments", levels);
+    player.inventory[40] = Some(launch.clone());
+    player.motion.spin = Some(Spin::start(launch.clone(), player.inventory[40].as_mut()));
+
+    player.inventory[1] = player.inventory[40].take();
+    player.inventory[40] = Some(launch.clone());
+    assert_eq!(player.spin_weapon_slot(), Some(1));
+    let (weapon, damage) = player.spin_weapon().unwrap();
+    assert_eq!((weapon, damage), (&launch, 8.));
+
+    player.inventory[1]
+        .as_mut()
+        .unwrap()
+        .set_number("minecraft:damage", 6)?;
+    assert_ne!(player.spin_weapon().unwrap().0, &launch);
+    player.inventory[1] = None;
+    assert_eq!(player.spin_weapon_slot(), None);
+    assert_eq!(player.spin_weapon(), Some((&launch, 8.)));
+    assert!(player.spinning());
+    let spin = player.motion.spin.as_mut().unwrap();
+    for _ in 0..19 {
+        assert!(!spin.advance());
+    }
+    assert!(spin.advance());
+    Ok(())
 }

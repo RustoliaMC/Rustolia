@@ -638,6 +638,32 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             }
             222
         }
+        PlayerControl::SmashAttack {
+            id: target,
+            mob,
+            weapon,
+            original,
+        } => {
+            if target <= 0 || target == id || weapon.id != "minecraft:mace" {
+                return None;
+            }
+            let live = crate::plugins::live_access()?;
+            payload.push(u8::from(original));
+            payload.push(u8::from(mob.is_some()));
+            rustolia::menu::write_stack(&mut payload, &live.registry, Some(&weapon)).ok()?;
+            payload.extend(target.to_be_bytes());
+            if let Some(mob) = mob {
+                crate::live::write_mob(
+                    &live,
+                    &mut payload,
+                    mob.uuid,
+                    mob.kind,
+                    mob.pose,
+                    mob.health,
+                )?;
+            }
+            277
+        }
         PlayerControl::SpinAttack { id: target, mob } => {
             if target == id || target <= 0 {
                 return None;
@@ -1077,6 +1103,15 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
         messages,
         ..Default::default()
     };
+    if kind == 277 {
+        reply.smash_attack = match decision.as_str() {
+            "allow" => Some(true),
+            "deny" => Some(false),
+            "default" => None,
+            _ => return None,
+        };
+        return Some(reply);
+    }
     reply.life = match decision.as_str() {
         "allow" if kind == 217 => Some(LifeChange::Resurrect),
         "show" | "hide" if kind == 82 => {

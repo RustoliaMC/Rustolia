@@ -1,7 +1,44 @@
 //! Resolve weapon enchantments and the smash impulse on the mob owner.
 use super::super::*;
+use crate::effects::{Details, Kind as Effect};
+use crate::random::RandomSource;
+
+impl Mob {
+    pub(in crate::play) fn bane_sensitive(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::Spider | Kind::CaveSpider | Kind::Silverfish | Kind::Endermite | Kind::Bee
+        )
+    }
+
+    fn apply_bane(&mut self, level: u8) -> io::Result<()> {
+        if level == 0 || self.health <= 0. || !Self::bane_sensitive(self.kind) {
+            return Ok(());
+        }
+        let mut random = self.brain.rng();
+        // ApplyMobEffect samples the singleton effect, then rounds the
+        // uniformly sampled duration from seconds to ticks.
+        random.next_bounded(1);
+        let max = 1.5 + (f32::from(level) - 1.) * 0.5;
+        let seconds = 1.5 + random.next_float() * (max - 1.5);
+        random.next_float(); // Amplifier range is fixed at 3.
+        self.brain.random = random.state().seed;
+        self.effects.give(
+            Effect::Slowness,
+            Details {
+                duration: (seconds * 20.).round() as i32,
+                amplifier: 3,
+                ambient: false,
+                visible: true,
+                icon: true,
+            },
+        )?;
+        Ok(())
+    }
+}
 
 impl World {
+    #[cfg(test)]
     pub(in crate::play) fn hit_mob_with_weapon(
         &self,
         view: &View,
@@ -9,6 +46,18 @@ impl World {
         cause: &'static str,
         breach: u8,
         fire_aspect: u8,
+    ) -> io::Result<Option<(HitOutcome, usize)>> {
+        self.hit_mob_with_enchanted_weapon(view, hit, cause, breach, fire_aspect, 0)
+    }
+
+    pub(in crate::play) fn hit_mob_with_enchanted_weapon(
+        &self,
+        view: &View,
+        hit: Hit,
+        cause: &'static str,
+        breach: u8,
+        fire_aspect: u8,
+        bane: u8,
     ) -> io::Result<Option<(HitOutcome, usize)>> {
         let center = view.center;
         let simulation = self.mobs.clone();
@@ -67,6 +116,7 @@ impl World {
                 grounded: mob.pose.grounded,
             };
             let kills = if hurt {
+                mob.apply_bane(bane)?;
                 let mut impacts = vec![Impact {
                     pos,
                     index,
@@ -251,5 +301,29 @@ fn weapon_veto_precedes_impulse_and_fire_and_edits_precede_health_loss() -> io::
     assert_eq!(result.lost, 2.5);
     assert_eq!(snapshot().0, before.0 - 2.5);
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn bane_applies_slowness_iv_with_level_dependent_duration_to_arthropods() -> io::Result<()> {
+    let mut spider = Mob::new(1, Kind::Spider, Default::default(), false)?;
+    spider.apply_bane(0)?;
+    assert!(spider.effects.get(Effect::Slowness).is_none());
+
+    spider.apply_bane(1)?;
+    let effect = spider.effects.get(Effect::Slowness).unwrap().current();
+    assert_eq!((effect.amplifier, effect.duration), (3, 30));
+    spider.apply_bane(5)?;
+    let effect = spider.effects.get(Effect::Slowness).unwrap().current();
+    assert_eq!(effect.amplifier, 3);
+    assert!((30..=70).contains(&effect.duration));
+
+    let mut cow = Mob::new(2, Kind::Cow, Default::default(), false)?;
+    cow.apply_bane(5)?;
+    assert!(cow.effects.get(Effect::Slowness).is_none());
+    spider.effects.remove(Effect::Slowness);
+    spider.health = 0.;
+    spider.apply_bane(5)?;
+    assert!(spider.effects.get(Effect::Slowness).is_none());
     Ok(())
 }

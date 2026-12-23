@@ -446,6 +446,12 @@ pub enum PlayerControl {
         id: i32,
         mob: Option<crate::play::HitMob>,
     },
+    SmashAttack {
+        id: i32,
+        mob: Option<crate::play::HitMob>,
+        weapon: Item,
+        original: bool,
+    },
     TridentLaunch {
         shot: crate::play::ArrowSource,
     },
@@ -736,6 +742,8 @@ pub struct ControlReply {
     pub cancelled: bool,
     /// Explicit PlayerBedEnterEvent ALLOW overrides the native result.
     pub allow_bed: bool,
+    /// A non-default EntityAttemptSmashAttackEvent result.
+    pub smash_attack: Option<bool>,
     /// PlayerBedFailEnterEvent override. Some(None) clears the overlay.
     pub bed_message: Option<Option<crate::nbt::Tag>>,
     /// PlayerBedFailEnterEvent.getWillExplode, including destroy-on-use straw.

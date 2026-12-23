@@ -959,6 +959,44 @@ final class PaperExtraEvents {
         return event;
     }
 
+    static String smashAttack(LiveHost host, Player attacker, byte[] data) {
+        if (!listening(EntityAttemptSmashAttackEvent.getHandlerList())
+            || MobSnapshot.current.get() != null || EffectEvents.nonMobActor.get() != null) return "default";
+        var input = new net.minecraft.network.RegistryFriendlyByteBuf(
+            io.netty.buffer.Unpooled.wrappedBuffer(data), org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+        try {
+            int original = input.readUnsignedByte();
+            int snapshot = input.readUnsignedByte();
+            var mace = net.minecraft.world.item.ItemStack.STREAM_CODEC.decode(input);
+            if (original > 1 || snapshot > 1 || !mace.is(net.minecraft.world.item.Items.MACE)
+                || input.readableBytes() != 4 + snapshot * MobSnapshot.LENGTH) return "default";
+            LivingEntity target;
+            if (snapshot == 1) {
+                target = MobSnapshot.effectActor(host, input, null);
+                if (target instanceof org.bukkit.entity.Mob mob) MobSnapshot.current.set(mob);
+                else EffectEvents.nonMobActor.set(target);
+            } else {
+                int id = input.readInt();
+                if (id <= 0 || id == attacker.getEntityId()) return "default";
+                target = host.onlinePlayers().stream().filter(player -> player.getEntityId() == id
+                    && player.getWorld() == attacker.getWorld()).findFirst().orElse(null);
+                if (target == null) return "default";
+            }
+            var event = entityAttemptSmashAttack(host.manager, attacker, target,
+                org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(mace), original == 1);
+            if (event == null) return "default";
+            return switch (event.getResult()) {
+                case ALLOW -> "allow";
+                case DENY -> "deny";
+                case DEFAULT -> "default";
+            };
+        } finally {
+            EffectEvents.nonMobActor.remove();
+            MobSnapshot.current.remove();
+            input.release();
+        }
+    }
+
     static EntityAttemptSmashAttackEvent entityAttemptSmashAttack(PluginManager manager, LivingEntity attacker,
             LivingEntity target, ItemStack weapon, boolean originalResult) {
         if (!listening(EntityAttemptSmashAttackEvent.getHandlerList())) return null;

@@ -335,6 +335,7 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             | PlayerControl::Riptide { .. }
             | PlayerControl::Spectate { .. }
             | PlayerControl::SpinAttack { .. }
+            | PlayerControl::SmashAttack { .. }
             | PlayerControl::ArrowCount { .. }
             | PlayerControl::ArrowCombust(_)
             | PlayerControl::FireballCombust(_)
@@ -684,7 +685,8 @@ pub(super) fn exchange_bytes(
         | 227
         | 255
         | 258..=265
-        | 270..=272 => 256 * 1024, // Whole inventories, including component-bearing stacks.
+        | 270..=272
+        | 277 => 256 * 1024, // Whole inventories, including component-bearing stacks.
         204 | 231 => crate::live::explosion::MAX_ENTITY_INPUT,
         34 => crate::live::growth::MAX_INPUT,
         78 => crate::live::portal_creation::MAX_INPUT,

@@ -61,6 +61,8 @@ pub struct Item {
     // BundleContents.equals compares its items only. The selected
     // index follows an active stack but never changes its identity.
     bundle_selection: Option<u8>,
+    // Identity of a launching stack for the lifetime of a Riptide spin.
+    riptide_launch: Option<std::sync::Arc<()>>,
 }
 
 pub(crate) struct InstrumentDefinition<'a> {
@@ -304,7 +306,19 @@ impl Item {
             debug_stick_state: None,
             map_preview: false,
             bundle_selection: None,
+            riptide_launch: None,
         })
+    }
+
+    pub(crate) fn mark_riptide_launch(&mut self) {
+        self.riptide_launch = Some(std::sync::Arc::new(()));
+    }
+
+    pub(crate) fn same_riptide_launch(&self, other: &Self) -> bool {
+        self.riptide_launch
+            .as_ref()
+            .zip(other.riptide_launch.as_ref())
+            .is_some_and(|(a, b)| std::sync::Arc::ptr_eq(a, b))
     }
 
     pub fn components(&self) -> &Compound {
