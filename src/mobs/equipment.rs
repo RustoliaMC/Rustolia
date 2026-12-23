@@ -727,17 +727,19 @@ impl Mob {
         &self,
         rng: &mut impl RandomSource,
         credit: super::LootCredit,
+        blocked: u8,
         drops: &mut Vec<Item>,
-    ) -> io::Result<()> {
+    ) -> io::Result<u8> {
         let Some(chances) = self.drop_chances.as_ref() else {
-            return Ok(());
+            return Ok(0);
         };
+        let mut dropped = 0;
         for (slot, chance) in chances.0.iter().enumerate() {
             let Some(chance) = chance.as_ref().and_then(DropChances::probability) else {
                 continue;
             };
             let preserved = chance > 1.;
-            if chance == 0. || !(credit.player_kill || preserved) {
+            if blocked & (1 << slot) != 0 || chance == 0. || !(credit.player_kill || preserved) {
                 continue;
             }
             let stack = match slot {
@@ -770,19 +772,23 @@ impl Mob {
                 item.set_damage((max - rng.next_bounded(1 + inner)) as u32)?;
             }
             drops.push(item);
+            dropped |= 1 << slot;
         }
-        Ok(())
+        Ok(dropped)
     }
 
     pub(super) fn drop_overrides(
         &self,
         rng: &mut impl RandomSource,
         credit: super::LootCredit,
+        blocked: u8,
         drops: &mut Vec<Item>,
-    ) {
+    ) -> u8 {
+        let mut dropped = 0;
         if let Some(equipment) = self.plugin_equipment.as_deref() {
             for (slot, entry) in equipment.iter().enumerate() {
                 if let Some(Some(item)) = entry
+                    && blocked & (1 << slot) == 0
                     && self.drop_chance(slot).is_none()
                     && !(slot == 5 && self.gear.seasonal)
                     && item.enchantment("minecraft:vanishing_curse") == 0
@@ -790,9 +796,11 @@ impl Mob {
                         || credit.player_kill && rng.next_float() < credit.equipment_chance())
                 {
                     drops.push(item.clone());
+                    dropped |= 1 << slot;
                 }
             }
         }
+        dropped
     }
 
     pub(super) fn gear_loot(
@@ -940,6 +948,7 @@ fn halloween_heads_have_zero_drop_chance_and_never_replace_armor() -> io::Result
                     looting: 255,
                     lightning: false,
                 },
+                0,
                 &mut drops,
             );
             assert!(drops.is_empty());

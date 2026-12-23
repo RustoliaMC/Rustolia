@@ -48,9 +48,6 @@ pub(crate) struct Plan {
     pub gift_delays: Option<[u16; 3]>,
     pub giving: Option<(usize, i64)>,
     pub gift: Option<(i32, [f64; 3])>,
-    pub door_node: Option<[i32; 3]>,
-    pub door_delay: u8,
-    pub doors: Vec<[i32; 3]>,
     pub last_gossip: i64,
     pub summon: bool,
 }

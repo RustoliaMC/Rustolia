@@ -321,6 +321,46 @@ fn above_lava(feet: f64, block_y: i32) -> bool {
     feet > f64::from(block_y) + 0.5 - f64::from(1.0e-5f32)
 }
 
+fn border_obstacles(
+    edges: Option<[[f64; 2]; 2]>,
+    origin: [f64; 3],
+    sweep: CollisionBox,
+) -> Vec<CollisionBox> {
+    let Some(edges) = edges else {
+        return Vec::new();
+    };
+    let extent = (sweep.max[0] - sweep.min[0])
+        .max(sweep.max[2] - sweep.min[2])
+        .max(1.);
+    if [0, 2]
+        .into_iter()
+        .zip(edges)
+        .any(|(axis, [min, max])| origin[axis] < min - extent || origin[axis] >= max + extent)
+    {
+        return Vec::new();
+    }
+    let mut walls = Vec::new();
+    for (axis, [min, max]) in [0, 2].into_iter().zip(edges) {
+        if sweep.min[axis] < min.floor() {
+            let mut wall = CollisionBox {
+                min: [-1e9; 3],
+                max: [1e9; 3],
+            };
+            wall.max[axis] = min.floor();
+            walls.push(wall);
+        }
+        if sweep.max[axis] > max.ceil() {
+            let mut wall = CollisionBox {
+                min: [-1e9; 3],
+                max: [1e9; 3],
+            };
+            wall.min[axis] = max.ceil();
+            walls.push(wall);
+        }
+    }
+    walls
+}
+
 // The owner only provides loaded columns. Add vertical faces at their
 // boundaries so a moving mob can still fall or slide along an unloaded edge.
 fn obstacles(
@@ -507,7 +547,7 @@ fn move_body(
     gravity: f64,
     mob: &Mob,
 ) -> io::Result<bool> {
-    move_with_lids(view, bounds, pose, gravity, mob, &[]).map(|(horizontal, _)| horizontal)
+    move_with_lids(view, bounds, pose, gravity, mob, &[], None).map(|(horizontal, _)| horizontal)
 }
 
 fn cobweb_drag(weaving: bool) -> [f32; 3] {
@@ -549,6 +589,7 @@ fn move_with_lids(
     gravity: f64,
     mob: &Mob,
     lids: &[CollisionBox],
+    border: Option<[[f64; 2]; 2]>,
 ) -> io::Result<(bool, Option<[i32; 3]>)> {
     const SPAN: f64 = 16.;
     let step_height = mob.effective_step_height();
@@ -591,10 +632,16 @@ fn move_with_lids(
         }
         pose.motion = [0.; 3];
     }
+    let walls = border_obstacles(border, pose.pos, bounds.swept(delta));
+    let mut obstacles = |start, sweep| {
+        let mut shapes = obstacles(view, start, sweep, mob, lids)?;
+        shapes.extend(walls.iter().filter(|wall| wall.intersects(&sweep)).copied());
+        Ok::<_, io::Error>(shapes)
+    };
     let movement = if delta[0].abs().max(delta[2].abs()) <= SPAN {
         let mut sweep = bounds.swept(delta);
         sweep.max[1] = sweep.max[1].max(bounds.max[1] + f64::from(step_height));
-        let shapes = obstacles(view, bounds, sweep, mob, lids)?;
+        let shapes = obstacles(bounds, sweep)?;
         move_with_step(bounds, delta, &shapes, pose.grounded, step_height)
     } else {
         // Many pushes can accumulate on one mob. Scan short strips in collide's
@@ -608,7 +655,7 @@ fn move_with_lids(
         };
         let mut scan = |body: CollisionBox, dy: f64, mut steps: Option<&mut Vec<f32>>| {
             let vertical = [0., dy, 0.];
-            let shapes = obstacles(view, body, body.swept(vertical), mob, lids)?;
+            let shapes = obstacles(body, body.swept(vertical))?;
             let mut moved = collide(body, vertical, &shapes);
             let base = if dy < 0. && moved[1] != dy {
                 body.translated(moved)
@@ -626,7 +673,7 @@ fn move_with_lids(
                         sweep.min[1] = sweep.min[1].min(base.min[1]);
                         sweep.max[1] = sweep.max[1].max(base.max[1] + f64::from(step_height));
                     }
-                    let shapes = obstacles(view, start, sweep, mob, lids)?;
+                    let shapes = obstacles(start, sweep)?;
                     if let Some(heights) = steps.as_mut() {
                         heights.extend(step_heights(base, &shapes, step_height, moved[1] as f32));
                     }
@@ -719,11 +766,14 @@ fn free_exit(
     pose: EntityPose,
     mob: &Mob,
     lids: &[CollisionBox],
+    border: Option<[[f64; 2]; 2]>,
 ) -> io::Result<bool> {
     let [x, y, z] = pose.motion;
     let bounds = mob.body(pose.pos);
     let target = bounds.translated([x, y + f64::from(STEP) - pose.pos[1] + mob.pose.pos[1], z]);
-    if !obstacles(view, bounds, target, mob, lids)?.is_empty() {
+    if !border_obstacles(border, pose.pos, target).is_empty()
+        || !obstacles(view, bounds, target, mob, lids)?.is_empty()
+    {
         return Ok(false);
     }
     let [x0, y0, z0] = cell(target.min);
@@ -767,7 +817,7 @@ impl Mob {
         input: [f32; 2],
         jump: bool,
     ) -> io::Result<()> {
-        self.travel_among_lids(registry, fluids, block, input, jump, &[])
+        self.travel_among_lids(registry, fluids, block, input, jump, &[], None)
             .map(|_| ())
     }
 
@@ -842,6 +892,7 @@ impl Mob {
         input: [f32; 2],
         jump: bool,
         lids: &[CollisionBox],
+        border: Option<[[f64; 2]; 2]>,
     ) -> io::Result<Option<[i32; 3]>> {
         let mut pose = self.pose;
         pose.validate()?;
@@ -1096,7 +1147,7 @@ impl Mob {
         let before_motion = pose.motion;
         let before = gravity.at(before_motion[1]);
         let (horizontal, bounce) =
-            move_with_lids(&mut view, bounds, &mut pose, before, self, lids)?;
+            move_with_lids(&mut view, bounds, &mut pose, before, self, lids, border)?;
         self.brain.powder_drag = false;
         if let Some(phantom) = &mut self.phantom {
             // Phantom.travel uses LivingEntity.travelFlying with no
@@ -1205,7 +1256,7 @@ impl Mob {
                 gravity,
                 ..Travel::default()
             };
-            let surface_exit = horizontal && free_exit(&mut view, pose, self, lids)?;
+            let surface_exit = horizontal && free_exit(&mut view, pose, self, lids, border)?;
             let resolve = |_| {
                 let mut velocity = pose.motion;
                 if !surface_exit && (water > 0. || lava <= threshold) {

@@ -377,7 +377,7 @@ impl LootTables {
             } else {
                 None
             };
-        mob.death_drops(rng, credit, items)
+        mob.death_drops_with_registry(rng, credit, items, Some(registry))
     }
 }
 

@@ -307,7 +307,6 @@ impl Player {
         if self.vulnerable()
             && !self.life.controls.no_physics
             && !self.dead()
-            && self.ride.is_none()
             && let Some(limit) =
                 crate::mobs::cramming_limit(session.level_time.rules().max_entity_cramming)
             && session.world.player_crammed(
@@ -315,6 +314,8 @@ impl Player {
                 self.pose.pos,
                 self.geometry().body(self.pose.pos),
                 limit,
+                |feet| attack::climbable(&session.view, feet),
+                &mut self.random,
             )
         {
             self.hurt(session, "cramming", 6.)?;

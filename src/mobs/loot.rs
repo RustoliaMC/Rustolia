@@ -25,6 +25,33 @@ impl LootCredit {
     }
 }
 
+#[derive(Default)]
+struct EquipmentDropProtection<'a> {
+    registry: Option<&'a crate::registry::RegistrySnapshot>,
+    definitions: Option<crate::enchantment_system::EnchantmentRegistry>,
+}
+
+impl EquipmentDropProtection<'_> {
+    fn prevents(&mut self, item: &Item) -> io::Result<bool> {
+        use crate::enchantment_system::{EnchantmentEffectComponents, EnchantmentHelper};
+        if item.components().get(crate::enchantments::ACTIVE).is_none() {
+            return Ok(false);
+        }
+        let Some(registry) = self.registry else {
+            return Ok(item.enchantment("vanishing_curse") > 0);
+        };
+        if self.definitions.is_none() {
+            self.definitions = Some(registry.enchantment_definitions()?);
+        }
+        EnchantmentHelper::has_item_effect(
+            item,
+            None,
+            self.definitions.as_ref().unwrap(),
+            EnchantmentEffectComponents::PREVENT_EQUIPMENT_DROP,
+        )
+    }
+}
+
 impl Mob {
     /// LootCommand uses magic damage on a live entity. It invokes the
     /// table directly, without custom death hooks, equipment rolls or XP.
@@ -633,13 +660,78 @@ impl Mob {
         self.kind != Kind::Tadpole && (self.should_drop_loot() || self.kind == Kind::Hoglin)
     }
 
-    /// Table replacement must not suppress carried items, equipment or XP.
+    #[cfg(test)]
     pub(crate) fn death_drops(
         &self,
         rng: &mut XoroshiroRandomSource,
         credit: LootCredit,
         table: Option<Vec<Item>>,
     ) -> io::Result<(Vec<Item>, i32)> {
+        self.death_drops_with_registry(rng, credit, table, None)
+    }
+
+    /// Table replacement preserves equipment rolls, inventory recovery and XP.
+    pub(crate) fn death_drops_with_registry(
+        &self,
+        rng: &mut XoroshiroRandomSource,
+        credit: LootCredit,
+        table: Option<Vec<Item>>,
+        registry: Option<&crate::registry::RegistrySnapshot>,
+    ) -> io::Result<(Vec<Item>, i32)> {
+        let mut protection = EquipmentDropProtection {
+            registry,
+            ..Default::default()
+        };
+        let mut blocked = 0;
+        if self.kind == Kind::Allay
+            && let Some(item) = self.equipped_item(0)
+            && protection.prevents(&item)?
+        {
+            blocked = 1;
+        }
+        let (mut drops, xp, equipment) = self.ordinary_death_drops(rng, credit, table, blocked)?;
+        self.recover_death_inventory(registry, (equipment | blocked) & 1 != 0, &mut drops)?;
+        Ok((drops, xp))
+    }
+
+    pub(crate) fn recover_death_inventory(
+        &self,
+        registry: Option<&crate::registry::RegistrySnapshot>,
+        main_hand_dropped: bool,
+        drops: &mut Vec<Item>,
+    ) -> io::Result<()> {
+        let mut protection = EquipmentDropProtection {
+            registry,
+            ..Default::default()
+        };
+        let mut recover = |item: &Item| -> io::Result<()> {
+            if !protection.prevents(item)? {
+                drops.push(item.clone());
+            }
+            Ok(())
+        };
+        if self.kind == Kind::Allay {
+            if !main_hand_dropped && let Some(item) = self.equipped_item(0) {
+                recover(&item)?;
+            }
+            // Allay's cargo uses a separate inventory from its main hand.
+            drops.extend(self.allay.cargo.as_deref().cloned());
+        } else if self.kind.horse_family() && self.horse.chested {
+            for item in self.horse.slots.iter().flatten() {
+                recover(item)?;
+            }
+            drops.push(Item::new("minecraft:chest", 1)?);
+        }
+        Ok(())
+    }
+
+    fn ordinary_death_drops(
+        &self,
+        rng: &mut XoroshiroRandomSource,
+        credit: LootCredit,
+        table: Option<Vec<Item>>,
+        blocked: u8,
+    ) -> io::Result<(Vec<Item>, i32, u8)> {
         let player_kill = credit.player_kill;
         if !self.should_drop_loot() {
             // Equipment is independent of the species table and custom death loot.
@@ -655,10 +747,14 @@ impl Mob {
             {
                 drops.push(item.clone());
             }
-            self.drop_custom_equipment(rng, credit, &mut drops)?;
-            self.drop_overrides(rng, credit, &mut drops);
-            let xp = if player_kill { self.experience_reward(rng, 0) } else { 0 };
-            return Ok((drops, xp));
+            let equipped = self.drop_custom_equipment(rng, credit, blocked, &mut drops)?
+                | self.drop_overrides(rng, credit, blocked, &mut drops);
+            let xp = if player_kill {
+                self.experience_reward(rng, 0)
+            } else {
+                0
+            };
+            return Ok((drops, xp, equipped));
         }
 
         let mut drops = match table {
@@ -689,15 +785,6 @@ impl Mob {
                 {
                     drops.push(item.clone());
                 }
-            }
-            Kind::Allay => {
-                if self.drop_chance(0).is_none()
-                    && let Some(item) = self.allay.held.as_deref()
-                    && item.enchantment("vanishing_curse") == 0
-                {
-                    drops.push(item.clone());
-                }
-                drops.extend(self.allay.cargo.as_deref().cloned());
             }
             Kind::Pillager
                 if self.drop_chance(0).is_none() && self.plugin_equipment_slot(0).is_none() =>
@@ -806,10 +893,6 @@ impl Mob {
             {
                 drops.push(armor.clone());
             }
-            if self.horse.chested {
-                drops.push(Item::new("minecraft:chest", 1)?);
-                drops.extend(self.horse.slots.iter().flatten().cloned());
-            }
         }
         if self.drop_chance(7).is_none()
             && let Some(item) = &self.saddle
@@ -822,21 +905,25 @@ impl Mob {
         {
             drops.push(Item::ominous_banner());
         }
-        self.drop_custom_equipment(rng, credit, &mut drops)?;
-        self.drop_overrides(rng, credit, &mut drops);
+        let mut equipped = self.drop_custom_equipment(rng, credit, blocked, &mut drops)?
+            | self.drop_overrides(rng, credit, blocked, &mut drops);
         if !player_kill {
-            return Ok((drops, 0));
+            return Ok((drops, 0, equipped));
         }
         if let Some(hands) = &self.protectors {
-            for item in hands.iter().enumerate().filter_map(|(slot, item)| {
-                item.as_ref().filter(|_| {
-                    self.drop_chance(slot).is_none() && self.plugin_equipment_slot(slot).is_none()
-                })
-            }) {
+            for (slot, item) in hands.iter().enumerate() {
+                let Some(item) = item.as_ref().filter(|_| {
+                    blocked & (1 << slot) == 0
+                        && self.drop_chance(slot).is_none()
+                        && self.plugin_equipment_slot(slot).is_none()
+                }) else {
+                    continue;
+                };
                 if item.enchantment("minecraft:vanishing_curse") == 0
                     && rng.next_float() < credit.equipment_chance()
                 {
                     drops.push(item.clone());
+                    equipped |= 1 << slot;
                 }
             }
         }
@@ -846,7 +933,7 @@ impl Mob {
             } else {
                 0
             };
-        Ok((drops, self.experience_reward(rng, equipment)))
+        Ok((drops, self.experience_reward(rng, equipment), equipped))
     }
 
     // SculkCatalystListener invokes getExperienceReward independently of the

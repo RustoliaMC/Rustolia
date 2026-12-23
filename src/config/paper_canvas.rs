@@ -111,7 +111,7 @@ impl PaperConfig {
         })
     }
 
-    pub(super) fn resolve_world(
+    pub(crate) fn resolve_world(
         &self,
         context: &WorldContext,
     ) -> io::Result<PaperDocument<WorldConfiguration>> {

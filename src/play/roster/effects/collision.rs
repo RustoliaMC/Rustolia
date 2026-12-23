@@ -9,7 +9,51 @@ pub(super) struct Push {
     velocity: [f64; 3],
 }
 
+impl Peer {
+    fn collision_contact(
+        &self,
+        id: i32,
+        teams: &crate::play::time::teams::Teams,
+    ) -> Option<PlayerContact> {
+        let (pose, _) = self.pose?;
+        if !self.mob_active
+            || self.quitting
+            || self.metadata.dead
+            || self.mode == GameMode::Spectator
+            || self.kick.get().is_some()
+        {
+            return None;
+        }
+        let team = teams.by_member(&self.profile.name);
+        if team.is_some_and(|team| team.collision == 1) {
+            return None;
+        }
+        Some(PlayerContact {
+            id,
+            pos: pose.pos,
+            body: self.metadata.geometry().body(pose.pos),
+            vehicle: self.metadata.vehicle,
+            team: team.map(|team| team.name.clone()),
+            rule: team.map_or(0, |team| team.collision),
+            owned: false,
+            impulse: [0.; 3],
+        })
+    }
+}
+
 impl PlayerEntities {
+    pub(in crate::play) fn cramming_players(
+        &self,
+        teams: &crate::play::time::teams::Teams,
+    ) -> Vec<PlayerContact> {
+        let Some(peers) = self.peers.upgrade() else {
+            return Vec::new();
+        };
+        self.iter(&peers.lock().unwrap())
+            .filter_map(|(&id, peer)| peer.collision_contact(id, teams))
+            .collect()
+    }
+
     pub(in crate::play) fn entity_pushes(
         &self,
         live: &TickWorld,
@@ -23,20 +67,10 @@ impl PlayerEntities {
         let mut contacts: Vec<_> = self
             .iter(&peers.lock().unwrap())
             .filter_map(|(&id, peer)| {
-                let (pose, _) = peer.pose?;
-                if !peer.mob_active
-                    || peer.quitting
-                    || peer.metadata.dead
-                    || peer.mode == GameMode::Spectator
-                    || peer.kick.get().is_some()
-                    || !std::ptr::eq(peer.live.as_ptr(), live)
-                {
+                if !std::ptr::eq(peer.live.as_ptr(), live) {
                     return None;
                 }
-                let team = teams.by_member(&peer.profile.name);
-                if team.is_some_and(|team| team.collision == 1) {
-                    return None;
-                }
+                let contact = peer.collision_contact(id, teams)?;
                 delivery.insert(
                     id,
                     (
@@ -45,16 +79,7 @@ impl PlayerEntities {
                         peer.hit_epoch.load(Ordering::Acquire),
                     ),
                 );
-                Some(PlayerContact {
-                    id,
-                    pos: pose.pos,
-                    body: peer.metadata.geometry().body(pose.pos),
-                    vehicle: peer.metadata.vehicle,
-                    team: team.map(|team| team.name.clone()),
-                    rule: team.map_or(0, |team| team.collision),
-                    owned: false,
-                    impulse: [0.; 3],
-                })
+                Some(contact)
             })
             .collect();
         for contact in &mut contacts {

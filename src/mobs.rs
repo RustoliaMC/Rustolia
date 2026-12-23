@@ -57,7 +57,9 @@ pub(crate) use pillager::Pillager;
 mod motion;
 mod push;
 pub(crate) use motion::{cramming_candidate, push_groups};
-pub(crate) use push::{PlayerContact, cramming_limit, push_players};
+pub(crate) use push::{
+    PlayerContact, cramming_limit, player_pushable_mob, push_players, teams_allow,
+};
 mod ravager;
 mod warden;
 pub(crate) use ravager::{Ravager, roar_area};
@@ -1019,6 +1021,7 @@ pub(crate) struct Brain {
     pub target: Option<[f64; 3]>,
     pub path: Vec<[i32; 3]>,
     ground_progress: Option<behavior::GroundProgress>,
+    pub door_path: Option<Box<behavior::DoorPath>>,
     pub cooldown: i32,
     pub jump_delay: u8,
     pub flight: [f32; 2],

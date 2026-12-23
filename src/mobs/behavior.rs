@@ -337,6 +337,21 @@ pub(super) struct Terrain<'a> {
     block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DoorPath {
+    pub previous: Option<Cell>,
+    pub next: Option<Cell>,
+    pub checked: Option<Cell>,
+    pub delay: u8,
+    pub doors: Vec<Cell>,
+}
+
+impl Mob {
+    pub(crate) fn interacts_with_doors(&self) -> bool {
+        matches!(self.kind, Kind::Villager | Kind::Piglin | Kind::PiglinBrute)
+    }
+}
+
 impl<'a> Terrain<'a> {
     pub(super) fn for_mob(
         mob: &Mob,
@@ -370,7 +385,7 @@ impl<'a> Terrain<'a> {
             }),
             kind: mob.kind,
             follow_range: mob.follow_range(),
-            open_doors: mob.kind == Kind::Villager
+            open_doors: mob.interacts_with_doors()
                 || mob.breaks_wooden_doors() && mob.brain.march.is_some()
                 || (mob.kind == Kind::Vindicator
                     && mob.brain.raid.is_some()
@@ -2550,6 +2565,7 @@ impl Mob {
             2.5 * 2.5
         };
         let bucking = mounted && !self.horse.tamed;
+        let uses_doors = self.interacts_with_doors();
         let brain = &mut self.brain;
         // LivingEntity retains the most recent damage source for 40 ticks.
         let running_panic = brain.panic > 0 && !brain.path.is_empty();
@@ -2570,6 +2586,7 @@ impl Mob {
         } else if brain.panic > 0 {
             brain.panic -= 1;
         }
+        let mut advanced = None;
         if let Some(&node) = brain.path.last() {
             let [x, y, z] = terrain.waypoint(node);
             let close =
@@ -2579,6 +2596,9 @@ impl Mob {
                     && terrain.can_skip_waypoint(pos, node, brain.path[brain.path.len() - 2]))
             {
                 brain.path.pop();
+                if uses_doors {
+                    advanced = Some((node, brain.path.last().copied(), brain.target));
+                }
             }
         }
         if brain
@@ -2765,6 +2785,19 @@ impl Mob {
         } else {
             brain.ground_progress = None;
         }
+        if uses_doors {
+            let next = brain.path.last().copied();
+            let path = brain.door_path.get_or_insert_with(Default::default);
+            if let Some((previous, following, target)) = advanced
+                && following == next
+                && brain.target == target
+            {
+                path.previous = Some(previous);
+            } else if path.next != next || path.previous.is_none() {
+                path.previous = Some(start);
+            }
+            path.next = next;
+        }
         let mut input = [0., 0.];
         let next = brain
             .path
@@ -2829,6 +2862,42 @@ mod ground_tests {
 
     fn vanilla() -> std::io::Result<RegistrySnapshot> {
         RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)
+    }
+
+    #[test]
+    fn piglin_ground_paths_route_through_closed_interactable_doors() -> std::io::Result<()> {
+        let registry = vanilla()?;
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let start = [0, 64, 0];
+        let door = [1, 64, 0];
+        let goal = [2, 64, 0];
+        for kind in [Kind::Piglin, Kind::PiglinBrute, Kind::Cow] {
+            let mob = actor(kind, [0.5, 64., 0.5]);
+            for name in ["minecraft:oak_door", "minecraft:iron_door"] {
+                let half = |half| {
+                    registry
+                        .resolve_block_state_id(name, &[("half", half), ("open", "false")])
+                        .unwrap()
+                };
+                let block = |x, y, z| {
+                    Some(match (x, y, z) {
+                        (0..=2, 63, 0) => stone,
+                        (1, 64, 0) => half("lower"),
+                        (1, 65, 0) => half("upper"),
+                        (0..=2, 64..=66, 0) => air,
+                        _ => stone,
+                    })
+                };
+                let path = Terrain::for_mob(&mob, &registry, &block).path(start, goal);
+                assert_eq!(
+                    path == [goal, door],
+                    kind != Kind::Cow && name == "minecraft:oak_door",
+                    "{kind:?} {name}: {path:?}",
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

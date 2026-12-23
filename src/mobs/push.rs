@@ -58,7 +58,7 @@ pub(crate) struct PlayerContact {
     pub impulse: [f64; 3],
 }
 
-fn teams_allow(a: u8, b: u8, same_team: bool) -> bool {
+pub(crate) fn teams_allow(a: u8, b: u8, same_team: bool) -> bool {
     let blocked = if same_team { 3 } else { 2 };
     a != 1 && b != 1 && a != blocked && b != blocked
 }
@@ -71,6 +71,19 @@ fn columns(body: CollisionBox, padding: f64) -> impl Iterator<Item = ChunkPos> {
     };
     let x = span(0);
     span(2).flat_map(move |z| x.clone().map(move |x| ChunkPos::new(x, z)))
+}
+
+pub(crate) fn player_pushable_mob(
+    mob: &Mob,
+    no_spawner_collision: bool,
+    ignore_climbing: bool,
+) -> bool {
+    mob.health > 0.
+        && mob.collidable
+        && mob.kind != Kind::Shulker
+        && (ignore_climbing || !mob.brain.climbing)
+        && !mob.warden.as_ref().is_some_and(|w| w.buried())
+        && !(no_spawner_collision && mob.from_spawner)
 }
 
 pub(crate) fn push_players<'a>(
@@ -138,13 +151,7 @@ pub(crate) fn push_players<'a>(
         .filter(|(key, _)| ticking(**key))
         .flat_map(|(_, group)| group)
         .filter(|mob| {
-            mob.health > 0.
-                && mob.collidable
-                && mob.kind != Kind::Shulker
-                && !mob.brain.climbing
-                && !mob.warden.as_ref().is_some_and(|w| w.buried())
-                && !(no_spawner_collision && mob.from_spawner)
-                && mob.brain.collisions < LIMIT
+            player_pushable_mob(mob, no_spawner_collision, false) && mob.brain.collisions < LIMIT
         })
         .collect();
     mobs.sort_unstable_by_key(|mob| mob.id);

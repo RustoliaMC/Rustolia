@@ -570,6 +570,7 @@ pub(super) struct Simulation {
     spawn_limits: Arc<crate::play::limits::WorldLimits>,
     remove_red_death_animation: bool,
     collision_mode: crate::config::EntityCollisionMode,
+    player_cramming: cramming::PlayerSettings,
     pub(super) vanilla_fixes: crate::config::VanillaFixes,
     pub(super) reload: Arc<super::reload::LiveConfig>,
     disable_signals: bool,
@@ -846,7 +847,6 @@ impl Simulation {
         snapshot: &[Arc<Vec<Mob>>],
         active: &HashMap<ChunkPos, Vec<Mob>>,
         players: &[crate::mobs::Target],
-        probe: Option<crate::registry::CollisionBox>,
         include_mob: impl Fn(ChunkPos) -> bool,
     ) -> cramming::Contacts {
         let exclude_spawners = self
@@ -877,10 +877,7 @@ impl Simulation {
                     && crate::mobs::cramming_candidate(mob)
                     && !(exclude_spawners && mob.from_spawner)
                 {
-                    let body = mob.body(mob.pose.pos);
-                    if probe.is_none_or(|bounds| bounds.intersects_entity(&body)) {
-                        bodies.insert(key, mob.id, body);
-                    }
+                    bodies.insert(key, mob.id, mob.body(mob.pose.pos));
                 }
             }
         }
@@ -1562,7 +1559,19 @@ impl Simulation {
         if mob.kind.cube_size().is_some() && jump && mob.pose.grounded {
             self.voice(mob, "jump");
         }
-        let result = mob.travel_among_lids(&self.registry, fluids, block, input, jump, lids);
+        let border = self
+            .border
+            .at(self.clock.game_time())
+            .edges(self.border.limit);
+        let result = mob.travel_among_lids(
+            &self.registry,
+            fluids,
+            block,
+            input,
+            jump,
+            lids,
+            Some(border),
+        );
         mob.no_ai = no_ai;
         result
     }
@@ -2924,10 +2933,14 @@ impl Simulation {
                 {
                     bee_actions.push((mob.pose.chunk(), mob.id));
                 }
-                if !mob.no_ai && !mob.brain.unaware && mob.kind == Kind::Villager {
-                    village.check_doors(&mut mob, &block, &self.registry);
-                    village.check_bed(&mut mob, &block, &self.registry);
-                    village.collect_meal(&mut mob);
+                if !mob.no_ai && !mob.brain.unaware {
+                    if mob.interacts_with_doors() {
+                        village.check_doors(&mut mob, &block, &self.registry);
+                    }
+                    if mob.kind == Kind::Villager {
+                        village.check_bed(&mut mob, &block, &self.registry);
+                        village.collect_meal(&mut mob);
+                    }
                 }
                 if mob.kind == Kind::CopperGolem && mob.health > 0. {
                     copper_golems.push((mob.pose.chunk(), mob.id));
@@ -3023,7 +3036,7 @@ impl Simulation {
                         .filter_map(|pos| state.by_chunk.get(pos).cloned())
                         .collect::<Vec<_>>()
                 };
-                self.cramming_contacts(&columns, &snapshot, &next, &players, None, |key| {
+                self.cramming_contacts(&columns, &snapshot, &next, &players, |key| {
                     !next.contains_key(&key) || !ticking(key)
                 })
             } else {
@@ -3529,10 +3542,12 @@ impl Simulation {
                 mob.attacker
                     .is_some_and(|id| self.players.plugin_player_uuid(id) == Some(uuid))
             });
-            let (mut items, mut xp) = if !mob_drops {
-                (Vec::new(), 0)
-            } else {
+            let (mut items, mut xp) = if mob_drops {
                 self.death_rewards(mob, &mut reward_random()?)?
+            } else {
+                let mut items = Vec::new();
+                mob.recover_death_inventory(Some(&self.registry), false, &mut items)?;
+                (items, 0)
             };
             use crate::play::{MobDeathDecision, MobDeathEvent};
             let decision = self.mob_death_events.as_ref().and_then(|callback| {
@@ -4092,6 +4107,7 @@ impl World {
             players,
             remove_red_death_animation: settings.combat.remove_red_death_animation,
             collision_mode: settings.entity_collision_mode,
+            player_cramming: cramming::PlayerSettings::load(settings, directory, dimension)?,
             vanilla_fixes: settings.vanilla_fixes.clone(),
             reload: self.reload.clone(),
             disable_signals: settings.disable_signals,
@@ -4414,28 +4430,94 @@ impl World {
         pos: [f64; 3],
         body: crate::registry::CollisionBox,
         limit: usize,
+        climbable: impl Fn([i32; 3]) -> bool,
+        random: &mut impl crate::random::RandomSource,
     ) -> bool {
+        use crate::config::EntityCollisionMode;
         let Some(sim) = self.mobs.get() else {
             return false;
         };
-        if sim
+        let settings = &sim.player_cramming;
+        let mode = sim
             .reload
-            .get(sim.collision_mode, |s| s.entity_collision_mode)
-            != crate::config::EntityCollisionMode::Vanilla
+            .get(sim.collision_mode, |s| s.entity_collision_mode);
+        let feet = pos.map(|coord| coord.floor() as i32);
+        if !settings.damage
+            || mode == EntityCollisionMode::NoCollisions
+            || (!settings.ignore_climbing && climbable(feet))
         {
             return false;
         }
-        let [x, _, z] = pos.map(|coord| coord.floor() as i32);
-        let key = ChunkPos::new(x >> 4, z >> 4);
-        let contacts = sim.cramming_contacts(
-            &grid(key).collect(),
-            &sim.mob_snapshot(key),
-            &HashMap::new(),
-            &sim.players.mob_targets(),
-            Some(body),
-            |_| true,
-        );
-        contacts.overlaps(key, body, Some(id), limit) == limit
+        let teams = sim.clock.teams();
+        let players = sim.players.cramming_players(&teams);
+        let Some(source) = players.iter().find(|player| player.id == id) else {
+            return false;
+        };
+        let allows = |name: Option<&str>, rule| {
+            crate::mobs::teams_allow(
+                source.rule,
+                rule,
+                name.is_some() && name == source.team.as_deref(),
+            )
+        };
+        let allows_uuid = |uuid| {
+            teams.all().is_empty()
+                || teams
+                    .by_member(&crate::play::operators::format_uuid(uuid))
+                    .map_or_else(
+                        || allows(None, 0),
+                        |team| allows(Some(&team.name), team.collision),
+                    )
+        };
+        let mut count = cramming::Count::default();
+        if settings.player_collisions {
+            for player in &players {
+                if player.id != id
+                    && body.intersects_entity(&player.body)
+                    && allows(player.team.as_deref(), player.rule)
+                    && (settings.ignore_climbing
+                        || !climbable(player.pos.map(|v| v.floor() as i32)))
+                {
+                    count.add(player.vehicle.is_some());
+                }
+            }
+        }
+        if mode == EntityCollisionMode::Vanilla {
+            let [x, _, z] = feet;
+            let key = ChunkPos::new(x >> 4, z >> 4);
+            let no_spawner_collision = sim
+                .reload
+                .get(sim.spawner.spawned_entities_have_no_collision, |s| {
+                    s.spawner.spawned_entities_have_no_collision
+                });
+            for group in sim.mob_snapshot(key) {
+                if !group.first().is_some_and(|mob| {
+                    self.live
+                        .tick_readiness(mob.pose.chunk())
+                        .is_some_and(|chunk| chunk.status == FullChunkStatus::EntityTicking)
+                }) {
+                    continue;
+                }
+                for mob in group.iter() {
+                    if crate::mobs::player_pushable_mob(
+                        mob,
+                        no_spawner_collision,
+                        settings.ignore_climbing,
+                    ) && body.intersects_entity(&mob.body(mob.pose.pos))
+                        && allows_uuid(mob.uuid)
+                    {
+                        count.add(mob.brain.cart.is_some() || mob.brain.mob_mount.is_some());
+                    }
+                }
+            }
+            let vehicles = sim.boats.lock().unwrap();
+            for vehicle in grid(key).filter_map(|key| vehicles.get(&key)).flatten() {
+                if body.intersects_entity(&vehicle.body()) && allows_uuid(vehicle.uuid) {
+                    count.add(false);
+                }
+            }
+        }
+        count.rolls_damage(limit, random)
     }
 
     pub(in crate::play) fn mob_snapshot(&self, center: ChunkPos) -> Vec<Arc<Vec<Mob>>> {
@@ -5165,6 +5247,119 @@ fn mob_landing_preserves_identity_damage_and_listener_block_edits() -> io::Resul
         };
         assert_eq!(view.block(pos), Some(expected));
     }
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn resident_travel_uses_current_border_for_short_and_segmented_moves() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (world, executor, _) = live_loot_tests::world(root.path(), &[], Default::default())?;
+    let sim = world.mobs.get().unwrap();
+    let tick = sim.clock.game_time();
+    sim.border.edit(tick - 100_000, |border| {
+        border.size = 40.4;
+        border.lerp_target = 20.4;
+        border.lerp_time = 200_000;
+    });
+    // At the midpoint the east edge is 15.2, rounded outward to 16.
+    let air = sim.registry.default_block_state("minecraft:air").unwrap();
+    let block = |_, _, _| Some(air);
+    for (x, dx, expected_edge) in [(14., 5., true), (-10., 40., true), (17., -4., false)] {
+        let pose = EntityPose {
+            pos: [x, 64., 0.],
+            motion: [dx, 0., 0.],
+            ..Default::default()
+        };
+        let mut mob = Mob::new(1, Kind::Cow, pose, false)?;
+        sim.travel_resident(&mut mob, None, &block, [0.; 2], false, &[])?;
+        if expected_edge {
+            assert!((mob.body(mob.pose.pos).max[0] - 16.).abs() < 1e-8);
+            assert_eq!(mob.pose.motion[0], 0.);
+        } else {
+            assert_eq!(mob.pose.pos[0], 13.);
+        }
+    }
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn disabled_mob_drops_recover_owned_inventory_and_allow_death_veto() -> io::Result<()> {
+    use crate::gamerules::{Rule, Value};
+    use crate::player_data::Item;
+    let root = tempfile::tempdir()?;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    let settings = PlaySettings {
+        mob_death_events: Some(Arc::new(move |event| {
+            observed.lock().unwrap().push((
+                event.entity,
+                event
+                    .drops
+                    .iter()
+                    .map(|item| item.id.clone())
+                    .collect::<Vec<_>>(),
+                event.experience,
+            ));
+            (event.entity == 1).then_some(events::MobDeathDecision::Revive(2.))
+        })),
+        ..Default::default()
+    };
+    let (world, executor, _) = live_loot_tests::world(root.path(), &[], settings)?;
+    let key = crate::play::CENTER;
+    let (_view, _) = world.watch(key)?;
+    world.time.as_ref().unwrap().edit_rules(
+        &world,
+        -1,
+        vec![(Rule::MobDrops, Value::Bool(false))],
+        false,
+    )?;
+    let mobs = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(key, move |chunks| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let ground = ground.get().unwrap();
+        let pose = EntityPose {
+            pos: [40.5, 64., 40.5],
+            ..Default::default()
+        };
+        let mut allay = Mob::new(1, Kind::Allay, pose, false)?;
+        allay.health = 0.;
+        allay.allay.held = Some(Box::new(Item::new("minecraft:amethyst_shard", 1)?));
+        allay.allay.cargo = Some(Box::new(Item::new("minecraft:apple", 2)?));
+        sim.loot(chunks, ground, [&mut allay])?;
+        assert_eq!(allay.health, 2.);
+        assert_eq!(allay.allay.cargo.as_ref().unwrap().count, 2);
+        assert!(ground.village_items(chunks).is_empty());
+
+        let mut donkey = Mob::new(2, Kind::Donkey, pose, false)?;
+        donkey.health = 0.;
+        donkey.horse.chested = true;
+        let mut vanished = Item::new("minecraft:diamond_sword", 1)?;
+        vanished.set_enchantment("vanishing_curse", 1, &sim.registry)?;
+        donkey.horse.slots = vec![Some(Item::new("minecraft:diamond", 3)?), Some(vanished)];
+        donkey.saddle = Some(Item::new("minecraft:saddle", 1)?);
+        sim.loot(chunks, ground, [&mut donkey])?;
+        let published = ground.village_items(chunks);
+        assert_eq!(published[&key].len(), 2);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                (
+                    1,
+                    vec!["minecraft:amethyst_shard".into(), "minecraft:apple".into()],
+                    0
+                ),
+                (
+                    2,
+                    vec!["minecraft:diamond".into(), "minecraft:chest".into()],
+                    0
+                ),
+            ],
+        );
+        Ok(())
+    })??;
     executor.shutdown().unwrap();
     Ok(())
 }
