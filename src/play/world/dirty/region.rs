@@ -135,6 +135,9 @@ impl LocalServer {
                         let clock = world.time.as_ref().unwrap_or(&time);
                         if world.dimension() != BuiltinDimension::Overworld {
                             clock.save()?;
+                            if let Some(difficulty) = &world.difficulty {
+                                difficulty.save()?;
+                            }
                         }
                         world.border.save(clock.game_time())?;
                         world.save_spawn()?;

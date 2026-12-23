@@ -98,12 +98,14 @@ pub type GameRuleEvents = Arc<dyn Fn(Option<i32>, Rule, Value) -> Option<Value> 
 
 /// The global owner reports the player (None for console), old difficulty
 /// and requested difficulty to WorldDifficultyChangeEvent before applying it.
-pub type DifficultyEvents = Arc<dyn Fn(Option<i32>, Difficulty, Difficulty) + Send + Sync>;
+pub type DifficultyEvents =
+    Arc<dyn Fn(BuiltinDimension, Option<i32>, Difficulty, Difficulty) + Send + Sync>;
 
 /// Weak access to a running world's rules. Reads use a snapshot. Writes
 /// can only run in a global task or a game-rule event for this same world.
 #[derive(Clone)]
 pub struct GameRuleAccess {
+    dimension: BuiltinDimension,
     live: Weak<TickWorld>,
     state: Weak<Mutex<State>>,
     difficulty: Weak<crate::difficulty::SavedDifficulty>,
@@ -410,6 +412,7 @@ impl Time {
 
     pub fn access(&self, world: &World) -> GameRuleAccess {
         GameRuleAccess {
+            dimension: world.dimension(),
             live: Arc::downgrade(&world.live),
             state: Arc::downgrade(&self.0),
             difficulty: world

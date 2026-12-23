@@ -71,7 +71,43 @@ impl Simulation {
     }
 }
 
+fn ravager_spawn_position(
+    sim: &Simulation,
+    chunk: &crate::chunk::ChunkData,
+    pos: Pos,
+) -> io::Result<bool> {
+    Ok(snow_spawn_position(sim, chunk, pos)
+        || (sim
+            .border
+            .at(sim.clock.game_time())
+            .contains_block(sim.border.limit, pos)
+            && population::valid_ground(chunk, &sim.registry, "ravager", pos)?))
+}
+
+fn snow_spawn_position(sim: &Simulation, chunk: &crate::chunk::ChunkData, pos: Pos) -> bool {
+    let [x, y, z] = pos;
+    chunk
+        .block(x, y - 1, z)
+        .is_some_and(|s| *s.name() == "minecraft:snow")
+        && chunk.block(x, y, z).is_some_and(|s| sim.registry.is_air(s))
+}
+
 impl Raid {
+    pub(super) fn cached_spawn_valid(
+        &self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        live: &TickWorld,
+        pos: Pos,
+    ) -> bool {
+        self.ticking(sim, chunks, live, pos)
+            && (sim
+                .border
+                .at(sim.clock.game_time())
+                .contains_block(sim.border.limit, pos)
+                || snow_spawn_position(sim, &chunks[&cell(pos)].chunk.read().unwrap(), pos))
+    }
+
     fn bonus(&self, kind: Kind, difficulty: Difficulty, rng: &mut impl RandomSource) -> i32 {
         let easy = difficulty == Difficulty::Easy;
         let wave = self.groups + 1;
@@ -151,13 +187,7 @@ impl Raid {
             }) {
                 continue;
             }
-            let snow = chunk
-                .block(x, y - 1, z)
-                .is_some_and(|s| *s.name() == "minecraft:snow")
-                && chunk
-                    .block(x, y, z)
-                    .is_some_and(|s| *s.name() == "minecraft:air");
-            if snow || population::valid_ground(&chunk, &sim.registry, "ravager", pos)? {
+            if ravager_spawn_position(sim, &chunk, pos)? {
                 return Ok(Some(pos));
             }
         }
@@ -533,6 +563,43 @@ fn recruitment_joins_existing_raiders_on_the_redstone_boundary() -> io::Result<(
                 .filter(|mob| exclusions.contains(&mob.id))
                 .all(|mob| mob.brain.raid.is_none())
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn ravager_spawn_checks_live_border_and_keeps_the_snow_exception() -> io::Result<()> {
+    alerts::ground_test(false, |sim, _, chunks, key, _| {
+        let pos @ [x, y, z] = [42, 71, 40];
+        let mut chunk = chunks[&key].chunk.read().unwrap().as_ref().clone();
+        let set_floor = |chunk: &mut crate::chunk::ChunkData, name| {
+            let id = sim.registry.default_block_state(name).unwrap();
+            chunk
+                .set_block(
+                    x,
+                    y - 1,
+                    z,
+                    crate::play::world::liquid::state(&sim.registry, id)?,
+                )
+                .map_err(io::Error::other)
+        };
+        set_floor(&mut chunk, "minecraft:stone")?;
+        let now = sim.clock.game_time();
+        sim.border.edit(now, |border| {
+            border.center_x = 40.;
+            border.center_z = 40.;
+            border.size = 6.;
+            border.lerp_target = 6.;
+        });
+        assert!(ravager_spawn_position(sim, &chunk, pos)?);
+        sim.border.edit(now - 10, |border| {
+            border.size = 6.;
+            border.lerp_target = 2.;
+            border.lerp_time = 20;
+        });
+        assert!(!ravager_spawn_position(sim, &chunk, pos)?);
+        set_floor(&mut chunk, "minecraft:snow")?;
+        assert!(ravager_spawn_position(sim, &chunk, pos)?);
         Ok(())
     })
 }

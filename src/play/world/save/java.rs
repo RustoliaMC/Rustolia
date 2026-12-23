@@ -72,7 +72,6 @@ impl World {
         File::open(self.save.root())?.sync_all()
     }
 
-    // Dedicated dimensions share the primary's resolved difficulty settings.
     pub(in crate::play) fn hardcore(&self) -> bool {
         self.difficulty.as_ref().map_or_else(
             || self.java_hardcore().unwrap_or(false),

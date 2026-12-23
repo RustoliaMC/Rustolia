@@ -7,20 +7,30 @@ use rustolia::play::{DifficultyEvents, DimensionRuleEvents, GameRuleAccess, Loca
 use std::sync::Arc;
 
 pub(super) type Dispatch = extern "C" fn(sender: i32, index: i32, value: i32) -> i64;
-pub(super) type DifficultyDispatch = extern "C" fn(sender: i32, old: i32, requested: i32);
+pub(super) type DifficultyDispatch =
+    extern "C" fn(dimension: i32, sender: i32, old: i32, requested: i32);
 
 // The global owner notifies listeners before applying the requested level.
 // This Paper event has neither a cancellation flag nor a replacement value.
 pub(super) fn difficulty_provider(dispatch: DifficultyDispatch) -> DifficultyEvents {
-    Arc::new(move |sender, old, requested| {
-        dispatch(sender.unwrap_or(-1), old as i32, requested as i32);
+    Arc::new(move |dimension, sender, old, requested| {
+        dispatch(
+            crate::live::dimensions::code(dimension).into(),
+            sender.unwrap_or(-1),
+            old as i32,
+            requested as i32,
+        );
     })
 }
 
 // SAFETY: this library owns this symbol with this C ABI.
 #[unsafe(no_mangle)]
-pub extern "C" fn rustolia_live_difficulty() -> i32 {
-    ffi(|| Some(live_access()?.rules[0].as_ref()?.difficulty()? as i32))
+pub extern "C" fn rustolia_live_difficulty(dimension: i32) -> i32 {
+    ffi(|| {
+        let live = live_access()?;
+        live.dimension(dimension)?;
+        Some(live.rules.get(dimension as usize)?.as_ref()?.difficulty()? as i32)
+    })
 }
 
 // One signed amount or a cancellation marker. A text reply preserves
@@ -142,4 +152,27 @@ pub extern "C" fn rustolia_live_rule_set(index: i32, value: i32) -> i32 {
                 .ok()?,
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustolia::level::BuiltinDimension::{End, Nether};
+    use rustolia::properties::Difficulty::{Easy, Hard, Normal, Peaceful};
+    use std::cell::RefCell;
+
+    #[test]
+    fn difficulty_dispatch_preserves_world_sender_and_both_values() {
+        thread_local! {
+            static CHANGES: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+        }
+        extern "C" fn record(dimension: i32, sender: i32, old: i32, requested: i32) {
+            CHANGES.with_borrow_mut(|changes| changes.push([dimension, sender, old, requested]));
+        }
+        let notify = difficulty_provider(record);
+        notify(Nether, Some(32), Normal, Hard);
+        notify(End, None, Easy, Peaceful);
+        CHANGES
+            .with_borrow(|changes| assert_eq!(changes.as_slice(), [[1, 32, 2, 3], [2, -1, 1, 0]]));
+    }
 }

@@ -970,7 +970,6 @@ impl Player {
         let action = varint(&mut data, 5)?;
         let mut pos = unpack(i64::from_be_bytes(read(&mut data)?));
         let mut inside = false;
-        let mut border = 0;
         let mut hit = [0.; 3];
         let action = if id == 41 {
             let [face] = read::<1>(&mut data)?;
@@ -997,21 +996,12 @@ impl Player {
                 hit[i] = f64::from(fraction);
                 *axis += offset;
             }
-            let [inside_flag, border_flag] = read::<2>(&mut data)?;
+            let [inside_flag, _border_flag] = read::<2>(&mut data)?;
             inside = inside_flag != 0;
-            border = border_flag;
             Action::Place(action, face)
         };
         let sequence = varint(&mut data, 5)?;
         end(data)?;
-        let action = if border != 0
-            && sequence <= i32::MAX as u32
-            && hit.iter().all(|axis| (-1.0..=2.0).contains(axis))
-        {
-            Action::Ignored
-        } else {
-            action
-        };
         Ok(Interaction {
             pos,
             hit,
@@ -1088,6 +1078,20 @@ impl Player {
             }
             _ => None,
         };
+        let access = clicked.map(|against| {
+            let passthrough = session
+                .world
+                .environment
+                .allow_using_signs_inside_spawn_protection
+                && session.view.block(against).is_some_and(|state| {
+                    crate::chunk::Sign::entity_id(&state.name().to_string_lossy()).is_some()
+                });
+            if passthrough {
+                BlockInteraction::Allowed
+            } else {
+                session.block_interaction(against)
+            }
+        });
         let handled = match action {
             Action::Abort => {
                 self.abort_mining(session, pos)?;
@@ -1098,7 +1102,7 @@ impl Player {
             Action::Place(hand, _)
                 if !self.waiting
                     && let Some(against) = clicked
-                    && session.spawn_protected(against) =>
+                    && access == Some(BlockInteraction::SpawnProtected) =>
             {
                 session.send_spawn_protection(against)?;
                 let index = if hand == 0 { self.selected } else { 40 };
@@ -1107,6 +1111,7 @@ impl Player {
             }
             Action::Place(hand, face)
                 if !self.waiting
+                    && access == Some(BlockInteraction::Allowed)
                     && let Some(against) = clicked =>
             {
                 let target = session.view.block(against);
@@ -1563,7 +1568,28 @@ impl Player {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BlockInteraction {
+    Allowed,
+    SpawnProtected,
+    OutsideBorder,
+}
+
 impl Session<'_> {
+    pub(super) fn block_interaction(&self, pos: [i32; 3]) -> BlockInteraction {
+        if self.spawn_protected(pos) {
+            BlockInteraction::SpawnProtected
+        } else if self
+            .world
+            .border_at(self.level_time.game_time())
+            .contains_block(self.world.border.limit, pos)
+        {
+            BlockInteraction::Allowed
+        } else {
+            BlockInteraction::OutsideBorder
+        }
+    }
+
     pub(super) fn spawn_protected(&self, pos: [i32; 3]) -> bool {
         self.world
             .spawn_protection
@@ -1910,6 +1936,82 @@ mod tests {
         drop(session);
         executor.shutdown().unwrap();
         result
+    }
+
+    #[test]
+    fn live_border_rejects_mining_and_block_use_even_for_creative_players() -> io::Result<()> {
+        with_builder(|mut player, session| {
+            let clicked = [42, 71, 41];
+            let placed = [42, 71, 42];
+            let stone = BlockState::new("minecraft:stone");
+            session
+                .world
+                .set_block(&session.view, clicked, stone.clone())?;
+            player.abilities = PlayerAbilities::new(GameMode::Creative);
+            player.inventory[0] = Some(Item::new("minecraft:dirt", 4)?);
+
+            let use_on = |border_flag, sequence| {
+                let mut packet = vec![0];
+                packet.extend(pack(clicked).to_be_bytes());
+                packet.push(3);
+                for axis in [0.5_f32, 0.5, 1.] {
+                    packet.extend(axis.to_be_bytes());
+                }
+                packet.extend([0, border_flag, sequence]);
+                packet
+            };
+            let mine = |sequence| {
+                let mut packet = vec![0];
+                packet.extend(pack(clicked).to_be_bytes());
+                packet.extend([3, sequence]);
+                packet
+            };
+            let border = &session.world.border;
+            let now = session.level_time.game_time();
+            border.edit(now, |state| {
+                state.center_x = 40.;
+                state.center_z = 40.;
+                state.size = 4.;
+                state.lerp_target = 4.;
+            });
+            assert_eq!(
+                session.block_interaction(clicked),
+                BlockInteraction::OutsideBorder
+            );
+            player.interact(41, &mine(1), session)?;
+            player.interact(66, &use_on(0, 2), session)?;
+            assert_eq!(session.view.block(clicked), Some(stone));
+            assert!(
+                session
+                    .view
+                    .block(placed)
+                    .is_some_and(|s| session.registry.is_air(&s))
+            );
+
+            border.edit(now, |state| {
+                state.size = 8.;
+                state.lerp_target = 8.;
+            });
+            assert_eq!(
+                session.block_interaction(clicked),
+                BlockInteraction::Allowed
+            );
+            player.interact(66, &use_on(1, 3), session)?;
+            assert!(
+                session
+                    .view
+                    .block(placed)
+                    .is_some_and(|s| *s.name() == "minecraft:dirt")
+            );
+            player.interact(41, &mine(4), session)?;
+            assert!(
+                session
+                    .view
+                    .block(clicked)
+                    .is_some_and(|s| session.registry.is_air(&s))
+            );
+            Ok(())
+        })
     }
 
     #[test]

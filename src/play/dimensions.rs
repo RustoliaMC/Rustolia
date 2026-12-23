@@ -240,7 +240,12 @@ impl Mounted {
         let time = world.time.as_ref().unwrap_or(primary_time);
         let local_time = if world.dimension() != BuiltinDimension::Overworld && world.time.is_some()
         {
-            time.save()
+            time.save().and_then(|()| {
+                world
+                    .difficulty
+                    .as_ref()
+                    .map_or(Ok(()), |level| level.save())
+            })
         } else {
             Ok(())
         };
@@ -541,7 +546,12 @@ impl Worlds {
                 world.maps = primary.maps.clone();
                 world.carriers = primary.carriers.clone();
                 world.loom = primary.loom.clone();
-                world.difficulty = primary.difficulty.clone();
+                world.difficulty = Some(Arc::new(crate::difficulty::SavedDifficulty::open_level(
+                    store,
+                    id,
+                    world.difficulty(settings.difficulty),
+                    world.java_hardcore().unwrap_or(props.hardcore),
+                )?));
                 world.share_compass(&primary);
                 world.share_random_sequences(&primary);
                 world.effects.attach(roster.entities_for(id))?;

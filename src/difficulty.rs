@@ -1,9 +1,10 @@
-//! PaperLevelOverrides for the disposable Overworld. The Java copy can seed
-//! the settings, but only the outer lab owns the writable paper namespace.
+//! Per-dimension PaperLevelOverrides. A copied Java world seeds the settings
+//! and the disposable lab owns its writable overlay.
 use crate::chunk::DATA_VERSION;
-use crate::level::saved::{data, lab_is_copy};
+use crate::level::saved::{SavedLevel, data, lab_is_copy};
 use crate::level::{
-    Dimension, LevelMetadata, LevelOverrides, LevelSave, LevelSource, check_directory,
+    BuiltinDimension, Dimension, LevelMetadata, LevelOverrides, LevelSave, LevelSource,
+    MountedJava, check_directory,
 };
 use crate::nbt::{self, Compound, Tag};
 use crate::properties::Difficulty;
@@ -25,7 +26,10 @@ const LEVELS: [(Difficulty, &str); 4] = [
 
 #[derive(Debug)]
 pub(crate) struct SavedDifficulty {
+    root: std::path::PathBuf,
+    mount: Option<std::sync::Arc<MountedJava>>,
     target: Dimension,
+    overlay: Option<SavedLevel>,
     template: LevelOverrides,
     current: AtomicU8,
     persisted: Mutex<Option<(Difficulty, bool, bool)>>,
@@ -39,15 +43,49 @@ impl SavedDifficulty {
         initial: (Difficulty, bool),
         hardcore: bool,
     ) -> io::Result<Self> {
+        Self::open_level(root, BuiltinDimension::Overworld, initial, hardcore)
+    }
+
+    pub(crate) fn open_level(
+        root: &Path,
+        id: BuiltinDimension,
+        initial: (Difficulty, bool),
+        hardcore: bool,
+    ) -> io::Result<Self> {
         let copy = lab_is_copy(root)?;
-        let target = Dimension {
-            id: OVERWORLD.into(),
-            path: root.canonicalize()?,
+        let root = root.canonicalize()?;
+        let mount = MountedJava::lookup(&root)?;
+        let target = match &mount {
+            Some(mount) => mount.layout(id)?,
+            None => Dimension {
+                id: id.id().into(),
+                path: root.clone(),
+            },
         };
-        let template = match target.level_overrides()? {
+        let overlay = (copy && id != BuiltinDimension::Overworld)
+            .then(|| SavedLevel::open(&root, id))
+            .transpose()?;
+        let existing = match &overlay {
+            Some(level) => level
+                .read("level_overrides.dat")?
+                .map(|tag| LevelOverrides::from_nbt(id.id(), tag))
+                .transpose()?,
+            None => target.level_overrides()?,
+        };
+        let template = match existing {
             Some(saved) => saved,
-            None if copy => imported(&target.path.join("world"))?,
-            None => defaults(LEVELS[initial.0 as usize].1, initial.1, hardcore, None)?,
+            None if copy && id == BuiltinDimension::Overworld => imported(&root.join("world"))?,
+            None => defaults(
+                id,
+                LEVELS[initial.0 as usize].1,
+                initial.1,
+                hardcore,
+                mount
+                    .as_ref()
+                    .map(|mount| mount.metadata())
+                    .transpose()?
+                    .as_ref(),
+            )?,
         };
         data(template.as_nbt())?;
         let &(difficulty, _) = LEVELS
@@ -57,7 +95,10 @@ impl SavedDifficulty {
         let locked = template.difficulty_locked;
         let hardcore = template.hardcore;
         Ok(Self {
+            root,
+            mount,
             target,
+            overlay,
             template,
             current: AtomicU8::new(difficulty as u8 | (u8::from(locked) << 2) | (u8::from(hardcore) << 3)),
             persisted: Mutex::new(Some((difficulty, locked, hardcore))),
@@ -108,25 +149,32 @@ impl SavedDifficulty {
         if *persisted == Some((difficulty, locked, hardcore)) {
             return Ok(());
         }
-        lab_is_copy(&self.target.path)?;
+        if let Some(overlay) = &self.overlay {
+            let mut root = self.template.as_nbt().clone();
+            Self::update(&mut root, difficulty, locked, hardcore)?;
+            overlay.write("level_overrides.dat", &root)?;
+            *persisted = Some((difficulty, locked, hardcore));
+            return Ok(());
+        }
+        let mut write = || self.save_target(difficulty, locked, hardcore, &mut persisted);
+        if let Some(mount) = &self.mount {
+            mount.with_metadata_writer(write)
+        } else {
+            lab_is_copy(&self.root)?;
+            write()
+        }
+    }
+
+    fn save_target(
+        &self,
+        difficulty: Difficulty,
+        locked: bool,
+        hardcore: bool,
+        persisted: &mut Option<(Difficulty, bool, bool)>,
+    ) -> io::Result<()> {
         let previous = self.target.level_overrides()?;
         let mut root = previous.as_ref().unwrap_or(&self.template).as_nbt().clone();
-        data(&root)?;
-        let Some(Tag::Compound(fields)) = root.get_mut("data") else {
-            unreachable!("validated level overrides")
-        };
-        let Some(Tag::Compound(settings)) = fields.get_mut("difficulty_settings") else {
-            unreachable!("validated difficulty settings")
-        };
-        settings.insert(
-            "difficulty",
-            Tag::String(LEVELS[difficulty as usize].1.into()),
-        );
-        settings.insert("locked", Tag::Byte(locked.into()));
-        settings.insert("hardcore", Tag::Byte(hardcore.into()));
-        if fields.get("Canvas.Distance").is_none() {
-            fields.insert("Canvas.Distance", Tag::Compound(Compound::new()));
-        }
+        Self::update(&mut root, difficulty, locked, hardcore)?;
         let bytes = nbt::encode_gzip_save(&root)?;
         let path = self.target.level_overrides_path();
         let directory = path.parent().unwrap();
@@ -153,6 +201,30 @@ impl SavedDifficulty {
         *persisted = Some((difficulty, locked, hardcore));
         Ok(())
     }
+    fn update(
+        root: &mut Compound,
+        difficulty: Difficulty,
+        locked: bool,
+        hardcore: bool,
+    ) -> io::Result<()> {
+        data(root)?;
+        let Some(Tag::Compound(fields)) = root.get_mut("data") else {
+            unreachable!("validated level overrides")
+        };
+        let Some(Tag::Compound(settings)) = fields.get_mut("difficulty_settings") else {
+            unreachable!("validated difficulty settings")
+        };
+        settings.insert(
+            "difficulty",
+            Tag::String(LEVELS[difficulty as usize].1.into()),
+        );
+        settings.insert("locked", Tag::Byte(locked.into()));
+        settings.insert("hardcore", Tag::Byte(hardcore.into()));
+        if fields.get("Canvas.Distance").is_none() {
+            fields.insert("Canvas.Distance", Tag::Compound(Compound::new()));
+        }
+        Ok(())
+    }
 }
 
 fn imported(world: &Path) -> io::Result<LevelOverrides> {
@@ -173,6 +245,7 @@ fn imported(world: &Path) -> io::Result<LevelOverrides> {
     }
     let info = &level.metadata;
     defaults(
+        BuiltinDimension::Overworld,
         &info.difficulty,
         info.difficulty_locked,
         info.hardcore,
@@ -187,12 +260,15 @@ fn nested<const N: usize>(fields: [(&str, Tag); N]) -> Tag {
 // PaperLevelOverrides.createFromRawLevelData and the empty constructor.
 // Native spawn and clocks have their own stores outside this file.
 fn defaults(
+    id: BuiltinDimension,
     name: &str,
     locked: bool,
     hardcore: bool,
     source: Option<&LevelMetadata>,
 ) -> io::Result<LevelOverrides> {
-    let spawn = source.map(|s| s.spawn.clone()).unwrap_or_default();
+    let spawn = source
+        .map(|s| MountedJava::dimension_spawn(id, &s.spawn))
+        .unwrap_or_default();
     let spawn = nested([
         ("pos", Tag::IntArray(spawn.pos.into())),
         ("yaw", Tag::Float(spawn.yaw.to_bits())),
@@ -221,7 +297,7 @@ fn defaults(
         ("Canvas.Distance", distance),
     ]);
     LevelOverrides::from_nbt(
-        OVERWORLD,
+        id.id(),
         [("DataVersion", Tag::Int(DATA_VERSION)), ("data", fields)]
             .into_iter()
             .collect(),
@@ -308,7 +384,9 @@ mod tests {
             world.join("level.dat"),
             nbt::encode_gzip_save(&[("Data", metadata)].into_iter().collect())?,
         )?;
-        let mut expected = defaults("easy", true, true, None)?.as_nbt().clone();
+        let mut expected = defaults(BuiltinDimension::Overworld, "easy", true, true, None)?
+            .as_nbt()
+            .clone();
         let Some(Tag::Compound(fields)) = expected.get_mut("data") else {
             unreachable!()
         };

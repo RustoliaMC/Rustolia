@@ -44,6 +44,13 @@ impl BorderState {
             .map(|x| [(x - radius).clamp(-max, max), (x + radius).clamp(-max, max)])
     }
 
+    pub(crate) fn contains_block(self, absolute_limit: i32, [x, _, z]: [i32; 3]) -> bool {
+        self.edges(absolute_limit)
+            .into_iter()
+            .zip([f64::from(x), f64::from(z)])
+            .all(|([min, max], axis)| (min..max).contains(&axis))
+    }
+
     pub(crate) fn damage(
         self,
         absolute_limit: i32,

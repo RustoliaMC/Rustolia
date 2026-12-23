@@ -829,7 +829,11 @@ impl Save {
             lock: Some(lock),
             session: Some(session),
             java: None,
-            java_hardcore: None,
+            java_hardcore: Some(
+                overrides
+                    .as_ref()
+                    .map_or(level.metadata.hardcore, |local| local.hardcore),
+            ),
             copies: Default::default(),
             terrain_write: Mutex::new(()),
             invalidated_light: Mutex::new(HashMap::new()),

@@ -2638,7 +2638,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                         difficulty(0, 4),
                         difficulty(1, 3),
                         difficulty(0, 3),
-                        crate::rules::rustolia_live_difficulty(),
+                        crate::rules::rustolia_live_difficulty(0),
                     ]);
                 })
                 .map_err(std::io::Error::other)?;
@@ -4116,9 +4116,11 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
                             difficulty(-1, 1),
                             difficulty(3, 1),
                             difficulty(1, 3),
-                            crate::rules::rustolia_live_difficulty(),
                             difficulty(2, 1),
-                            crate::rules::rustolia_live_difficulty(),
+                            crate::rules::rustolia_live_difficulty(0),
+                            crate::rules::rustolia_live_difficulty(1),
+                            crate::rules::rustolia_live_difficulty(2),
+                            crate::rules::rustolia_live_difficulty(3),
                         ],
                         [
                             set_spawn(-1, 0, 64, 0, 0., 0.),
@@ -4138,7 +4140,12 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
             let (difficulty_results, invalid, previous) = receive
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(std::io::Error::other)?;
-            assert_eq!(difficulty_results, [-1, -1, 0, 3, 0, 1]);
+            assert_eq!(difficulty_results, [-1, -1, 0, 0, 1, 3, 1, -1]);
+            server.world_command("execute in minecraft:the_end run difficulty peaceful")?;
+            assert_eq!(
+                [0, 1, 2].map(|dimension| crate::rules::rustolia_live_difficulty(dimension)),
+                [1, 3, 0],
+            );
             assert!(
                 invalid
                     .into_iter()

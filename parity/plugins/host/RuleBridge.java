@@ -20,6 +20,7 @@ import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRules;
 import org.bukkit.Difficulty;
+import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftGameRule;
 import org.bukkit.entity.Player;
 import static java.lang.foreign.ValueLayout.*;
@@ -31,7 +32,6 @@ final class RuleBridge {
     private final List<GameRule<?>> keys = new ArrayList<>();
     private final Map<GameRule<?>, Integer> ids = new HashMap<>();
     private final MethodHandle read, set, difficulty;
-    private final ThreadLocal<Difficulty> previous = new ThreadLocal<>();
     private final ThreadLocal<Boolean> settingDifficulty = new ThreadLocal<>();
     private final ThreadLocal<Boolean> settingRule = new ThreadLocal<>();
     final MemorySegment callback, difficultyCallback;
@@ -46,7 +46,7 @@ final class RuleBridge {
         set = linker.downcallHandle(symbols.findOrThrow("rustolia_live_rule_set"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         difficulty = linker.downcallHandle(symbols.findOrThrow("rustolia_live_difficulty"),
-            FunctionDescriptor.of(JAVA_INT));
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
         // Never assume the enum order matches the registry's iteration order.
         var defaults = new GameRules(FeatureFlags.DEFAULT_FLAGS);
         for (int i = 0; i < defaults.rules.size(); ++i) {
@@ -61,7 +61,7 @@ final class RuleBridge {
         var descriptor = FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT);
         var method = MethodHandles.lookup().findVirtual(RuleBridge.class, "dispatch", descriptor.toMethodType());
         callback = linker.upcallStub(method.bindTo(this), descriptor, arena);
-        var change = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
+        var change = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
         var notify = MethodHandles.lookup().findVirtual(RuleBridge.class, "difficultyChanged", change.toMethodType());
         difficultyCallback = linker.upcallStub(notify.bindTo(this), change, arena);
     }
@@ -113,9 +113,9 @@ final class RuleBridge {
         return level;
     }
 
-    private CommandSourceStack commandSource(Player actor) {
+    private CommandSourceStack commandSource(World world, Player actor) {
         var sender = actor == null ? org.bukkit.Bukkit.getConsoleSender() : actor;
-        var location = actor == null ? host.blocks.world.getSpawnLocation() : actor.getLocation();
+        var location = actor == null ? world.getSpawnLocation() : actor.getLocation();
         return RustWorld.adapter(CommandSourceStack.class, (proxy, method, args) -> switch (method.getName()) {
             case "getSender" -> sender;
             case "getExecutor" -> actor;
@@ -132,22 +132,19 @@ final class RuleBridge {
         });
     }
 
-    private void difficultyChanged(int sender, int old, int requested) {
+    private void difficultyChanged(int dimension, int sender, int old, int requested) {
         if (!host.scheduler.enter()) return;
-        var outer = previous.get();
         try {
             if (!host.scheduler.isGlobal()) throw new IllegalStateException("Off-owner difficulty event");
             var actor = sender == -1 ? null : host.onlinePlayers().stream()
                 .filter(p -> p.getEntityId() == sender).findFirst().orElseThrow();
-            previous.set(decodeDifficulty(old));
-            host.manager.callEvent(new WorldDifficultyChangeEvent(host.blocks.world,
-                Boolean.TRUE.equals(settingDifficulty.get()) ? null : commandSource(actor),
+            var world = host.worlds.world(dimension);
+            host.manager.callEvent(new WorldDifficultyChangeEvent(world,
+                Boolean.TRUE.equals(settingDifficulty.get()) ? null : commandSource(world, actor),
                 decodeDifficulty(requested)));
         } catch (Throwable ex) {
             host.failure.compareAndSet(null, ex);
         } finally {
-            if (outer == null) previous.remove();
-            else previous.set(outer);
             host.scheduler.leave();
         }
     }
@@ -173,9 +170,7 @@ final class RuleBridge {
     Object invoke(RustWorld world, int dimension, Method method, Object[] args) throws Throwable {
         var op = method.getName();
         if (op.equals("getDifficulty")) {
-            var old = previous.get();
-            if (old != null) return old;
-            return world.isLive() ? decodeDifficulty((int) difficulty.invokeExact()) : world.fixtureDifficulty();
+            return world.isLive() ? decodeDifficulty((int) difficulty.invokeExact(dimension)) : world.fixtureDifficulty();
         }
         if (op.equals("setDifficulty")) {
             var level = (Difficulty) args[0];

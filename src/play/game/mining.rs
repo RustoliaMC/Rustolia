@@ -1,6 +1,6 @@
 //! ServerPlayerGameMode's start, stop and delayed completion. Timing follows
 //! the player's entity scheduler across region ownership changes.
-use super::*;
+use super::{interaction::BlockInteraction, *};
 use crate::registry::{MiningResult, MiningTool};
 
 pub(super) struct Dig {
@@ -118,6 +118,18 @@ impl Player {
             .map_or(1, |(face, _)| face)
     }
 
+    fn left_click_block(&self, session: &mut Session<'_>, pos: [i32; 3]) -> io::Result<bool> {
+        Ok(session.controls.is_some()
+            && session
+                .control(PlayerControl::LeftClickBlock {
+                    pos,
+                    face: self.left_click_face(session, pos),
+                    sneaking: self.motion.shift,
+                    item: self.inventory[self.selected].clone(),
+                })?
+                .cancelled)
+    }
+
     fn block_damage(
         &self,
         session: &Session<'_>,
@@ -143,11 +155,28 @@ impl Player {
         session: &mut Session<'_>,
         pos: [i32; 3],
     ) -> io::Result<bool> {
-        if session.spawn_protected(pos) {
-            session.send_spawn_protection(pos)?;
-            // Canvas keeps the previous dig. The ordinary sequence ACK
-            // corrects this prediction without a separate block update.
-            return Ok(true);
+        match session.block_interaction(pos) {
+            BlockInteraction::SpawnProtected => {
+                session.send_spawn_protection(pos)?;
+                // Canvas keeps the previous dig and acknowledges the prediction.
+                return Ok(true);
+            }
+            BlockInteraction::OutsideBorder => {
+                // CraftBukkit still reports the click before correcting the block.
+                self.left_click_block(session, pos)?;
+                session.correct(pos)?;
+                if let Some(chunk) = session.view.chunk(ChunkPos::new(pos[0] >> 4, pos[2] >> 4))
+                    && let Some(packet) =
+                        crate::chunk_wire::block_entity_update(&chunk, session.registry, pos)
+                            .map_err(io::Error::other)?
+                {
+                    session
+                        .conn
+                        .send(crate::protocol::sign::BLOCK_ENTITY_DATA, &packet)?;
+                }
+                return Ok(true);
+            }
+            BlockInteraction::Allowed => {}
         }
         self.mining = None;
         let Some(state) = session.view.block(pos) else {
@@ -161,16 +190,7 @@ impl Player {
         {
             return Ok(false);
         }
-        if session.controls.is_some()
-            && session
-                .control(PlayerControl::LeftClickBlock {
-                    pos,
-                    face: self.left_click_face(session, pos),
-                    sneaking: self.motion.shift,
-                    item: self.inventory[self.selected].clone(),
-                })?
-                .cancelled
-        {
+        if self.left_click_block(session, pos)? {
             // The action handler corrects the block and acknowledges the sequence.
             return Ok(false);
         }

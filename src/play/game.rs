@@ -629,8 +629,8 @@ impl<'a> Session<'a> {
         view: View,
     ) -> Self {
         let mut cursor = time::Cursor::default();
-        let difficulty = time.initial_difficulty(world, &mut cursor, settings.difficulty);
         let level_time = world.time.as_ref().unwrap_or(time);
+        let difficulty = level_time.initial_difficulty(world, &mut cursor, settings.difficulty);
         if world.shared_time && world.dimension() != BuiltinDimension::Overworld {
             cursor.manager = Some(time.clone());
         }
@@ -732,7 +732,7 @@ impl<'a> Session<'a> {
         );
         self.cursor.select_clock(view.clock, view.resync);
         let (time, weather) = self.level_time.poll(&mut self.cursor, self.slot.id);
-        self.time.poll_difficulty(&mut self.cursor);
+        self.level_time.poll_difficulty(&mut self.cursor);
         self.send_difficulty_changes()?;
         self.sync_scoreboard()?;
         self.sync_bosses()?;
@@ -1209,8 +1209,10 @@ impl Player {
                 let [locked] = read(&mut data)?;
                 end(data)?;
                 if session.slot.operator_level().is_none_or(|level| level >= 2) {
-                    session.time.lock_difficulty(session.world, locked != 0)?;
-                    session.time.poll_difficulty(&mut session.cursor);
+                    session
+                        .level_time
+                        .lock_difficulty(session.world, locked != 0)?;
+                    session.level_time.poll_difficulty(&mut session.cursor);
                     session.send_difficulty_changes()?;
                 }
             }
@@ -2579,7 +2581,7 @@ impl<'a> Session<'a> {
             if destination.shared_time && destination.dimension() != BuiltinDimension::Overworld {
                 self.cursor.manager = Some(self.time.clone());
             }
-            self.difficulty = self.time.initial_difficulty(
+            self.difficulty = self.level_time.initial_difficulty(
                 destination,
                 &mut self.cursor,
                 mounted.settings.difficulty,

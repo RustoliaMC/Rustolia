@@ -838,9 +838,8 @@ impl ConsoleSource<'_> {
                 origin,
                 *request,
             ),
-            Command::Difficulty(requested) => self
-                .time
-                .difficulty_command(self.world, None, requested)?
+            Command::Difficulty(requested) => local
+                .difficulty_command(world, None, requested)?
                 .console_result(&mut run.result),
             Command::Stopwatch(action) => self
                 .time

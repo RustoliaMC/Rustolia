@@ -168,6 +168,15 @@ impl MountedJava {
         Ok(super::LevelSave::inspect(self.metadata_path()?)?.metadata)
     }
 
+    pub(crate) fn with_metadata_writer<T>(
+        &self,
+        update: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let _writer = self.metadata_writer.lock().unwrap();
+        self.check()?;
+        update()
+    }
+
     pub(crate) fn save_datapacks(
         &self,
         enabled: &[String],

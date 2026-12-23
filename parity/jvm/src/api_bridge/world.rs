@@ -509,20 +509,17 @@ impl CraftWorld {
     }
 
     pub fn difficulty(&self) -> Option<Difficulty> {
-        self.live()?.rules.first()?.as_ref()?.difficulty()
+        self.rules()?.difficulty()
     }
 
     pub fn set_difficulty(&self, value: Difficulty) -> Result<(), PluginBlockError> {
         let live = self.live().ok_or(Unavailable)?;
+        let primary = live.rules[0].as_ref().ok_or(Unavailable)?;
         live.rules
             .get(self.dimension as usize)
             .and_then(Option::as_ref)
-            .ok_or(Unavailable)?;
-        live.rules
-            .first()
-            .and_then(Option::as_ref)
             .ok_or(Unavailable)?
-            .plugin_set_difficulty(value)
+            .plugin_set_difficulty_from_global(value, primary)
     }
 
     pub fn game_rule(&self, name: &str) -> Option<Value> {

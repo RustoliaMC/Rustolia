@@ -288,9 +288,11 @@ impl Raid {
                 return Ok(());
             }
             if self.cooldown > 0 {
-                if self.spawn.map_or(self.cooldown % 5 == 0, |p| {
-                    !self.ticking(sim, chunks, live, p)
-                }) {
+                let search = match self.spawn {
+                    Some(pos) => !self.cached_spawn_valid(sim, chunks, live, pos),
+                    None => self.cooldown % 5 == 0,
+                };
+                if search {
                     self.spawn = self.find_spawn(sim, chunks, live, sites, 8)?;
                 }
                 self.cooldown -= 1;
@@ -299,10 +301,12 @@ impl Raid {
                     return Ok(());
                 }
             }
-            let mut pos = self
-                .spawn
-                .take()
-                .filter(|&p| self.ticking(sim, chunks, live, p));
+            let mut pos = self.spawn.take();
+            if let Some(cached) = pos
+                && !self.cached_spawn_valid(sim, chunks, live, cached)
+            {
+                pos = None;
+            }
             for _ in 0..6 {
                 if pos.is_some() {
                     break;

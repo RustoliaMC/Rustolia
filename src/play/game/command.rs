@@ -1455,13 +1455,11 @@ impl Player {
                 Ok(())
             }
             Command::Difficulty(requested) => {
-                let reply = session.time.difficulty_command(
-                    session.world,
-                    Some(session.slot.id),
-                    requested,
-                )?;
-                if reply.changed() {
-                    session.time.poll_difficulty(&mut session.cursor);
+                let level_time = world.time.as_ref().unwrap_or(session.level_time);
+                let reply =
+                    level_time.difficulty_command(world, Some(session.slot.id), requested)?;
+                if reply.changed() && std::ptr::eq(world, session.world) {
+                    session.level_time.poll_difficulty(&mut session.cursor);
                     session.send_difficulty_changes()?;
                 }
                 if reply.failed() {

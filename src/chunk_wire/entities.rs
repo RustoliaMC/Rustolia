@@ -37,14 +37,54 @@ pub(super) fn append(
     sections: u16,
     limit: usize,
 ) -> Result<(), ChunkWireError> {
+    append_entities(packets, chunk, ids, Some(sections), limit, None)
+}
+
+/// Resend the selected block entity through the regular client tag encoder.
+pub(crate) fn block_entity_update(
+    chunk: &ChunkData,
+    ids: &impl ChunkIds,
+    pos: [i32; 3],
+) -> Result<Option<Vec<u8>>, ChunkWireError> {
+    let mut packets = ChunkPackets::default();
+    append_entities(&mut packets, chunk, ids, None, 0, Some(pos))?;
+    Ok(packets.updates.pop())
+}
+
+fn append_entities(
+    packets: &mut ChunkPackets,
+    chunk: &ChunkData,
+    ids: &impl ChunkIds,
+    sections: Option<u16>,
+    limit: usize,
+    selected: Option<[i32; 3]>,
+) -> Result<(), ChunkWireError> {
     let bad = ChunkWireError::BlockEntities;
     let entities = chunk
         .block_entities()
         .map_err(|_| ChunkWireError::BlockEntities)?;
-    let overflow = entities.iter().skip(limit).filter(|e| has_update(e)).count();
-    put_varint(&mut packets.initial, entities.len() - overflow);
-    packets.updates.reserve(overflow);
+    if selected.is_none() {
+        let overflow = entities
+            .iter()
+            .skip(limit)
+            .filter(|e| has_update(e))
+            .count();
+        put_varint(&mut packets.initial, entities.len() - overflow);
+        packets.updates.reserve(overflow);
+    }
     for (ordinal, entry) in entities.iter().enumerate() {
+        if let Some([x, y, z]) = selected {
+            let Tag::Compound(fields) = entry else {
+                continue;
+            };
+            if fields.get("x") != Some(&Tag::Int(x))
+                || fields.get("y") != Some(&Tag::Int(y))
+                || fields.get("z") != Some(&Tag::Int(z))
+                || !has_update(entry)
+            {
+                continue;
+            }
+        }
         let Tag::Compound(fields) = entry else {
             return Err(bad);
         };
@@ -59,14 +99,14 @@ pub(super) fn append(
         let index = (y >> 4) - chunk.min_section_y();
         if x >> 4 != chunk.pos().x
             || z >> 4 != chunk.pos().z
-            || !(0..i32::from(sections)).contains(&index)
+            || sections.is_some_and(|sections| !(0..i32::from(sections)).contains(&index))
         {
             return Err(bad);
         }
         let kind = ids
             .block_entity_id(&name.to_string_lossy())
             .ok_or(ChunkWireError::BlockEntities)?;
-        let separate = ordinal >= limit && has_update(entry);
+        let separate = selected.is_some() || ordinal >= limit && has_update(entry);
         let out = if separate {
             let pos = crate::protocol::pack_position([x, y, z]);
             packets.updates.push(pos.to_be_bytes().to_vec());
@@ -180,6 +220,9 @@ pub(super) fn append(
             out.extend([10, 0]);
         } else {
             out.push(0);
+        }
+        if selected.is_some() {
+            break;
         }
     }
     Ok(())
@@ -335,5 +378,16 @@ fn excessive_signs_split_after_750_and_null_updates_stay_inline() {
             body
         }).collect::<Vec<_>>();
         assert_eq!(packets.updates, expected);
+        if i == 752 {
+            assert_eq!(
+                block_entity_update(&source, &Ids, pos(750)).unwrap(),
+                expected.first().cloned(),
+            );
+            assert!(
+                block_entity_update(&source, &Ids, pos(751))
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 }

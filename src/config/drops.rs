@@ -899,6 +899,7 @@ pub(crate) struct EnvironmentSettings {
     pub flat_bedrock: bool,
     pub water_over_lava_delay: i32,
     pub locate_outside_border: bool,
+    pub allow_using_signs_inside_spawn_protection: bool,
 }
 
 impl Default for EnvironmentSettings {
@@ -915,6 +916,7 @@ impl Default for EnvironmentSettings {
             flat_bedrock: false,
             water_over_lava_delay: 5,
             locate_outside_border: false,
+            allow_using_signs_inside_spawn_protection: false,
         }
     }
 }
@@ -1032,6 +1034,10 @@ impl GameplaySettings {
         };
         let mut settings = Self::default();
         let e = &mut settings.environment;
+        e.allow_using_signs_inside_spawn_protection =
+            value("spawn", "allow-using-signs-inside-spawn-protection")
+                .and_then(Node::as_bool)
+                .unwrap_or(false);
         if let Some(amount) = env("void-damage-amount") {
             e.void_damage = amount.as_f64().unwrap_or(0.).max(0.) as f32;
         }

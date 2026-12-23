@@ -11,6 +11,7 @@ use crate::lighting::ChunkLight;
 use crate::protocol::put_varint;
 use crate::region::ChunkPos;
 pub use anti_xray::ChunkAntiXray;
+pub(crate) use entities::block_entity_update;
 use std::fmt;
 
 /// Resolve palette names against the recipient's runtime registries. The

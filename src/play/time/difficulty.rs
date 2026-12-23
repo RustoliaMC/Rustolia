@@ -46,10 +46,16 @@ pub(in crate::play) enum Reply {
 }
 
 impl super::GameRuleAccess {
-    /// Change the saved Overworld difficulty synchronously on the global owner.
-    pub fn plugin_set_difficulty(
+    /// Change this level's saved difficulty synchronously on its global owner.
+    pub fn plugin_set_difficulty(&self, requested: Difficulty) -> Result<(), super::PluginBlockError> {
+        self.plugin_set_difficulty_from_global(requested, self)
+    }
+
+    /// The Bukkit global scheduler runs on the primary world's global owner.
+    pub fn plugin_set_difficulty_from_global(
         &self,
         requested: Difficulty,
+        primary: &Self,
     ) -> Result<(), super::PluginBlockError> {
         use super::PluginBlockError::{Unavailable, WrongOwner};
 
@@ -57,12 +63,23 @@ impl super::GameRuleAccess {
         if owner.is_stopped() {
             return Err(Unavailable);
         }
-        if !owner.owns_global() {
+        if !owner.owns_global()
+            && !primary
+                .live
+                .upgrade()
+                .is_some_and(|live| live.owns_global())
+        {
             return Err(WrongOwner);
         }
         let saved = self.difficulty.upgrade().ok_or(Unavailable)?;
         let state = self.state.upgrade().ok_or(Unavailable)?;
-        Time(state).apply_difficulty(&saved, self.difficulty_events.as_ref(), None, requested);
+        Time(state).apply_difficulty(
+            self.dimension,
+            &saved,
+            self.difficulty_events.as_ref(),
+            None,
+            requested,
+        );
         Ok(())
     }
 }
@@ -110,7 +127,6 @@ impl Time {
     }
 
     pub(in crate::play) fn lock_difficulty(&self, world: &World, locked: bool) -> io::Result<()> {
-        // All currently mounted levels share the primary level's settings.
         let Some(saved) = world.difficulty.clone() else {
             return Ok(());
         };
@@ -124,6 +140,7 @@ impl Time {
 
     fn apply_difficulty(
         &self,
+        dimension: crate::level::BuiltinDimension,
         saved: &crate::difficulty::SavedDifficulty,
         events: Option<&super::DifficultyEvents>,
         sender: Option<i32>,
@@ -131,7 +148,7 @@ impl Time {
     ) {
         // Listeners may read the prior value. Never hold the global lock across the event.
         if let Some(handler) = events {
-            handler(sender, saved.get().0, requested);
+            handler(dimension, sender, saved.get().0, requested);
         }
         let mut state = self.0.lock().unwrap();
         saved.set(requested);
@@ -149,6 +166,7 @@ impl Time {
             .clone()
             .ok_or_else(|| io::Error::other("level difficulty unavailable"))?;
         let events = world.difficulty_events.clone();
+        let dimension = world.dimension();
         let apply = move |time: &Time| {
             let (current, _) = saved.get();
             let Some(requested) = requested else {
@@ -157,7 +175,7 @@ impl Time {
             if requested == current {
                 return Ok(Reply::Unchanged(current));
             }
-            time.apply_difficulty(&saved, events.as_ref(), sender, requested);
+            time.apply_difficulty(dimension, &saved, events.as_ref(), sender, requested);
             // Hardcore can force the effective value to Hard. The command
             // still acknowledges the requested argument.
             Ok(Reply::Changed(requested))
@@ -221,5 +239,78 @@ impl Reply {
         component.insert("translate", Tag::String(key.into()));
         component.insert("with", Tag::List(vec![Tag::Compound(name)]));
         Tag::Compound(component)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::difficulty::SavedDifficulty;
+    use crate::level::{BuiltinDimension, COPY_MARKER};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn difficulty_changes_keep_dimension_previous_value_and_packet_cursor() -> io::Result<()> {
+        use BuiltinDimension::{End, Nether};
+        use Difficulty::{Easy, Hard, Normal, Peaceful};
+
+        let lab = tempfile::tempdir()?;
+        std::fs::write(lab.path().join("rustolia.copy"), COPY_MARKER)?;
+        let nether = Arc::new(SavedDifficulty::open_level(
+            lab.path(),
+            Nether,
+            (Normal, false),
+            false,
+        )?);
+        let end = Arc::new(SavedDifficulty::open_level(
+            lab.path(),
+            End,
+            (Easy, true),
+            false,
+        )?);
+        let nether_time = super::super::tests::test_time();
+        let end_time = super::super::tests::test_time();
+        let mut nether_cursor = Cursor::default();
+        let mut end_cursor = Cursor::default();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let handler: super::super::DifficultyEvents = Arc::new({
+            let events = events.clone();
+            let nether = nether.clone();
+            let end = end.clone();
+            move |dimension, sender, old, requested| {
+                events.lock().unwrap().push((
+                    dimension,
+                    sender,
+                    old,
+                    requested,
+                    nether.get().0,
+                    end.get().0,
+                ));
+            }
+        });
+        nether_time.apply_difficulty(Nether, &nether, Some(&handler), Some(7), Hard);
+        end_time.apply_difficulty(End, &end, Some(&handler), None, Peaceful);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                (Nether, Some(7), Normal, Hard, Normal, Easy),
+                (End, None, Easy, Peaceful, Hard, Easy),
+            ]
+        );
+        nether_time.poll_difficulty(&mut nether_cursor);
+        end_time.poll_difficulty(&mut end_cursor);
+        assert_eq!(nether_cursor.difficulty, [(Hard, false)]);
+        assert_eq!(end_cursor.difficulty, [(Peaceful, true)]);
+        nether.save()?;
+        end.save()?;
+        assert_eq!(
+            SavedDifficulty::open_level(lab.path(), Nether, (Easy, true), false)?.get(),
+            (Hard, false)
+        );
+        assert_eq!(
+            SavedDifficulty::open_level(lab.path(), End, (Normal, false), false)?.get(),
+            (Peaceful, true)
+        );
+        Ok(())
     }
 }
