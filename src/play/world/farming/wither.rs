@@ -184,7 +184,7 @@ impl World {
             let item = &mut drops[0];
             item.set_pickup_delay(0);
             if let Some(handler) = controls {
-                let reply = handler(id, PlayerControl::EntityDropItem(Box::new(item.clone())));
+                let reply = handler(id, PlayerControl::EntityDropItem(ground.item_event_view(item)));
                 sim.players.plugin_messages(id, reply.messages);
                 if reply.cancelled
                     || reply
@@ -193,6 +193,7 @@ impl World {
                 {
                     return claim.respond(());
                 }
+                item.apply_pickup_edits(reply.ground_pickup);
             }
             claim.commit(|| {
                 ground.publish(drops);

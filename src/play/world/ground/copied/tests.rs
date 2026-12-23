@@ -874,7 +874,7 @@ fn vacated_entity_chunks_release_checkpoint_capacity_and_external_payloads() -> 
 }
 
 #[test]
-fn mounted_wither_skeleton_with_custom_equipment_drop_chances_activates() -> io::Result<()> {
+fn mounted_non_v4_wither_skeleton_keeps_equipment_drop_chances() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();
     let terrain = path.join("region");
@@ -889,6 +889,8 @@ fn mounted_wither_skeleton_with_custom_equipment_drop_chances_activates() -> io:
         false,
     )?;
     let mut fields = mob.save();
+    let uuid = [0x12; 16];
+    fields.insert("UUID", Tag::IntArray(vec![0x12121212; 4]));
     let chances = Tag::Compound(
         [("mainhand", Tag::Float(0.25f32.to_bits()))]
             .into_iter()
@@ -921,7 +923,7 @@ fn mounted_wither_skeleton_with_custom_equipment_drop_chances_activates() -> io:
     let restored = active
         .iter()
         .flat_map(|group| group.iter())
-        .find(|resident| resident.uuid == mob.uuid)
+        .find(|resident| resident.uuid == uuid)
         .expect("mounted wither skeleton was not activated");
     assert_eq!(restored.equipped_item(0), mob.equipped_item(0));
     assert_eq!(restored.save().get("drop_chances"), Some(&chances));

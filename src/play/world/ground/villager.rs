@@ -42,6 +42,9 @@ impl Ground {
         carrier: i32,
         remainder: Option<Item>,
     ) -> io::Result<bool> {
+        if !expected.can_mob_pickup() {
+            return Ok(false);
+        }
         let Some(mut count) = expected.item().map(|i| i.count) else {
             return Ok(false);
         };

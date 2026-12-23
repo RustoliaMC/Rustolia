@@ -327,21 +327,33 @@ impl Player {
     pub(super) fn resume_ride(
         &mut self,
         session: &mut Session<'_>,
-        data: &crate::player_data::PlayerData,
+        data: &mut crate::player_data::PlayerData,
     ) -> io::Result<()> {
-        let Some(parked) = session.world.parked_mount(data.uuid) else {
-            return Ok(());
-        };
-        let seat = Ride::seat(session, parked.id());
-        let ride = !self.dead()
+        let can_ride = !self.dead()
             && self.ride.is_none()
             && self.abilities.mode != GameMode::Spectator
-            && data.native_mount() == Some(parked.uuid());
-        if let Some(restored) =
-            session
-                .world
-                .resume_mount(&session.view, &seat, self.pose.pos, ride)?
-        {
+            && data.dimension_key() == session.world.dimension_key();
+        let restored = if let Some(parked) = session.world.parked_mount(data.uuid) {
+            let seat = Ride::seat(session, parked.id());
+            let ride = can_ride && data.native_mount() == Some(parked.uuid());
+            session.world.resume_mount(&session.view, &seat, self.pose.pos, ride)?
+                .map(|mount| (seat, mount))
+        } else if can_ride && let Some((attach, entity)) = data.java_mount() {
+            let result = session.world.resume_java_mount(
+                &session.view,
+                session.slot,
+                self.pose.pos,
+                attach,
+                entity,
+            )?;
+            if result.is_some() && !self.disable_player_saving {
+                data.consume_java_mount();
+            }
+            result
+        } else {
+            None
+        };
+        if let Some((seat, restored)) = restored {
             let (vehicle, pose) = match restored {
                 world::Parked::Animal(mob) => (Vehicle::Animal(mob.kind), mob.pose),
                 world::Parked::Boat(boat, _) => {

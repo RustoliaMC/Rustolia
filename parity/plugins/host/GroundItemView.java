@@ -1,4 +1,5 @@
 import io.netty.buffer.Unpooled;
+import java.util.UUID;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Location;
@@ -19,15 +20,21 @@ final class GroundItemView {
     final ItemStack original;
     private org.bukkit.inventory.ItemStack stack;
     private boolean replaced;
+    private int delay;
+    private UUID owner, thrower;
+    private boolean mobPickup;
+    private boolean delayEdited, ownerEdited, throwerEdited, mobPickupEdited;
 
     GroundItemView(RegistryFriendlyByteBuf bytes, org.bukkit.World world, boolean published) {
         int id = bytes.readInt();
         var uuid = bytes.readUUID();
         double x = bytes.readDouble(), y = bytes.readDouble(), z = bytes.readDouble();
         var velocity = new Vector(bytes.readDouble(), bytes.readDouble(), bytes.readDouble());
-        int delay = bytes.readShort();
-        var owner = bytes.readBoolean() ? bytes.readUUID() : null;
-        var thrower = bytes.readBoolean() ? bytes.readUUID() : null;
+        delay = bytes.readShort();
+        int flags = bytes.readUnsignedByte();
+        owner = (flags & 1) != 0 ? bytes.readUUID() : null;
+        mobPickup = (flags & 2) == 0;
+        thrower = bytes.readBoolean() ? bytes.readUUID() : null;
         original = ItemStack.OPTIONAL_STREAM_CODEC.decode(bytes);
         if (original.isEmpty()) throw new IllegalStateException("Missing proposed item");
         stack = CraftItemStack.asBukkitCopy(original);
@@ -35,8 +42,18 @@ final class GroundItemView {
         doReturn(id).when(view).getEntityId();
         doReturn(uuid).when(view).getUniqueId();
         doReturn(published).when(view).isValid();
-        doReturn(owner).when(view).getOwner();
-        doReturn(thrower).when(view).getThrower();
+        doAnswer(call -> owner).when(view).getOwner();
+        doAnswer(call -> thrower).when(view).getThrower();
+        doAnswer(call -> {
+            owner = call.getArgument(0);
+            ownerEdited = true;
+            return null;
+        }).when(view).setOwner(nullable(UUID.class));
+        doAnswer(call -> {
+            thrower = call.getArgument(0);
+            throwerEdited = true;
+            return null;
+        }).when(view).setThrower(nullable(UUID.class));
         doReturn(EntityType.ITEM).when(view).getType();
         doReturn(world).when(view).getWorld();
         doReturn(x).when(view).getX();
@@ -44,8 +61,22 @@ final class GroundItemView {
         doReturn(z).when(view).getZ();
         doAnswer(call -> new Location(world, x, y, z)).when(view).getLocation();
         doAnswer(call -> velocity.clone()).when(view).getVelocity();
-        doReturn(delay).when(view).getPickupDelay();
-        doReturn(delay != Short.MAX_VALUE).when(view).canPlayerPickup();
+        doAnswer(call -> delay).when(view).getPickupDelay();
+        doAnswer(call -> delay != Short.MAX_VALUE).when(view).canPlayerPickup();
+        doAnswer(call -> {
+            setDelay(Math.clamp(call.<Integer>getArgument(0), Short.MIN_VALUE, Short.MAX_VALUE));
+            return null;
+        }).when(view).setPickupDelay(anyInt());
+        doAnswer(call -> {
+            setDelay(call.<Boolean>getArgument(0) ? 0 : Short.MAX_VALUE);
+            return null;
+        }).when(view).setCanPlayerPickup(anyBoolean());
+        doAnswer(call -> mobPickup).when(view).canMobPickup();
+        doAnswer(call -> {
+            mobPickup = call.getArgument(0);
+            mobPickupEdited = true;
+            return null;
+        }).when(view).setCanMobPickup(anyBoolean());
         doAnswer(call -> stack).when(view).getItemStack();
         doAnswer(call -> {
             org.bukkit.inventory.ItemStack item = call.getArgument(0);
@@ -53,6 +84,30 @@ final class GroundItemView {
             replaced = true;
             return null;
         }).when(view).setItemStack(any(org.bukkit.inventory.ItemStack.class));
+    }
+
+    private void setDelay(int ticks) {
+        delay = ticks;
+        delayEdited = true;
+    }
+
+    boolean pickupChanged() {
+        return delayEdited || ownerEdited || throwerEdited || mobPickupEdited;
+    }
+
+    String pickupEdits() {
+        return (delayEdited ? delay : "-") + ":"
+            + (ownerEdited ? String.valueOf(owner) : "-") + ":"
+            + (throwerEdited ? String.valueOf(thrower) : "-") + ":"
+            + (mobPickupEdited ? Boolean.toString(mobPickup) : "-");
+    }
+
+    String reply(String action, boolean fly, long stackEdit) {
+        return action + " " + fly + " " + stackEdit + " " + pickupEdits();
+    }
+
+    static org.bukkit.World eventWorld(LiveHost host, RegistryFriendlyByteBuf bytes) {
+        return host.worlds.world(bytes.readUnsignedByte());
     }
 
     static final ThreadLocal<org.bukkit.entity.Item> child = new ThreadLocal<>();
@@ -148,15 +203,15 @@ final class GroundItemView {
         var bytes = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length),
             CraftRegistry.getMinecraftRegistry());
         try {
-            var drop = new GroundItemView(bytes, player.getWorld(), false);
+            var drop = new GroundItemView(bytes, eventWorld(host, bytes), false);
             if (bytes.isReadable() || !drop.owned(host) || drop.view.getPickupDelay() != 0
                 || !drop.original.is(net.minecraft.world.item.Items.WITHER_ROSE)
-                || drop.original.getCount() != 1) return "cancel false 0";
+                || drop.original.getCount() != 1) return drop.reply("cancel", false, 0);
             var event = new org.bukkit.event.entity.EntityDropItemEvent(player, drop.view);
             host.manager.callEvent(event);
             long edit = drop.change();
-            if (event.isCancelled() || edit < 0 || edit == 1) return "cancel false 0";
-            return "drop false " + edit;
+            if (event.isCancelled() || edit < 0 || edit == 1) return drop.reply("cancel", false, 0);
+            return drop.reply("drop", false, edit);
         } finally {
             bytes.release();
         }
@@ -166,13 +221,13 @@ final class GroundItemView {
         var bytes = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length),
             CraftRegistry.getMinecraftRegistry());
         try {
-            var drop = new GroundItemView(bytes, host.blocks.world, false);
+            var drop = new GroundItemView(bytes, eventWorld(host, bytes), false);
             if (bytes.isReadable()) throw new IllegalStateException("Unexpected throw bytes");
             var event = new PlayerDropItemEvent(player, drop.view);
             host.manager.callEvent(event);
             long edit = drop.change();
-            if (edit < 0 || edit == 1) return "cancel false 0";
-            return (event.isCancelled() ? "cancel" : "drop") + " false " + edit;
+            if (edit < 0 || edit == 1) return drop.reply("cancel", false, 0);
+            return drop.reply(event.isCancelled() ? "cancel" : "drop", false, edit);
         } finally {
             bytes.release();
         }

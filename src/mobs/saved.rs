@@ -532,9 +532,6 @@ impl Mob {
             _ => return Err(invalid("invalid slime data")),
         };
         let uuid = record.uuid;
-        if uuid[6] >> 4 != 4 || uuid[8] >> 6 != 2 {
-            return Err(invalid("invalid mob UUID"));
-        }
         let Some(&Tag::Float(bits)) = tag.get("Health") else {
             return Err(invalid("missing mob health"));
         };

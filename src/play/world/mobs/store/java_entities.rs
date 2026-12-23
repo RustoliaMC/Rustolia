@@ -380,6 +380,72 @@ impl JavaTree {
         self.passengers.iter().all(|p| p.approve(sim, chunk))
     }
 
+    fn login_attachment(
+        &mut self,
+        uuid: Uuid,
+        player: i32,
+        profile: Uuid,
+        sim: &Simulation,
+        chunks: &Chunks,
+    ) -> Option<(Arc<crate::mobs::Seat>, Parked)> {
+        if let Entity::Mob(mob) = &mut self.entity
+            && mob.uuid == uuid
+        {
+            let seat = Arc::new(crate::mobs::Seat::new(mob.id, player, profile));
+            if mob.health <= 0.
+                || !husbandry::ride::Hook::from_sim(sim, &seat)
+                    .is_none_or(|hook| hook.fire(chunks, mob, true, true))
+            {
+                return None;
+            }
+            if mob.mob_passenger().is_none() {
+                mob.brain.rider = Arc::downgrade(&seat);
+            } else if mob.kind.camel() && mob.camel.rear_mob.is_none() {
+                mob.camel.rear = Arc::downgrade(&seat);
+            } else {
+                return None;
+            }
+            return Some((seat, Parked::Animal(Arc::new((**mob).clone()))));
+        }
+        if let Entity::Boat(boat) = &mut self.entity
+            && boat.uuid == uuid
+        {
+            let seat = Arc::new(crate::mobs::Seat::new(boat.id, player, profile));
+            if self.passengers.len() >= boat.mob_capacity()
+                || !husbandry::ride::Hook::from_sim(sim, &seat)
+                    .is_none_or(|hook| hook.boat(chunks, boat, true, true))
+            {
+                return None;
+            }
+            boat.attach_saved(&seat);
+            return Some((seat, Parked::Boat(Arc::new(boat.clone()), None)));
+        }
+        self.passengers
+            .iter_mut()
+            .find_map(|rider| rider.login_attachment(uuid, player, profile, sim, chunks))
+    }
+
+    fn approve_login(
+        &self,
+        sim: &Simulation,
+        chunk: &Arc<ChunkData>,
+        player: i32,
+        profile: Uuid,
+    ) -> bool {
+        let allowed = match &self.entity {
+            Entity::Mob(mob) => {
+                sim.approve_creature(mob, CreatureSpawnReason::Mount, || chunk.clone())
+            }
+            Entity::Boat(boat) => {
+                let seat = crate::mobs::Seat::new(boat.id, player, profile);
+                husbandry::ride::Hook::from_sim(sim, &seat)
+                    .is_none_or(|hook| hook.create_boat(boat, chunk.clone()))
+            }
+            _ => true,
+        };
+        allowed && self.passengers.iter().all(|p| p.approve_login(sim, chunk, player, profile))
+    }
+
     fn assign_ids(&mut self, sim: &Simulation) -> io::Result<()> {
         let id = if matches!(&self.entity, Entity::Resident(a) if matches!(a.pending.as_deref(), Some(Resident::Dragon(_))))
         {
@@ -481,6 +547,142 @@ impl JavaTree {
             rider.publish_nodes(sim, mobs);
         }
     }
+}
+
+// Player files own Java RootVehicle entities until the owner publishes the
+// entire tree. Use the same UUID barrier as explicit-identity summons.
+impl World {
+    pub(in crate::play) fn resume_java_mount(
+        &self,
+        view: &View,
+        slot: &roster::Slot,
+        feet: [f64; 3],
+        attach: Uuid,
+        fields: &Compound,
+    ) -> io::Result<Option<(Arc<crate::mobs::Seat>, Parked)>> {
+        let (Some(sim), Some(ground)) = (self.mobs.get(), self.ground.get()) else {
+            return Ok(None);
+        };
+        let (player, profile) = (slot.id, slot.profile_id);
+        let mut fields = fields.clone();
+        let mut seen = HashSet::new();
+        let Ok(cell) = login_positions(
+            &mut fields,
+            feet,
+            None,
+            self.save.uid(),
+            profile,
+            &mut seen,
+            0,
+        ) else {
+            return Ok(None);
+        };
+        if !seen.contains(&attach) || !ground.writable_entities(cell) {
+            return Ok(None);
+        }
+        let mut tree = match JavaTree::load(
+            &fields,
+            &sim.registry,
+            sim.painting_variants.dimensions(),
+            self.dimension(),
+        ) {
+            Ok(tree) => tree,
+            Err(_) => return Ok(None),
+        };
+        let simulation = self.mobs.clone();
+        let live = self.live.clone();
+        self.ground_call(view, Some(slot), move |ground, chunks, claim| {
+            let sim = simulation.get().unwrap();
+            let Some(loaded) = chunks.get(&cell).filter(|c| c.editable && !c.copied) else {
+                return claim.respond(None);
+            };
+            let valid_player = || sim.players.shot_player(player, &live) == Some(profile);
+            let identities_available = || {
+                !seen.iter().any(|&uuid| sim.reserved(uuid) || ground.has_identity(uuid))
+            };
+            if !live.owns(cell) || !valid_player() {
+                return claim.respond(None);
+            }
+            {
+                let _guard = sim.rewards.read().unwrap();
+                if !identities_available() {
+                    return claim.respond(None);
+                }
+            }
+            tree.assign_ids(sim)?;
+            let chunk = loaded.chunk.read().unwrap().clone();
+            if !tree.approve_login(sim, &chunk, player, profile) {
+                return claim.respond(None);
+            }
+            let Some(ride) = tree.login_attachment(attach, player, profile, sim, chunks) else {
+                return claim.respond(None);
+            };
+            let _publication = sim.rewards.write().unwrap();
+            if !valid_player() || !identities_available() {
+                return claim.respond(None);
+            }
+            claim.commit(|| {
+                tree.publish_assigned(sim);
+                Ok(Some(ride))
+            })
+        })
+    }
+}
+
+fn login_positions(
+    fields: &mut Compound,
+    feet: [f64; 3],
+    parent: Option<EntityPose>,
+    world: Option<Uuid>,
+    player: Uuid,
+    seen: &mut HashSet<Uuid>,
+    depth: usize,
+) -> io::Result<ChunkPos> {
+    let record = EntityRecord::read(fields)?;
+    if depth >= 30
+        || seen.len() >= 16_384
+        || record.uuid == player
+        || !seen.insert(record.uuid)
+        || !record.persist
+        || matches!(record.id.as_str(), "minecraft:item_frame" | "minecraft:glow_item_frame")
+        || record.world_uuid.is_some_and(|uuid| world != Some(uuid))
+    {
+        return Err(invalid("invalid login vehicle identity or world"));
+    }
+    let mut pose = record.pose;
+    let distance = pose
+        .pos
+        .into_iter()
+        .zip(feet)
+        .map(|(a, b)| (a - b).powi(2))
+        .sum::<f64>();
+    if distance > 25. {
+        pose.pos = feet;
+    }
+    // Keep a recursively published tree on a single owner even when the
+    // saved passenger offsets cross a chunk boundary.
+    if let Some(parent) = parent && pose.chunk() != parent.chunk() {
+        pose.pos = parent.pos;
+    }
+    if !game::allowed(pose.pos) {
+        return Err(invalid("invalid login vehicle position"));
+    }
+    fields.insert(
+        "Pos",
+        Tag::List(pose.pos.map(|v| Tag::Double(v.to_bits())).into()),
+    );
+    if let Some(passengers) = fields.get_mut("Passengers") {
+        let Tag::List(passengers) = passengers else {
+            return Err(invalid("invalid login vehicle passengers"));
+        };
+        for entry in passengers {
+            let Tag::Compound(passenger) = entry else {
+                return Err(invalid("invalid login vehicle passenger"));
+            };
+            login_positions(passenger, feet, Some(pose), world, player, seen, depth + 1)?;
+        }
+    }
+    Ok(pose.chunk())
 }
 
 struct Saved {
@@ -988,3 +1190,88 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod adoption_tests;
+
+#[test]
+fn java_login_attaches_to_nested_passenger_and_refuses_duplicate_publication() -> io::Result<()> {
+    use crate::play::{Profile, Roster};
+    use crate::properties::GameMode;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let settings = PlaySettings::default();
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), settings.rate)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(dir.path(), registry.clone(), Default::default(), Default::default())?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(dir.path(), registry, roster.entities(), &settings, false)?;
+    let profile = Profile {
+        name: "Rider".into(),
+        id: [9; 16],
+        properties: vec![],
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let feet = world.spawn().pos;
+    let pose = EntityPose {
+        pos: feet,
+        ..Default::default()
+    };
+    let (view, _) = world.watch(pose.chunk())?;
+    slot.stage(
+        roster::Pose { pos: feet, ..Default::default() },
+        Default::default(),
+        GameMode::Survival,
+        Default::default(),
+    );
+    slot.set_mob_active(true);
+    let (tx, rx) = mpsc::channel();
+    assert!(slot.entity_handle().execute(2, move |_| {
+        let _ = tx.send(());
+    }, None));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let horse_uuid = [4; 16];
+    let mut horse = Mob::new(2, Kind::Horse, pose, true)?;
+    horse.uuid = horse_uuid;
+    let mut cart_uuid = [3; 16];
+    cart_uuid[6] = 0x43;
+    cart_uuid[8] = 0x83;
+    let cart = Boat::new(1, cart_uuid, Boat::CART, pose);
+    let mut saved = cart.saved_vehicle()?;
+    saved.insert("Passengers", Tag::List(vec![Tag::Compound(horse.save())]));
+    let sync = |attach, fields: &Compound| world.resume_java_mount(&view, &slot, feet, attach, fields);
+    let mut wrong_world = saved.clone();
+    wrong_world.insert("WorldUUIDMost", Tag::Long(1));
+    wrong_world.insert("WorldUUIDLeast", Tag::Long(2));
+    assert!(sync(horse_uuid, &wrong_world)?.is_none());
+    assert!(sync([7; 16], &saved)?.is_none());
+
+    let (seat, mount) = sync(horse_uuid, &saved)?.expect("nested attach was not restored");
+    assert_eq!(mount.uuid(), horse_uuid);
+    assert_eq!(mount.id(), seat.entity);
+    let Parked::Animal(horse) = mount else {
+        panic!("attached to cart instead of its passenger");
+    };
+    assert!(horse.brain.cart.is_some());
+    assert!(horse.carries_player(&seat));
+    drop(seat);
+    drop(slot);
+    let reconnect = roster.reserve(&world, &profile)?.unwrap();
+    let (tx, rx) = mpsc::channel();
+    assert!(reconnect.entity_handle().execute(2, move |_| {
+        let _ = tx.send(());
+    }, None));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(world.resume_java_mount(&view, &reconnect, feet, horse_uuid, &saved)?.is_none());
+    assert_eq!(
+        world.mob_snapshot(pose.chunk()).iter().flat_map(|g| g.iter())
+            .filter(|mob| mob.uuid == horse_uuid).count(),
+        1,
+    );
+    drop(reconnect);
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}

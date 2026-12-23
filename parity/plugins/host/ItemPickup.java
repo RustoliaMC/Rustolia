@@ -15,27 +15,27 @@ final class ItemPickup {
             CraftRegistry.getMinecraftRegistry());
         try {
             int remaining = bytes.readUnsignedByte();
-            var drop = new GroundItemView(bytes, host.blocks.world, true);
+            var drop = new GroundItemView(bytes, GroundItemView.eventWorld(host, bytes), true);
             var item = drop.view;
             int size = drop.original.getCount();
             if (bytes.isReadable() || remaining > size) throw new IllegalStateException("Invalid pickup");
             var attempt = new PlayerAttemptPickupItemEvent(player, item, remaining);
             host.manager.callEvent(attempt);
-            if (attempt.isCancelled()) return "cancel " + attempt.getFlyAtPlayer() + " 0";
-            if (remaining == size) return "pickup false 0";
+            if (attempt.isCancelled()) return drop.reply("cancel", attempt.getFlyAtPlayer(), 0);
+            if (remaining == size || item.getPickupDelay() > 0) return drop.reply("pickup", false, 0);
             drop.temporaryCount(size - remaining);
             var legacy = new PlayerPickupItemEvent(player, item, remaining);
             legacy.setCancelled(!player.getCanPickupItems());
             host.manager.callEvent(legacy);
-            if (legacy.isCancelled()) return "cancel " + legacy.getFlyAtPlayer() + " 0";
+            if (legacy.isCancelled()) return drop.reply("cancel", legacy.getFlyAtPlayer(), 0);
             var event = new EntityPickupItemEvent(player, item, remaining);
             event.setCancelled(!player.getCanPickupItems());
             host.manager.callEvent(event);
-            if (event.isCancelled()) return "cancel false 0";
+            if (event.isCancelled()) return drop.reply("cancel", false, 0);
             drop.temporaryCount(size);
             long change = drop.change();
-            if (change < 0 || change == 1) return "cancel false 0";
-            return "pickup " + legacy.getFlyAtPlayer() + " " + change;
+            if (change < 0 || change == 1) return drop.reply("cancel", false, 0);
+            return drop.reply("pickup", legacy.getFlyAtPlayer(), change);
         } finally {
             bytes.release();
         }

@@ -9,7 +9,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.block.BlockDropItemEvent;
 
 /** A prepared entity has an ID and UUID but has not entered the world.
- * Only edits to stacks and removal of proposed entities cross the bridge. */
+ * Stack and pickup edits are applied before publication. */
 final class BlockDrops {
     static String dispatch(LiveHost host, Player player, byte[] data, int length) {
         var bytes = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length),
@@ -43,8 +43,8 @@ final class BlockDrops {
             for (var drop : pending) {
                 long edit = original.get(drop.view) ? drop.change() : 1;
                 if (edit < 0) return "cancel";
-                changed |= edit != 0;
-                reply.append(' ').append(edit);
+                changed |= edit != 0 || drop.pickupChanged();
+                reply.append(' ').append(edit).append(' ').append(drop.pickupEdits());
             }
             return changed ? reply.toString() : "keep";
         } finally {

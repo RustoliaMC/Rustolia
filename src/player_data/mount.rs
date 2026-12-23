@@ -1,5 +1,5 @@
-//! RootVehicle mirrors one native vehicle. The region checkpoint owns the
-//! entity and its equipment, including after an interrupted pair of saves.
+//! Native mounts are mirrored in the player file. Java mounts carry their
+//! entity tree in the player file until it is restored to the level.
 use super::*;
 use crate::auxiliary::EntityRecord;
 use crate::crypto::sha256;
@@ -26,6 +26,31 @@ impl PlayerData {
         };
         let uuid = EntityRecord::read(entity).ok()?.uuid;
         (vehicle.get("Attach") == Some(&uuid_tag(uuid))).then_some(uuid)
+    }
+
+    pub(crate) fn java_mount(&self) -> Option<([u8; 16], &Compound)> {
+        // A mismatched native checksum never authorizes spawning from a mirror.
+        if self.root.get(CHECKSUM).is_some() || self.is_imported() {
+            return None;
+        }
+        let Tag::Compound(vehicle) = self.root.get("RootVehicle")? else {
+            return None;
+        };
+        let Tag::IntArray(parts) = vehicle.get("Attach")? else {
+            return None;
+        };
+        let parts: &[i32; 4] = parts.as_slice().try_into().ok()?;
+        let attach = std::array::from_fn(|i| parts[i / 4].to_be_bytes()[i % 4]);
+        let Tag::Compound(entity) = vehicle.get("Entity")? else {
+            return None;
+        };
+        Some((attach, entity))
+    }
+
+    pub(crate) fn consume_java_mount(&mut self) {
+        if self.java_mount().is_some() {
+            self.root.remove("RootVehicle");
+        }
     }
 
     pub(crate) fn set_native_mount(
@@ -55,4 +80,26 @@ impl PlayerData {
         }
         Ok(())
     }
+}
+
+#[test]
+fn vanilla_mount_reads_passenger_attach_and_native_mirror_is_ineligible() -> io::Result<()> {
+    let uuid = [7; 16];
+    let attach = [8; 16];
+    let pose = crate::auxiliary::EntityPose::default();
+    let passenger = EntityRecord::create("minecraft:horse", attach, pose)?;
+    let mut entity = EntityRecord::create("minecraft:minecart", [9; 16], pose)?;
+    entity.insert("Passengers", Tag::List(vec![Tag::Compound(passenger)]));
+    let mut data = PlayerData::new_creative("Rider", uuid, PlayerPose::default())?;
+    let mut mount = Compound::new();
+    mount.insert("Attach", uuid_tag(attach));
+    mount.insert("Entity", Tag::Compound(entity.clone()));
+    data.root.insert("RootVehicle", Tag::Compound(mount));
+    assert_eq!(data.java_mount(), Some((attach, &entity)));
+    data.root.insert(CHECKSUM, Tag::ByteArray(vec![0; 32]));
+    assert!(data.java_mount().is_none());
+    data.root.remove(CHECKSUM);
+    data.consume_java_mount();
+    assert!(data.as_nbt().get("RootVehicle").is_none());
+    Ok(())
 }

@@ -2878,18 +2878,23 @@ pub enum BlockDropReply {
     /// One entry per proposed entity. None removes that entity. Invalid
     /// batches are discarded in full before anything is published.
     Replace(Vec<Option<Item>>),
+    Edit(Vec<(Option<Item>, crate::drops::PickupEdits)>),
 }
 
 impl BlockDropReply {
     pub(super) fn apply(self, items: &mut Vec<GroundItem>, registry: &RegistrySnapshot) {
         match self {
             Self::Keep => (),
-            Self::Replace(stacks) if items.len() == stacks.len() => {
-                for (drop, stack) in items.iter_mut().zip(stacks) {
+            Self::Replace(stacks) => Self::Edit(
+                stacks.into_iter().map(|stack| (stack, Default::default())).collect(),
+            ).apply(items, registry),
+            Self::Edit(edits) if items.len() == edits.len() => {
+                for (drop, (stack, pickup)) in items.iter_mut().zip(edits) {
                     if drop.replace_stack(stack, registry).is_err() {
                         items.clear();
                         return;
                     }
+                    drop.apply_pickup_edits(pickup);
                 }
                 items.retain(|drop| !drop.is_removed());
             }

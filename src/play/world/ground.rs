@@ -1002,6 +1002,10 @@ impl Ground {
         id
     }
 
+    pub(super) fn item_event_view(&self, item: &GroundItem) -> Box<GroundItem> {
+        Box::new(item.for_event(self.dimension))
+    }
+
     /// Inventory overflow has the same event as a hand throw but no
     /// Thrower tag. A veto or invalid replacement leaves the caller's
     /// staged inventory and block entity untouched.
@@ -1016,13 +1020,16 @@ impl Ground {
             drop.clear_thrower();
         }
         let mut reply = controls.map_or_else(ControlReply::default, |controls| {
-            controls(id, PlayerControl::DropItem(Box::new(drop.clone())))
+            controls(id, PlayerControl::DropItem(self.item_event_view(drop)))
         });
         if let Some(stack) = reply.ground_item.clone()
             && drop.replace_stack(Some(stack), &self.registry).is_err()
         {
             reply.cancelled = true;
             reply.ground_item = None;
+        }
+        if !reply.cancelled {
+            drop.apply_pickup_edits(reply.ground_pickup);
         }
         reply
     }

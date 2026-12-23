@@ -1784,7 +1784,7 @@ fn run_session(
         player.publish_attributes(&mut session)?;
     }
     player.send_inventory(session.conn, registry)?;
-    let mut resume_ride = world.parked_mount(profile.id).is_some();
+    let mut resume_ride = world.parked_mount(profile.id).is_some() || data.java_mount().is_some();
     let mut checkpoints = slot.register_saves();
     // Ender pearl chunk tickets belong to the thrower's login and the
     // projectile's level. Keep them while the player travels via a portal.
@@ -1934,7 +1934,7 @@ fn run_session(
                 && !player.waiting
             {
                 resume_ride = false;
-                player.resume_ride(&mut session, &data)?;
+                player.resume_ride(&mut session, &mut data)?;
             }
             if session.player_details {
                 for index in slot.receive_mending(&mut player.inventory) {

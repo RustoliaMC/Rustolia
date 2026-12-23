@@ -99,6 +99,8 @@ pub struct GroundItem {
     pub(crate) on_fire: bool,
     pub(crate) hits: u32,
     pickup_delay: i16,
+    can_mob_pickup: bool,
+    event_dimension: Option<crate::level::BuiltinDimension>,
     thrower: Option<[u8; 16]>,
     target: Option<[u8; 16]>,
     invulnerable: bool,
@@ -106,6 +108,15 @@ pub struct GroundItem {
     no_gravity: bool,
     friction: Option<bool>,
     source: Option<Arc<Compound>>,
+}
+
+/// Explicit plugin changes to the pickup state of a dropped item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PickupEdits {
+    pub delay: Option<i16>,
+    pub owner: Option<Option<[u8; 16]>>,
+    pub thrower: Option<Option<[u8; 16]>>,
+    pub mobs: Option<bool>,
 }
 
 pub(crate) fn stack_limit(item: &Item, registry: &RegistrySnapshot) -> io::Result<u8> {
@@ -166,6 +177,8 @@ impl GroundItem {
             on_fire: false,
             hits: 0,
             pickup_delay: 0,
+            can_mob_pickup: true,
+            event_dimension: None,
             thrower: None,
             target: None,
             invulnerable: false,
@@ -534,6 +547,31 @@ impl GroundItem {
     }
     pub fn set_pickup_delay(&mut self, delay: i16) {
         self.pickup_delay = delay;
+    }
+    pub fn can_mob_pickup(&self) -> bool {
+        self.can_mob_pickup
+    }
+    pub fn event_dimension(&self) -> Option<crate::level::BuiltinDimension> {
+        self.event_dimension
+    }
+    pub(crate) fn for_event(&self, dimension: crate::level::BuiltinDimension) -> Self {
+        let mut copy = self.clone();
+        copy.event_dimension = Some(dimension);
+        copy
+    }
+    pub(crate) fn apply_pickup_edits(&mut self, edits: PickupEdits) {
+        if let Some(delay) = edits.delay {
+            self.set_pickup_delay(delay);
+        }
+        if let Some(owner) = edits.owner {
+            self.set_target(owner);
+        }
+        if let Some(thrower) = edits.thrower {
+            self.thrower = thrower;
+        }
+        if let Some(mobs) = edits.mobs {
+            self.can_mob_pickup = mobs;
+        }
     }
     pub fn thrower(&self) -> Option<[u8; 16]> {
         self.thrower

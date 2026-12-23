@@ -46,7 +46,8 @@ final class EntityMutationProbe {
         projectiles(host, player);
         targets(host, player);
         itemData(player.getWorld());
-        net.minecraft.server.Bootstrap.realStdoutPrintln("PASS skull profiles, arrow launch, creative trident, fireball launch, cancellation, target replacement, item PDC");
+        itemPickupPolicy();
+        net.minecraft.server.Bootstrap.realStdoutPrintln("PASS skull profiles, arrow launch, creative trident, fireball launch, cancellation, target replacement, item PDC, item pickup policy and world");
     }
 
     private static void skull(CraftPlayer player, GameProfile profile) {
@@ -102,6 +103,55 @@ final class EntityMutationProbe {
             check(!drop.getPersistentDataContainer().has(key));
         } finally {
             levels.remove(world);
+            bytes.release();
+        }
+    }
+
+    private static void itemPickupPolicy() throws Exception {
+        var host = mock(LiveHost.class);
+        var worlds = mock(MountedWorlds.class);
+        var manager = mock(io.papermc.paper.plugin.manager.PaperPluginManagerImpl.class);
+        var player = mock(org.bukkit.entity.Player.class);
+        var nether = mock(World.class);
+        var owner = UUID.fromString("01020304-0506-0708-090a-0b0c0d0e0f10");
+        var worldField = LiveHost.class.getDeclaredField("worlds");
+        worldField.setAccessible(true);
+        worldField.set(host, worlds);
+        var managerField = LiveHost.class.getDeclaredField("manager");
+        managerField.setAccessible(true);
+        managerField.set(host, manager);
+        doReturn(nether).when(worlds).world(1);
+        doAnswer(call -> {
+            var event = (org.bukkit.event.player.PlayerAttemptPickupItemEvent) call.getArgument(0);
+            var item = event.getItem();
+            check(item.getWorld() == nether && item.getLocation().getWorld() == nether);
+            check(item.getOwner() == null && item.getThrower().equals(owner));
+            item.setOwner(owner);
+            item.setThrower(null);
+            item.setCanPlayerPickup(false);
+            check(!item.canPlayerPickup() && item.getPickupDelay() == Short.MAX_VALUE);
+            item.setCanPlayerPickup(true);
+            check(item.canPlayerPickup() && item.getPickupDelay() == 0);
+            item.setPickupDelay(200);
+            item.setCanMobPickup(false);
+            check(item.getPickupDelay() == 200 && !item.canMobPickup());
+            check(item.getOwner().equals(owner) && item.getThrower() == null);
+            event.setCancelled(true);
+            event.setFlyAtPlayer(false);
+            return null;
+        }).when(manager).callEvent(any(org.bukkit.event.player.PlayerAttemptPickupItemEvent.class));
+        var bytes = new RegistryFriendlyByteBuf(Unpooled.buffer(), CraftRegistry.getMinecraftRegistry());
+        try {
+            bytes.writeByte(0).writeByte(1).writeInt(35).writeUUID(UUID.randomUUID());
+            for (double v : new double[] {0, 65, 0, 0, 0, 0}) bytes.writeDouble(v);
+            bytes.writeShort(0).writeBoolean(false).writeBoolean(true).writeUUID(owner);
+            net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.encode(bytes,
+                new net.minecraft.world.item.ItemStack(Items.STONE));
+            var packet = new byte[bytes.readableBytes()];
+            bytes.readBytes(packet);
+            check(ItemPickup.dispatch(host, player, packet, packet.length)
+                .equals("cancel false 0 200:" + owner + ":null:false"));
+        } finally {
             bytes.release();
         }
     }

@@ -220,16 +220,6 @@ impl Decoder {
         if !allow_reordering && body.timestamp < chain.timestamp {
             return Err("chat.disabled.out_of_order_chat");
         }
-        // MessageValidator parity: a signed payload whose timestamp drifts
-        // more than the five-minute window from the clock in either direction
-        // is rejected. `abs_diff` keeps the subtraction overflow-safe for a
-        // crafted timestamp (e.g. `i64::MIN`/`i64::MAX`). The link index is
-        // consumed above so the chain stays broken for the remainder of the
-        // connection.
-        if body.timestamp.abs_diff(now) > MESSAGE_VALIDITY_MILLIS as u64 {
-            return Err("chat.disabled.message_too_old");
-        }
-        chain.timestamp = body.timestamp;
         let mut digest = Sha256::new();
         digest.update(1i32.to_be_bytes());
         digest.update(sender);
@@ -249,6 +239,12 @@ impl Decoder {
         {
             return Err("chat.disabled.invalid_signature");
         }
+        if expired_on_server(body.timestamp, now) {
+            crate::util_runtime::eventlog::log_error(
+                "[WARN] Received expired signed chat. Check client and server clock synchronization.",
+            );
+        }
+        chain.timestamp = body.timestamp;
         chain.next = index.checked_add(1);
         Ok(Arc::new(Message {
             sender,
@@ -261,6 +257,10 @@ impl Decoder {
             key: Some(chain.key.clone()),
         }))
     }
+}
+
+fn expired_on_server(timestamp: i64, now: i64) -> bool {
+    timestamp.saturating_add(MESSAGE_VALIDITY_MILLIS) < now
 }
 
 pub(crate) struct Body<'a> {
@@ -615,37 +615,17 @@ mod tests {
     }
 
     #[test]
-    fn timestamp_outside_the_five_minute_window_is_rejected() {
-        for delta in [
-            -(MESSAGE_VALIDITY_MILLIS + 1),
-            MESSAGE_VALIDITY_MILLIS + 1,
-            i64::from(i32::MIN),
-            i64::MAX / 2,
-        ] {
-            let fixture = make_fixture(i64::MAX);
+    fn clock_drift_keeps_valid_messages_in_the_signed_chain() {
+        let fixture = make_fixture(i64::MAX);
+        for first in [CLOCK - MESSAGE_VALIDITY_MILLIS - 1, CLOCK + MESSAGE_VALIDITY_MILLIS + 1] {
             let mut decoder = make_decoder(&fixture);
-            let timestamp = CLOCK + delta;
-            let signature = sign(&fixture.key, &preimage(0, 0, timestamp, "hi", &[]));
-            assert_eq!(
-                decoder
+            for (index, timestamp) in [(0, first), (1, CLOCK.max(first + 1))] {
+                let signature = sign(&fixture.key, &preimage(index, 0, timestamp, "hi", &[]));
+                let message = decoder
                     .unpack(SENDER, body("hi", timestamp, 0, signature, &[]), true, false)
-                    .unwrap_err(),
-                "chat.disabled.message_too_old",
-                "delta {delta}"
-            );
-        }
-        // The inclusive boundary still validates.
-        for delta in [-MESSAGE_VALIDITY_MILLIS, MESSAGE_VALIDITY_MILLIS] {
-            let fixture = make_fixture(i64::MAX);
-            let mut decoder = make_decoder(&fixture);
-            let timestamp = CLOCK + delta;
-            let signature = sign(&fixture.key, &preimage(0, 0, timestamp, "hi", &[]));
-            assert!(
-                decoder
-                    .unpack(SENDER, body("hi", timestamp, 0, signature, &[]), true, false)
-                    .is_ok(),
-                "delta {delta}"
-            );
+                    .unwrap();
+                assert_eq!(message.index, index);
+            }
         }
     }
 
@@ -729,23 +709,12 @@ mod tests {
         assert!(unsigned.key.is_none() && unsigned.signature.is_none());
     }
 
-    /// A crafted `body.timestamp` at the extremes must be rejected as too old
-    /// without overflowing the difference against the clock. Reordering is
-    /// permitted so the check under test is reached for `i64::MIN`.
     #[test]
-    fn extreme_timestamps_are_rejected_without_overflow() {
-        for timestamp in [i64::MIN, i64::MAX] {
-            let fixture = make_fixture(i64::MAX);
-            let mut decoder = make_decoder(&fixture);
-            let signature = sign(&fixture.key, &preimage(0, 0, timestamp, "hi", &[]));
-            assert_eq!(
-                decoder
-                    .unpack(SENDER, body("hi", timestamp, 0, signature, &[]), true, true)
-                    .unwrap_err(),
-                "chat.disabled.message_too_old",
-                "timestamp {timestamp}"
-            );
-        }
+    fn expiry_is_strictly_past_five_minutes_and_only_in_the_past() {
+        assert!(expired_on_server(CLOCK - MESSAGE_VALIDITY_MILLIS - 1, CLOCK));
+        assert!(!expired_on_server(CLOCK - MESSAGE_VALIDITY_MILLIS, CLOCK));
+        assert!(expired_on_server(i64::MIN, CLOCK));
+        assert!(!expired_on_server(i64::MAX, CLOCK));
     }
 
     /// `Decoder::initialize` mirrors `ProfilePublicKey.createValidated`: a key

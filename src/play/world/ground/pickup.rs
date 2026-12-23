@@ -231,24 +231,29 @@ impl Ground {
         let reply = controls(
             player,
             PlayerControl::PickupItem {
-                item: Box::new(candidate.clone()),
+                item: self.item_event_view(&candidate),
                 remaining: original - capacity,
             },
         );
         // Stage edits without touching the published item. A failed listener
         // replacement or inventory operation must leave both sides untouched.
         let mut item = candidate.clone();
+        item.apply_pickup_edits(reply.ground_pickup);
         let mut taken = false;
         if !reply.cancelled {
             if capacity == 0 {
-                item.set_pickup_delay(-1);
+                if reply.ground_pickup.delay.is_none() {
+                    item.set_pickup_delay(-1);
+                }
             } else {
                 if let Some(stack) = reply.ground_item
                     && item.replace_stack(Some(stack), &self.registry).is_err()
                 {
                     return claim.respond((inventory, reply.messages));
                 }
-                item.set_pickup_delay(0);
+                if reply.ground_pickup.delay.is_none() {
+                    item.set_pickup_delay(0);
+                }
                 taken = pickup(
                     &mut item,
                     uuid,
@@ -261,6 +266,7 @@ impl Ground {
             }
         }
         let mut thrower = None;
+        let source = item.thrower();
         claim.commit(|| {
             let mut state = self.state.lock().unwrap();
             let Some((list, index)) = state.items.get_mut(&cell).and_then(|list| {
@@ -270,6 +276,9 @@ impl Ground {
                 return Ok((previous, reply.messages));
             };
             if reply.cancelled {
+                if item != candidate {
+                    Arc::make_mut(list)[index] = item;
+                }
                 if reply.fly_at_player == Some(true) {
                     state.take(id, player, original);
                 }
@@ -288,7 +297,7 @@ impl Ground {
                 state.take(id, player, original);
             }
             if taken {
-                thrower = candidate.thrower();
+                thrower = source;
             }
             Ok((inventory, reply.messages))
         })?;
@@ -404,4 +413,60 @@ mod tests {
         assert!(end.items.is_empty());
         assert_eq!(end.collected, [(id, 7, 5)]);
     }
+}
+
+#[test]
+fn pickup_callback_mutates_native_policy_on_a_cancelled_attempt() -> io::Result<()> {
+    let mut registry = crate::registry::terrain_registry(&[]);
+    registry.test_items(&[("minecraft:diamond", 64, 0)]);
+    let mut ground = Ground::new(
+        Path::new(""),
+        Arc::new(registry),
+        Default::default(),
+        Default::default(),
+    );
+    ground.dimension = crate::level::BuiltinDimension::Nether;
+    let pos = [40.5, 64., 40.5];
+    let id = FIRST_ID;
+    let item = GroundItem::new(id, [1; 16], Item::new("diamond", 1)?, pos, [0.; 3], &ground.registry)?;
+    let cell = item.chunk();
+    ground.publish(vec![item]);
+    let collect = |controls: PlayerControls| {
+        let claim = Claim::new(None);
+        let result = ground.collect_one(
+            7,
+            [8; 16],
+            Attempt {
+                cell, id, area: PickupArea::new(crate::registry::CollisionBox::standing(pos)),
+                inventory: std::array::from_fn(|_| None), selected: 0, mode: GameMode::Survival,
+            },
+            &controls,
+            &claim,
+        );
+        claim.finish(result)
+    };
+    let (inventory, _) = collect(Arc::new(|_, event| {
+        let PlayerControl::PickupItem { item, .. } = event else { panic!("expected pickup") };
+        assert_eq!(item.event_dimension(), Some(crate::level::BuiltinDimension::Nether));
+        ControlReply {
+            cancelled: true,
+            ground_pickup: crate::drops::PickupEdits {
+                delay: Some(i16::MAX),
+                owner: Some(Some([8; 16])),
+                thrower: Some(Some([9; 16])),
+                mobs: Some(false),
+            },
+            ..Default::default()
+        }
+    }))?;
+    assert!(inventory.iter().all(Option::is_none));
+    let item = ground.state.lock().unwrap().items[&cell][0].clone();
+    assert_eq!(item.pickup_delay(), i16::MAX);
+    assert_eq!(item.target(), Some([8; 16]));
+    assert_eq!(item.thrower(), Some([9; 16]));
+    assert!(!item.can_mob_pickup());
+    assert!(!ground.villager_take(&item, 30, None)?);
+    let (inventory, _) = collect(Arc::new(|_, _| panic!("pickup disabled")))?;
+    assert!(inventory.iter().all(Option::is_none));
+    Ok(())
 }

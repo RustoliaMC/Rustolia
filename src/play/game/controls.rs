@@ -778,6 +778,7 @@ pub struct ControlReply {
     pub experience: Option<i32>,
     /// An explicitly replaced item on a player throw or pickup.
     pub ground_item: Option<Item>,
+    pub ground_pickup: crate::drops::PickupEdits,
     /// Collection animation for a pickup attempt.
     pub fly_at_player: Option<bool>,
     pub menu_edits: crate::menu::EventMenuEdits,

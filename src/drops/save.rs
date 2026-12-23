@@ -90,6 +90,8 @@ impl GroundItem {
             on_fire: false,
             hits: 0,
             pickup_delay: get_short("PickupDelay", 0)?,
+            can_mob_pickup: true,
+            event_dimension: None,
             thrower: uuid(root, "Thrower")?,
             target: uuid(root, "Owner")?,
             invulnerable: record.state.invulnerable,

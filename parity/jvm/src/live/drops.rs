@@ -1,9 +1,9 @@
-//! Pending block drops share the existing bounded owner exchange. Java sees
-//! the block after removal, while BlockDropItemEvent keeps its old snapshot.
+//! Item callbacks share the bounded owner exchange. BlockDropItemEvent
+//! retains the old block snapshot while Java sees the edited block.
 use super::{FRAME, Frame, ScopedFrame, live_access};
 use crate::commands::{Dispatch, exchange_bytes};
 use rustolia::chunk_wire::ChunkIds;
-use rustolia::drops::GroundItem;
+use rustolia::drops::{GroundItem, PickupEdits};
 use rustolia::play::{BlockDropEvents, BlockDropReply, BlockEvent, ControlReply};
 use rustolia::region::ChunkPos;
 use rustolia::registry::RegistrySnapshot;
@@ -92,12 +92,12 @@ fn dispatch(event: BlockEvent, drops: &[GroundItem], callback: Dispatch) -> Opti
     for entity in drops {
         let mut stack = entity.item().cloned();
         live.apply_item(&mut stack, changes.next()?.parse().ok()?)?;
-        result.push(stack);
+        result.push((stack, pickup_edits(changes.next()?)?));
     }
     changes
         .next()
         .is_none()
-        .then_some(BlockDropReply::Replace(result))
+        .then_some(BlockDropReply::Edit(result))
 }
 
 pub(super) fn encode(
@@ -111,11 +111,13 @@ pub(super) fn encode(
         input.extend(coord.to_be_bytes());
     }
     input.extend(entity.pickup_delay().to_be_bytes());
-    for id in [entity.target(), entity.thrower()] {
-        input.push(u8::from(id.is_some()));
-        if let Some(id) = id {
-            input.extend(id);
-        }
+    input.push(u8::from(entity.target().is_some()) | (u8::from(!entity.can_mob_pickup()) << 1));
+    if let Some(owner) = entity.target() {
+        input.extend(owner);
+    }
+    input.push(u8::from(entity.thrower().is_some()));
+    if let Some(thrower) = entity.thrower() {
+        input.extend(thrower);
     }
     rustolia::menu::write_stack(input, registry, entity.item()).ok()
 }
@@ -158,7 +160,11 @@ fn dispatch_item(
     } else {
         "drop"
     };
+    let Some(dimension) = item.event_dimension() else {
+        return reply;
+    };
     let mut input = Vec::from(remaining.as_slice());
+    input.push(super::dimensions::code(dimension));
     if encode(&mut input, item, &live.registry).is_none() {
         return reply;
     }
@@ -167,8 +173,8 @@ fn dispatch_item(
         return reply;
     };
     let mut fields = result.split(' ');
-    let (Some(decision), Some(fly), Some(stack), None) =
-        (fields.next(), fields.next(), fields.next(), fields.next())
+    let [Some(decision), Some(fly), Some(stack), Some(edits), None] =
+        std::array::from_fn(|_| fields.next())
     else {
         return reply;
     };
@@ -181,7 +187,64 @@ fn dispatch_item(
     {
         return reply;
     }
+    let Some(edits) = pickup_edits(edits) else {
+        return reply;
+    };
+    reply.ground_pickup = edits;
     reply.cancelled = decision != accept;
     reply.fly_at_player = remaining.map(|_| fly);
     reply
+}
+
+
+fn pickup_edits(edits: &str) -> Option<PickupEdits> {
+    fn optional<T>(field: &str, parse: impl FnOnce(&str) -> Option<T>) -> Option<Option<T>> {
+        if field == "-" {
+            Some(None)
+        } else {
+            parse(field).map(Some)
+        }
+    }
+    fn identity(field: &str) -> Option<Option<[u8; 16]>> {
+        if field == "null" {
+            return Some(None);
+        }
+        let mut parts = field.split('-');
+        let mut hex = String::with_capacity(32);
+        for size in [8, 4, 4, 4, 12] {
+            let part = parts.next()?;
+            if part.len() != size || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            hex.push_str(part);
+        }
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Some(u128::from_str_radix(&hex, 16).ok()?.to_be_bytes()))
+    }
+    let mut fields = edits.split(':');
+    let [Some(delay), Some(owner), Some(thrower), Some(mobs), None] =
+        std::array::from_fn(|_| fields.next())
+    else {
+        return None;
+    };
+    Some(PickupEdits {
+        delay: optional(delay, |n| n.parse().ok())?,
+        owner: optional(owner, identity)?,
+        thrower: optional(thrower, identity)?,
+        mobs: optional(mobs, |b| b.parse().ok())?,
+    })
+}
+
+#[test]
+fn item_pickup_reply_distinguishes_cleared_uuid_and_unedited_fields() {
+    let edits = pickup_edits("32767:null:01020304-0506-0708-090a-0b0c0d0e0f10:false").unwrap();
+    assert_eq!(edits.delay, Some(i16::MAX));
+    assert_eq!(edits.owner, Some(None));
+    assert_eq!(edits.thrower, Some(Some(std::array::from_fn(|i| i as u8 + 1))));
+    assert_eq!(edits.mobs, Some(false));
+    assert_eq!(pickup_edits("-:-:-:-"), Some(PickupEdits::default()));
+    assert!(pickup_edits("32768:-:-:-").is_none());
+    assert!(pickup_edits("-:garbage:-:-").is_none());
 }
