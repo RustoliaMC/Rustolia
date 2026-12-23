@@ -316,16 +316,13 @@ impl LootContext<'_> {
         table: &crate::commands::loot::Table,
         fishing: Option<([i32; 3], Option<&Item>)>,
     ) -> Option<io::Result<Vec<Item>>> {
-        let crate::commands::loot::Table::Named(id) = table else {
-            return None;
-        };
         execute::command_loot(
             self.world,
             self.roster,
             self.time,
             self.actor
                 .map(|target| (target, target.world(Some(self.worlds), self.world))),
-            id,
+            table,
             self.origin,
             fishing,
         )
@@ -706,6 +703,93 @@ fn fishing_table_checks_executor_and_effective_tool_on_each_roll() -> io::Result
                 Ok(())
             })?;
             assert!(roll(explicit, Some(&frame))?.is_empty());
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn inline_loot_uses_pack_tags_references_composition_functions_and_context() -> io::Result<()> {
+    use crate::commands::{Command, CommandSet};
+    use crate::play::game::command::with_command_players;
+
+    with_command_players(
+        |root| {
+            crate::datapack::tests::write_pack(
+                root,
+                "demo",
+                None,
+                &[
+                    (
+                        "demo/tags/item/gems.json",
+                        r#"{"values":["minecraft:diamond"]}"#,
+                    ),
+                    (
+                        "demo/loot_table/gems.json",
+                        r##"{
+                "pools":[{"rolls":1,"entries":[{"type":"minecraft:tag","items":"#demo:gems","expand":true}]}]
+            }"##,
+                    ),
+                ],
+            )
+        },
+        |_, player, session, _, _| {
+            let source = execute::Source::player(player, session);
+            let context = LootContext {
+                worlds: session.worlds.unwrap(),
+                world: session.world,
+                origin: source.pos,
+                spawn: &|_| unreachable!(),
+                roster: &session.slot.roster,
+                time: None,
+                actor: source.actor.as_ref(),
+                select: &|_, _| unreachable!(),
+                held: &|offhand| held_item(player, session, &source, offhand),
+            };
+            let table = r#"{
+                type:"minecraft:fishing",
+                pools:[{rolls:1,conditions:[{condition:"minecraft:match_tool",predicate:{items:"minecraft:fishing_rod"}}],
+                    entries:[{type:"minecraft:alternatives",children:[
+                        {type:"minecraft:sequence",children:[
+                            {type:"minecraft:group",children:[
+                                {type:"minecraft:loot_table",value:"demo:gems",functions:[
+                                    {function:"minecraft:set_count",count:3},
+                                    {function:"minecraft:set_custom_data",tag:{marked:1b}}
+                                ]}
+                            ]}
+                        ]},
+                        {type:"minecraft:item",name:"minecraft:coal"}
+                    ]}]
+                }]
+            }"#.replace('\n', " ");
+            let roll = |destination, tool| -> io::Result<Vec<Item>> {
+                let input = format!("loot {destination} fish {table} ~ ~ ~{tool}");
+                let Command::Loot(request) = CommandSet::all()
+                    .parse(&input, source.pos, session.registry)
+                    .unwrap()
+                else {
+                    panic!("expected loot");
+                };
+                Ok(context.roll(request.source)?.1)
+            };
+            for destination in [
+                "give @s",
+                "spawn ~ ~ ~",
+                "insert ~ ~ ~",
+                "replace entity @s weapon.mainhand",
+            ] {
+                let items = roll(destination, " fishing_rod")?;
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].id, "minecraft:diamond");
+                assert_eq!(items[0].count, 3);
+                assert_eq!(
+                    items[0].components().get("minecraft:custom_data"),
+                    Some(&Tag::Compound(
+                        [("marked", Tag::Byte(1))].into_iter().collect()
+                    ))
+                );
+                assert!(roll(destination, "")?.is_empty());
+            }
             Ok(())
         },
     )

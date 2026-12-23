@@ -57,14 +57,21 @@ pub(in crate::play::game::command) fn command_loot(
     roster: &super::Roster,
     time: Option<&crate::play::time::Time>,
     actor: Option<(&targets::Target, Option<&World>)>,
-    table: &str,
+    table: &crate::commands::loot::Table,
     origin: Position,
     fishing: Option<([i32; 3], Option<&crate::player_data::Item>)>,
 ) -> Option<std::io::Result<Vec<crate::player_data::Item>>> {
-    let (tables, registry) = world.command_loot_tables()?;
-    if !tables.contains_datapack_table(table) {
+    use crate::commands::loot::Table;
+    let (tables, registry, overlay) = world.command_loot_data()?;
+    if let Table::Named(id) = table
+        && !tables
+            .as_ref()
+            .is_some_and(|tables| tables.contains_datapack_table(id))
+    {
         return None;
     }
+    let fallback = LootTables::default();
+    let tables = tables.as_deref().unwrap_or(&fallback);
     let registry = registry.as_ref();
     let mut runtime = CommandWorld::new(world, registry, time);
     let actor = actor.map(|(target, level)| {
@@ -74,17 +81,36 @@ pub(in crate::play::game::command) fn command_loot(
             && let Ok(data) = level.access_data(target.actor, |fields| Ok(fields.clone()))
         {
             actor.tags = crate::auxiliary::EntityTags::read(&data).names().to_vec();
-            actor.data = data;
+            actor.data = Arc::new(data);
         }
         actor
     });
     runtime.actor_name = actor.as_ref().map(Actor::score_name);
     let actor = actor.as_ref().map(|entity| entity as &dyn EntityView);
-    let mut seed = [0; 8];
-    if let Err(error) = getrandom::fill(&mut seed) {
-        return Some(Err(std::io::Error::other(error.to_string())));
-    }
-    let mut random = XoroshiroRandomSource::new(i64::from_ne_bytes(seed));
+    let roll = |origin, tool| match table {
+        Table::Named(id) => {
+            let mut seed = [0; 8];
+            if let Err(error) = getrandom::fill(&mut seed) {
+                return Some(Err(std::io::Error::other(error.to_string())));
+            }
+            let mut random = XoroshiroRandomSource::new(i64::from_ne_bytes(seed));
+            tables.roll_command_datapack(id, &runtime, registry, &mut random, origin, actor, tool)
+        }
+        Table::Inline(inline) => Some(if world.staged_copy() {
+            Err(crate::protocol::invalid("cannot roll copied world loot"))
+        } else {
+            tables.roll_inline_command(
+                &inline.0,
+                &overlay,
+                &runtime,
+                registry,
+                origin,
+                actor,
+                tool,
+                world.command_loot_random(),
+            )
+        }),
+    };
 
     if let Some((pos, tool)) = fishing {
         if let Err(reply) = loaded_chunk(world, pos) {
@@ -104,17 +130,9 @@ pub(in crate::play::game::command) fn command_loot(
             },
             None => ItemView::empty(),
         };
-        tables.roll_command_datapack(
-            table,
-            &runtime,
-            registry,
-            &mut random,
-            origin,
-            actor,
-            Some(tool),
-        )
+        roll(origin, Some(tool))
     } else {
-        tables.roll_command_datapack(table, &runtime, registry, &mut random, origin, actor, None)
+        roll(origin, None)
     }
 }
 
@@ -195,8 +213,12 @@ pub(in crate::play::game) fn with_criterion_context<T>(
         }),
         effects: player.life.effects.clone(),
         stand_equipment: None,
-        data: Compound::new(),
-        game_tick: world.time.as_ref().and_then(|t| t.game_time()).unwrap_or_default(),
+        data: Arc::default(),
+        game_tick: world
+            .time
+            .as_ref()
+            .and_then(|t| t.game_time())
+            .unwrap_or_default(),
         flags: EntityFlags {
             on_ground: player.pose.grounded,
             on_fire: flags & 1 != 0,
@@ -351,14 +373,10 @@ impl targets::Target {
         let mut actor = Actor::new(self, roster, &runtime);
         let mob = self.player.is_none().then(|| world.selector_mob(self.actor)).flatten();
         if self.player.is_some() {
-            let Some((mode, level, rotation, tags)) = roster.selector_state(self.actor.id, self.actor.uuid) else {
-                return false;
-            };
-            actor.movement = roster.entities_for(self.dimension)
-                .plugin_player_velocity(self.actor.id).unwrap_or_default();
-            actor.data = targets::player_selector_data(
-                self.actor, mode, level, rotation, &tags.lock().unwrap(), actor.inventory.clone(),
-            );
+            actor.movement = roster
+                .entities_for(self.dimension)
+                .plugin_player_velocity(self.actor.id)
+                .unwrap_or_default();
         } else if mob.is_none() {
             let Ok(data) = world.selector_data(self.actor) else {
                 return false;
@@ -383,7 +401,7 @@ impl targets::Target {
                     }),
                 ));
             }
-            actor.data = data;
+            actor.data = Arc::new(data);
         }
         runtime.actor_name = Some(actor.score_name());
         let teams = time.map(|time| time.teams());
@@ -688,7 +706,7 @@ struct Actor {
     flags: EntityFlags,
     team: Option<String>,
     tags: Vec<String>,
-    data: Compound,
+    data: Arc<Compound>,
     components: DataComponentMap,
 }
 
@@ -727,7 +745,11 @@ impl Actor {
             }),
             team,
             tags: entities.scoreboard_tags(id).unwrap_or_default(),
-            data: Compound::new(),
+            data: target
+                .player
+                .as_ref()
+                .and_then(|_| entities.serialized_data(id))
+                .unwrap_or_default(),
             components: DataComponentMap::default(),
         }
     }
@@ -778,7 +800,7 @@ impl EntityView for Actor {
         [x.floor() as i32, (y - 0.5).floor() as i32, z.floor() as i32]
     }
     fn save_without_id(&self) -> Compound {
-        self.data.clone()
+        (*self.data).clone()
     }
     fn selected_item_nbt(&self) -> Option<Tag> {
         Some(self.item(self.inventory.as_ref()?.selected)?.compound(None))

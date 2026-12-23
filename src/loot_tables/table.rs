@@ -109,7 +109,7 @@ pub(super) fn tag_int(value: Option<&Tag>) -> Option<i32> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LootRegistry {
     pub tables: BTreeMap<String, LootTable>,
     pub predicates: BTreeMap<String, Condition>,
@@ -236,6 +236,28 @@ impl LootTable {
         Ok(result)
     }
 
+    pub(crate) fn generate_bounded<R: RandomSource>(
+        &self,
+        params: &LootParams<'_>,
+        random: &mut R,
+        limit: usize,
+    ) -> io::Result<Vec<LootStack>> {
+        let mut state = Session::new(params, random);
+        state.remaining_rolls = Some(4096);
+        let mut result = Vec::new();
+        self.emit(&mut state, &mut |stack, state| {
+            if !stack.is_empty() && state.params().world.item_enabled(&stack.id) {
+                let size = stack.max_stack_size(&state.params().world.item_components(&stack.id));
+                if (stack.count as usize).div_ceil(size as usize) > limit - result.len() {
+                    return Err(invalid("Inline loot table produces too many stacks"));
+                }
+                state.split(stack, &mut result);
+            }
+            Ok(())
+        })?;
+        Ok(result)
+    }
+
     pub(super) fn emit<'a, 'p, R: RandomSource>(
         &self,
         state: &mut Session<'a, 'p, R>,
@@ -293,6 +315,11 @@ impl LootPool {
         let count = state
             .int(&self.rolls)?
             .wrapping_add((state.float(&self.bonus_rolls)? * luck).floor() as i32);
+        if let Some(remaining) = &mut state.remaining_rolls {
+            *remaining = remaining
+                .checked_sub(count.max(0) as usize)
+                .ok_or_else(|| invalid("Inline loot table exceeds the roll limit"))?;
+        }
         for _ in 0..count {
             let mut entries = Vec::new();
             for entry in &self.entries {
@@ -332,6 +359,7 @@ pub(super) type Output<'f, 'a, 'p, R> =
 pub(super) struct Session<'a, 'p, R> {
     pub evaluation: Evaluation<'a, R, LootParams<'p>>,
     active_tables: HashSet<*const LootTable>,
+    remaining_rolls: Option<usize>,
     pub active_modifiers: HashSet<String>,
 }
 
@@ -340,6 +368,7 @@ impl<'a, 'p, R: RandomSource> Session<'a, 'p, R> {
         Self {
             evaluation: Evaluation::new(random, params, &params.registry.providers),
             active_tables: HashSet::new(),
+            remaining_rolls: None,
             active_modifiers: HashSet::new(),
         }
     }

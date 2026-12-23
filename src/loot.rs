@@ -654,9 +654,14 @@ pub fn generate_items(
     registry: &RegistrySnapshot,
     random: &mut impl RandomSource,
 ) -> io::Result<Vec<Item>> {
-    params
-        .registry
-        .generate(table, params, random)?
+    loot_items(params.registry.generate(table, params, random)?, registry)
+}
+
+fn loot_items(
+    stacks: Vec<crate::loot_tables::LootStack>,
+    registry: &RegistrySnapshot,
+) -> io::Result<Vec<Item>> {
+    stacks
         .into_iter()
         .map(|stack| {
             let id = registry

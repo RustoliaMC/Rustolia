@@ -52,6 +52,40 @@ impl TickWorld {
         self.lock().world.regions.owner(chunk)
     }
 
+    /// Keep holder status and ownership stable during a cross-level terrain
+    /// publication. The callback must try-lock region data and must not
+    /// dispatch work or call back into this scheduler.
+    pub(crate) fn try_with_resident_columns<T>(
+        &self,
+        center: ChunkPos,
+        columns: impl Iterator<Item = ChunkPos>,
+        visit: impl FnOnce(RegionId) -> T,
+    ) -> std::io::Result<Option<T>> {
+        let batch = self
+            .batch
+            .try_lock()
+            .map_err(|_| std::io::ErrorKind::WouldBlock)?;
+        if batch.stopped {
+            return Ok(None);
+        }
+        let world = &batch.world;
+        let Some(owner) = world.regions.owner(center) else {
+            return Ok(None);
+        };
+        if !columns.into_iter().chain([center]).all(|pos| {
+            world.regions.owner(pos) == Some(owner)
+                && world.chunk_state(pos).is_some_and(|state| {
+                    !state.unloading
+                        && state.level <= crate::ticket::FULL_CHUNK_LEVEL
+                        && state.status != crate::ticket::FullChunkStatus::Inaccessible
+                        && state.pending != crate::ticket::FullChunkStatus::Inaccessible
+                })
+        }) {
+            return Ok(None);
+        }
+        Ok(Some(visit(owner)))
+    }
+
     /// Include player handles attached while the region is ticking. They
     /// wait for release in a separate queue from the claimed handle.
     pub(crate) fn has_players(&self, id: RegionId) -> bool {

@@ -315,6 +315,14 @@ impl Player {
         }
         let mut fields = data.into_nbt();
         fields.remove("DataVersion");
+        fields.insert(
+            "Motion",
+            crate::nbt::Tag::List(
+                self.velocity
+                    .map(|axis| crate::nbt::Tag::Double(axis.to_bits()))
+                    .into(),
+            ),
+        );
         if let Some(item) = &self.inventory[self.selected] {
             fields.insert("SelectedItem", item.compound(None));
         }

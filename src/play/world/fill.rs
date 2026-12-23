@@ -14,7 +14,6 @@ use std::collections::HashSet;
 pub(in crate::play) enum FillError {
     Bounds,
     Overlap,
-    MoveWorld,
     Unloaded,
     Limit(i32, u64),
     Protected,
@@ -348,11 +347,20 @@ impl Batch {
         chunks: &Chunks,
         live: &TickWorld,
     ) -> Result<(), FillError> {
+        if !columns.keys().all(|&key| live.owns(key)) {
+            return Err(FillError::Unloaded);
+        }
+        Self::validate_loaded(columns, chunks)
+    }
+
+    fn validate_loaded(
+        columns: &HashMap<ChunkPos, Column>,
+        chunks: &Chunks,
+    ) -> Result<(), FillError> {
         for (&key, column) in columns {
             let loaded = chunks.get(&key).ok_or(FillError::Unloaded)?;
-            if !live.owns(key)
-                || !(loaded.chunk.simulating.load(Ordering::Acquire)
-                    || loaded.watchers.iter().any(|s| s.strong_count() > 0))
+            if !(loaded.chunk.simulating.load(Ordering::Acquire)
+                || loaded.watchers.iter().any(|s| s.strong_count() > 0))
             {
                 return Err(FillError::Unloaded);
             }
@@ -573,6 +581,11 @@ impl Batch {
         dirty: &Dirty,
     ) -> Result<(), FillError> {
         Self::validate(&self.columns, chunks, live)?;
+        self.publish_validated(chunks, dirty);
+        Ok(())
+    }
+
+    fn publish_validated(&self, chunks: &mut Chunks, dirty: &Dirty) {
         for (&key, column) in &self.columns {
             if Arc::ptr_eq(&column.base, &column.after) {
                 continue;
@@ -606,7 +619,6 @@ impl Batch {
             changes.push(loaded, edit.pos, old, new, false, edit.revision);
         }
         changes.finish();
-        Ok(())
     }
 }
 
@@ -727,48 +739,59 @@ impl World {
             {
                 ground.publish(pending);
             }
-            // Canvas queues neighbor notifications until after all writes.
-            // Release staging snapshots first to avoid copying the new
-            // columns again on the first circuit or fluid update.
             drop(batch.columns);
-            if let Some(first) = updates.reverse_from {
-                batch.edits[first..].reverse();
-            }
-            if !batch.strict
-                && let Some(ground) = items.get()
-            {
-                for edit in &batch.edits {
-                    if let Some(power) = circuits.get() {
-                        power.notify(chunks, ground, edit.pos, Some(edit.before))?;
-                        power.support_loss(chunks, ground, edit.pos, edit.before)?;
-                    }
-                    if let Some(flow) = fluids.get() {
-                        flow.notify(chunks, ground, edit.pos)?;
-                    }
-                }
-            }
-            if let Some(power) = circuits.get() {
-                for tick in updates.ticks {
-                    let loaded = chunks
-                        .get_mut(&chunk(tick.pos))
-                        .ok_or(FillError::Unloaded)?;
-                    loaded.schedule_block(
-                        tick.pos,
-                        &tick.name,
-                        tick.delay,
-                        tick.priority,
-                        power,
-                    )?;
-                }
-            }
-            if !updates.fluids.is_empty()
-                && let Some(flow) = fluids.get()
-            {
-                flow.schedule_placed(chunks, updates.fluids)?;
-            }
+            finish_updates(
+                chunks,
+                &items,
+                &circuits,
+                &fluids,
+                &mut batch.edits,
+                batch.strict,
+                updates,
+            )?;
             Ok(batch.edits.len())
         })?
     }
+}
+
+// Canvas queues neighbor notifications until after all writes.
+fn finish_updates(
+    chunks: &mut Chunks,
+    items: &OnceLock<ground::Ground>,
+    circuits: &OnceLock<circuit::Simulation>,
+    fluids: &OnceLock<liquid::Simulation>,
+    edits: &mut [Edit],
+    strict: bool,
+    updates: Updates,
+) -> Result<(), FillError> {
+    if let Some(first) = updates.reverse_from {
+        edits[first..].reverse();
+    }
+    if !strict && let Some(ground) = items.get() {
+        for edit in edits {
+            if let Some(power) = circuits.get() {
+                power.notify(chunks, ground, edit.pos, Some(edit.before))?;
+                power.support_loss(chunks, ground, edit.pos, edit.before)?;
+            }
+            if let Some(flow) = fluids.get() {
+                flow.notify(chunks, ground, edit.pos)?;
+            }
+        }
+    }
+    if let Some(power) = circuits.get() {
+        for tick in updates.ticks {
+            let loaded = chunks
+                .get_mut(&chunk(tick.pos))
+                .ok_or(FillError::Unloaded)?;
+            loaded.schedule_block(tick.pos, &tick.name, tick.delay, tick.priority, power)?;
+        }
+    }
+    if !updates.fluids.is_empty()
+        && let Some(flow) = fluids.get()
+    {
+        flow.schedule_placed(chunks, updates.fluids)?;
+    }
+    Ok(())
 }
 
 #[test]

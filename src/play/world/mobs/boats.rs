@@ -583,6 +583,16 @@ impl World {
         query: CollisionBox,
         obstacles: &mut Vec<CollisionBox>,
     ) {
+        self.hull_obstacles_except(center, query, None, obstacles);
+    }
+
+    pub(in crate::play) fn hull_obstacles_except(
+        &self,
+        center: ChunkPos,
+        query: CollisionBox,
+        vehicle: Option<i32>,
+        obstacles: &mut Vec<CollisionBox>,
+    ) {
         let Some(sim) = self.mobs.get() else { return };
         let groups = sim.boats.lock().unwrap();
         if !groups.is_empty() {
@@ -591,7 +601,7 @@ impl World {
                     .filter_map(|key| groups.get(&key))
                     .flatten()
                     // Minecarts are pushable, not solid player obstacles.
-                    .filter(|vehicle| !vehicle.is_cart())
+                    .filter(|hull| !hull.is_cart() && Some(hull.id) != vehicle)
                     .map(Boat::body)
                     .filter(|body| body.intersects(&query)),
             );

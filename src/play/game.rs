@@ -795,6 +795,7 @@ impl<'a> Session<'a> {
                 .then(|| (player.details(), &player.hidden_equipment)),
             self.player_details
                 .then(|| player.plugin_snapshot(metadata.flags)),
+            player.data_snapshot(self).ok().map(Arc::new),
         );
         if self.player_details {
             player.menus.publish(self.slot, &player.inventory);

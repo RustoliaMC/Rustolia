@@ -22,6 +22,23 @@ pub(super) fn obstacles(
     Ok(boxes)
 }
 
+fn collision_obstacles(
+    session: &Session<'_>,
+    origin: [f64; 3],
+    bounds: CollisionBox,
+    context: MovementContext,
+    vehicle: Option<i32>,
+) -> Vec<CollisionBox> {
+    let view = &session.view;
+    let world = session.world;
+    let mut boxes = block_obstacles(view, session.registry, bounds, Some(context));
+    view.lid_obstacles(bounds, &mut boxes);
+    world.hull_obstacles_except(view.center, bounds, vehicle, &mut boxes);
+    world.shulker_obstacles_except(view.center, bounds, vehicle, &mut boxes);
+    world.border_obstacles(origin, bounds, &mut boxes);
+    boxes
+}
+
 #[derive(Clone, Copy, Default)]
 struct MovementContext {
     feet: f64,
@@ -358,7 +375,7 @@ impl Player {
         requested: Pose,
         session: &Session<'_>,
     ) -> io::Result<bool> {
-        let (view, registry, world) = (&session.view, session.registry, session.world);
+        let view = &session.view;
         let old = self.pose;
         self.motion.landing_collision = None;
         if !self.prepare_movement(id, requested) {
@@ -395,11 +412,7 @@ impl Player {
         query.max[1] += f64::from(step);
         let mut context = self.movement_context(old.pos[1]);
         context.allow_unloaded = allow_unloaded;
-        let mut shapes = block_obstacles(view, registry, query, Some(context));
-        view.lid_obstacles(query, &mut shapes);
-        world.hull_obstacles(view.center, query, &mut shapes);
-        world.shulker_obstacles(view.center, query, &mut shapes);
-        world.border_obstacles(old.pos, query, &mut shapes);
+        let shapes = collision_obstacles(session, old.pos, query, context, None);
         let moved = move_with_step(body, delta, &shapes, old.grounded, step);
         self.motion.collision_below = delta[1] < 0. && moved[1] > delta[1] + EPSILON;
         let residual = std::array::from_fn(|i| delta[i] - moved[i]);
@@ -633,16 +646,18 @@ impl Player {
         }
         let pos = self.pose.pos;
         let scale = self.scale();
-        let obstacles = if self.life.controls.no_physics || self.abilities.mode == GameMode::Spectator {
-            Vec::new()
-        } else {
-            self.movement_obstacles(
-                &session.view,
-                session.registry,
-                Stance::Standing.scaled(scale).body(pos),
-                pos[1],
-            )
-        };
+        let obstacles =
+            if self.life.controls.no_physics || self.abilities.mode == GameMode::Spectator {
+                Vec::new()
+            } else {
+                collision_obstacles(
+                    session,
+                    pos,
+                    Stance::Standing.scaled(scale).body(pos),
+                    self.movement_context(pos[1]),
+                    self.ride.as_ref().map(|ride| ride.vehicle_id()),
+                )
+            };
         self.motion.stance = self.motion.choose(self.abilities.flying, |stance| {
             // Player.updatePlayerPose retains the swimming clearance gate,
             // then accepts a passenger's desired pose directly.
@@ -761,6 +776,71 @@ fn slime_step([x, y, z]: [f64; 3], careful: bool) -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pose_clearance_checks_shulkers_and_the_world_border() -> io::Result<()> {
+        use crate::commands::{Command, CommandSet};
+        let root = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let server = crate::play::LocalServer::start(root.path(), 0, registry.clone())?;
+        let world = &server.world;
+        let profile = Profile {
+            name: "Clearance".into(),
+            id: [6; 16],
+            properties: Vec::new(),
+        };
+        let slot = server.roster.reserve(world, &profile)?.unwrap();
+        let (view, _) = world.watch(crate::play::CENTER)?;
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        let settings = PlaySettings::default();
+        let session = Session::new(
+            &mut conn,
+            &registry,
+            world,
+            &slot,
+            &server.time,
+            &settings,
+            view,
+        );
+        let mut player = Player::default();
+        player.pose.pos = [40.5, 100., 40.5];
+        player.abilities.mode = GameMode::Survival;
+        player.resolve_stance(&session)?;
+        assert_eq!(player.motion.stance, Stance::Standing);
+
+        server.world_command("setblock 40 102 40 stone strict")?;
+        let Command::Summon { entity, pos } = CommandSet::all()
+            .parse(
+                "summon shulker 40.5 101 40.5 {NoAI:1b,AttachFace:1b,Peek:0b}",
+                player.pose.pos,
+                &registry,
+            )
+            .unwrap()
+        else {
+            panic!("expected summon");
+        };
+        world.summon_command(&session.view, &entity, pos)?;
+        player.resolve_stance(&session)?;
+        assert_eq!(player.motion.stance, Stance::Swimming);
+
+        server.world_command("worldborder center 40.5 40.5")?;
+        server.world_command("worldborder set 4")?;
+        player.pose.pos[0] = 42.8;
+        player.resolve_stance(&session)?;
+        assert_eq!(player.motion.stance, Stance::Swimming);
+        player.pose.pos[0] = 42.6;
+        player.resolve_stance(&session)?;
+        assert_eq!(player.motion.stance, Stance::Standing);
+
+        player.pose.pos[0] = 42.8;
+        player.motion.stance = Stance::Swimming;
+        player.abilities.mode = GameMode::Spectator;
+        player.resolve_stance(&session)?;
+        assert_eq!(player.motion.stance, Stance::Standing);
+        drop(session);
+        drop(slot);
+        server.shutdown()
+    }
 
     #[test]
     fn powder_snow_support_depends_on_boot_slot_previous_feet_and_fall() -> io::Result<()> {

@@ -235,13 +235,12 @@ pub(super) fn select_in(
                 }
                 let tags = tags.lock().unwrap().clone();
                 let entities = roster.entities_for(*dimension);
-                if !tests.nbt.is_empty() {
-                    let data = player_selector_data(
-                        *actor, mode, xp_level, rotation, &tags, entities.details(actor.id),
-                    );
-                    if !selector.matches_nbt(crate::nbt::Tag::Compound(data)) {
-                        return false;
-                    }
+                if !tests.nbt.is_empty()
+                    && !entities.serialized_data(actor.id).is_some_and(|data| {
+                        selector.matches_nbt(crate::nbt::Tag::Compound((*data).clone()))
+                    })
+                {
+                    return false;
                 }
                 let dimensions = if tests.delta.iter().any(Option::is_some) {
                     entities.dimensions(actor.id).unwrap_or([0.6, 1.8])
@@ -310,60 +309,6 @@ pub(super) fn select_in(
         .collect()
 }
 
-pub(super) fn player_selector_data(
-    actor: Candidate,
-    mode: crate::properties::GameMode,
-    xp_level: i32,
-    rotation: [f32; 2],
-    tags: &crate::auxiliary::EntityTags,
-    details: Option<crate::play::roster::PlayerDetails>,
-) -> crate::nbt::Compound {
-    use crate::nbt::{Compound, Tag};
-    let mut data = Compound::new();
-    tags.write(&mut data);
-    data.insert("XpLevel", Tag::Int(xp_level));
-    data.insert("playerGameType", Tag::Int(i32::from(mode.id())));
-    data.insert(
-        "Pos",
-        Tag::List(actor.pos.map(|x| Tag::Double(x.to_bits())).to_vec()),
-    );
-    data.insert(
-        "Rotation",
-        Tag::List(rotation.map(|x| Tag::Float(x.to_bits())).to_vec()),
-    );
-    data.insert(
-        "UUID",
-        Tag::IntArray(
-            actor
-                .uuid
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&b| i32::from_be_bytes(b))
-                .collect(),
-        ),
-    );
-    if let Some(d) = details {
-        data.insert("SelectedItemSlot", Tag::Int(d.selected as i32));
-        data.insert("Health", Tag::Float(d.vitals.health.to_bits()));
-        data.insert("XpTotal", Tag::Int(d.experience.total));
-        if let Some(Some(stack)) = d.inventory.get(d.selected) {
-            data.insert("SelectedItem", stack.compound(None));
-        }
-        data.insert(
-            "Inventory",
-            Tag::List(
-                d.inventory
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, s)| Some(s.as_ref()?.compound(Some(i))))
-                    .collect(),
-            ),
-        );
-    }
-    data
-}
-
 impl Target {
     pub(super) fn world<'a>(
         &self,
@@ -414,4 +359,49 @@ impl Target {
             Arg(Tag::Compound(display), label)
         }
     }
+}
+
+#[test]
+fn player_nbt_selectors_match_the_serialized_live_state() -> std::io::Result<()> {
+    super::with_command_players(
+        |_| Ok(()),
+        |server, player, session, remote, remote_session| {
+            player.pose.grounded = true;
+            player.life.exposure.air = 300;
+            player.life.invulnerable = true;
+            player.life.portal_cooldown = 19;
+            player.velocity = [0.25, 0., 0.];
+            remote.life.exposure.air = 210;
+            remote.life.exposure.fire = 14;
+            session.publish(player);
+            remote_session.publish(remote);
+            let names = |selector| {
+                console(
+                    &server.worlds,
+                    session.world,
+                    &server.roster,
+                    player.pose.pos,
+                    selector,
+                    true,
+                )
+                .into_iter()
+                .filter_map(|target| target.player)
+                .collect::<Vec<_>>()
+            };
+
+            assert_eq!(
+                names("@a[nbt={OnGround:1b,Invulnerable:1b,PortalCooldown:19,Motion:[0.25d]}]"),
+                ["Sender"]
+            );
+            assert_eq!(
+                names(
+                    r#"@a[nbt=!{Air:300s},nbt={Fire:14s,SelectedItem:{id:"minecraft:diamond_pickaxe"}}]"#
+                ),
+                ["Alex"]
+            );
+            assert_eq!(names("@a[nbt={Air:300s}]"), ["Sender"]);
+            assert!(names("@a[name=Sender,nbt=!{Air:300s}]").is_empty());
+            Ok(())
+        },
+    )
 }

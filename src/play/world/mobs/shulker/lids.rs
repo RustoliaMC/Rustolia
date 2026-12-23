@@ -10,11 +10,22 @@ impl World {
         query: CollisionBox,
         obstacles: &mut Vec<CollisionBox>,
     ) {
+        self.shulker_obstacles_except(center, query, None, obstacles);
+    }
+
+    pub(in crate::play) fn shulker_obstacles_except(
+        &self,
+        center: ChunkPos,
+        query: CollisionBox,
+        vehicle: Option<i32>,
+        obstacles: &mut Vec<CollisionBox>,
+    ) {
         let Some(sim) = self.mobs.get() else { return };
         let state = sim.state.lock().unwrap();
         for group in grid(center).filter_map(|key| state.by_chunk.get(&key)) {
             for mob in group.iter().filter(|m| {
-                m.health > 0.
+                Some(m.id) != vehicle
+                    && m.health > 0.
                     && (m.kind == Kind::Shulker
                         || m.kind == Kind::HappyGhast && !m.baby() && m.brain.ghast.still > 0)
             }) {

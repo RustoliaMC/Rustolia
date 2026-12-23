@@ -1,6 +1,6 @@
 //! Canvas collects and clears the source before scheduling its paste.
-//! Copy pastes can span owners. A move uses one validated publication so a
-//! rejected paste cannot leave the source empty.
+//! Validate both batches before publishing a move so a rejected paste
+//! cannot leave the source empty.
 use super::*;
 use crate::commands::{CloneBlocks, CloneMode};
 
@@ -89,9 +89,7 @@ impl World {
         }
         self.edit_volume(min, max)?;
         let moving = request.mode == CloneMode::Move;
-        if moving && !same {
-            return Err(FillError::MoveWorld);
-        }
+        let cross_move = moving && !same;
         let registry = source.registry.as_deref().ok_or(FillError::Unloaded)?;
         let center = target.edit_center(request.destination)?;
         let Snapshot {
@@ -99,7 +97,7 @@ impl World {
             mut ticks,
         } = source.clone_source(min, max, offset)?;
         let mut columns = Batch::capture(target, request.destination, end)?;
-        if moving {
+        if moving && same {
             // Shared columns must still be exactly the snapshots we read.
             for (&key, col) in &original {
                 let keep = columns.entry(key).or_insert_with(|| Column {
@@ -111,7 +109,7 @@ impl World {
                 }
             }
         }
-        let source_records = Records::capture(&original)?;
+        let mut source_records = Records::capture(&original)?;
         let mut target_records = Records::capture(&columns)?;
         let target_registry = target.registry.as_deref().ok_or(FillError::Unloaded)?;
         let mut batch = Batch {
@@ -145,7 +143,9 @@ impl World {
                         count += 1;
                     }
                     if moving {
-                        pasted.insert(dest);
+                        if same {
+                            pasted.insert(dest);
+                        }
                         let meta = registry.block_metadata(id).ok_or(FillError::Protected)?;
                         if record.is_some() || meta.solid_render || meta.full_collision {
                             clear.push_back(pos)
@@ -157,17 +157,19 @@ impl World {
             }
         }
         let air = BlockState::new("minecraft:air");
-        // Coalesce the temporary barriers and overlapping clears while
-        // retaining the old source for every paste, even an in-place move.
-        for pos in clear {
-            if !pasted.contains(&pos) {
-                batch.edit_cell(
-                    target_registry,
-                    &mut target_records,
-                    pos,
-                    &air,
-                    EntityInput::Clone(None),
-                )?;
+        if !cross_move {
+            // Coalesce temporary barriers and overlapping clears while
+            // retaining the original source for every paste.
+            for pos in clear.drain(..) {
+                if !pasted.contains(&pos) {
+                    batch.edit_cell(
+                        target_registry,
+                        &mut target_records,
+                        pos,
+                        &air,
+                        EntityInput::Clone(None),
+                    )?;
+                }
             }
         }
         let reverse_from = Some(batch.edits.len());
@@ -181,17 +183,207 @@ impl World {
             )?;
         }
         batch.finish_staging(target, target_registry, target_records)?;
-        drop(original);
         ticks.sort_by_key(|tick| tick.order);
-        target.commit_batch(
-            center,
-            batch,
-            Updates {
-                reverse_from,
-                ticks,
-                fluids: Vec::new(),
-            },
-        )?;
+        let updates = Updates {
+            reverse_from,
+            ticks,
+            fluids: Vec::new(),
+        };
+        if cross_move {
+            let mut clearing = Batch {
+                columns: original,
+                edits: Vec::new(),
+                strict: request.strict,
+            };
+            for pos in clear {
+                clearing.edit_cell(
+                    registry,
+                    &mut source_records,
+                    pos,
+                    &air,
+                    EntityInput::Clone(None),
+                )?;
+            }
+            clearing.finish_staging(source, registry, source_records)?;
+            source.move_between_levels(
+                source.edit_center(min)?,
+                clearing,
+                target,
+                center,
+                batch,
+                updates,
+            )?;
+        } else {
+            drop(original);
+            target.commit_batch(center, batch, updates)?;
+        }
         Ok(count)
     }
+
+    fn move_between_levels(
+        &self,
+        source_center: ChunkPos,
+        source: Batch,
+        target: &World,
+        target_center: ChunkPos,
+        paste: Batch,
+        updates: Updates,
+    ) -> Result<(), FillError> {
+        let source_live = self.live.clone();
+        let target_live = target.live.clone();
+        let source_dirty = self.dirty.clone();
+        let target_dirty = target.dirty.clone();
+        let target_stores = target.chunk_stores.clone();
+        let (source, paste) =
+            self.dispatch(source_center, RequestMode::Commit, move |chunks| {
+                if !source_live.owns_full_columns(source.columns.keys().copied()) {
+                    return Err(FillError::Unloaded);
+                }
+                Batch::validate_loaded(&source.columns, chunks)?;
+                // The source owner holds its chunk store. Borrow the destination
+                // store only while its scheduler can guarantee stable ownership.
+                // Neither side may wait on a contended destination.
+                target_live
+                    .try_with_resident_columns(
+                        target_center,
+                        paste.columns.keys().copied(),
+                        |owner| -> Result<(), FillError> {
+                            let stores = target_stores.try_lock().map_err(|_| FillError::Busy)?;
+                            let destination = stores
+                                .get(&owner)
+                                .and_then(Weak::upgrade)
+                                .ok_or(FillError::Unloaded)?;
+                            drop(stores);
+                            let mut destination =
+                                destination.try_lock().map_err(|_| FillError::Busy)?;
+                            Batch::validate_loaded(&paste.columns, &destination)?;
+                            source.publish_validated(chunks, &source_dirty);
+                            let _publication = target_dirty.publication();
+                            paste.publish_validated(&mut destination, &target_dirty);
+                            Ok(())
+                        },
+                    )
+                    .map_err(|error| {
+                        if error.kind() == io::ErrorKind::WouldBlock {
+                            FillError::Busy
+                        } else {
+                            error.into()
+                        }
+                    })?
+                    .ok_or(FillError::Unloaded)??;
+                Ok::<_, FillError>((source, paste))
+            })??;
+
+        let source_updates = self.finish_clone(source_center, source, Updates::default());
+        let target_updates = target.finish_clone(target_center, paste, updates);
+        source_updates.and(target_updates)
+    }
+
+    fn finish_clone(
+        &self,
+        center: ChunkPos,
+        batch: Batch,
+        updates: Updates,
+    ) -> Result<(), FillError> {
+        let Batch {
+            columns,
+            mut edits,
+            strict,
+        } = batch;
+        drop(columns);
+        let items = self.ground.clone();
+        let circuits = self.circuit.clone();
+        let fluids = self.liquid.clone();
+        self.commit(center, move |chunks| {
+            finish_updates(
+                chunks, &items, &circuits, &fluids, &mut edits, strict, updates,
+            )
+        })?
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cross_dimension_move_validates_destination_before_clearing_block_entities() -> io::Result<()> {
+    use crate::commands::{Command, CommandSet};
+    use crate::level::{BuiltinDimension, MountedJava};
+
+    let home = tempfile::tempdir()?;
+    let java = tempfile::tempdir()?;
+    super::super::tests::java_world(java.path());
+    let region = java.path().join("DIM-1").join("region");
+    std::fs::create_dir_all(&region)?;
+    let key = ChunkPos::new(0, 0);
+    let column = ChunkData::new_flat(
+        key,
+        0,
+        BuiltinDimension::Nether.sections(),
+        &[],
+        "minecraft:nether_wastes",
+    )
+    .map_err(io::Error::other)?;
+    crate::storage::write_new_chunks(
+        &region,
+        key.into(),
+        &[column],
+        crate::storage::Compression::Gzip,
+        124,
+    )?;
+    let mount = MountedJava::primary(java.path())?
+        .dimension(BuiltinDimension::Nether)?
+        .unwrap();
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = crate::play::LocalServer::start(home.path(), 0, registry.clone())?;
+    let source = &server.world;
+    let (source_view, _) = source.watch(crate::play::CENTER)?;
+    let (mut target, executor) = World::open_java(mount, &PlaySettings::default())?;
+    target.registry = Some(registry.clone());
+    let (_target_view, _) = target.watch(key)?;
+    server.world_command(
+        r#"setblock 40 100 40 chest{Items:[{Slot:0b,id:"minecraft:stone",count:2}]} strict"#,
+    )?;
+    let request = |input| match CommandSet::all().parse(input, [0.; 3], &registry).unwrap() {
+        Command::Clone(request) => *request,
+        other => panic!("expected clone, got {other:?}"),
+    };
+    let read = |world: &World, pos| world.block_data(pos, |fields| Ok(fields.clone()));
+    let before = read(source, [40, 100, 40])?;
+    let rejected =
+        request("clone from overworld 40 100 40 40 100 40 to the_nether 1000 64 1000 replace move");
+    assert!(matches!(
+        source.clone_blocks(source, &target, rejected),
+        Err(FillError::Unloaded)
+    ));
+    assert_eq!(read(source, [40, 100, 40])?, before);
+
+    let valid =
+        || request("clone from overworld 40 100 40 40 100 40 to the_nether 8 64 8 replace move");
+    let writer = target.commit(key, move |chunks| {
+        chunks.get_mut(&key).unwrap().begin_write()
+    })?;
+    assert!(matches!(
+        source.clone_blocks(source, &target, valid()),
+        Err(FillError::Busy)
+    ));
+    assert_eq!(read(source, [40, 100, 40])?, before);
+    drop(writer);
+
+    let mut result = Err(FillError::Busy);
+    for _ in 0..5 {
+        result = source.clone_blocks(source, &target, valid());
+        if !matches!(result, Err(FillError::Busy)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(result.map_err(|_| io::Error::other("clone failed"))?, 1);
+    assert_eq!(
+        *source_view.block([40, 100, 40]).unwrap().name(),
+        "minecraft:air"
+    );
+    let copied = read(&target, [8, 64, 8])?;
+    assert_eq!(copied.get("Items"), before.get("Items"));
+    assert_eq!(copied.get("y"), Some(&Tag::Int(64)));
+    executor.shutdown().unwrap();
+    server.shutdown()
 }

@@ -42,14 +42,29 @@ impl World {
     pub(in crate::play) fn command_loot_tables(
         &self,
     ) -> Option<(Arc<crate::loot::LootTables>, Arc<RegistrySnapshot>)> {
+        let (tables, registry, _) = self.command_loot_data()?;
+        Some((tables?, registry))
+    }
+
+    pub(in crate::play) fn command_loot_data(
+        &self,
+    ) -> Option<(
+        Option<Arc<crate::loot::LootTables>>,
+        Arc<RegistrySnapshot>,
+        Arc<crate::datapack::DataPackOverlay>,
+    )> {
         let packs = self.current_datapacks().read().unwrap();
-        let tables = packs.tables.loot.clone().or_else(|| self.loot.clone())?;
+        let tables = packs.tables.loot.clone().or_else(|| self.loot.clone());
         let registry = packs
             .client
             .as_ref()
             .map(|p| p.registry.clone())
             .or_else(|| self.registry.clone())?;
-        Some((tables, registry))
+        Some((tables, registry, packs.overlay.clone()))
+    }
+
+    pub(in crate::play) fn command_loot_random(&self) -> &impl crate::trading::TradeRandom {
+        self.treasure.as_ref()
     }
 
     pub(in crate::play) fn roll_named_loot(
@@ -58,6 +73,10 @@ impl World {
         pos: [i32; 3],
         fish: bool,
     ) -> io::Result<Vec<Item>> {
+        let crate::commands::loot::Table::Named(table) = source else {
+            return Err(invalid("Missing loot registry for inline table"));
+        };
+        let table = table.as_str();
         let registry = self
             .registry
             .as_deref()
@@ -66,23 +85,6 @@ impl World {
         // not actually inspect the fishing location.
         let location = fish.then(|| self.loot_snapshot(pos)).transpose()?;
         let treasure = &self.treasure;
-        use crate::commands::loot::Table;
-        let table = match source {
-            Table::Named(id) => id.as_str(),
-            Table::Inline(inline) => {
-                if self.staged_copy() {
-                    return Err(invalid("cannot roll copied world loot"));
-                }
-                if let Some(id) = &inline.sequence {
-                    return treasure.0.by_key(id, |rng| inline.roll(rng, registry));
-                }
-                let mut stream = treasure.0.anonymous.lock().unwrap();
-                let mut attempt = stream.clone();
-                let items = inline.roll(&mut attempt, registry)?;
-                *stream = attempt;
-                return Ok(items);
-            }
-        };
         if let Some(table) = ChestTable::all().find(|entry| entry.key() == table) {
             return treasure.0.command_items(table, pos, registry);
         }

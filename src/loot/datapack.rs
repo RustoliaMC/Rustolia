@@ -291,7 +291,7 @@ impl LootTables {
             let raw = normalize(raw.clone());
             collect_tags(&raw, &mut tags);
             let mut references = BTreeSet::new();
-            collect_table_references(&raw, &mut references);
+            collect_table_references(&raw, &mut references, &mut BTreeSet::new());
             for dependency in references {
                 if !seen.contains(&dependency)
                     && let Some(value) = overlay.loot_table_json(&dependency)
@@ -302,16 +302,12 @@ impl LootTables {
             if vanilla_reward {
                 vanilla_rewards.insert(id.clone());
             }
-            if supported_rolls(&raw) {
-                match LootTable::from_json(&raw, &codecs) {
-                    Ok(table) => {
-                        data.tables.insert(id, table);
-                        continue;
-                    }
-                    Err(error) => eprintln!("Ignoring loot table {id}: {error}"),
+            match decode_table(&raw, &codecs) {
+                Ok(table) => {
+                    data.tables.insert(id, table);
+                    continue;
                 }
-            } else {
-                eprintln!("Ignoring loot table {id}: roll count exceeds limit");
+                Err(error) => eprintln!("Ignoring loot table {id}: {error}"),
             }
             suppressed.insert(id);
         }
@@ -565,24 +561,123 @@ impl LootTables {
         if !tables.data.tables.contains_key(table) {
             return Some(Ok(Vec::new()));
         }
-        let mut params = LootParams::builder(world, &tables.data).with(LootParam::Origin(origin));
-        if let Some(actor) = actor {
-            params = params.with(LootParam::Entity(
-                crate::triggers::loot::EntityTarget::This,
-                actor,
-            ));
-        }
-        let set = if let Some(tool) = tool {
-            params = params.with(LootParam::Tool(tool));
-            Sets::FISHING
-        } else {
-            Sets::CHEST
-        };
         Some(
-            params
-                .build(set)
+            command_params(world, &tables.data, origin, actor, tool)
                 .and_then(|params| generate_items(table, &params, registry, random)),
         )
+    }
+
+    pub(crate) fn parse_inline_definition(value: Value) -> io::Result<Value> {
+        let value = normalize(value);
+        // Command parsing has the value. The executing world supplies the
+        // data pack holders, which are checked before the table is rolled.
+        decode_table(&value, &crate::components::NbtValues)?;
+        Ok(value)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Command loot context and registries"
+    )]
+    pub(crate) fn roll_inline_command(
+        &self,
+        raw: &Value,
+        overlay: &DataPackOverlay,
+        world: &dyn LootWorld,
+        registry: &RegistrySnapshot,
+        origin: Position,
+        actor: Option<&dyn crate::predicates::entity::EntityView>,
+        tool: Option<ItemView<'_>>,
+        draw: &impl crate::trading::TradeRandom,
+    ) -> io::Result<Vec<Item>> {
+        let active = self.live.as_ref().and_then(|table| table.get());
+        let tables = active.as_deref().unwrap_or(self);
+        let mut data = match &tables.datapacks {
+            Some(tables) => tables.data.clone(),
+            None => {
+                self.with_datapacks(overlay, registry)
+                    .datapacks
+                    .and_then(|tables| Arc::try_unwrap(tables).ok())
+                    .ok_or_else(|| invalid("Missing loot registry"))?
+                    .data
+            }
+        };
+        let codecs = Codecs { overlay, registry };
+        let table = decode_table(raw, &codecs)?;
+
+        // The native handlers cover some vanilla tables without loading
+        // their codecs. Resolve dependencies of a command table on demand.
+        let mut pending = vec![raw.clone()];
+        let mut seen = BTreeSet::new();
+        while let Some(value) = pending.pop() {
+            let mut tags = BTreeSet::new();
+            collect_tags(&value, &mut tags);
+            for tag in tags {
+                for kind in [
+                    "item",
+                    "block",
+                    "entity_type",
+                    "enchantment",
+                    "loot_table",
+                    "predicate",
+                    "item_modifier",
+                    "potion",
+                ] {
+                    let registry_id = format!("minecraft:{kind}");
+                    let entries = data.tags.entry(registry_id.clone()).or_default();
+                    if entries.contains_key(&tag) {
+                        continue;
+                    }
+                    let elements = if let Some(ids) = registry.tag_ids(&registry_id, &tag)? {
+                        Some(
+                            ids.into_iter()
+                                .filter_map(|id| registry.name(&registry_id, id))
+                                .map(str::to_owned)
+                                .collect(),
+                        )
+                    } else {
+                        overlay
+                            .resolve_tag(kind, &tag)?
+                            .map(|items| items.into_iter().map(|id| id.to_string()).collect())
+                    };
+                    if let Some(elements) = elements {
+                        entries.insert(tag.clone(), elements);
+                    }
+                }
+            }
+            let mut references = BTreeSet::new();
+            let mut table_tags = BTreeSet::new();
+            collect_table_references(&value, &mut references, &mut table_tags);
+            references.extend(table_tags.into_iter().flat_map(|tag| {
+                data.tag("minecraft:loot_table", &tag)
+                    .unwrap_or_default()
+                    .iter()
+                    .cloned()
+            }));
+            for id in references {
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                if let Some(table) = data.tables.get(&id) {
+                    pending.push(table.to_json().clone());
+                } else if let Some(raw) = overlay.loot_table_json(&id) {
+                    let raw = normalize(raw.clone());
+                    data.tables.insert(id, decode_table(&raw, &codecs)?);
+                    pending.push(raw);
+                }
+            }
+        }
+
+        let params = command_params(world, &data, origin, actor, tool)?;
+        draw.draw(table.random_sequence(), |random| {
+            let mut attempt = random.clone();
+            let items = loot_items(
+                table.generate_bounded(&params, &mut attempt, 512)?,
+                registry,
+            )?;
+            *random = attempt;
+            Ok(items)
+        })
     }
 
     pub(crate) fn spawner_equipment(
@@ -634,6 +729,34 @@ impl LootTables {
     }
 }
 
+fn command_params<'a>(
+    world: &'a dyn LootWorld,
+    data: &'a LootRegistry,
+    origin: Position,
+    actor: Option<&'a dyn crate::predicates::entity::EntityView>,
+    tool: Option<ItemView<'a>>,
+) -> io::Result<LootParams<'a>> {
+    let mut params = LootParams::builder(world, data).with(LootParam::Origin(origin));
+    if let Some(actor) = actor {
+        params = params.with(LootParam::Entity(
+            crate::triggers::loot::EntityTarget::This,
+            actor,
+        ));
+    }
+    if let Some(tool) = tool {
+        params.with(LootParam::Tool(tool)).build(Sets::FISHING)
+    } else {
+        params.build(Sets::CHEST)
+    }
+}
+
+fn decode_table(raw: &Value, codecs: &impl ComponentValueCodec) -> io::Result<LootTable> {
+    if !supported_rolls(raw) {
+        return Err(invalid("Loot table roll count exceeds limit"));
+    }
+    LootTable::from_json(raw, codecs)
+}
+
 fn supported_rolls(value: &Value) -> bool {
     match value {
         Value::Object(fields) => fields.iter().all(|(key, v)| {
@@ -670,11 +793,15 @@ fn collect_tags(value: &Value, tags: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_table_references(value: &Value, targets: &mut BTreeSet<String>) {
+fn collect_table_references(
+    value: &Value,
+    targets: &mut BTreeSet<String>,
+    tags: &mut BTreeSet<String>,
+) {
     match value {
         Value::Array(values) => values
             .iter()
-            .for_each(|v| collect_table_references(v, targets)),
+            .for_each(|v| collect_table_references(v, targets, tags)),
         Value::Object(fields) => {
             if value["type"] == "minecraft:loot_table" || value["type"] == "loot_table" {
                 let nested = &value["value"];
@@ -682,16 +809,20 @@ fn collect_table_references(value: &Value, targets: &mut BTreeSet<String>) {
                     .as_array()
                     .map_or_else(|| std::slice::from_ref(nested), Vec::as_slice)
                 {
-                    if let Some(name) = id.as_str()
-                        && let Ok(id) = Identifier::parse(name)
-                    {
-                        targets.insert(id.to_string());
+                    if let Some(name) = id.as_str() {
+                        if let Some(tag) = name.strip_prefix('#') {
+                            if let Ok(tag) = Identifier::parse(tag) {
+                                tags.insert(tag.to_string());
+                            }
+                        } else if let Ok(id) = Identifier::parse(name) {
+                            targets.insert(id.to_string());
+                        }
                     }
                 }
             }
             fields
                 .values()
-                .for_each(|v| collect_table_references(v, targets));
+                .for_each(|v| collect_table_references(v, targets, tags));
         }
         _ => {}
     }

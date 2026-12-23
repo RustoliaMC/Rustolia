@@ -169,9 +169,6 @@ pub(super) fn feedback(result: Result<usize, FillError>, clone: bool) -> Reply {
         Err(FillError::Busy) => {
             failure("The selected terrain changed during the command. Try again")
         }
-        Err(FillError::MoveWorld) => {
-            failure("Moving blocks requires a single region in one dimension")
-        }
         Err(FillError::Failure(error)) => failure(error.to_string()),
     }
 }

@@ -147,6 +147,7 @@ fn ordinary_push_delivery_accumulates_and_discards_a_previous_life() -> io::Resu
             Default::default(),
             None,
             None,
+            None,
         );
         slot.set_mob_active(true);
     }

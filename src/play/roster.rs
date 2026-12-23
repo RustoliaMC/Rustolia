@@ -2045,6 +2045,12 @@ impl PlayerEntities {
         staged.as_ref()?.in_view(self)?.details.as_deref().cloned()
     }
 
+    pub(super) fn serialized_data(&self, id: i32) -> Option<Arc<crate::nbt::Compound>> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        staged.as_ref()?.in_view(self)?.serialized_data.clone()
+    }
+
     pub fn living_state(&self, id: i32) -> Option<PlayerLivingState> {
         let staged = self.staged(id)?;
         let staged = staged.lock().ok()?;
@@ -2853,6 +2859,7 @@ struct Staged {
     mode: GameMode,
     metadata: Metadata,
     details: Option<Box<PlayerDetails>>,
+    serialized_data: Option<Arc<crate::nbt::Compound>>,
     menu: MenuState,
     hidden_equipment: [Option<crate::player_data::Item>; 2],
     inventory_batches: VecDeque<InventoryBatch>,
@@ -3265,7 +3272,7 @@ impl Slot {
 
     #[cfg(test)]
     pub fn stage(&self, pose: Pose, equipment: Equipment, mode: GameMode, metadata: Metadata) {
-        self.publish(pose, equipment, (mode, None), metadata, None, None);
+        self.publish(pose, equipment, (mode, None), metadata, None, None, None);
     }
 
     pub fn publish(
@@ -3276,6 +3283,7 @@ impl Slot {
         metadata: Metadata,
         source: Option<(DetailSource<'_>, &[Option<crate::player_data::Item>; 2])>,
         plugin_state: Option<player_state::Snapshot>,
+        serialized_data: Option<Arc<crate::nbt::Compound>>,
     ) {
         self.set_loading_mode(mode);
         let mut staged = self.staged.lock().unwrap();
@@ -3345,6 +3353,7 @@ impl Slot {
             mode,
             metadata,
             details,
+            serialized_data,
             hidden_equipment,
             inventory_batches,
             pending_modes,
