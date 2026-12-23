@@ -204,6 +204,7 @@ impl Simulation {
         live: &TickWorld,
         dragon: &Dragon,
         target: Point,
+        events: Option<&crate::play::DragonFireballEvents>,
     ) -> io::Result<()> {
         if dragon.phase == HOVERING {
             return Ok(());
@@ -216,6 +217,28 @@ impl Simulation {
         }
         let direction = normalized(std::array::from_fn(|i| target[i] - pos[i]));
         let shot = Thrown::dragon_fireball(self.allocate()?, dragon.id, pos, direction)?;
+        if let Some(events) = events
+            && let Some(world) = self.gateway_world.get().and_then(std::sync::Weak::upgrade)
+        {
+            let snapshots = [dragon.pose.chunk(), shot.pose.chunk()]
+                .into_iter()
+                .filter(|&key| live.owns(key))
+                .filter_map(|key| Some((key, chunks.get(&key)?.chunk.read().unwrap().clone())))
+                .collect();
+            if !events(crate::play::DragonFireballLaunch {
+                dragon_id: dragon.id,
+                dragon_uuid: dragon.uuid,
+                dragon_pose: dragon.pose,
+                dragon_health: dragon.health,
+                fireball_id: shot.id,
+                fireball_uuid: shot.uuid,
+                fireball_pose: shot.pose,
+                owner: world.live.clone(),
+                chunks: snapshots,
+            }) {
+                return Ok(());
+            }
+        }
         if let Some(origin) = chunks.get(&dragon.pose.chunk()) {
             origin
                 .effects

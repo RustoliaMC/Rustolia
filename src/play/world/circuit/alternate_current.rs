@@ -639,13 +639,13 @@ impl WireLevel for LiveLevel<'_> {
         }
     }
 
-    fn update_neighbor(&mut self, pos: Pos, _: Pos) {
+    fn update_neighbor(&mut self, pos: Pos, source: Pos) {
         if self.sim.debug.neighbors_enabled() {
             self.sim.debug.neighbor(pos);
         }
         let node = self.node(pos);
         if !node.air && node.wire_power.is_none() {
-            self.neighbors.push(Action::Recheck(pos));
+            self.neighbors.push(Action::Neighbor(pos, source));
         }
     }
 }
@@ -701,13 +701,17 @@ impl WireWorld for LiveLevel<'_> {
         self.sim.debug.orientation(pos, orientation.index());
     }
 
-    fn notify_neighbor(&mut self, pos: Pos, _: Option<Orientation>) {
+    fn notify_neighbor(&mut self, pos: Pos, orientation: Option<Orientation>) {
+        self.notify_neighbor_from(pos, pos, orientation);
+    }
+
+    fn notify_neighbor_from(&mut self, pos: Pos, source: Pos, _: Option<Orientation>) {
         if self.sim.debug.neighbors_enabled() {
             self.sim.debug.neighbor(pos);
         }
         // Dust-to-dust propagation already completed in the two power passes.
         if !self.node(pos).air && self.wire_power(pos).is_none() {
-            self.neighbors.push(Action::Recheck(pos));
+            self.neighbors.push(Action::Neighbor(pos, source));
         }
     }
 }

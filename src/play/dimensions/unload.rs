@@ -18,11 +18,12 @@ pub enum WorldUnloadResult {
     Unknown = 7,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default)]
 enum Phase {
     #[default]
     Active,
-    Unloading,
+    Unloading { retry: bool },
+    SaveFailed(io::Error),
     Retired,
 }
 
@@ -30,6 +31,22 @@ enum Phase {
 struct Stage {
     phase: Phase,
     arrivals: usize,
+}
+
+impl Stage {
+    fn finish_retirement(&mut self, result: io::Result<()>) -> io::Result<()> {
+        match result {
+            Ok(()) => {
+                self.phase = Phase::Retired;
+                Ok(())
+            }
+            Err(error) => {
+                let report = io::Error::new(error.kind(), error.to_string());
+                self.phase = Phase::SaveFailed(error);
+                Err(report)
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -48,16 +65,19 @@ impl Drop for Arrival<'_> {
 
 impl Mount {
     pub(in crate::play) fn is_active(&self) -> bool {
-        self.stage.lock().unwrap().phase == Phase::Active
+        matches!(self.stage.lock().unwrap().phase, Phase::Active)
     }
 
     pub(in crate::play) fn is_mounted(&self) -> bool {
-        self.stage.lock().unwrap().phase != Phase::Retired
+        matches!(
+            self.stage.lock().unwrap().phase,
+            Phase::Active | Phase::Unloading { retry: false }
+        )
     }
 
     pub(in crate::play) fn arrive(&self) -> Option<Arrival<'_>> {
         let mut stage = self.stage.lock().unwrap();
-        if stage.phase != Phase::Active {
+        if !matches!(stage.phase, Phase::Active) {
             return None;
         }
         stage.arrivals += 1;
@@ -71,7 +91,7 @@ impl Mount {
 
     pub(in crate::play) fn while_active<T>(&self, run: impl FnOnce() -> T) -> Option<T> {
         let stage = self.stage.lock().unwrap();
-        (stage.phase == Phase::Active).then(run)
+        matches!(stage.phase, Phase::Active).then(run)
     }
 }
 
@@ -92,10 +112,10 @@ impl WorldUnloadAccess {
     fn check(&self, level: &Mounted, stage: &Stage, shutting_down: bool) -> WorldUnloadResult {
         use WorldUnloadResult::*;
         let dimension = level.world.dimension();
-        if stage.phase == Phase::Unloading {
+        if matches!(stage.phase, Phase::Unloading { .. }) {
             return AlreadyUnloading;
         }
-        if stage.phase == Phase::Retired {
+        if matches!(stage.phase, Phase::Retired) {
             return Unknown;
         }
         if dimension == BuiltinDimension::Overworld {
@@ -152,24 +172,23 @@ impl WorldUnloadAccess {
         if result != Success {
             return Some(result);
         }
-        stage.phase = Phase::Unloading;
+        let retry = matches!(stage.phase, Phase::SaveFailed(_));
+        let previous = std::mem::replace(&mut stage.phase, Phase::Unloading { retry });
         let session = worlds.clone();
         match thread::Builder::new()
             .name(format!("unload-{}", dimension.id()))
             .spawn(move || {
-                let result = match session.retire(index, &disk, save) {
+                let result = match session.retire(index, &disk, save, retry) {
                     Ok(()) => Success,
                     Err(error) => {
                         eprintln!("Could not finish unloading {}: {error}", dimension.id());
                         Unknown
                     }
                 };
-                let world = session.levels[index].world.clone();
                 let complete = Arc::new(Mutex::new(Some(complete)));
                 let finish = move |result| {
                     let callback = complete.lock().unwrap().take();
                     if let Some(callback) = callback {
-                        world.mount.stage.lock().unwrap().phase = Phase::Retired;
                         callback(result);
                     }
                 };
@@ -197,7 +216,7 @@ impl WorldUnloadAccess {
                 Some(Success)
             }
             Err(error) => {
-                stage.phase = Phase::Active;
+                stage.phase = previous;
                 eprintln!("Could not start unloading {}: {error}", dimension.id());
                 Some(Unknown)
             }
@@ -206,37 +225,69 @@ impl WorldUnloadAccess {
 }
 
 impl Worlds {
-    fn retire(&self, index: usize, disk: &Mutex<()>, save: bool) -> io::Result<()> {
+    fn retire(&self, index: usize, disk: &Mutex<()>, save: bool, retry: bool) -> io::Result<()> {
         let level = &self.levels[index];
         let world = &level.world;
-        drop(world.mount.portal_job.lock().unwrap());
-        let result = world
-            .finish_gateway_searches()
-            .and(world.stop_forced_chunks())
-            .and(world.stop_simulation())
-            .and(world.stop_streaming());
-        let executor = self.executors[index]
-            .lock()
-            .unwrap()
-            .take()
-            .expect("mounted executor");
-        let result = result.and(
-            executor
-                .shutdown()
-                .map(|_| ())
-                .map_err(|_| io::Error::other("world executor failed")),
-        );
-        if save {
-            let _disk = disk.lock().unwrap();
-            result
-                .and(level.save(
-                    self.primary().time.as_ref().expect("primary clock"),
-                    PearlSave::All,
-                ))
-                .and_then(|()| self.save_canvas_pearls())
+        let stopped = if retry {
+            Ok(())
         } else {
-            result
+            drop(world.mount.portal_job.lock().unwrap());
+            let result = world
+                .finish_gateway_searches()
+                .and(world.stop_forced_chunks())
+                .and(world.stop_simulation())
+                .and(world.stop_streaming());
+            let executor = self.executors[index]
+                .lock()
+                .unwrap()
+                .take()
+                .expect("mounted executor");
+            result.and(
+                executor
+                    .shutdown()
+                    .map(|_| ())
+                    .map_err(|_| io::Error::other("world executor failed")),
+            )
+        };
+        // Keep the stopped world's stores in Mounted until persistence succeeds.
+        let _disk = disk.lock().unwrap();
+        let persisted = if save {
+            self.save_retirement(level)
+        } else {
+            Ok(())
+        };
+        let persisted = world.mount.stage.lock().unwrap().finish_retirement(persisted);
+        persisted.and(stopped)
+    }
+
+    fn save_retirement(&self, level: &Mounted) -> io::Result<()> {
+        level
+            .save(
+                self.primary().time.as_ref().expect("primary clock"),
+                PearlSave::All,
+            )
+            .and(self.save_canvas_pearls())
+    }
+
+    pub(in crate::play) fn retry_retirement_saves(&self) -> io::Result<()> {
+        let mut result = Ok(());
+        for level in &self.levels {
+            let mount = &level.world.mount;
+            let previous = match &mount.stage.lock().unwrap().phase {
+                Phase::SaveFailed(error) => error.to_string(),
+                _ => continue,
+            };
+            let saved = self.save_retirement(level).map_err(|error| {
+                let message = format!(
+                    "Could not persist {} during shutdown after unload save failed ({previous}): {error}",
+                    level.world.dimension().id()
+                );
+                eprintln!("{message}");
+                io::Error::new(error.kind(), message)
+            });
+            result = result.and(mount.stage.lock().unwrap().finish_retirement(saved));
         }
+        result
     }
 
     pub(in crate::play) fn start_shutdown(&self) -> Vec<JoinHandle<()>> {
@@ -265,5 +316,104 @@ impl LocalServer {
             players: self.roster.entities(),
             disk: Arc::downgrade(&self.region_save_io),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::play::{DedicatedWorld, PlaySettings};
+    use crate::properties::ServerProperties;
+    use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+    use std::{fs, sync::mpsc, time::Duration};
+
+    #[test]
+    fn shutdown_retries_a_failed_dimension_save_and_reports_persistent_failure() -> io::Result<()> {
+        let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+        for repair in [true, false] {
+            let root = tempfile::tempdir()?;
+            fs::write(root.path().join("bukkit.yml"), "settings:
+  allow-end: false
+")?;
+            let properties = ServerProperties::from_bytes(
+                b"level-name=retirement
+level-seed=42
+level-type=minecraft:flat
+online-mode=false
+server-port=0
+server-ip=127.0.0.1
+generate-structures=false
+",
+            )?;
+            let server = LocalServer::with_properties(
+                DedicatedWorld::resolve(root.path(), &properties)?,
+                registry.clone(),
+                PlaySettings::default(),
+            )?;
+            let worlds = server.worlds.clone();
+            let level = worlds
+                .get(BuiltinDimension::Nether)
+                .expect("enabled Nether");
+            let rule_file = level.directory.join("data/minecraft/game_rules.dat");
+            fs::create_dir_all(rule_file.parent().unwrap())?;
+            // Use a directory at the file path so the save fails even with elevated permissions.
+            match fs::remove_file(&rule_file) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            fs::create_dir(&rule_file)?;
+            let access = server.world_unload_access();
+            let (send, done) = mpsc::channel();
+            let primary = worlds.primary();
+            let started = primary
+                .time
+                .as_ref()
+                .unwrap()
+                .on_global(primary, move |_| {
+                    let send = send.clone();
+                    Ok(access.start(BuiltinDimension::Nether, true, move |result| {
+                        send.send(result).unwrap();
+                    }))
+                })?;
+            assert_eq!(started, Some(WorldUnloadResult::Success));
+            assert_eq!(
+                done.recv_timeout(Duration::from_secs(15))
+                    .map_err(io::Error::other)?,
+                WorldUnloadResult::Unknown,
+            );
+            assert!(!level.world.mount.is_active());
+            assert!(!level.world.mount.is_mounted());
+            assert!(matches!(
+                &level.world.mount.stage.lock().unwrap().phase,
+                Phase::SaveFailed(_)
+            ));
+
+            let stopped = server.shutdown_with(|| {
+                if repair {
+                    fs::remove_dir(&rule_file).unwrap();
+                }
+            });
+            if repair {
+                stopped?;
+                assert!(rule_file.is_file());
+                assert!(matches!(
+                    &level.world.mount.stage.lock().unwrap().phase,
+                    Phase::Retired
+                ));
+            } else {
+                assert!(
+                    stopped
+                        .unwrap_err()
+                        .to_string()
+                        .contains("after unload save failed")
+                );
+                assert!(matches!(
+                    &level.world.mount.stage.lock().unwrap().phase,
+                    Phase::SaveFailed(_)
+                ));
+            }
+        }
+        Ok(())
     }
 }

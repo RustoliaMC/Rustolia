@@ -80,6 +80,7 @@ pub(super) struct Simulation {
     debug: Arc<crate::play::game::DebugEvents>,
     entity_events: vibration::EntityEvents,
     events: Option<RedstoneEvents>,
+    physics: std::sync::OnceLock<crate::play::BlockPhysicsEvents>,
     owner: Weak<TickWorld>,
 }
 
@@ -199,6 +200,15 @@ impl World {
         self.circuit.get().map(|circuit| circuit.debug.clone())
     }
 
+    pub(in crate::play) fn install_block_physics(
+        &self,
+        events: Option<crate::play::BlockPhysicsEvents>,
+    ) {
+        if let (Some(circuit), Some(events)) = (self.circuit.get(), events) {
+            let _ = circuit.physics.set(events);
+        }
+    }
+
     pub(in crate::play) fn install_circuit(
         &self,
         disabled: bool,
@@ -236,6 +246,7 @@ impl World {
                 debug: Arc::default(),
                 entity_events: vibration::EntityEvents::default(),
                 events,
+                physics: Default::default(),
                 owner: Arc::downgrade(&self.live),
             };
             simulation.set_redstone_implementation(alternate_current::startup(self.save.root()));
@@ -1073,6 +1084,55 @@ impl Simulation {
         })
     }
 
+    fn dispatch_physics(
+        &self,
+        chunks: &Chunks,
+        batch: &Batch,
+        pos: Pos,
+        source: Pos,
+        state: u32,
+    ) -> bool {
+        let (Some(events), Some(owner)) = (self.physics.get(), self.owner.upgrade()) else {
+            return true;
+        };
+        let target = chunk(pos);
+        if !self.dimension.build_range().contains(&pos[1])
+            || !owner.owns(target)
+            || !chunks
+                .get(&target)
+                .is_some_and(|loaded| loaded.editable && self.allows_chunk(loaded))
+        {
+            return true;
+        }
+        let mut snapshots = HashMap::new();
+        for key in [target, chunk(source)] {
+            if !snapshots.contains_key(&key)
+                && owner.owns(key)
+                && let Some(loaded) = chunks.get(&key)
+            {
+                let mut snapshot = loaded.chunk.read().unwrap().clone();
+                for (&p @ [x, y, z], &id) in &batch.states {
+                    if chunk(p) == key {
+                        let _ = Arc::make_mut(&mut snapshot).set_block(x, y, z, self.state(id));
+                    }
+                }
+                snapshots.insert(key, snapshot);
+            }
+        }
+        events(crate::play::BlockPhysicsUpdate {
+            pos,
+            source,
+            state: batch
+                .states
+                .get(&pos)
+                .copied()
+                .or_else(|| self.read(chunks, pos))
+                .unwrap_or(state),
+            owner,
+            chunks: snapshots,
+        })
+    }
+
     fn apply(
         &self,
         chunks: &mut Chunks,
@@ -1185,7 +1245,21 @@ impl Simulation {
             .debug
             .neighbors_enabled()
             .then_some(&notify as &dyn Fn(Pos));
-        let mut batch = view.propagate_observed(actions, limit, &mut handler, debug, &mut |p| {
+        let sampled_physics = RefCell::new(HashMap::new());
+        let physics = |batch: &Batch, pos, source, state| {
+            let allowed = self.dispatch_physics(chunks, batch, pos, source, state);
+            if command_inputs.borrow().contains(&pos) || structure_inputs.borrow().contains(&pos) {
+                let mut sampled = sampled_physics.borrow_mut();
+                let received_update = sampled.entry(pos).or_insert(false);
+                *received_update |= allowed;
+            }
+            allowed
+        };
+        let physics = self
+            .physics
+            .get()
+            .map(|_| &physics as &crate::redstone::chain::Physics<'_>);
+        let mut writable = |p| {
             let loaded = &chunks[&chunk(p)];
             if alternate && read(p).is_some_and(|id| self.wire_power(id).is_some()) {
                 // The chain can still evaluate wire output for devices.
@@ -1212,7 +1286,9 @@ impl Simulation {
             } else {
                 true
             }
-        });
+        };
+        let mut batch =
+            view.propagate_observed(actions, limit, &mut handler, debug, physics, &mut writable);
         changes.finish(chunks)?;
         if let Some((key, pos)) = wait {
             // Resume the wire notification with the rest of the switch pulse.
@@ -1412,11 +1488,16 @@ impl Simulation {
             }
         }
         // Capture pulses even when the supply drops again before the next tick.
+        let sampled_physics = sampled_physics.into_inner();
         for pos in command_inputs.into_inner() {
-            self.sample_command(chunks, pos)?;
+            if sampled_physics.get(&pos) != Some(&false) {
+                self.sample_command(chunks, pos)?;
+            }
         }
         for pos in structure_inputs.into_inner() {
-            self.sample_structure(chunks, pos)?;
+            if sampled_physics.get(&pos) != Some(&false) {
+                self.sample_structure(chunks, pos)?;
+            }
         }
         for (pos, event, manual) in batch.events {
             if event == crate::redstone::music::PLAY {

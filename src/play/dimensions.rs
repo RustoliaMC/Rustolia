@@ -91,6 +91,8 @@ struct LoginOwner {
     name: String,
     socket: Option<TcpStream>,
     slot: Option<i32>,
+    // None until the roster reserves a slot. False marks a bypass admission.
+    counted: Option<bool>,
     closed: bool,
 }
 
@@ -103,11 +105,77 @@ impl LoginOwner {
 pub(super) struct Claim<'a>(&'a LoginClaims, [u8; 16]);
 
 impl Claim<'_> {
-    pub(super) fn set_play_slot(&self, slot: Option<i32>) -> bool {
+    pub(super) fn reserve(
+        &self,
+        roster: &Roster,
+        reserve: impl FnOnce() -> io::Result<Option<(Slot, Option<LoginDenial>)>>,
+    ) -> io::Result<Option<(Slot, Option<LoginDenial>)>> {
         let mut owners = self.0.owners.lock().unwrap();
-        let owner = owners.iter_mut().find(|owner| owner.uuid == self.1)
+        let counted = owners
+            .iter()
+            .filter(|owner| owner.counted == Some(true))
+            .count();
+        let owner = owners
+            .iter_mut()
+            .find(|owner| owner.uuid == self.1)
             .expect("active login claim");
-        owner.slot = slot;
+        if owner.closed {
+            return Ok(None);
+        }
+        roster.limits.with_player_capacity(|maximum, _| {
+            let reserved = reserve()?;
+            if let Some((_, full)) = &reserved {
+                owner.counted = Some(full.is_none() && counted < maximum);
+            }
+            Ok(reserved)
+        })
+    }
+
+    pub(super) fn complete_configuration(
+        &self,
+        roster: &Roster,
+        slot_id: i32,
+        waived: &[LoginDenial],
+    ) -> Option<LoginDenial> {
+        let mut owners = self.0.owners.lock().unwrap();
+        let mut counted = 0;
+        let mut occupied = 0;
+        for owner in owners.iter().filter(|owner| owner.uuid != self.1) {
+            if let Some(ordinary) = owner.counted {
+                occupied += 1;
+                counted += usize::from(ordinary);
+            }
+        }
+        let Some(owner) = owners
+            .iter_mut()
+            .find(|owner| owner.uuid == self.1 && !owner.closed)
+        else {
+            return Some(LoginDenial::text(LoginDenialKind::Other, "Duplicate login"));
+        };
+        let bypass = roster
+            .operators
+            .as_ref()
+            .is_some_and(|ops| ops.can_bypass_player_limit(self.1));
+        roster.limits.with_player_capacity(|maximum, capacity| {
+            if occupied >= capacity || (!bypass && counted >= maximum) {
+                let denial = super::reservation_denial();
+                if !waived.contains(&denial) {
+                    return Some(denial);
+                }
+            }
+            owner.slot = Some(slot_id);
+            None
+        })
+    }
+
+    pub(super) fn clear_play_slot(&self) -> bool {
+        let mut owners = self.0.owners.lock().unwrap();
+        let owner = owners
+            .iter_mut()
+            .find(|owner| owner.uuid == self.1)
+            .expect("active login claim");
+        owner.slot = None;
+        owner.counted = None;
         !owner.closed
     }
 }
@@ -146,6 +214,7 @@ impl LoginClaims {
                     name: profile.name.clone(),
                     socket: Some(socket),
                     slot: None,
+                    counted: None,
                     closed: false,
                 });
                 return Some(Claim(self, profile.id));
@@ -252,6 +321,7 @@ impl Worlds {
             name: String::new(),
             socket: None,
             slot: None,
+            counted: None,
             closed: false,
         });
         Some(Claim(&self.logins, uuid))
@@ -684,6 +754,8 @@ impl World {
             settings.max_chained_neighbor_updates,
             settings.redstone_events.clone(),
         );
+        self.install_block_physics(settings.block_physics_events.clone());
+        self.install_dragon_fireball_events(settings.dragon_fireball_events.clone());
         if let Some(tables) = &settings.fluids {
             self.install_fluids_with_forms(tables.clone(), settings.form_events.clone());
         }
@@ -831,7 +903,7 @@ fn duplicate_name_waits_for_profile_save_and_claim_release() -> io::Result<()> {
         .acquire(&old, old_socket, &roster, Duration::from_secs(5))
         .unwrap();
     let slot = roster.reserve(&world, &old)?.unwrap();
-    assert!(owner.set_play_slot(Some(slot.id)));
+    assert!(owner.complete_configuration(&roster, slot.id, &[]).is_none());
     assert!(roster.login_denial(&replacement).is_none());
 
     std::thread::scope(|scope| -> io::Result<()> {

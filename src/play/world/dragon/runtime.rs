@@ -10,6 +10,7 @@ pub(in crate::play::world) struct Runtime {
     independent: Mutex<std::collections::BTreeMap<i32, Handle>>,
     pub(super) ritual: ritual::Ritual,
     viewers: AtomicUsize,
+    fireball_events: std::sync::OnceLock<crate::play::DragonFireballEvents>,
 }
 
 pub(in crate::play) struct DragonTicket {
@@ -24,6 +25,15 @@ impl Drop for DragonTicket {
 }
 
 impl World {
+    pub(in crate::play) fn install_dragon_fireball_events(
+        &self,
+        events: Option<crate::play::DragonFireballEvents>,
+    ) {
+        if let Some(events) = events {
+            let _ = self.dragon.fireball_events.set(events);
+        }
+    }
+
     pub(in crate::play::world) fn dragon_waypoint(
         &self,
     ) -> Option<(Dragon, crate::protocol::waypoint::Icon)> {
@@ -518,7 +528,7 @@ impl Runtime {
             })
             .collect();
         for (id, handle) in local {
-            Self::tick_actor(&handle, chunks, live, sim, ground, flow, false)?;
+            self.tick_actor(&handle, chunks, live, sim, ground, flow)?;
             let done = handle
                 .lock()
                 .unwrap()
@@ -535,20 +545,20 @@ impl Runtime {
             if self.actor.lock().unwrap().is_none() {
                 self.ritual.tick(chunks, sim);
             } else {
-                Self::tick_actor(&self.actor, chunks, live, sim, ground, flow, true)?;
+                self.tick_actor(&self.actor, chunks, live, sim, ground, flow)?;
             }
         }
         Ok(())
     }
 
     fn tick_actor(
+        &self,
         handle: &Handle,
         chunks: &mut Chunks,
         live: &TickWorld,
         sim: &mobs::Simulation,
         ground: &ground::Ground,
         flow: Option<&liquid::Simulation>,
-        fight: bool,
     ) -> io::Result<()> {
         let sample = {
             let mut guard = handle.lock().unwrap();
@@ -560,7 +570,11 @@ impl Runtime {
         };
         let update = sample.map(|p| sim.nearest_crystal(p, 32.));
         let targets = sim.players.mob_targets();
-        let crystals = if fight { sim.alive_crystals() } else { 0 };
+        let crystals = if Arc::ptr_eq(handle, &self.actor) {
+            sim.alive_crystals()
+        } else {
+            0
+        };
         let rules = sim.clock.rules();
         let mut guard = handle.lock().unwrap();
         let Some(actor) = guard.as_mut() else {
@@ -590,7 +604,7 @@ impl Runtime {
             let contacts = actor.invulnerable <= 10;
             drop(guard);
             if let Some(target) = shot {
-                sim.dragon_fireball(chunks, live, &before, target)?;
+                sim.dragon_fireball(chunks, live, &before, target, self.fireball_events.get())?;
             }
             if flame {
                 sim.dragon_flame(chunks, live, &before)?;
@@ -846,6 +860,120 @@ mod tests {
     use crate::commands::{Command, CommandSet};
     use crate::level::MountedJava;
     use crate::play::{PlaySettings, Roster};
+
+    #[test]
+    fn dragon_fireball_veto_prevents_publication_and_launch_sound() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let settings = PlaySettings::default();
+        let roster = Roster::default();
+        let (mut world, executor) = World::open(directory.path(), TickRate::default())?;
+        world.registry = Some(registry.clone());
+        world.time = Some(crate::play::time::Time::start(
+            directory.path(),
+            &registry,
+            &world,
+            None,
+        )?);
+        world.install_ground(
+            directory.path(),
+            registry.clone(),
+            settings.drop_settings,
+            settings.orb_settings,
+        )?;
+        world.install_mobs(
+            directory.path(),
+            registry.clone(),
+            roster.entities(),
+            &settings,
+            false,
+        )?;
+        let world = Arc::new(world);
+        world.bind_projectile_gateways();
+        world.effects.attach(roster.entities())?;
+
+        let pose = world.spawn();
+        let key = pose.chunk();
+        let (_view, _) = world.watch(key)?;
+        let slot = roster
+            .reserve(
+                &world,
+                &crate::play::Profile {
+                    id: [42; 16],
+                    name: "DragonProbe".into(),
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap();
+        slot.stage(
+            pose,
+            Default::default(),
+            crate::properties::GameMode::Creative,
+            Default::default(),
+        );
+        slot.set_mob_active(true);
+        let control = world.live.control(key).unwrap();
+        control.post(crate::tick::Action::Pause).unwrap();
+        world.call(key, |_| ())?;
+        world.call(key, |_| ())?;
+        assert!(control.is_frozen());
+
+        let mut origin = pose.pos;
+        origin[1] += 6.;
+        let fields = EntityRecord::create(
+            "minecraft:ender_dragon",
+            [1; 16],
+            EntityPose {
+                pos: origin,
+                ..Default::default()
+            },
+        )?;
+        let mut dragon = Actor::independent(100, &fields, &registry, false)?;
+        dragon.change(1);
+        let dragon = dragon.body;
+        let sound_count = || -> io::Result<usize> {
+            Ok(slot
+                .effects
+                .drain(false)?
+                .into_iter()
+                .filter(|packet| packet.id == 47 && packet.payload.starts_with(&1017i32.to_be_bytes()))
+                .count())
+        };
+
+        for allow in [false, true] {
+            let proposed = Arc::new(Mutex::new(None));
+            let event: crate::play::DragonFireballEvents = Arc::new({
+                let proposed = proposed.clone();
+                move |event| {
+                    assert_eq!(event.dragon_id, dragon.id);
+                    assert_eq!(event.dragon_uuid, dragon.uuid);
+                    assert_ne!(event.fireball_id, dragon.id);
+                    assert!(event.chunks.contains_key(&event.fireball_pose.chunk()));
+                    *proposed.lock().unwrap() = Some(event.fireball_uuid);
+                    allow
+                }
+            });
+            let current = world.clone();
+            world.call(key, move |chunks| {
+                let mut target = dragon.pose.pos;
+                target[0] += 10.;
+                current.mobs.get().unwrap().dragon_fireball(
+                    chunks,
+                    &current.live,
+                    &dragon,
+                    target,
+                    Some(&event),
+                )
+            })??;
+            let uuid = proposed.lock().unwrap().expect("launch event");
+            let shots = world.shot_snapshot(key);
+            assert_eq!(shots.iter().any(|shot| shot.uuid == uuid), allow);
+            assert_eq!(sound_count()?, usize::from(allow));
+        }
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn unlinked_crystal_uses_the_destroyed_position_for_strafe() -> io::Result<()> {

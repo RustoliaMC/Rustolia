@@ -503,9 +503,17 @@ pub trait WireWorld {
         proposed
     }
     fn notify_neighbor(&mut self, pos: BlockPos, orientation: Option<Orientation>);
+    fn notify_neighbor_from(
+        &mut self,
+        pos: BlockPos,
+        _source: BlockPos,
+        orientation: Option<Orientation>,
+    ) {
+        self.notify_neighbor(pos, orientation);
+    }
     fn notify_neighbors_at(&mut self, pos: BlockPos) {
         for direction in NEIGHBOR_UPDATE_ORDER {
-            self.notify_neighbor(relative(pos, direction), None);
+            self.notify_neighbor_from(relative(pos, direction), pos, None);
         }
     }
     fn debug_orientation(&mut self, _: BlockPos, _: Orientation) {}
@@ -727,15 +735,16 @@ impl RedstoneWireEvaluator for ExperimentalRedstoneWireEvaluator {
                 }
                 let neighbor = relative(at, direction);
                 let facing = orientation.with_front_preserve_up(direction);
-                world.notify_neighbor(neighbor, Some(facing));
+                world.notify_neighbor_from(neighbor, at, Some(facing));
                 if world.conductor(neighbor) {
                     for dir in facing
                         .directions()
                         .into_iter()
                         .filter(|dir| *dir != direction.opposite())
                     {
-                        world.notify_neighbor(
+                        world.notify_neighbor_from(
                             relative(neighbor, dir),
+                            neighbor,
                             Some(facing.with_front_preserve_up(dir)),
                         );
                     }

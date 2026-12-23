@@ -163,6 +163,7 @@ pub(crate) enum Action {
     ObserverInput(Pos, u32),
     TrapdoorWater(Pos),
     Recheck(Pos),
+    Neighbor(Pos, Pos),
     Analog(Pos),
 }
 
@@ -185,11 +186,14 @@ fn wire_neighbors(pos: Pos) -> [Pos; 7] {
 const ORDER: [usize; 6] = [4, 5, 0, 1, 2, 3];
 const SHAPE_ORDER: [usize; 6] = [4, 5, 2, 3, 0, 1];
 
+pub(crate) type Physics<'a> = dyn Fn(&Batch, Pos, Pos, u32) -> bool + 'a;
+
 pub(crate) type Listener<'a> = dyn FnMut(&Batch, Pos, u8, u8) -> i32 + 'a;
 
 struct Chain<'a> {
     signals: &'a Signals<'a>,
     debug: Option<&'a dyn Fn(Pos)>,
+    physics: Option<&'a Physics<'a>>,
     event: &'a mut Listener<'a>,
     writable: &'a mut dyn FnMut(Pos) -> bool,
     limit: i32,
@@ -215,7 +219,7 @@ impl Signals<'_> {
         event: &mut Listener<'_>,
         writable: &mut dyn FnMut(Pos) -> bool,
     ) -> Batch {
-        self.propagate_observed(actions, limit, event, None, writable)
+        self.propagate_observed(actions, limit, event, None, None, writable)
     }
 
     pub(crate) fn propagate_observed(
@@ -224,11 +228,13 @@ impl Signals<'_> {
         limit: i32,
         event: &mut Listener<'_>,
         debug: Option<&dyn Fn(Pos)>,
+        physics: Option<&Physics<'_>>,
         writable: &mut dyn FnMut(Pos) -> bool,
     ) -> Batch {
         let mut chain = Chain {
             signals: self,
             debug,
+            physics,
             event,
             writable,
             limit,
@@ -311,6 +317,13 @@ impl Signals<'_> {
                     }
                 }
                 Action::Recheck(pos) => chain.recheck(pos),
+                Action::Neighbor(pos, source) => {
+                    if let Some(id) = chain.read(pos)
+                        && chain.allow_neighbor(pos, source, id)
+                    {
+                        chain.recheck(pos);
+                    }
+                }
                 Action::Analog(pos) => chain.analog_neighbors(pos),
             }
         }
@@ -319,6 +332,10 @@ impl Signals<'_> {
 }
 
 impl Chain<'_> {
+    fn allow_neighbor(&self, pos: Pos, source: Pos, id: u32) -> bool {
+        self.physics.is_none_or(|event| event(&self.batch, pos, source, id))
+    }
+
     fn read(&self, p: Pos) -> Option<u32> {
         self.batch
             .states
@@ -813,6 +830,9 @@ impl Chain<'_> {
             if let Some(debug) = self.debug {
                 debug(p);
             }
+            if !self.allow_neighbor(p, center, id) {
+                continue;
+            }
             let state = self.signals.registry.block_state(id).unwrap();
             let limit = self.limit;
             let mut enqueue = |origins: &[Pos]| {
@@ -1204,6 +1224,7 @@ impl Chain<'_> {
             if let Some(id) = self.read(at)
                 && let Some(state) = self.signals.registry.block_state(id)
                 && kind(&state.name) == Kind::Comparator
+                && self.allow_neighbor(at, pos, id)
             {
                 self.diode(at, state);
             }

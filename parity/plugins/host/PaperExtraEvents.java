@@ -464,6 +464,60 @@ final class PaperExtraEvents {
         return event;
     }
 
+    static String dragonFireballLaunch(PluginManager manager, World world, int fireballId,
+            int dragonId, ByteBuffer data) {
+        if (fireballId <= 0 || fireballId == dragonId
+                || data.remaining() != MobSnapshot.LENGTH + 2 * Long.BYTES + 6 * Double.BYTES + 2 * Float.BYTES) {
+            return "allow";
+        }
+        var level = RustWorld.liveLevel(world);
+        var host = level == null ? null : level.host();
+        if (host == null || MobSnapshot.current.get() != null) return "allow";
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data));
+        try {
+            var uuid = input.readUUID();
+            var location = new Location(world, input.readDouble(), input.readDouble(), input.readDouble());
+            var velocity = new org.bukkit.util.Vector(input.readDouble(), input.readDouble(), input.readDouble());
+            location.setYaw(input.readFloat());
+            location.setPitch(input.readFloat());
+            location.checkFinite();
+            velocity.checkFinite();
+            var dragon = MobSnapshot.dragonLaunch(host, dragonId, input, location);
+            if (dragon == null) return "allow";
+            var fireball = RustWorld.adapter(DragonFireball.class, (proxy, method, args) -> switch (method.getName()) {
+                case "getEntityId" -> fireballId;
+                case "getUniqueId" -> uuid;
+                case "getType" -> org.bukkit.entity.EntityType.DRAGON_FIREBALL;
+                case "getWorld" -> world;
+                case "getShooter" -> dragon;
+                case "getOwnerUniqueId" -> dragon.getUniqueId();
+                case "getVelocity", "getDirection", "getAcceleration", "getPower" -> velocity.clone();
+                case "getX" -> location.getX();
+                case "getY" -> location.getY();
+                case "getZ" -> location.getZ();
+                case "getYaw" -> location.getYaw();
+                case "getPitch" -> location.getPitch();
+                case "getLocation" -> {
+                    if (args == null) yield location.clone();
+                    var destination = (Location) args[0];
+                    if (destination == null) yield null;
+                    destination.setWorld(world);
+                    destination.setYaw(location.getYaw());
+                    destination.setPitch(location.getPitch());
+                    yield destination.set(location.getX(), location.getY(), location.getZ());
+                }
+                case "isDead", "isValid", "isInWorld" -> false;
+                default -> EntityAdapterDefaults.read(proxy, method, args);
+            });
+            MobSnapshot.current.set(dragon);
+            var event = enderDragonShootFireball(manager, dragon, fireball);
+            return event != null && event.isCancelled() ? "cancel" : "allow";
+        } finally {
+            MobSnapshot.current.remove();
+            input.release();
+        }
+    }
+
     static EntityPathfindEvent entityPathfind(PluginManager manager, Entity entity, Location location,
             Entity targetEntity) {
         if (!listening(EntityPathfindEvent.getHandlerList())) return null;

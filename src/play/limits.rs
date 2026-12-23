@@ -71,6 +71,12 @@ impl Limits {
         self.maximum().saturating_add(self.bypass)
     }
 
+    pub(super) fn with_player_capacity<T>(&self, use_capacity: impl FnOnce(usize, usize) -> T) -> T {
+        let _guard = self.updates.lock().unwrap();
+        let maximum = self.maximum();
+        use_capacity(maximum, maximum.saturating_add(self.bypass))
+    }
+
     pub fn set_maximum(&self, count: usize, _force_save: bool) -> io::Result<()> {
         let _guard = self.updates.lock().unwrap();
         self.persist("max-players", count.to_string())?;

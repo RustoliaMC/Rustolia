@@ -392,6 +392,49 @@ fn alternate_current_live_loop_and_line_drive_devices_across_owned_chunks() {
 }
 
 #[test]
+fn alternate_current_physics_veto_uses_the_wire_as_the_source() -> io::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SOURCE: Pos = [41, 64, 40];
+    const WIRE: Pos = [42, 64, 40];
+    const LAMP: Pos = [43, 64, 40];
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = start(dir.path(), false);
+    set_alternate_current(&world, UpdateOrder::HorizontalFirstOutward);
+    let view = manual_view(&world);
+    let lamp = BlockState::new("minecraft:redstone_lamp").with_property("lit", "false");
+    let state = world.registry.as_ref().unwrap().block_id(&lamp).unwrap();
+    assert!(world.set_block(&view, LAMP, lamp)?);
+    assert!(world.set_block(&view, WIRE, BlockState::new("minecraft:redstone_wire"))?);
+
+    let veto = Arc::new(AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    world.install_block_physics(Some(Arc::new({
+        let veto = veto.clone();
+        let seen = seen.clone();
+        move |event| {
+            if event.pos == LAMP {
+                seen.lock().unwrap().push((event.source, event.state));
+                return !veto.load(Ordering::Relaxed);
+            }
+            true
+        }
+    })));
+    let power = BlockState::new("minecraft:redstone_block");
+    assert!(world.set_block(&view, SOURCE, power.clone())?);
+    assert_eq!(property(&view, WIRE, "power"), "15");
+    assert_eq!(property(&view, LAMP, "lit"), "false");
+    assert!(seen.lock().unwrap().contains(&(WIRE, state)));
+
+    assert!(world.set_block(&view, SOURCE, BlockState::new("minecraft:air"))?);
+    veto.store(false, Ordering::Relaxed);
+    assert!(world.set_block(&view, SOURCE, power)?);
+    assert_eq!(property(&view, LAMP, "lit"), "true");
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
 #[ignore = "uses the assembled block registry"]
 fn alternate_current_live_disable_signals_drains_powered_wire() {
     const SOURCE: Pos = [62, 64, 40];

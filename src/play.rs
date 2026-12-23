@@ -205,6 +205,31 @@ pub const MAX_PLAYERS: usize = 4;
 const CENTER: ChunkPos = ChunkPos::new(2, 2);
 const SPAWN: [f64; 3] = [40.5, 64., 40.5];
 
+/// A neighbor notification and its owner-local block snapshots.
+pub struct BlockPhysicsUpdate {
+    pub pos: [i32; 3],
+    pub source: [i32; 3],
+    pub state: u32,
+    pub owner: Arc<crate::scheduler::TickWorld>,
+    pub chunks: std::collections::HashMap<ChunkPos, Arc<crate::chunk::ChunkData>>,
+}
+
+pub type BlockPhysicsEvents = Arc<dyn Fn(BlockPhysicsUpdate) -> bool + Send + Sync>;
+
+pub struct DragonFireballLaunch {
+    pub dragon_id: i32,
+    pub dragon_uuid: [u8; 16],
+    pub dragon_pose: crate::auxiliary::EntityPose,
+    pub dragon_health: f32,
+    pub fireball_id: i32,
+    pub fireball_uuid: [u8; 16],
+    pub fireball_pose: crate::auxiliary::EntityPose,
+    pub owner: Arc<crate::scheduler::TickWorld>,
+    pub chunks: std::collections::HashMap<ChunkPos, Arc<crate::chunk::ChunkData>>,
+}
+
+pub type DragonFireballEvents = Arc<dyn Fn(DragonFireballLaunch) -> bool + Send + Sync>;
+
 /// Login policy and gameplay settings for a listening server.
 #[derive(Clone)]
 pub struct PlaySettings {
@@ -332,6 +357,8 @@ pub struct PlaySettings {
     pub disable_signals: bool,
     pub max_chained_neighbor_updates: i32,
     pub redstone_events: Option<RedstoneEvents>,
+    pub block_physics_events: Option<BlockPhysicsEvents>,
+    pub dragon_fireball_events: Option<DragonFireballEvents>,
     pub fluids: Option<Arc<crate::fluids::Fluids>>,
     pub targeting: Option<Arc<crate::targeting::Targeting>>,
     pub armor: Option<Arc<crate::armor::Armor>>,
@@ -604,6 +631,8 @@ impl Default for PlaySettings {
             disable_signals: false,
             max_chained_neighbor_updates: 1_000_000,
             redstone_events: None,
+            block_physics_events: None,
+            dragon_fireball_events: None,
             fluids: None,
             targeting: None,
             armor: None,
@@ -1115,6 +1144,8 @@ impl PlaySettings {
                 .display_world_load_screen_for_cross_region_transfers,
             max_chained_neighbor_updates: properties.max_chained_neighbor_updates,
             redstone_events: None,
+            block_physics_events: None,
+            dragon_fireball_events: None,
             enchant_command: config.server.enchant_command.clone(),
             disable_locator_bar_in_all_worlds: config.server.disable_locator_bar_in_all_worlds,
             optimize_treasure_map_locating: config
@@ -2016,7 +2047,9 @@ impl LocalServer {
                 };
                 let address = handshake.remote.ip().to_canonical();
                 let mut whitelist = admission::WhitelistCheck::default();
-                let denied = |profile: &Profile, whitelist: &mut admission::WhitelistCheck| {
+                let denied = |profile: &Profile,
+                              whitelist: &mut admission::WhitelistCheck,
+                              waived: &[LoginDenial]| {
                     let operator = settings
                         .operators
                         .as_ref()
@@ -2029,17 +2062,19 @@ impl LocalServer {
                         address,
                         extra,
                         whitelist,
+                        waived,
                     )
                 };
                 let events = login_state.login_events.get();
                 let mut pre_login = None;
+                let mut waived = Vec::new();
                 if let Some(events) = events {
                     let connection = ConnectionInfo::from(crate::status::Handshake {
                         host: handshake.host.clone(),
                         raw_host: String::new(),
                         ..handshake
                     });
-                    let mut initial = denied(&profile, &mut whitelist)?
+                    let mut initial = denied(&profile, &mut whitelist, &waived)?
                         .or_else(|| players.login_denial(&profile));
                     let decision = events(LoginEvent {
                         profile: profile.clone(),
@@ -2050,7 +2085,7 @@ impl LocalServer {
                         denial: initial.clone(),
                     })?;
                     if let Some(denial) = decision.denial {
-                        return disconnect_login(&mut conn, denial);
+                        return disconnect_admission(&mut conn, AdmissionPhase::Login, denial);
                     }
                     if let Some(edited) = decision.profile.filter(|edited| edited != &profile) {
                         conn.replace_login_profile(&edited)?;
@@ -2062,74 +2097,91 @@ impl LocalServer {
                         }
                         profile = edited;
                     }
-                    pre_login = Some((connection, initial));
-                } else if let Some(denial) = denied(&profile, &mut whitelist)? {
-                    return disconnect_login(&mut conn, denial);
+                    waived.extend(initial);
+                    pre_login = Some(connection);
+                } else if let Some(denial) = denied(&profile, &mut whitelist, &waived)? {
+                    return disconnect_admission(&mut conn, AdmissionPhase::Login, denial);
                 }
                 // The claim outlives the slot and its final save, including when
                 // the old session is between play and configuration.
                 let socket = conn.stream().socket().try_clone()?;
                 let Some(claim) = destinations.pending_join(&profile, socket, &players) else {
-                    return disconnect(&mut conn, RESERVATION_DENIED);
+                    return disconnect_admission(
+                        &mut conn,
+                        AdmissionPhase::Login,
+                        reservation_denial(),
+                    );
                 };
                 let mut previous = None;
                 let mut runtime = None;
                 let mut brand = None;
                 loop {
+                    let phase = if entered_play {
+                        AdmissionPhase::Configuration
+                    } else {
+                        AdmissionPhase::Login
+                    };
                     let saved = destinations.primary().players.load_login(
                         profile.id,
                         &profile.name,
                         matches!(conn.stream(), transport::Transport::Encrypted(_)),
                     )?;
                     let Some(destination) = destinations.for_player(saved.as_ref())? else {
-                        return disconnect(&mut conn, "Saved dimension is not available");
+                        return disconnect_admission(
+                            &mut conn,
+                            phase,
+                            LoginDenial::text(
+                                LoginDenialKind::Other,
+                                "Saved dimension is not available",
+                            ),
+                        );
                     };
                     let world = &destination.world;
                     let settings = &destination.settings;
-                    let Some((slot, full)) = players.reserve_from(
-                        world,
-                        &profile,
-                        Some(crate::status::Handshake {
-                            host: handshake.host.clone(),
-                            raw_host: handshake.raw_host.clone(),
-                            ..handshake
-                        }),
-                        events.is_some(),
-                    )?
+                    let Some((slot, full)) = claim.reserve(&players, || {
+                        players.reserve_from(
+                            world,
+                            &profile,
+                            Some(crate::status::Handshake {
+                                host: handshake.host.clone(),
+                                raw_host: handshake.raw_host.clone(),
+                                ..handshake
+                            }),
+                            events.is_some(),
+                        )
+                    })?
                     else {
-                        return disconnect(&mut conn, RESERVATION_DENIED);
+                        return disconnect_admission(&mut conn, phase, reservation_denial());
                     };
-                    // Recheck after publishing the reservation. Preserve a pre-login
-                    // override for the same denial and surface a new denial to login.
-                    let current = denied(&profile, &mut whitelist)?.or(full);
-                    if entered_play {
-                        if let Some(denial) = current {
-                            return disconnect_login(&mut conn, denial);
+                    // Surface any new denial to the region-owner login listener.
+                    let current = denied(&profile, &mut whitelist, &waived)?
+                        .or_else(|| unwaived(full, &waived));
+                    let denial = if let (Some(events), Some(connection)) = (events, pre_login.take())
+                    {
+                        let decision = slot.login(
+                            world,
+                            events.clone(),
+                            LoginEvent {
+                                profile: profile.clone(),
+                                connection,
+                                raw_remote,
+                                hostname: hostname.clone(),
+                                player: None,
+                                denial: current.clone(),
+                            },
+                        )?;
+                        if decision.is_none() {
+                            waived.extend(current);
                         }
+                        decision
                     } else {
-                        let denial = if let (Some(events), Some((connection, initial))) =
-                            (events, pre_login.take())
-                        {
-                            let denial = current.filter(|denial| Some(denial) != initial.as_ref());
-                            slot.login(
-                                world,
-                                events.clone(),
-                                LoginEvent {
-                                    profile: profile.clone(),
-                                    connection,
-                                    raw_remote,
-                                    hostname: hostname.clone(),
-                                    player: None,
-                                    denial,
-                                },
-                            )?
-                        } else {
-                            current
-                        };
-                        if let Some(denial) = denial {
-                            drop(slot);
-                            return disconnect_login(&mut conn, denial);
-                        }
+                        current
+                    };
+                    if let Some(denial) = denial {
+                        return disconnect_admission(&mut conn, phase, denial);
+                    }
+                    if !entered_play {
+                        conn.resume_login()?;
                     }
                     if let Some(brand) = brand.take() {
                         slot.set_brand(brand);
@@ -2195,13 +2247,24 @@ impl LocalServer {
                         },
                         previous.take(),
                     )?;
+                    // Finish Configuration acknowledges the switch to Play on the client.
+                    let current = denied(
+                        &profile,
+                        &mut admission::WhitelistCheck::default(),
+                        &waived,
+                    )?
+                    .or_else(|| claim.complete_configuration(&players, slot.id, &waived));
+                    if let Some(denial) = current {
+                        return disconnect_admission(
+                            client.connection,
+                            AdmissionPhase::Play,
+                            denial,
+                        );
+                    }
                     if let Some(info) = &client.state.info {
                         slot.update_client_options(info);
                     }
                     let (destination, spawn) = selected.get().unwrap_or((destination, None));
-                    if !claim.set_play_slot(Some(slot.id)) {
-                        return Ok(());
-                    }
                     if runtime.is_none() {
                         let authenticated =
                             crate::paper_server_runtime::profile::PaperPlayerProfile::new(
@@ -2239,15 +2302,15 @@ impl LocalServer {
                     if !result? {
                         return Ok(());
                     }
-                    if !claim.set_play_slot(None) {
-                        return Ok(());
-                    }
                     let mut state = client.state;
                     brand = connection.lock().unwrap().brand.take();
                     // Retire the world entity before publishing the terminal packet.
                     // The UUID claim spans the gap and all later configuration rounds.
                     drop(login);
                     drop(slot);
+                    if !claim.clear_play_slot() {
+                        return Ok(());
+                    }
                     let ack =
                         state.start_reconfiguration(&mut conn, transport::Transport::socket)?;
                     game::acknowledge_configuration(&mut connection.lock().unwrap(), &ack)?;
@@ -2756,6 +2819,7 @@ impl LocalServer {
                 .unwrap_or_else(|e| e.into_inner());
             result
                 .and(self.worlds.save(&self.time, PearlSave::All))
+                .and(self.worlds.retry_retirement_saves())
                 .and(self.command_storage.save(&self.directory))
         })
     }
@@ -2787,6 +2851,17 @@ impl LoginRoute {
     }
 
     fn accept(
+        &self,
+        stream: TcpStream,
+        handshake: crate::status::Handshake,
+        events: Option<&admission::Listeners>,
+    ) -> io::Result<Option<AcceptedLogin>> {
+        crate::protocol::online::LoginCookies::during_admission(|| {
+            self.authenticate(stream, handshake, events)
+        })
+    }
+
+    fn authenticate(
         &self,
         stream: TcpStream,
         mut handshake: crate::status::Handshake,
@@ -2873,25 +2948,130 @@ impl LoginRoute {
     }
 }
 
-fn disconnect_login(
-    conn: &mut Connection<transport::Transport>,
-    denial: LoginDenial,
-) -> io::Result<()> {
-    match denial.message {
-        LoginMessage::Text(reason) => disconnect(conn, &reason),
-        LoginMessage::Component(bytes) => conn.send(2, &bytes),
-    }
+#[derive(Clone, Copy)]
+enum AdmissionPhase {
+    Login,
+    Configuration,
+    Play,
 }
 
-fn disconnect(conn: &mut Connection<transport::Transport>, reason: &str) -> io::Result<()> {
-    let message = crate::nbt::write_network(&crate::nbt::Tag::String(reason.into()))
-        .map_err(io::Error::other)?;
-    conn.send(2, &message)
+fn reservation_denial() -> LoginDenial {
+    LoginDenial::text(LoginDenialKind::Full, RESERVATION_DENIED)
+}
+
+fn unwaived(current: Option<LoginDenial>, waived: &[LoginDenial]) -> Option<LoginDenial> {
+    current.filter(|denial| !waived.contains(denial))
+}
+
+fn disconnect_admission(
+    conn: &mut Connection<transport::Transport>,
+    phase: AdmissionPhase,
+    denial: LoginDenial,
+) -> io::Result<()> {
+    if matches!(phase, AdmissionPhase::Login) {
+        use crate::chat::serialization::ComponentSerialization;
+        let json = match denial.message {
+            LoginMessage::Text(reason) => serde_json::json!({ "text": reason }),
+            LoginMessage::Component(bytes) => {
+                let tag = crate::nbt::read_network(&bytes, Default::default())
+                    .map_err(io::Error::other)?;
+                let component = ComponentSerialization::from_nbt(&tag).map_err(io::Error::other)?;
+                ComponentSerialization::to_json(&component).map_err(io::Error::other)?
+            }
+        };
+        return conn.reject_login(&json.to_string());
+    }
+    let message = match denial.message {
+        LoginMessage::Text(reason) => {
+            crate::nbt::write_network(&crate::nbt::Tag::String(reason.into()))
+                .map_err(io::Error::other)?
+        }
+        LoginMessage::Component(bytes) => bytes,
+    };
+    let packet = match phase {
+        AdmissionPhase::Login => unreachable!(),
+        AdmissionPhase::Configuration => 2,
+        AdmissionPhase::Play => 32,
+    };
+    conn.send(packet, &message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listener_checks_capacity_before_success_and_after_finish_configuration() -> io::Result<()> {
+        use crate::protocol::{put_string, put_varint};
+
+        let directory = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let server = LocalServer::with_settings(
+            directory.path(),
+            0,
+            registry,
+            PlaySettings {
+                threshold: 64,
+                ..Default::default()
+            },
+        )?;
+        let connect = || -> io::Result<Connection<TcpStream>> {
+            let socket = TcpStream::connect(server.address())?;
+            socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+            let mut client = Connection::new(socket);
+            let mut handshake = Vec::new();
+            put_varint(&mut handshake, VERSION as usize);
+            put_string(&mut handshake, "localhost");
+            handshake.extend(server.address().port().to_be_bytes());
+            put_varint(&mut handshake, 2);
+            client.send(0, &handshake)?;
+            let mut hello = Vec::new();
+            put_string(&mut hello, "AdmissionProbe");
+            hello.extend([0; 16]);
+            client.send(0, &hello)?;
+            Ok(client)
+        };
+
+        server.roster.limits.set_maximum(0, false)?;
+        let mut denied = connect()?;
+        let packet = denied.receive()?;
+        assert_eq!(packet.id, 0);
+        let json = crate::protocol::read_string(&mut packet.payload.as_slice(), 32767)?;
+        let component: serde_json::Value = serde_json::from_str(json).map_err(io::Error::other)?;
+        assert_eq!(component["text"], RESERVATION_DENIED);
+        drop(denied);
+
+        server.roster.limits.set_maximum(1, false)?;
+        let mut client = connect()?;
+        assert_eq!(client.receive()?.id, 3);
+        client.set_compression(64);
+        assert_eq!(client.receive()?.id, 2);
+        client.send(3, &[])?;
+        loop {
+            if client.receive()?.id == 15 {
+                break;
+            }
+        }
+        client.send(7, &[0])?;
+        loop {
+            let packet = client.receive()?;
+            match packet.id {
+                3 => break,
+                4 => client.send(4, &packet.payload)?,
+                _ => {}
+            }
+        }
+        server.roster.limits.set_maximum(0, false)?;
+        client.send(3, &[])?;
+        let packet = client.receive()?;
+        assert_eq!(packet.id, 32);
+        assert_eq!(
+            crate::nbt::read_network(&packet.payload, Default::default()).map_err(io::Error::other)?,
+            crate::nbt::Tag::String(RESERVATION_DENIED.into()),
+        );
+        drop(client);
+        server.shutdown()
+    }
 
     #[test]
     fn movement_settings_use_properties_and_spigot_multiplier() -> io::Result<()> {

@@ -393,13 +393,17 @@ impl Admission {
         address: std::net::IpAddr,
         events: Option<&Listeners>,
         check: &mut WhitelistCheck,
+        waived: &[LoginDenial],
     ) -> io::Result<Option<LoginDenial>> {
         // Disposable worlds have no persisted lists. Their disabled whitelist
         // still participates in the same verification event.
         let (enabled, member, configured, ips) = if let Some(access) = access {
             let rules = access.rules.read().unwrap();
             if let Some(reason) = rules.bans.denial(profile.id) {
-                return Ok(Some(LoginDenial::text(LoginDenialKind::Ban, reason)));
+                let denial = LoginDenial::text(LoginDenialKind::Ban, reason);
+                if !waived.contains(&denial) {
+                    return Ok(Some(denial));
+                }
             }
             (
                 access.whitelist_enabled.load(Ordering::Acquire),
@@ -424,14 +428,19 @@ impl Admission {
             check.previous = Some((inputs, denial));
         }
         if let Some((_, Some(message))) = &check.previous {
-            return Ok(Some(LoginDenial {
+            let denial = LoginDenial {
                 kind: LoginDenialKind::Whitelist,
                 message: message.clone(),
-            }));
+            };
+            if !waived.contains(&denial) {
+                return Ok(Some(denial));
+            }
         }
-        Ok(ips
-            .and_then(|ips| ips.denial(address))
-            .map(|reason| LoginDenial::text(LoginDenialKind::Ip, reason)))
+        Ok(super::unwaived(
+            ips.and_then(|ips| ips.denial(address))
+                .map(|reason| LoginDenial::text(LoginDenialKind::Ip, reason)),
+            waived,
+        ))
     }
 
     pub fn denied(&self, uuid: Uuid, operator: bool) -> Option<&'static str> {
@@ -679,7 +688,6 @@ mod tests {
         put_string(&mut hello, "Guest");
         hello.extend([99; 16]);
         client.send(0, &hello)?;
-        client.send(3, &[])?;
         let events = Listeners {
             handshake: Arc::new(|_, _, cancelled| {
                 assert!(!cancelled);
@@ -707,10 +715,14 @@ mod tests {
         assert_eq!(profile.id, [7; 16]);
         assert_eq!(profile.properties.len(), 1);
         assert_eq!(profile.properties[0].signature.as_deref(), Some("sig"));
+        let mut conn = login.conn;
+        let finish = std::thread::spawn(move || conn.resume_login());
         let packet = client.receive()?;
         assert_eq!(packet.id, 2);
         assert_eq!(&packet.payload[..16], &[7; 16]);
         assert!(packet.payload[16..].starts_with(b"\x05Guest\x01\x08textures\x05value\x01\x03sig"));
+        client.send(3, &[])?;
+        finish.join().unwrap()?;
         Ok(())
     }
 
@@ -756,6 +768,7 @@ mod tests {
                 address,
                 Some(&events),
                 &mut check,
+                &[],
             )
         };
         let ip = std::net::Ipv6Addr::LOCALHOST.into();
@@ -799,6 +812,7 @@ mod tests {
             std::net::Ipv4Addr::LOCALHOST.into(),
             Some(&events),
             &mut WhitelistCheck::default(),
+            &[],
         )?;
         assert_eq!(
             denial,
@@ -913,7 +927,7 @@ mod tests {
         )?;
         let admission = Admission::load(root.path(), true)?;
         let address = std::net::Ipv4Addr::LOCALHOST.into();
-        let check = |id, operator, ip| {
+        let check = |id, operator, ip, waived: &[LoginDenial]| {
             let profile = AuthenticatedProfile {
                 id,
                 name: profile.name.clone(),
@@ -926,11 +940,12 @@ mod tests {
                 ip,
                 None,
                 &mut WhitelistCheck::default(),
+                waived,
             )
             .unwrap()
         };
         let classify = |uuid, operator, kind, text: &str| {
-            let denial = check(uuid, operator, address).unwrap();
+            let denial = check(uuid, operator, address, &[]).unwrap();
             assert_eq!(denial.kind, kind);
             let LoginMessage::Text(message) = denial.message else {
                 panic!("native denial should contain text");
@@ -940,8 +955,13 @@ mod tests {
         classify(profile.id, false, LoginDenialKind::Ban, "profile reason");
         classify([0; 16], false, LoginDenialKind::Whitelist, UNLISTED);
         classify([0; 16], true, LoginDenialKind::Ip, "IP reason");
+        let ban = check(profile.id, false, address, &[]).unwrap();
+        let whitelist = check(profile.id, false, address, &[ban.clone()]).unwrap();
+        assert_eq!(whitelist.kind, LoginDenialKind::Whitelist);
+        let ip = check(profile.id, false, address, &[ban, whitelist]).unwrap();
+        assert_eq!(ip.kind, LoginDenialKind::Ip);
         assert_eq!(
-            check([0; 16], true, std::net::Ipv6Addr::LOCALHOST.into()),
+            check([0; 16], true, std::net::Ipv6Addr::LOCALHOST.into(), &[]),
             None
         );
         Ok(())

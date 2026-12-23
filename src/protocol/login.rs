@@ -157,6 +157,15 @@ impl LoginCookies {
         ADMISSION.set(Some(Instant::now() + Duration::from_secs(30)));
     }
 
+    pub(crate) fn during_admission<T>(authenticate: impl FnOnce() -> T) -> T {
+        if ADMISSION.get().is_none() {
+            Self::begin_admission();
+        }
+        let result = authenticate();
+        ADMISSION.set(None);
+        result
+    }
+
     pub fn for_peer(peer: SocketAddr) -> Option<i32> {
         let logins = LOGINS.lock().ok()?;
         logins
@@ -377,12 +386,21 @@ impl<S: Read + Write> Connection<S> {
         Ok(())
     }
 
-    pub(super) fn resume_login(&mut self) -> io::Result<()> {
+    pub(crate) fn resume_login(&mut self) -> io::Result<()> {
         if let Some(login) = self.login.take() {
             login.cookies.wait()?;
             self.login_success(login.threshold, &login.success)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn reject_login(&mut self, json: &str) -> io::Result<()> {
+        if let Some(login) = self.login.take() {
+            login.cookies.wait()?;
+        }
+        let mut payload = Vec::new();
+        put_string(&mut payload, json);
+        self.send(0, &payload)
     }
 
     fn login_success(&mut self, threshold: i32, success: &[u8]) -> io::Result<()> {

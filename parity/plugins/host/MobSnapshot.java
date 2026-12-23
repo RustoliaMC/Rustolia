@@ -332,9 +332,23 @@ final class MobSnapshot {
             null, LiveHost.captured(host).world, shell, null);
     }
 
+    static org.bukkit.entity.EnderDragon dragonLaunch(LiveHost host, int id, FriendlyByteBuf input, Location launch) {
+        var mob = read(host, id, input, 0, null, null, launch.getWorld(), null, name -> switch (name) {
+            case "getPhase" -> org.bukkit.entity.EnderDragon.Phase.STRAFING;
+            default -> throw new UnsupportedOperationException(name);
+        }, launch);
+        return mob instanceof org.bukkit.entity.EnderDragon dragon ? dragon : null;
+    }
+
     private static Mob read(LiveHost host, int id, FriendlyByteBuf input, int slimeSize, SpawnReason spawning,
                             Ride ride, org.bukkit.World world, Shell shell,
                             java.util.function.Function<String, Object> details) {
+        return read(host, id, input, slimeSize, spawning, ride, world, shell, details, null);
+    }
+
+    private static Mob read(LiveHost host, int id, FriendlyByteBuf input, int slimeSize, SpawnReason spawning,
+                            Ride ride, org.bukkit.World world, Shell shell,
+                            java.util.function.Function<String, Object> details, Location launch) {
         var uuid = input.readUUID();
         var key = BuiltInRegistries.ENTITY_TYPE.get(input.readInt())
             .orElseThrow(() -> new IllegalArgumentException("Unknown mob")).key().identifier();
@@ -347,7 +361,8 @@ final class MobSnapshot {
         var location = new Location(world, x, y, z, yaw, pitch);
         velocity.checkFinite();
         location.checkFinite();
-        if (!Float.isFinite(health) || health < 0 || !host.owns(world, location.getBlockX() >> 4, location.getBlockZ() >> 4)) {
+        var owner = launch == null ? location : launch;
+        if (!Float.isFinite(health) || health < 0 || !host.owns(world, owner.getBlockX() >> 4, owner.getBlockZ() >> 4)) {
             throw new IllegalArgumentException("Invalid or unowned mob");
         }
         return RustWorld.adapter(type.getEntityClass().asSubclass(Mob.class),

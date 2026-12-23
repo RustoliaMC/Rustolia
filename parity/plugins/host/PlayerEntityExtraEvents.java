@@ -78,6 +78,7 @@ final class PlayerEntityExtraEvents {
             case 26 -> BlockRedstoneEvent.getHandlerList();
             case 27 -> BlockPistonExtendEvent.getHandlerList();
             case 28 -> BlockPistonRetractEvent.getHandlerList();
+            case 29 -> com.destroystokyo.paper.event.entity.EnderDragonShootFireballEvent.getHandlerList();
             default -> null;
         };
         return handlers != null && handlers.getRegisteredListeners().length != 0;
@@ -482,6 +483,9 @@ final class PlayerEntityExtraEvents {
         boolean wide = length >= WIDE_HEADER;
         int a = wide ? input.getInt() : input.getShort();
         int b = wide ? input.getInt() : input.getShort();
+        if (sub == 29) {
+            return wide ? PaperExtraEvents.dragonFireballLaunch(manager, world, a, b, input) : "allow";
+        }
         var actor = sub < 25 && id >= 0 ? entities.apply(id) : null;
         var player = actor instanceof Player peer ? peer : null;
         var living = actor instanceof LivingEntity entity ? entity : null;
@@ -527,7 +531,9 @@ final class PlayerEntityExtraEvents {
             case 24 -> living == null ? null : new CreatureSpawnEvent(living,
                 value(CreatureSpawnEvent.SpawnReason.values(), a, CreatureSpawnEvent.SpawnReason.DEFAULT));
             case 25 -> new BlockPhysicsEvent(block, blockData(a),
-                b >= 0 && b < DIRECTIONS.length ? block.getRelative(DIRECTIONS[b]) : block);
+                input.remaining() == 3 * Integer.BYTES
+                    ? world.getBlockAt(input.getInt(), input.getInt(), input.getInt())
+                    : b >= 0 && b < DIRECTIONS.length ? block.getRelative(DIRECTIONS[b]) : block);
             case 26 -> new BlockRedstoneEvent(block, a, b);
             case 27, 28 -> piston(sub, world, block, a, b, input);
             default -> null;

@@ -146,6 +146,7 @@ mod mob_portals;
 mod operators;
 mod packs;
 mod picking;
+mod physics_and_dragon;
 mod pistons;
 mod plates;
 pub(super) mod portal_creation;
@@ -840,6 +841,8 @@ fn run_live_session(
             horse_events: commands.map(animals::horse),
             wolf_events: commands.map(animals::wolf),
             wolf_sit_events: commands.map(animals::sit),
+            block_physics_events: commands.map(physics_and_dragon::block_physics),
+            dragon_fireball_events: commands.map(physics_and_dragon::dragon_fireball),
             piston_events: commands.map(pistons::provider),
             piston_break_events: commands.map(pistons::breaking),
             game_events: commands.map(plates::game),

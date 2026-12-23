@@ -1,7 +1,6 @@
 //! Login forwarding through the dedicated listener, including admission and play.
 
 use hmac::{Hmac, KeyInit, Mac};
-use rustolia::nbt::{Limits, Tag, read_network};
 use rustolia::network_core::{PacketReader, PacketWriter};
 use rustolia::play::{
     DedicatedWorld, LocalServer, LoginDenialKind, LoginEvent, PlaySettings, install_login_events,
@@ -265,15 +264,13 @@ fn velocity_forwards_profile_to_play_and_checks_forwarded_ip_ban() {
     let mut banned = hello(&server, HOST, "HelloName");
     let transaction = velocity_query(&mut banned);
     velocity_answer(&mut banned, transaction, BANNED_ADDRESS, SECRET);
-    expect_success(&mut banned);
     let event = expect_event(&events, BANNED_ADDRESS, false);
     assert_eq!(event.denial.unwrap().kind, LoginDenialKind::Ip);
     let disconnect = banned.receive().unwrap();
-    assert_eq!(disconnect.id, 2);
-    let Tag::String(reason) = read_network(&disconnect.payload, Limits::default()).unwrap() else {
-        panic!("expected IP ban reason");
-    };
-    assert!(reason.to_string_lossy().contains("forwarded IP ban"));
+    assert_eq!(disconnect.id, 0);
+    let reason = PacketReader::new(&disconnect.payload).read_utf(32767).unwrap();
+    let message: serde_json::Value = serde_json::from_str(&reason).unwrap();
+    assert!(message["text"].as_str().unwrap().contains("forwarded IP ban"));
 
     let mut client = hello(&server, HOST, "HelloName");
     let transaction = velocity_query(&mut client);
