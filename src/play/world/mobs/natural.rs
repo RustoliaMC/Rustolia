@@ -782,6 +782,54 @@ pub(super) fn surface(chunk: &ChunkData, sim: &Simulation, x: i32, z: i32) -> io
     Ok(range.start)
 }
 
+// NaturalSpawner.getRandomSpawnMobAt rolls before looking up the table.
+// Later placements in the same group only check table membership.
+fn suppress_group(
+    category: Category,
+    selected: bool,
+    reduced: impl FnOnce() -> bool,
+    rng: &mut impl RandomSource,
+) -> bool {
+    !selected && category == Category::WaterAmbient && reduced() && rng.next_float() < 0.98
+}
+
+#[test]
+fn reduced_river_spawns_roll_once_before_weight_and_count() -> io::Result<()> {
+    use crate::random::XoroshiroRandomSource;
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let biomes = exposure::Biomes::load(&registry, 0)?;
+    for name in ["minecraft:river", "minecraft:frozen_river", "minecraft:ocean"] {
+        let reduced = || biomes.reduced_water_ambient.iter().any(|id| *id == name);
+        assert_eq!(reduced(), name != "minecraft:ocean");
+        let mut rng = XoroshiroRandomSource::new(166);
+        let mut expected = rng.clone();
+        for category in [Category::WaterCreature, Category::Monster] {
+            assert!(!suppress_group(category, false, reduced, &mut rng));
+        }
+        assert!(!suppress_group(Category::WaterAmbient, true, reduced, &mut rng));
+        let mut accepted = 0;
+        for _ in 0..1024 {
+            let reject = reduced() && expected.next_float() < 0.98;
+            assert_eq!(suppress_group(Category::WaterAmbient, false, reduced, &mut rng), reject);
+            if !reject {
+                accepted += 1;
+                let (group, size) = tables::water_ambient(name).choose(&mut rng).unwrap();
+                if reduced() {
+                    expected.next_bounded(5);
+                    assert_eq!(group.kind, Some(Kind::Salmon));
+                    assert_eq!(size, expected.next_int_inclusive(1, 5));
+                } else {
+                    tables::water_ambient(name).choose(&mut expected).unwrap();
+                }
+            }
+            assert_eq!(rng.next_long(), expected.next_long());
+        }
+        assert!(accepted > 0 && (accepted < 1024) == reduced());
+    }
+    Ok(())
+}
+
 impl Pass<'_> {
     fn spawn_chunk(
         &mut self,
@@ -827,6 +875,17 @@ impl Pass<'_> {
                     continue;
                 }
                 let point = [px, y, pz];
+                if suppress_group(
+                    category,
+                    selected.is_some(),
+                    || {
+                        habitat::biome(self.sim, &self.terrain, point)
+                            .is_some_and(|name| self.sim.biomes.reduced_water_ambient.contains(name))
+                    },
+                    rng,
+                ) {
+                    break;
+                }
                 let Some(table) = self.table(category, &chunk, structures, point) else {
                     if selected.is_none() {
                         break;

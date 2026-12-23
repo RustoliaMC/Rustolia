@@ -19,6 +19,7 @@ use std::sync::Arc;
 pub(super) struct Biomes {
     zoom: BiomeZoom,
     settings: HashMap<NbtString, (f32, bool, bool)>,
+    pub(super) reduced_water_ambient: Vec<NbtString>,
 }
 
 impl Biomes {
@@ -55,9 +56,17 @@ impl Biomes {
             }
             break;
         }
+        let table = "minecraft:worldgen/biome";
+        let reduced_water_ambient = registry
+            .tag_ids(table, "minecraft:reduce_water_ambient_spawns")?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| registry.name(table, id).map(NbtString::from))
+            .collect();
         Ok(Self {
             zoom: BiomeZoom::new(seed),
             settings,
+            reduced_water_ambient,
         })
     }
 

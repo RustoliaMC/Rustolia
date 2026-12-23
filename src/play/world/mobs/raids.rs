@@ -31,6 +31,12 @@ struct Appearance {
     viewers: BTreeMap<i32, bool>,
 }
 
+#[derive(Clone, Default)]
+struct MemberState {
+    health: f32,
+    outside: u8,
+}
+
 #[derive(Clone)]
 struct Raid {
     bar: Appearance,
@@ -53,8 +59,7 @@ struct Raid {
     spawn: Option<Pos>,
     progress: f32,
     remaining: i32,
-    // Ticks spent waiting on raiders that are alive in another owner's region.
-    foreign_wait: i32,
+    tracked: BTreeMap<Uuid, MemberState>,
 }
 
 #[derive(Clone)]
@@ -64,6 +69,8 @@ pub(super) struct Raids {
     raids: BTreeMap<i32, Raid>,
     // Event edits target the owner snapshot, never a stale copy from the last tick.
     callbacks: BTreeMap<i32, Raid>,
+    // Only the current entity owner can detach a distant passenger or leader.
+    pending_detach: BTreeMap<Uuid, i32>,
 }
 
 impl Default for Raids {
@@ -73,6 +80,7 @@ impl Default for Raids {
             last_id: 1,
             raids: BTreeMap::new(),
             callbacks: BTreeMap::new(),
+            pending_detach: BTreeMap::new(),
         }
     }
 }
@@ -127,7 +135,7 @@ impl Raid {
             spawn: None,
             progress: 0.,
             remaining: 0,
-            foreign_wait: 0,
+            tracked: BTreeMap::new(),
         }
     }
 
@@ -166,22 +174,6 @@ impl Raid {
             }
         }
         members
-    }
-
-    // Live raiders of this raid standing outside the chunks the current owner
-    // controls. They are only counted, never touched or reported to plugins.
-    fn foreign_alive(&self, sim: &Simulation, live: &TickWorld) -> i32 {
-        let origin = cell(self.center);
-        let state = sim.state.lock().unwrap();
-        state
-            .by_chunk
-            .iter()
-            .filter(|(key, _)| {
-                key.x.abs_diff(origin.x) <= 8 && key.z.abs_diff(origin.z) <= 8 && !live.owns(**key)
-            })
-            .flat_map(|(_, group)| group.iter())
-            .filter(|mob| mob.health > 0. && mob.brain.raid.is_some_and(|m| m.id == self.id))
-            .count() as i32
     }
 
     fn dispatch(

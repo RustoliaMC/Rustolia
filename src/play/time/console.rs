@@ -238,6 +238,7 @@ struct ConsoleSource<'a> {
 }
 
 struct CartSource<'a> {
+    block: bool,
     position: [f64; 3],
     rotation: [f32; 2],
     name: &'a str,
@@ -258,6 +259,7 @@ pub(in crate::play) fn run_cart_commands(
                 roster,
                 time: local,
                 cart: Some(CartSource {
+                    block: true,
                     position: pos.map(|coordinate| f64::from(coordinate) + 0.5),
                     rotation: [0.; 2],
                     name,
@@ -280,6 +282,7 @@ pub(in crate::play) fn run_cart_commands(
                 roster,
                 time: local,
                 cart: Some(CartSource {
+                    block: false,
                     position: command.position,
                     rotation: command.rotation,
                     name: &command.name,
@@ -579,7 +582,10 @@ impl ConsoleSource<'_> {
         ) {
             run.cost()?;
         }
-        match command {
+        let block = self.cart.as_ref().filter(|source| {
+            source.block && !run.is_nested() && command.broadcasts_block_success()
+        });
+        let result = match command {
             Command::Return(action) => {
                 queue.returning(action, redirected, run);
                 Ok(String::new())
@@ -1100,7 +1106,11 @@ impl ConsoleSource<'_> {
                 io::ErrorKind::InvalidInput,
                 "unknown world command",
             )),
+        };
+        if let (Some(block), Ok(output)) = (block, &result) {
+            self.roster.block_feedback(self.time.rules(), block.name, output);
         }
+        result
     }
 }
 

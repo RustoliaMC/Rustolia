@@ -1,6 +1,8 @@
 //! Region ticks sample power and enqueue work. Only the command worker may
 //! wait for another owner, including when a chain crosses a region boundary.
 use super::*;
+use crate::commands::Command;
+use crate::gamerules::GameRules;
 use crate::nbt::{Compound, Tag};
 use crate::redstone::{direction, offset};
 
@@ -216,15 +218,75 @@ fn record_execution(fields: &mut Compound, tick: i64) -> bool {
     true
 }
 
-fn record_result(fields: &mut Compound, result: io::Result<String>, feedback: bool) {
+fn record_result(fields: &mut Compound, result: io::Result<String>, rules: GameRules) {
     let success = result.is_ok();
     fields.insert("SuccessCount", Tag::Int(i32::from(success)));
     fields.remove("LastOutput");
-    if fields.get("TrackOutput") != Some(&Tag::Byte(0)) && (!success || feedback) {
+    if rules.command_block_output
+        && fields.get("TrackOutput") != Some(&Tag::Byte(0))
+        && (!success || rules.send_command_feedback)
+    {
         let output = result.unwrap_or_else(|err| err.to_string());
         let tag = Tag::String(output.into());
         if crate::nbt::write_network(&tag).is_ok() {
             fields.insert("LastOutput", tag);
+        }
+    }
+}
+
+impl Command {
+    // Only send administrative success messages. In particular, /say,
+    // private messages and queries have their own output destinations.
+    pub(in crate::play) fn broadcasts_block_success(&self) -> bool {
+        use crate::commands::{BossBarCommand, BorderCommand, ExperienceAction, ForceLoad};
+        use crate::commands::{ScoreboardCommand, TeamCommand, tags};
+        match self {
+            Self::Data(request) => request.writable(),
+            Self::Attribute(request) => request.action.writes(),
+            Self::EntityTag(request) => !matches!(request.action, tags::Action::List),
+            Self::Scoreboard(
+                ScoreboardCommand::ListObjectives
+                | ScoreboardCommand::ListPlayers(_)
+                | ScoreboardCommand::Get(..),
+            )
+            | Self::Team(TeamCommand::List(_))
+            | Self::BossBar(BossBarCommand::List | BossBarCommand::Get(..))
+            | Self::WorldBorder(BorderCommand::Get)
+            | Self::ForceLoad(ForceLoad::List | ForceLoad::Query(_))
+            | Self::Experience { action: ExperienceAction::Query, .. } => false,
+            Self::SetBlock { .. } | Self::SetBlockWith { .. } | Self::Fill(_)
+            | Self::FillBiome(_) | Self::Clone(_) | Self::Place(_) | Self::ForceLoad(_)
+            | Self::Summon { .. } | Self::Harm(_) | Self::View(_) | Self::Teleport(_)
+            | Self::TeleportTo { .. } | Self::TeleportTargets(_) | Self::SpreadPlayers(_)
+            | Self::SpawnPoint { .. } | Self::SetWorldSpawn { .. } | Self::TimeSet(_)
+            | Self::TimeMarker(_) | Self::Weather(..) | Self::Difficulty(Some(_))
+            | Self::GameRule(_, Some(_)) | Self::WorldBorder(_) | Self::GameModeTargets(..)
+            | Self::DefaultGameMode(_) | Self::Give { .. } | Self::Clear { .. }
+            | Self::Item(_) | Self::Loot(_) | Self::Enchant { .. } | Self::Experience { .. }
+            | Self::Effect { .. } | Self::Advancement { .. } | Self::Recipe { .. }
+            | Self::Scoreboard(_) | Self::Team(_) | Self::BossBar(_) | Self::Schedule(_)
+            | Self::Particle(_) | Self::Sound { .. } | Self::Title { .. } => true,
+            _ => false,
+        }
+    }
+}
+
+impl Roster {
+    pub(in crate::play) fn block_feedback(&self, rules: GameRules, name: &str, text: &str) {
+        if !rules.command_block_output || text.is_empty() {
+            return;
+        }
+        let message = format!("[{name}: {text}]");
+        if rules.log_admin_commands {
+            eprintln!("{message}");
+        }
+        if rules.send_command_feedback && let Some(operators) = &self.operators {
+            let players = self.entities();
+            for player in self.snapshots() {
+                if operators.level(player.uuid).is_some() {
+                    players.plugin_messages(player.id, vec![message.clone()]);
+                }
+            }
         }
     }
 }
@@ -458,7 +520,7 @@ impl Simulation {
         chunks: &mut Chunks,
         job: Invocation,
         result: io::Result<String>,
-        feedback: bool,
+        rules: GameRules,
     ) -> Option<Link> {
         let pos = job.pos;
         if self.read(chunks, pos)? != job.id
@@ -473,7 +535,7 @@ impl Simulation {
         if job.input.is_empty() {
             fields.insert("SuccessCount", Tag::Int(0));
         } else {
-            record_result(&mut fields, result, feedback);
+            record_result(&mut fields, result, rules);
         }
         let success = signal(&fields);
         self.store_command(chunks, pos, fields)?;
@@ -549,8 +611,10 @@ impl World {
                         } else {
                             execute(job.pos, &job.oriented_input(), &job.name)
                         };
+                        // The command itself may have changed its level's output rules.
+                        let rules = time.rules();
                         let Some(next) = self.command_on_owner(job.pos, move |sim, chunks| {
-                            sim.complete_command(chunks, job, result, rules.send_command_feedback)
+                            sim.complete_command(chunks, job, result, rules)
                         }) else {
                             break;
                         };
@@ -663,20 +727,104 @@ mod tests {
     #[test]
     fn result_updates_success_and_respects_feedback_and_tracking() {
         let mut fields = Compound::new();
-        record_result(&mut fields, Ok("done".into()), true);
+        let mut rules = GameRules::default();
+        record_result(&mut fields, Ok("done".into()), rules);
         assert_eq!(signal(&fields), 1);
         assert_eq!(fields.get("LastOutput"), Some(&Tag::String("done".into())));
-        record_result(&mut fields, Ok("hidden".into()), false);
+        rules.send_command_feedback = false;
+        record_result(&mut fields, Ok("hidden".into()), rules);
         assert!(fields.get("LastOutput").is_none());
-        record_result(&mut fields, Err(io::Error::other("failed")), false);
+        record_result(&mut fields, Err(io::Error::other("failed")), rules);
         assert_eq!(signal(&fields), 0);
         assert_eq!(
             fields.get("LastOutput"),
             Some(&Tag::String("failed".into()))
         );
         fields.insert("TrackOutput", Tag::Byte(0));
-        record_result(&mut fields, Ok("hidden".into()), true);
+        rules.send_command_feedback = true;
+        record_result(&mut fields, Ok("hidden".into()), rules);
         assert!(fields.get("LastOutput").is_none());
+    }
+
+    #[test]
+    fn command_block_output_clears_stale_text_without_changing_chain_success() {
+        use crate::gamerules::{Rule, Value};
+
+        let mut fields = Compound::new();
+        fields.insert("TrackOutput", Tag::Byte(1));
+        let mut rules = GameRules::default();
+        for success in [true, false] {
+            fields.insert("LastOutput", Tag::String("previous".into()));
+            rules.set(Rule::CommandBlockOutput, Value::Bool(false)).unwrap();
+            let result = if success {
+                Ok("done".into())
+            } else {
+                Err(io::Error::other("failed"))
+            };
+            record_result(&mut fields, result, rules);
+            assert_eq!(signal(&fields), u8::from(success));
+            assert!(fields.get("LastOutput").is_none());
+            assert!(flag(&fields, "TrackOutput"));
+        }
+        rules.set(Rule::CommandBlockOutput, Value::Bool(true)).unwrap();
+        record_result(&mut fields, Ok("back".into()), rules);
+        assert_eq!(fields.get("LastOutput"), Some(&Tag::String("back".into())));
+    }
+
+    #[test]
+    fn command_block_admin_feedback_requires_both_rules_and_operator_status() -> io::Result<()> {
+        use crate::gamerules::{Rule, Value};
+        use crate::play::operators::Operators;
+
+        assert!(Command::GameRule(Rule::Pvp, Some(Value::Bool(false))).broadcasts_block_success());
+        assert!(!Command::GameRule(Rule::Pvp, None).broadcasts_block_success());
+        assert!(!Command::Say("hello".into()).broadcasts_block_success());
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let (_view, _) = world.watch(CENTER)?;
+        let mut roster = Roster::default();
+        let ops = Arc::new(Operators::empty(4));
+        roster.operators = Some(ops.clone());
+        let profile = crate::play::Profile {
+            name: "Reader".into(),
+            id: [3; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        slot.stage(
+            Default::default(),
+            Default::default(),
+            crate::properties::GameMode::Survival,
+            Default::default(),
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        assert!(slot.entity_handle().execute(
+            2,
+            move |_| {
+                let _ = send.send(());
+            },
+            None
+        ));
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?;
+        let mut rules = GameRules {
+            log_admin_commands: false,
+            ..Default::default()
+        };
+        roster.block_feedback(rules, "@", "ordinary");
+        assert!(ops.set_player(&roster.entities(), slot.id, profile.id, true)?);
+        rules.command_block_output = false;
+        roster.block_feedback(rules, "@", "hidden");
+        rules.command_block_output = true;
+        rules.send_command_feedback = false;
+        roster.block_feedback(rules, "@", "silent");
+        rules.send_command_feedback = true;
+        roster.block_feedback(rules, "@", "done");
+        assert!(slot.inbox.try_iter().eq(["[@: done]"]));
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 
     #[test]

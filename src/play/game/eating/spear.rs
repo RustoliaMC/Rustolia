@@ -1,18 +1,14 @@
 //! Kinetic weapon conditions use blocks per second along the attack ray.
 use super::*;
 use crate::item_behaviors_inventory::ItemId;
+use crate::item_components_crafting::component::{KineticWeapon, Stab};
 
 pub(in crate::play::game) struct Charge {
     pub(super) hand: Hand,
     pub(super) charge_ticks: i32,
     id: String,
-    delay: i32,
-    duration: i32,
-    multiplier: f64,
-    min_relative: f64,
-    knockback: (i32, f64),
-    dismount: (i32, f64),
-    recent: Vec<(i32, i32)>,
+    weapon: KineticWeapon,
+    recent: Vec<(i32, i64)>,
 }
 
 impl Charge {
@@ -27,20 +23,12 @@ impl Charge {
             return None;
         }
         let prototype = ItemId::by_name(&stack.id)?.item();
-        let data: serde_json::Value =
-            serde_json::from_str(prototype.component("kinetic_weapon")?).ok()?;
-        let duration = |key: &str| i32::try_from(data[key]["max_duration_ticks"].as_i64()?).ok();
-        let condition = |key: &str| Some((duration(key)?, data[key]["min_speed"].as_f64()?));
+        let weapon = serde_json::from_str(prototype.component("kinetic_weapon")?).ok()?;
         Some(Box::new(Self {
             hand,
             charge_ticks: 0,
             id: stack.id.clone(),
-            delay: i32::try_from(data["delay_ticks"].as_i64()?).ok()?,
-            duration: duration("damage_conditions")?,
-            multiplier: data["damage_multiplier"].as_f64()?,
-            min_relative: data["damage_conditions"]["min_relative_speed"].as_f64()?,
-            knockback: condition("knockback_conditions")?,
-            dismount: condition("dismount_conditions")?,
+            weapon,
             recent: Vec::new(),
         }))
     }
@@ -51,32 +39,58 @@ impl Charge {
             && item.components().get("!minecraft:kinetic_weapon").is_none()
     }
 
-    fn available(&self, entity: i32) -> bool {
+    fn available(&self, entity: i32, now: i64) -> bool {
         !self
             .recent
             .iter()
-            .any(|&(id, until)| id == entity && until > self.charge_ticks)
+            .any(|&(id, until)| id == entity && until > now)
     }
 
-    fn record_hit(&mut self, entity: i32) {
-        self.recent.retain(|&(_, until)| until > self.charge_ticks);
-        self.recent.push((entity, self.charge_ticks + 10));
-    }
-
-    fn active(&self) -> bool {
-        (0..self.duration).contains(&(self.charge_ticks - self.delay))
-    }
-
-    fn impact(&self, base_damage: f32, speed: f64, target: f64) -> Option<(f32, bool, bool)> {
-        let relative = speed - target;
-        if !self.active() || !relative.is_finite() || relative < self.min_relative {
+    // A change to the use timer must not rewind or skip contact cooldowns.
+    fn contact(
+        &mut self,
+        entity: i32,
+        now: i64,
+        base_damage: f32,
+        speed: f64,
+        target: f64,
+    ) -> Option<Stab> {
+        if self.charge_ticks < self.weapon.delay_ticks || !self.available(entity, now) {
             return None;
         }
-        let meets = |(duration, threshold): (i32, f64)| {
-            self.charge_ticks - self.delay < duration && speed >= threshold
-        };
-        let damage = base_damage + (relative * self.multiplier).floor() as f32;
-        Some((damage, meets(self.knockback), meets(self.dismount)))
+        self.recent.retain(|&(_, until)| until > now);
+        let until = now.saturating_add(i64::from(self.weapon.contact_cooldown_ticks));
+        self.recent.push((entity, until));
+        self.impact(base_damage, speed, target)
+    }
+
+    fn impact(&self, base_damage: f32, speed: f64, target: f64) -> Option<Stab> {
+        if !(speed - target).is_finite() {
+            return None;
+        }
+        self.weapon
+            .stab(self.charge_ticks, speed, target, true, f64::from(base_damage))
+    }
+}
+
+impl world::Hit {
+    pub(in crate::play) fn spear_push(
+        &self,
+        [x, y, z]: [f64; 3],
+        grounded: bool,
+        scale: f64,
+    ) -> [f64; 3] {
+        let [dx, dz] = self.knockback;
+        let length = dx.hypot(dz);
+        if scale <= 0. || length == 0. {
+            return [x, y, z];
+        }
+        let power = f64::from(0.4_f32) * scale;
+        [
+            x * 0.5 + dx / length * power,
+            if grounded { (y * 0.5 + power).min(0.4) } else { y },
+            z * 0.5 + dz / length * power,
+        ]
     }
 }
 
@@ -146,34 +160,21 @@ impl Player {
             return Ok(UseTick::Cancelled);
         }
         let using = UseTick::Using { emit: false };
-        if !charge.active() {
+        if charge.charge_ticks < charge.weapon.delay_ticks {
             return Ok(using);
         }
         let direction = crate::targeting::view_vector(self.pose.rotation);
         let project =
             |motion: [f64; 3]| 20. * (0..3).map(|i| direction[i] * motion[i]).sum::<f64>();
-        let mut movement = self.attack.known_movement();
-        if let Some(ride) = &self.ride
-            && let Some(mount) = session
-                .world
-                .mob_snapshot(session.view.center)
-                .iter()
-                .flat_map(|group| group.iter())
-                .find(|mob| mob.id == ride.vehicle_id())
-        {
-            movement = mount.pose.motion;
-        }
+        let speed = project(self.attack.known_movement());
+        let (sin, cos) = crate::physics::sin_cos_degrees(self.pose.rotation[0]);
         let mut eye = self.pose.pos;
         eye[1] += self.geometry().eye();
         let slot = self.hand_slot(charge.hand);
         let base_damage = self.base_attack_damage();
+        let now = session.level_time.game_time();
         for target in self.stab_targets(session) {
-            if !charge.available(target.id) {
-                continue;
-            }
-            charge.record_hit(target.id);
-            let Some((damage, push, dismount)) =
-                charge.impact(base_damage, project(movement), project(target.motion))
+            let Some(stab) = charge.contact(target.id, now, base_damage, speed, project(target.motion))
             else {
                 continue;
             };
@@ -191,9 +192,9 @@ impl Player {
                 } else {
                     4.75
                 },
-                damage,
-                knockback: if push {
-                    [0.4 * direction[0], 0.4 * direction[2]]
+                damage: if stab.deals_damage { stab.damage } else { 0. },
+                knockback: if stab.knockback {
+                    [-0.4 * f64::from(sin), 0.4 * f64::from(cos)]
                 } else {
                     [0.; 2]
                 },
@@ -203,12 +204,31 @@ impl Player {
                 disable_shield: false,
             };
             let item = item.clone();
-            let Some(outcome) = self.charged_spear_hit(session, &target, hit, &item)? else {
-                continue;
+            let affected = if session.slot.is_player(target.id) {
+                self.charged_player_stab(session, hit, &item, stab)?
+            } else {
+                // Never enter the weapon damage path for a push-only stab.
+                // It adds enchantment damage and fires the damage event.
+                let hurt = if stab.deals_damage {
+                    let mut damage = hit.clone();
+                    damage.knockback = [0.; 2];
+                    self.charged_spear_hit(session, &target, damage, &item)?
+                        .filter(|outcome| outcome.hurt)
+                        .map(|outcome| outcome.center)
+                } else {
+                    None
+                };
+                let rider = target.rider.filter(|_| stab.dismount);
+                if stab.knockback || rider.is_some() {
+                    session
+                        .world
+                        .spear_mob_effects(&session.view, hit, rider)?
+                        .or(hurt)
+                } else {
+                    hurt
+                }
             };
-            if !outcome.hurt {
-                continue;
-            }
+            let Some(center) = affected else { continue };
             let sound = if charge.id == "minecraft:wooden_spear" {
                 "minecraft:item.spear_wood.hit"
             } else {
@@ -216,16 +236,13 @@ impl Player {
             };
             if let Some(sound) = session.registry.id("minecraft:sound_event", sound) {
                 session.world.effects.sound_at(
-                    outcome.center,
+                    center,
                     sound,
                     crate::protocol::sound::PLAYERS,
                     1.,
                     1.,
                     None,
                 );
-            }
-            if dismount && let Some(rider) = target.rider {
-                session.world.command_ride_mob(rider, None)?;
             }
             self.wear_equipment(session, slot, 1, limit)?;
             if self.inventory[slot].is_none() {
@@ -247,18 +264,62 @@ mod tests {
         let mut player = Player::default();
         let spear = Item::new("minecraft:diamond_spear", 1)?;
         let mut charge = Charge::start(Hand::Main, &spear).unwrap();
-        charge.charge_ticks = charge.delay;
+        charge.charge_ticks = charge.weapon.delay_ticks;
         player.inventory[player.selected] = Some(spear);
 
         assert_eq!(
-            charge.impact(player.base_attack_damage(), 10., 0.).unwrap().0,
+            charge.impact(player.base_attack_damage(), 10., 0.).unwrap().damage,
             11.
         );
         player.attributes.set(Key::AttackDamage, 3.5);
         assert_eq!(
-            charge.impact(player.base_attack_damage(), 10., 0.).unwrap().0,
+            charge.impact(player.base_attack_damage(), 10., 0.).unwrap().damage,
             13.5
         );
+        Ok(())
+    }
+
+    #[test]
+    fn spear_contacts_remember_misses_and_expire_at_the_component_cooldown() -> io::Result<()> {
+        let item = Item::new("minecraft:diamond_spear", 1)?;
+        let mut charge = Charge::start(Hand::Main, &item).unwrap();
+        charge.weapon.contact_cooldown_ticks = 3;
+        charge.charge_ticks = charge.weapon.delay_ticks - 1;
+        assert!(charge.contact(1, 99, 1., 10., 0.).is_none());
+        assert!(charge.available(1, 99));
+        charge.charge_ticks += 1;
+        assert!(charge.contact(1, 100, 1., 2., 2.).is_none());
+        assert!(!charge.available(1, 100));
+        assert!(charge.available(2, 100));
+        charge.charge_ticks += 20;
+        assert!(charge.contact(1, 102, 1., 10., 0.).is_none());
+        charge.charge_ticks += 1;
+        let stab = charge.contact(1, 103, 1., 10., 8.).unwrap();
+        assert!(!stab.deals_damage && stab.knockback && stab.dismount);
+        Ok(())
+    }
+
+    #[test]
+    fn diamond_charge_tests_each_inclusive_window_independently() -> io::Result<()> {
+        let item = Item::new("minecraft:diamond_spear", 1)?;
+        let mut charge = Charge::start(Hand::Main, &item).unwrap();
+        for (elapsed, knockback, dismount) in [
+            (60, true, true),
+            (61, true, false),
+            (130, true, false),
+            (131, false, false),
+            (200, false, false),
+        ] {
+            charge.charge_ticks = charge.weapon.delay_ticks + elapsed;
+            let stab = charge.impact(1., 10., 0.).unwrap();
+            assert!(stab.deals_damage);
+            assert_eq!((stab.knockback, stab.dismount), (knockback, dismount));
+        }
+        charge.weapon.damage_conditions = None;
+        charge.weapon.knockback_conditions = None;
+        charge.charge_ticks = charge.weapon.delay_ticks + 60;
+        let stab = charge.impact(1., 10., 12.).unwrap();
+        assert!(stab.dismount && !stab.deals_damage && !stab.knockback);
         Ok(())
     }
 
@@ -339,7 +400,7 @@ mod tests {
             player.inventory[0] = Some(item.clone());
             let ready_charge = || {
                 let mut charge = Charge::start(Hand::Main, &item).unwrap();
-                charge.charge_ticks = charge.delay - 1;
+                charge.charge_ticks = charge.weapon.delay_ticks - 1;
                 charge
             };
             player.attack.moved([0.; 3], [0., 0., 1.]);
@@ -360,25 +421,27 @@ mod tests {
             let world = session.world;
             std::thread::scope(|scope| -> io::Result<()> {
                 let receiver = scope.spawn(move || {
-                    for charge in [false, true] {
+                    for damage in [None, Some(27.), Some(0.)] {
                         let request = victim
                             .incoming_hits
                             .recv_timeout(Duration::from_secs(3))
                             .unwrap();
                         assert_eq!(request.hit.entity, target_id);
-                        if charge {
-                            assert_eq!(request.hit.damage, 27.);
+                        let (weapon, stab) = attack::weapon::received(world, &request);
+                        if let Some(damage) = damage {
+                            assert_eq!(request.hit.damage, damage);
+                            let stab = stab.unwrap();
+                            assert_eq!(stab.deals_damage, damage > 0.);
+                            assert!(stab.knockback && stab.dismount);
                         } else {
+                            assert!(stab.is_none());
                             assert!(request.hit.damage > 0.);
                         }
-                        assert_eq!(
-                            attack::weapon::received(world, &request).damage_type(),
-                            "spear"
-                        );
+                        assert_eq!(weapon.damage_type(), "spear");
                         assert!(request.valid(&victim));
                         request.finish(Some(world::HitOutcome {
-                            hurt: true,
-                            lost: 1.,
+                            hurt: damage != Some(0.),
+                            lost: if damage == Some(0.) { 0. } else { 1. },
                             center: pose.pos,
                             bounds: crate::play::roster::Metadata::default()
                                 .geometry()
@@ -389,9 +452,14 @@ mod tests {
                     }
                 });
                 player.stab_swing(session)?;
+                let now = session.level_time.game_time();
                 let mut charge = ready_charge();
                 player.tick_spear(session, &mut charge)?;
-                assert!(!charge.available(target_id));
+                assert!(!charge.available(target_id, now));
+                let mut push = ready_charge();
+                push.weapon.damage_conditions = None;
+                player.tick_spear(session, &mut push)?;
+                assert!(!push.available(target_id, now));
                 receiver.join().unwrap();
                 Ok(())
             })
@@ -414,19 +482,17 @@ mod tests {
             charge.charge_ticks = delay - 1;
             assert!(charge.impact(1., 20., 0.).is_none());
             charge.charge_ticks += 1;
-            assert!(charge.impact(1., 10., 6.).is_none());
+            assert!(!charge.impact(1., 10., 6.).unwrap().deals_damage);
             assert!(
-                charge.impact(1., 10., -5.).unwrap().0 > charge.impact(1., 10., 0.).unwrap().0
+                charge.impact(1., 10., -5.).unwrap().damage > charge.impact(1., 10., 0.).unwrap().damage
             );
-            assert!(!charge.impact(1., charge.dismount.1 - 0.01, 0.).unwrap().2);
-            assert!(charge.impact(1., charge.dismount.1, 0.).unwrap().2);
-            charge.record_hit(1);
-            assert!(!charge.available(1));
-            assert!(charge.available(2));
-            charge.charge_ticks += 10;
-            assert!(charge.available(1));
-            charge.charge_ticks = delay + charge.duration;
-            assert!(!charge.active());
+            let threshold = f64::from(charge.weapon.dismount_conditions.unwrap().min_speed);
+            assert!(!charge.impact(1., threshold - 0.01, 0.).unwrap().dismount);
+            assert!(charge.impact(1., threshold, 0.).unwrap().dismount);
+            charge.charge_ticks = charge.weapon.compute_damage_use_duration();
+            assert!(charge.impact(1., 10., 0.).unwrap().deals_damage);
+            charge.charge_ticks += 1;
+            assert!(charge.impact(1., 10., 0.).is_none());
         }
         assert!(Charge::start(Hand::Main, &Item::new("minecraft:trident", 1).unwrap()).is_none());
     }

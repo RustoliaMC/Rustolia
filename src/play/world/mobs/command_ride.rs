@@ -237,6 +237,49 @@ impl World {
         })
     }
 
+    pub(in crate::play) fn spear_mob_effects(
+        &self,
+        view: &View,
+        hit: Hit,
+        rider: Option<Candidate>,
+    ) -> io::Result<Option<[f64; 3]>> {
+        let center = view.center;
+        let simulation = self.mobs.clone();
+        let live = self.live.clone();
+        let dismount = rider
+            .filter(|target| target.id == hit.entity)
+            .map(|target| self.ride_mob_action(target, None));
+        self.call(center, move |chunks| {
+            let sim = simulation.get()?;
+            let (key, _, mob) = sim.melee_target(chunks, center, &hit)?;
+            if !live.owns(key) || mob.likes(hit.uuid) || mob.invulnerable {
+                return None;
+            }
+            let dismounted =
+                dismount.is_some_and(|apply| matches!(apply(chunks), Status::Dismounted(_)));
+            if hit.knockback == [0.; 2] {
+                return dismounted.then_some(mob.pose.pos);
+            }
+            // Re-read after vehicle exit, which can change position and
+            // clears passenger motion. Never overwrite a replacement actor.
+            let mut state = sim.state.lock().unwrap();
+            let group = state.by_chunk.get_mut(&key)?;
+            let target = Arc::make_mut(group).iter_mut().find(|other| {
+                other.id == mob.id && other.uuid == mob.uuid && other.health > 0.
+            })?;
+            let motion = hit.spear_push(
+                target.pose.motion,
+                target.pose.grounded,
+                target.knockback_scale(),
+            );
+            if target.pose.motion != motion {
+                target.pose.motion = motion;
+                target.brain.impulse_revision = target.brain.impulse_revision.wrapping_add(1);
+            }
+            Some(target.pose.pos)
+        })
+    }
+
     pub(in crate::play) fn command_ride_mob(
         &self,
         target: Candidate,
@@ -474,4 +517,69 @@ impl Simulation {
         current.copy_mob_seats(vehicle);
         Ok(result)
     }
+}
+
+#[test]
+fn spear_push_detaches_a_passenger_without_damaging_it() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings {
+        mob_damage_events: Some(Arc::new(|_| panic!("unexpected damage event"))),
+        ..Default::default()
+    };
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    let roster = Roster::default();
+    world.registry = Some(registry.clone());
+    world.effects.attach(roster.entities())?;
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    world.install_mobs(dir.path(), registry, roster.entities(), &settings, false)?;
+    let (view, _) = world.watch(CENTER)?;
+    world
+        .live
+        .control(CENTER)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    world.call(CENTER, |_| ())?;
+    world.call(CENTER, |_| ())?;
+    let mount = world.summon(&view, "minecraft:cow", [40.5, 64., 43.5])?;
+    let rider = world.summon(&view, "minecraft:pig", [40.5, 64., 42.5])?;
+    let vehicle = world.ride_candidate(mount).unwrap();
+    assert!(matches!(
+        world.command_ride_mob(world.ride_candidate(rider).unwrap(), Some(vehicle))?,
+        Status::Mounted
+    ));
+    let snapshot = || animal(world.mobs.get().unwrap(), CENTER, rider, None).unwrap();
+    let before = snapshot();
+    assert_eq!(before.brain.mob_mount, Some(mount));
+    let hit = Hit {
+        entity: rider,
+        player: 1,
+        uuid: [7; 16],
+        eye: [40.5, 65.62, 40.5],
+        reach: 4.75,
+        damage: 0.,
+        knockback: [0., 0.4],
+        sweep: None,
+        critical: false,
+        cooled: 1.,
+        disable_shield: false,
+    };
+    let passenger = world.ride_candidate(rider).unwrap();
+    assert!(world.spear_mob_effects(&view, hit, Some(passenger))?.is_some());
+    let after = snapshot();
+    assert_eq!(after.brain.mob_mount, None);
+    assert_eq!(after.health, before.health);
+    assert_eq!(after.damage_sequence, before.damage_sequence);
+    assert!(after.pose.motion[2] > 0.);
+    let vehicle = animal(world.mobs.get().unwrap(), CENTER, mount, None).unwrap();
+    assert!(vehicle.mob_passenger().is_none());
+    executor.shutdown().unwrap();
+    Ok(())
 }

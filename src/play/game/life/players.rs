@@ -90,7 +90,7 @@ impl Player {
             return Ok(None);
         }
         let body = self.geometry().body(self.pose.pos);
-        let weapon = attack::weapon::received(session.world, request);
+        let (weapon, stab) = attack::weapon::received(session.world, request);
         if !request.in_range(self.pose.pos, &body) || !request.valid(session.slot) {
             return Ok(None);
         }
@@ -128,6 +128,7 @@ impl Player {
         let grounded = self.pose.grounded;
         let hurt = allowed
             && (!request.swept() || !teammate)
+            && stab.is_none_or(|stab| stab.deals_damage)
             && hit.damage > 0.
             && matches!(
                 self.damage_result(
@@ -138,6 +139,31 @@ impl Player {
                 )?,
                 DamageResult::Hurt { .. }
             );
+        if let Some(stab) = stab {
+            if !allowed {
+                return Ok(None);
+            }
+            let dismount = stab.dismount && self.ride.is_some() && !self.dead();
+            if !hurt && !stab.knockback && !dismount {
+                return Ok(None);
+            }
+            // A successful damage hit already ran player_impact. A rejected
+            // or non-damaging stab still applies its independent impulse.
+            if !hurt && stab.knockback {
+                let before = self.flight_motion();
+                if !self.gameplay_impact(session, request.origin, Some(request), false)? {
+                    let scale = 1. - f64::from(self.life.armor.knockback_resistance);
+                    self.set_flight_motion(hit.spear_push(before, grounded, scale));
+                }
+                let motion = self.flight_motion();
+                if before != motion {
+                    session.tracked_motion(motion, true)?;
+                }
+            }
+            if dismount {
+                self.command_ride(session, None)?;
+            }
+        }
         if hurt {
             if !self.dead() && weapon.fire_aspect > 0 {
                 let seconds = 4. * f32::from(weapon.fire_aspect);
