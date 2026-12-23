@@ -1022,7 +1022,7 @@ mod commands {
     }
 
     #[test]
-    fn entity_data_merge_preserves_custom_nbt_and_rejects_identity_changes_atomically() {
+    fn entity_data_merge_builds_the_compound_for_entity_reload() {
         let registry = terrain_registry(&[]);
         let mut entity = snbt::compound("{UUID:[I;1,2,3,4],Extra:{Keep:1b,Change:2}}").unwrap();
         let apply = |patch, entity: &mut Compound| {
@@ -1039,20 +1039,18 @@ mod commands {
             entity,
             snbt::compound("{UUID:[I;1,2,3,4],Extra:{Keep:1b,Change:3,Add:[4,5]}}").unwrap()
         );
-        let before = entity.clone();
-        for (patch, error) in [
-            (
-                r#"{Extra:{Change:999},id:"minecraft:pig"}"#,
-                "Cannot change the id of an entity",
-            ),
-            (
-                "{Extra:{Change:999},UUID:[I;4,3,2,1]}",
-                "Cannot change the UUID of an entity",
-            ),
-        ] {
-            assert_eq!(apply(patch, &mut entity).err().unwrap().to_string(), error);
-            assert_eq!(entity, before);
-        }
+        apply(
+            r#"{Extra:{Change:999},id:"minecraft:pig",UUID:[I;4,3,2,1]}"#,
+            &mut entity,
+        )
+        .unwrap();
+        assert_eq!(
+            entity,
+            snbt::compound(
+                r#"{id:"minecraft:pig",UUID:[I;4,3,2,1],Extra:{Keep:1b,Change:999,Add:[4,5]}}"#,
+            )
+            .unwrap()
+        );
     }
 
     #[test]

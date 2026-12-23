@@ -7,7 +7,6 @@ use crate::commands::data::{Candidate, Selector};
 use crate::play::roster::Slot;
 
 const MISSING: &str = "No entity was found";
-const UNSUPPORTED: &str = "Unsupported entity data change";
 
 fn ground_entity(kind: &str) -> bool {
     matches!(kind, "minecraft:item" | "minecraft:experience_orb")
@@ -99,11 +98,30 @@ impl World {
         }
     }
 
+    pub(in crate::play) fn selector_mob(&self, actor: Candidate) -> Option<Mob> {
+        let sim = self.mobs.get()?;
+        let state = sim.state.lock().unwrap();
+        state.by_chunk.get(&actor.chunk())?.iter()
+            .find(|mob| mob.id == actor.id && mob.uuid == actor.uuid && mob.health > 0.)
+            .cloned()
+    }
+
+    pub(in crate::play) fn selector_data(&self, target: Candidate) -> io::Result<Compound> {
+        let sim = self.mobs.get().ok_or_else(|| invalid(MISSING))?;
+        let mut fields = sim.fields(target.chunk(), target, self.ground.get())?;
+        fields.remove("id");
+        fields.remove("Rustolia.Ownerless");
+        Ok(fields)
+    }
+
     pub(in crate::play) fn access_data<R: Send + 'static>(
         &self,
         target: Candidate,
         edit: impl FnOnce(&mut Compound) -> io::Result<R> + Send + 'static,
     ) -> io::Result<R> {
+        if target.kind == "minecraft:player" {
+            return Err(invalid("Unable to modify player data"));
+        }
         let key = if target.kind == "minecraft:ender_dragon" {
             self.dragon.command_owner(target.id).ok_or_else(|| invalid(MISSING))?
         } else {
@@ -133,75 +151,108 @@ impl World {
                 if copied {
                     return Err(invalid("Cannot modify copied entity data"));
                 }
-                // EntityDataAccessor restores the original identity after loading.
-                if let Some(uuid) = old.get("UUID") {
-                    data.insert("UUID", uuid.clone());
-                }
                 let _guard = sim.rewards.read().unwrap();
-                sim.apply_data(key, target, ground, &old, data)?;
+                sim.apply_data(&live, key, target, ground, &old, data)?;
             }
             Ok(feedback)
         })?
     }
 }
 
-// The two serialized records must differ only in fields the receiving
-// entity can actually apply. A failed multi-key edit publishes nothing.
-fn editable(previous: &Compound, data: &Compound, keys: &[&str]) -> io::Result<()> {
-    for (key, _) in previous.iter().chain(data.iter()) {
-        if previous.get_utf16(key.as_utf16()) != data.get_utf16(key.as_utf16())
-            && !keys.iter().any(|k| *key == *k)
-        {
-            return Err(invalid(UNSUPPORTED));
+fn only_tags_changed(previous: &Compound, data: &Compound) -> bool {
+    previous.iter().chain(data.iter()).all(|(key, _)| {
+        *key == "Tags" || previous.get_utf16(key.as_utf16()) == data.get_utf16(key.as_utf16())
+    })
+}
+
+fn restore_identity(data: &mut Compound, old: &Compound, kind: &str) {
+    data.insert("id", Tag::String(kind.into()));
+    if let Some(uuid) = old.get("UUID") {
+        data.insert("UUID", uuid.clone());
+    }
+}
+
+fn reload_pose(data: &mut Compound, target: Candidate) -> io::Result<EntityPose> {
+    // Entity.load uses zero vectors for absent pose fields and clamps position.
+    let vector = |key: &str| match data.get(key) {
+        Some(Tag::List(values)) if values.len() == 3 => {
+            std::array::from_fn(|i| number(&values[i]).unwrap_or(0.))
         }
+        _ => [0.; 3],
+    };
+    let [x, y, z] = vector("Pos");
+    let pos = [
+        x.clamp(-30_000_512., 30_000_512.),
+        y.clamp(-20_000_000., 20_000_000.),
+        z.clamp(-30_000_512., 30_000_512.),
+    ];
+    let motion = vector("Motion");
+    let rotation = match data.get("Rotation") {
+        Some(Tag::List(values)) if values.len() == 2 => {
+            std::array::from_fn(|i| number(&values[i]).unwrap_or(0.) as f32)
+        }
+        _ => [0.; 2],
+    };
+    let pose = EntityPose {
+        pos,
+        motion,
+        rotation,
+        grounded: matches!(data.get("OnGround"), Some(Tag::Byte(n)) if *n != 0),
+    };
+    pose.validate()?;
+    let pose = EntityPose { motion: pose.loaded_motion(), ..pose };
+    let encoded = EntityRecord::create(target.kind, target.uuid, pose)?;
+    for key in ["Pos", "Motion", "Rotation", "OnGround"] {
+        data.insert(key, encoded.get(key).expect("encoded entity pose").clone());
+    }
+    Ok(pose)
+}
+
+fn check_destination(live: &TickWorld, source: ChunkPos, destination: ChunkPos) -> io::Result<()> {
+    if source != destination
+        && (!live.owns(destination)
+            || !live.chunk_state(destination).is_some_and(|chunk| {
+                chunk.status == FullChunkStatus::EntityTicking
+            }))
+    {
+        return Err(invalid("Entity data position is outside the ticking region"));
     }
     Ok(())
 }
 
-fn subset(data: &Compound, keys: &[&str]) -> Compound {
-    keys.iter()
-        .filter_map(|k| data.get(k).map(|v| (*k, v.clone())))
-        .collect()
+fn replace_group<G: Default, E>(
+    groups: &mut HashMap<ChunkPos, G>,
+    source: ChunkPos,
+    destination: ChunkPos,
+    index: usize,
+    entries: impl Fn(&mut G) -> &mut Vec<E>,
+    next: E,
+) {
+    let group = entries(groups.get_mut(&source).expect("resolved entity group"));
+    if source == destination {
+        group[index] = next;
+    } else {
+        group.remove(index);
+        if group.is_empty() {
+            groups.remove(&source);
+        }
+        entries(groups.entry(destination).or_default()).push(next);
+    }
 }
 
-const STAND_FIELDS: &[&str] = &[
-    "locator_bar_icon",
-    "Tags",
-    "Silent",
-    "NoGravity",
-    "Glowing",
-    "Invulnerable",
-    "CustomName",
-    "CustomNameVisible",
-    "Invisible",
-    "Health",
-    "Fire",
-    "Small",
-    "Marker",
-    "ShowArms",
-    "DisabledSlots",
-    "NoBasePlate",
-    "Pose",
-    "equipment",
-];
-const VEHICLE_FIELDS: &[&str] = &[
-    "Tags",
-    "CustomName",
-    "CustomNameVisible",
-    "Fire",
-    "fuse",
-    "explosion_power",
-    "explosion_speed_factor",
-    "FlippedRotation",
-    "DisplayState",
-    "DisplayOffset",
-    "leash",
-    "Enabled",
-    "Fuel",
-    "PushX",
-    "PushZ",
-    "Items",
-];
+fn reload_group<G: Default, E>(
+    groups: &mut HashMap<ChunkPos, G>,
+    source: ChunkPos,
+    destination: ChunkPos,
+    entries: impl Fn(&mut G) -> &mut Vec<E>,
+    matches: impl Fn(&E) -> bool,
+    next: E,
+) -> io::Result<()> {
+    let group = groups.get_mut(&source).ok_or_else(|| invalid(MISSING))?;
+    let index = entries(group).iter().position(matches).ok_or_else(|| invalid(MISSING))?;
+    replace_group(groups, source, destination, index, entries, next);
+    Ok(())
+}
 
 impl Simulation {
     // These residents have compact runtime records, several of which are Copy.
@@ -249,6 +300,34 @@ impl Simulation {
                 let runtime = self.dragon.upgrade().ok_or_else(missing)?;
                 return runtime.command_record(t, None).map(Some);
             }
+            name if displays::DisplayKind::from_id(name).is_some() => self
+                .displays
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|group| group.iter().find(|v| same(v.id, v.uuid)))
+                .ok_or_else(missing)?
+                .save(),
+            "minecraft:eye_of_ender" => self
+                .eyes
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|group| group.iter().find(|v| same(v.id, v.uuid)))
+                .cloned()
+                .map(ObjectRecord::Eye)
+                .ok_or_else(missing)?
+                .save()?,
+            "minecraft:ominous_item_spawner" => self
+                .ominous
+                .lock()
+                .unwrap()
+                .get(&t.id)
+                .filter(|v| v.uuid == t.uuid && v.pose.chunk() == key)
+                .cloned()
+                .map(ObjectRecord::Spawner)
+                .ok_or_else(missing)?
+                .save()?,
             "minecraft:item_frame" | "minecraft:glow_item_frame" => {
                 let anchor = t.pos.map(|n| n.floor() as i32);
                 let frames = self.frames.lock().unwrap();
@@ -338,6 +417,159 @@ impl Simulation {
         Ok(Some(fields))
     }
 
+    fn reload_object(
+        &self,
+        live: &TickWorld,
+        key: ChunkPos,
+        destination: ChunkPos,
+        target: Candidate,
+        data: &Compound,
+    ) -> io::Result<()> {
+        use store::ObjectRecord;
+        let same = |id, uuid| id == target.id && uuid == target.uuid;
+        let missing = || invalid(MISSING);
+        match target.kind {
+            "minecraft:item_frame" | "minecraft:glow_item_frame" => {
+                let mut next = Frame::load_java(target.id, data, &self.registry, self.dimension)?;
+                let mut frames = self.frames.lock().unwrap();
+                let old_pos = target.pos.map(|n| n.floor() as i32);
+                let (previous, frame) = frames.range((old_pos, 0)..=(old_pos, 5))
+                    .find_map(|(key, slot)| {
+                        let frame = slot.as_ref()?;
+                        same(frame.id, frame.uuid).then_some((*key, frame))
+                    })
+                    .ok_or_else(missing)?;
+                let location = (next.pos, next.face);
+                check_destination(live, key, next.pose().chunk())?;
+                next.checks = frame.checks;
+                if location == previous {
+                    frame.change_map(self, next.item.as_ref());
+                    next.ship = frame.ship;
+                } else {
+                    if frames.get(&location).is_some_and(Option::is_some) {
+                        return Err(invalid("Item frame attachment is occupied"));
+                    }
+                    frame.change_map(self, None);
+                    frames.insert(previous, None);
+                }
+                frames.insert(location, Some(next));
+                self.object_tags.lock().unwrap().remove(&target.uuid);
+                return Ok(());
+            }
+            "minecraft:painting" => {
+                let next = Painting::load_java(
+                    target.id, data, &self.registry, self.painting_variants.dimensions(), self.dimension,
+                )?;
+                let destination = next.pose.chunk();
+                check_destination(live, key, destination)?;
+                let mut paintings = self.paintings.lock().unwrap();
+                if !paintings.get(&target.id).is_some_and(|v| same(v.id, v.uuid)) {
+                    return Err(missing());
+                }
+                paintings.insert(target.id, destination, next);
+                self.object_tags.lock().unwrap().remove(&target.uuid);
+                return Ok(());
+            }
+            "minecraft:ender_dragon" => {
+                return self.dragon.upgrade().ok_or_else(missing)?
+                    .reload_command_data(target, data, &self.registry);
+            }
+            name if displays::DisplayKind::from_id(name).is_some() => {
+                let mut next = Display::load(target.id, data.clone(), &self.registry)?;
+                let mut groups = self.displays.lock().unwrap();
+                let (index, old) = groups.get(&key).into_iter().flatten().enumerate()
+                    .find(|(_, display)| same(display.id, display.uuid))
+                    .ok_or_else(missing)?;
+                next.passengers.clone_from(&old.passengers);
+                next.vehicle = old.vehicle;
+                replace_group(&mut groups, key, destination, index, |g| g, next);
+                self.object_tags.lock().unwrap().remove(&target.uuid);
+                return Ok(());
+            }
+            _ => {}
+        }
+        let record = EntityRecord::read(data)?;
+        let mut object = ObjectRecord::load(&record, data, &self.registry, self.dimension)?;
+        object.assign(target.id);
+        object.validate(self)?;
+        match object {
+            ObjectRecord::Flight(mut shot, shooter) => {
+                let mut groups = self.shots.lock().unwrap();
+                let (index, old) = groups.get(&key).into_iter().flat_map(|list| list.iter())
+                    .enumerate().find(|(_, f)| same(f.shot.id, f.shot.uuid) && f.shot.hit.is_none())
+                    .ok_or_else(missing)?;
+                if shooter == old.shooter {
+                    shot.owner = old.shot.owner;
+                    shot.witch = old.shot.witch;
+                    shot.snow_golem = old.shot.snow_golem;
+                    shot.villager = old.shot.villager;
+                }
+                shot.impulse_revision = old.shot.impulse_revision.wrapping_add(1);
+                let mut next = old.clone();
+                next.shot = shot;
+                next.shooter = shooter;
+                replace_group(&mut groups, key, destination, index, Arc::make_mut, next);
+                return Ok(());
+            }
+            ObjectRecord::Eye(next) => reload_group(
+                &mut self.eyes.lock().unwrap(), key, destination, Arc::make_mut,
+                |v| same(v.id, v.uuid), next,
+            )?,
+            ObjectRecord::Spawner(next) => {
+                let mut index = self.ominous.lock().unwrap();
+                if !index.get(&target.id).is_some_and(|v| same(v.id, v.uuid)) {
+                    return Err(missing());
+                }
+                index.insert(target.id, destination, next);
+            }
+            ObjectRecord::Tnt(next) => reload_group(
+                &mut self.tnt.lock().unwrap(), key, destination, |g| g,
+                |v| same(v.id, v.uuid), next,
+            )?,
+            ObjectRecord::Bullet(mut next, _) => {
+                let mut groups = self.bullets.lock().unwrap();
+                let (index, old) = groups.get(&key).into_iter().flatten().enumerate()
+                    .find(|(_, v)| same(v.id, v.uuid)).ok_or_else(missing)?;
+                next.owner = old.owner;
+                next.impulse_revision = old.impulse_revision.wrapping_add(1);
+                replace_group(&mut groups, key, destination, index, |g| g, next);
+            }
+            ObjectRecord::Fall(next) => reload_group(
+                &mut self.falls.lock().unwrap(), key, destination, Arc::make_mut,
+                |v| same(v.id, v.uuid), next,
+            )?,
+            ObjectRecord::Cloud(next) => reload_group(
+                &mut self.clouds.lock().unwrap(), key, destination, Arc::make_mut,
+                |v| same(v.id, v.uuid), next,
+            )?,
+            ObjectRecord::Fang(next) => {
+                let mut index = self.fangs.lock().unwrap();
+                if !index.get(&target.id).is_some_and(|v| same(v.id, v.uuid)) {
+                    return Err(missing());
+                }
+                index.insert(target.id, destination, next);
+            }
+            ObjectRecord::Cushion(next) => {
+                let mut index = self.cushions.lock().unwrap();
+                if !index.get(&target.id).is_some_and(|v| same(v.id, v.uuid)) {
+                    return Err(missing());
+                }
+                index.insert(target.id, destination, next);
+            }
+            ObjectRecord::Crystal(next) => {
+                let mut placed = self.placed_crystals.lock().unwrap();
+                if !placed.entities().any(|v| same(v.id, v.uuid)) {
+                    return Err(invalid("Cannot reload a generated End spike crystal"));
+                }
+                placed.remove(target.id);
+                placed.publish(next);
+            }
+            _ => return Err(invalid("Unsupported entity data change")),
+        }
+        self.object_tags.lock().unwrap().insert(target.uuid, EntityTags::read(data));
+        Ok(())
+    }
+
     fn fields(
         &self,
         key: ChunkPos,
@@ -377,7 +609,7 @@ impl Simulation {
                         .find(|m| same(m.id, m.uuid) && m.health > 0. && m.kind.id() == t.kind)
                 })
                 .cloned();
-            Ok(mob.ok_or_else(|| invalid(MISSING))?.save())
+            Ok(mob.ok_or_else(|| invalid(MISSING))?.save_resident())
         } else if let Some(fields) = self.object_fields(t)? {
             Ok(fields)
         } else {
@@ -398,6 +630,7 @@ impl Simulation {
 
     fn apply_data(
         &self,
+        live: &TickWorld,
         key: ChunkPos,
         t: Candidate,
         ground: Option<&ground::Ground>,
@@ -405,269 +638,164 @@ impl Simulation {
         mut data: Compound,
     ) -> io::Result<()> {
         let same = |id, uuid| id == t.id && uuid == t.uuid;
-        if ground_entity(t.kind) && editable(old, &data, &["Tags"]).is_ok() {
-            let Some(tags) = ground.and_then(|g| {
-                g.actor_tags(key, t, Some(crate::auxiliary::EntityTags::read(&data)))
-            }) else {
-                return Err(invalid(MISSING));
-            };
-            drop(tags);
+        restore_identity(&mut data, old, t.kind);
+        let mut previous = old.clone();
+        restore_identity(&mut previous, old, t.kind);
+        if data == previous {
             return Ok(());
         }
-        if t.kind == "minecraft:item" {
-            editable(old, &data, &["Item", "PickupDelay", "Age", "Tags"])?;
-            let tags = crate::auxiliary::EntityTags::read(&data);
-            let Some(Tag::Compound(raw)) = data.remove("Item") else {
-                return Err(invalid("Invalid item stack"));
-            };
-            let stack = objects::item(raw, &self.registry)?;
-            let counter = |name| -> io::Result<i16> {
-                let n = data.get(name).map(number).transpose()?.unwrap_or(0.);
-                if n.fract() != 0. || n < i16::MIN as f64 || n > i16::MAX as f64 {
-                    return Err(invalid("Invalid item counter"));
-                }
-                Ok(n as i16)
-            };
-            let age = counter("Age")?;
-            let delay = counter("PickupDelay")?;
-            if delay < 0 {
-                return Err(invalid("Invalid pickup delay"));
-            }
-            return ground
-                .ok_or_else(|| invalid(MISSING))?
-                .data_item(key, t, |item| {
-                    item.replace_stack(Some(stack), &self.registry)?;
-                    item.event_data.tags(Some(tags));
-                    item.set_age(i32::from(age));
-                    item.set_pickup_delay(delay);
-                    Ok(())
-                });
-        }
-        if t.kind == armor_stands::ID {
-            editable(old, &data, STAND_FIELDS)?;
-            let mut fields = subset(&data, STAND_FIELDS);
-            gear(&mut fields, &self.registry)?;
-            let mut list = self.stands.lock().unwrap();
-            let stand = list
-                .get_mut(&key)
-                .and_then(|g| g.iter_mut().find(|s| same(s.id, s.uuid)))
-                .ok_or_else(|| invalid(MISSING))?;
-            let mut next = stand.clone();
-            self.load_stand(&mut next, fields)?;
-            next.waypoint.revision = stand.waypoint.revision.wrapping_add(u64::from(
-                old.get("locator_bar_icon") != data.get("locator_bar_icon"),
-            ));
-            *stand = next;
-            return Ok(());
-        }
-        if objects::vehicle(t.kind).is_some() {
-            let mut vehicle_fields = VEHICLE_FIELDS.to_vec();
-            match t.kind {
-                Boat::COMMAND_CART => {
-                    vehicle_fields.extend_from_slice(boats::command_cart::COMMAND_FIELDS)
-                }
-                Boat::SPAWNER_CART => vehicle_fields.extend(boats::spawner_cart::spawner_fields()),
-                _ => (),
-            }
-            editable(old, &data, &vehicle_fields)?;
-            let mut list = self.boats.lock().unwrap();
-            let boat = list
-                .get_mut(&key)
-                .and_then(|g| g.iter_mut().find(|b| same(b.id, b.uuid)))
-                .ok_or_else(|| invalid(MISSING))?;
-            if editable(old, &data, &["Tags"]).is_ok() {
-                boat.scoreboard_tags = crate::auxiliary::EntityTags::read(&data);
-                return Ok(());
-            }
-            if boat.loot.is_some() {
-                return Err(invalid(UNSUPPORTED));
-            }
-            let mut next = boat.clone();
-            objects::load_vehicle(self, &mut next, subset(&data, &vehicle_fields))?;
-            *boat = next;
-            return Ok(());
-        }
-        if Kind::from_id(t.kind).is_none() {
-            editable(old, &data, &["Tags"])?;
+        let tags_only = only_tags_changed(&previous, &data);
+        if tags_only {
             let tags = EntityTags::read(&data);
+            if ground_entity(t.kind) {
+                return ground
+                    .and_then(|g| g.actor_tags(key, t, Some(tags)))
+                    .map(|_| ())
+                    .ok_or_else(|| invalid(MISSING));
+            }
             if t.kind == "minecraft:ender_dragon" {
-                let runtime = self.dragon.upgrade().ok_or_else(|| invalid(MISSING))?;
-                runtime.command_record(t, Some(&tags))?;
+                self.dragon.upgrade().ok_or_else(|| invalid(MISSING))?
+                    .command_record(t, Some(&tags))?;
                 return Ok(());
             }
             if self.object_fields(t)?.is_some() {
-                // Keep empty sets to mask Tags in the original Java overlay.
                 self.object_tags.lock().unwrap().insert(t.uuid, tags);
                 return Ok(());
             }
-            let mut groups = self.shots.lock().unwrap();
-            let flights = groups.get_mut(&key).ok_or_else(|| invalid(MISSING))?;
-            let i = flights
-                .iter()
-                .position(|f| same(f.shot.id, f.shot.uuid) && f.shot.hit.is_none())
-                .ok_or_else(|| invalid(MISSING))?;
-            flights[i].shot.event_data.tags(Some(tags));
+        }
+        let pose = reload_pose(&mut data, t)?;
+        let destination = pose.chunk();
+        if destination != t.chunk() {
+            check_destination(live, key, destination)?;
+        }
+        if ground_entity(t.kind) {
+            if t.kind == "minecraft:item"
+                && old.get("Item") != data.get("Item")
+                && let Some(Tag::Compound(raw)) = data.get("Item")
+            {
+                let stack = objects::item(raw.clone(), &self.registry)?;
+                data.insert("Item", stack.compound(None));
+            }
+            return ground.ok_or_else(|| invalid(MISSING))?
+                .reload_data(key, destination, t, &self.registry, &data);
+        }
+        if t.kind == armor_stands::ID {
+            let mut list = self.stands.lock().unwrap();
+            let (index, stand) = list.get(&key).into_iter().flatten().enumerate()
+                .find(|(_, s)| same(s.id, s.uuid)).ok_or_else(|| invalid(MISSING))?;
+            let next = if tags_only {
+                let mut stand = stand.clone();
+                stand.scoreboard_tags = EntityTags::read(&data);
+                stand
+            } else {
+                reload_stand(stand, old, data, &self.registry)?
+            };
+            replace_group(&mut list, key, destination, index, |group| group, next);
             return Ok(());
         }
+        if objects::vehicle(t.kind).is_some() {
+            let mut list = self.boats.lock().unwrap();
+            let (index, boat) = list.get(&key).into_iter().flatten().enumerate()
+                .find(|(_, b)| same(b.id, b.uuid)).ok_or_else(|| invalid(MISSING))?;
+            let mut next = boat.clone();
+            if tags_only {
+                next.scoreboard_tags = EntityTags::read(&data);
+            } else {
+                next.reload_command_data(&data, &self.registry)?;
+            }
+            replace_group(&mut list, key, destination, index, |group| group, next);
+            return Ok(());
+        }
+        if Kind::from_id(t.kind).is_none() {
+            if tags_only {
+                let mut groups = self.shots.lock().unwrap();
+                let group = groups.get_mut(&key).ok_or_else(|| invalid(MISSING))?;
+                let index = group.iter().position(|f| {
+                    same(f.shot.id, f.shot.uuid) && f.shot.hit.is_none()
+                }).ok_or_else(|| invalid(MISSING))?;
+                Arc::make_mut(group)[index].shot.event_data.tags(Some(EntityTags::read(&data)));
+                return Ok(());
+            }
+            return self.reload_object(live, key, destination, t, &data);
+        }
         let mut state = self.state.lock().unwrap();
-        let list = state
-            .by_chunk
-            .get_mut(&key)
+        let list = state.by_chunk.get(&key).ok_or_else(|| invalid(MISSING))?;
+        let (index, mob) = list.iter().enumerate()
+            .find(|(_, m)| same(m.id, m.uuid) && m.health > 0. && m.kind.id() == t.kind)
             .ok_or_else(|| invalid(MISSING))?;
-        let index = list
-            .iter()
-            .position(|m| same(m.id, m.uuid) && m.health > 0. && m.kind.id() == t.kind)
-            .ok_or_else(|| invalid(MISSING))?;
-        let next = edit_mob(&list[index], old, data, &self.registry)?;
-        let transmitter = next.attributes.has(crate::attributes::Key::Transmit);
-        Arc::make_mut(list)[index] = next;
+        if tags_only {
+            Arc::make_mut(state.by_chunk.get_mut(&key).unwrap())[index].scoreboard_tags =
+                EntityTags::read(&data);
+            return Ok(());
+        }
+        let mut next = edit_mob(mob, old, data, &self.registry)?;
+        if matches!(next.kind, Kind::Villager | Kind::ZombieVillager | Kind::WanderingTrader) {
+            next.villager.set_dimension(self.dimension)?;
+        }
+        let transmitter = next.attributes.has(crate::attributes::Key::Transmit)
+            || mob.attributes.has(crate::attributes::Key::Transmit);
+        replace_group(&mut state.by_chunk, key, destination, index, Arc::make_mut, next);
         state.waypoints.changed(transmitter);
         Ok(())
     }
 }
 
-// Validate against the regular entity loader, then copy just the supported
-// persistent properties. Replacing the entire Mob here would lose riders,
-// reset AI clocks and reissue transient sounds and particles to observers.
+fn reload_stand(
+    stand: &ArmorStand,
+    old: &Compound,
+    mut data: Compound,
+    registry: &RegistrySnapshot,
+) -> io::Result<ArmorStand> {
+    if old.get("equipment") != data.get("equipment") {
+        gear(&mut data, registry)?;
+    }
+    if let Some(value) = data.get("Health") {
+        let health = number(value)?.min(20.) as f32;
+        data.insert("Health", Tag::Float(health.to_bits()));
+    }
+    let mut next = ArmorStand::load_java(stand.id, &data, registry)?;
+    next.java_nbt.rider = stand.java_nbt.rider;
+    next.wobble = stand.wobble;
+    next.command_swing = stand.command_swing;
+    next.waypoint.revision = stand.waypoint.revision.wrapping_add(u64::from(
+        old.get("locator_bar_icon") != data.get("locator_bar_icon"),
+    ));
+    Ok(next)
+}
+
 fn edit_mob(
     mob: &Mob,
     old: &Compound,
     mut data: Compound,
     registry: &RegistrySnapshot,
 ) -> io::Result<Mob> {
-    editable(
-        old,
-        &data,
-        &[
-            "Tags",
-            "NoAI",
-            "Silent",
-            "Invulnerable",
-            "NoGravity",
-            "Glowing",
-            "PersistenceRequired",
-            "CustomName",
-            "CustomNameVisible",
-            "Johnny",
-            "LastPoseTick",
-            "locator_bar_icon",
-            "attributes",
-            "Health",
-            "Fire",
-            "Air",
-            "PortalCooldown",
-            "TicksFrozen",
-            "Age",
-            "ForcedAge",
-            "AgeLocked",
-            "IsBaby",
-            "Color",
-            "Sheared",
-            "sheared",
-            "powered",
-            "ignited",
-            "equipment",
-            "LeftHanded",
-        ],
-    )?;
-    let gear_change = old.get("equipment") != data.get("equipment")
-        || old.get("LeftHanded") != data.get("LeftHanded");
-    if gear_change {
-        if !mob.kind.rolls_gear() {
-            return Err(invalid(UNSUPPORTED));
-        }
+    if old.get("equipment") != data.get("equipment") {
         gear(&mut data, registry)?;
     }
-    let maximum = if old.get("attributes") != data.get("attributes") {
-        if mob.kind.horse_family() || mob.kind == Kind::Shulker {
-            return Err(invalid(UNSUPPORTED));
-        }
-        let mut attributes = crate::attributes::Attributes::load(&data, false)?;
-        // Retain a reset value so the old modifier is removed on each
-        // paired client even when the entire record disappeared.
-        for key in mob.attributes.keys() {
-            if !attributes.has(key) {
-                attributes.set(
-                    key,
-                    mob.native_attribute(key)
-                        .ok_or_else(|| invalid(UNSUPPORTED))?
-                        .base,
-                );
-            }
-        }
-        attributes.save(&mut data);
-        attributes.max_health(mob.base_health(), &mob.effects)
-    } else {
+    let maximum = if old.get("attributes") == data.get("attributes") {
         mob.max_health()
+    } else {
+        Mob::load_attributes(&data)?.max_health(mob.base_health(), &mob.effects)
     };
-    if let Some(value) = data.get("Health") {
-        let n = number(value)?.min(f64::from(maximum)) as f32;
-        if n <= 0. {
-            return Err(invalid("Health must be positive"));
-        }
-        data.insert("Health", Tag::Float(n.to_bits()));
-    }
-    for field in ["Fire", "Air"] {
-        if let Some(value) = data.get(field) {
-            let n = number(value)?;
-            data.insert(field, Tag::Short(n as i16));
-        }
+    let health = data.get("Health").map(number).transpose()?
+        .unwrap_or(f64::from(maximum)).clamp(0., f64::from(maximum)) as f32;
+    // The saved-mob loader only accepts living records. Death ticking starts
+    // from the loaded health once the updated entity is back in its group.
+    data.insert("Health", Tag::Float(if health == 0. { maximum } else { health }.to_bits()));
+    if data.get("HurtTime").is_none() {
+        data.insert("HurtTime", Tag::Short(0));
     }
     if data.get("PersistenceRequired").is_none() {
         data.insert("PersistenceRequired", Tag::Byte(0));
     }
-    data.insert("id", Tag::String(mob.kind.id().into()));
-    let loaded = Mob::load(mob.id, &data)?;
-    let mut next = mob.clone();
-    if next.custom_name != loaded.custom_name {
-        next.name_revision = next.name_revision.wrapping_add(1);
-        next.custom_name = loaded.custom_name;
+    for field in ["Fire", "Air"] {
+        if let Some(value) = data.get(field) {
+            data.insert(field, Tag::Short(number(value)? as i16));
+        }
     }
-    if next.no_ai != loaded.no_ai {
-        next.no_ai = loaded.no_ai;
-        next.brain.path.clear();
-        next.brain.target = None;
-    }
-    next.health = loaded.health;
-    next.waypoint = loaded.waypoint;
-    next.waypoint.revision = mob.waypoint.revision.wrapping_add(u64::from(
-        old.get("locator_bar_icon") != data.get("locator_bar_icon"),
-    ));
-    next.attributes = loaded.attributes;
-    next.attributes.cap_absorption(&mut next.effects);
-    next.fire_ticks = loaded.fire_ticks;
-    next.air = loaded.air;
-    next.portal_cooldown = loaded.portal_cooldown;
-    next.frozen = loaded.frozen;
-    next.name_visible = loaded.name_visible;
-    next.no_gravity = loaded.no_gravity;
-    next.silent = loaded.silent;
-    next.invulnerable = loaded.invulnerable;
-    next.glowing_tag = loaded.glowing_tag;
-    next.scoreboard_tags = loaded.scoreboard_tags;
-    next.persistent = loaded.persistent;
-    next.brain.johnny = loaded.brain.johnny;
-    next.camel.last_pose_tick = loaded.camel.last_pose_tick;
-    if !next.brain.johnny
-        && let Some(prey) = next.brain.johnny_prey.take()
-        && next.brain.prey == Some(prey)
-    {
-        next.brain.prey = None;
-        next.brain.target = None;
-        next.brain.pursuing = false;
-        next.brain.path.clear();
-    }
-    next.age = loaded.age;
-    next.forced_age = loaded.forced_age;
-    next.age_locked = loaded.age_locked;
-    next.baby_zombie = loaded.baby_zombie;
-    next.wool_color = loaded.wool_color;
-    next.sheared = loaded.sheared;
-    next.ignited = loaded.ignited;
-    next.powered = loaded.powered;
-    if gear_change {
-        next.gear = loaded.gear;
-    }
+    let mut next = Mob::load_resident(mob.id, &data)?;
+    next.retain_command_runtime(mob, old, &data);
+    next.health = health;
     Ok(next)
 }
 
@@ -745,4 +873,47 @@ impl World {
         };
         Some(([0.; 2], size, tags))
     }
+}
+
+#[test]
+fn entity_data_commands_reload_armor_stand_motion_and_keep_uuid() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = crate::play::LocalServer::with_settings(
+        root.path(), 0, registry, crate::play::PlaySettings::default(),
+    )?;
+    let world = &server.world;
+    let key = ChunkPos::new(0, 0);
+    let (view, _) = world.watch(key)?;
+    let control = world.live.control(key).unwrap();
+    control.post(crate::tick::Action::Pause).unwrap();
+    world.call(key, |_| ())?;
+    world.call(key, |_| ())?;
+    assert!(control.is_frozen());
+
+    server.world_command("summon armor_stand 4.5 100 4.5")?;
+    let find_stand = || {
+        let mut raw = "@n[type=armor_stand]";
+        let selector = Selector::read_entities(&mut raw, true).unwrap();
+        let mut actors = Vec::new();
+        world.data_candidates(&selector, [4.5, 100., 4.5], &mut actors);
+        actors.into_iter().next().unwrap()
+    };
+    let before = find_stand();
+    server.world_command(
+        "data merge entity @n[type=armor_stand] {UUID:[I;1,2,3,4],Motion:[0.0d,1.0d,0.0d],Pos:[5.5d,100.0d,4.5d]}",
+    )?;
+    let after = find_stand();
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.uuid, before.uuid);
+    assert_eq!(after.pos, [5.5, 100., 4.5]);
+    let motion = |actor| world.access_data(actor, |data| Ok(data.get("Motion").cloned()));
+    assert_eq!(motion(after)?, Some(Tag::List(vec![Tag::Double(0), Tag::Double(1_f64.to_bits()), Tag::Double(0)])));
+
+    server.world_command("data modify entity @n[type=armor_stand] Motion[1] set value 2.0d")?;
+    assert_eq!(motion(after)?, Some(Tag::List(vec![Tag::Double(0), Tag::Double(2_f64.to_bits()), Tag::Double(0)])));
+    server.world_command("data modify entity @n[type=armor_stand] Motion[1] set value 11.0d")?;
+    assert_eq!(motion(after)?, Some(Tag::List(vec![Tag::Double(0); 3])));
+    drop(view);
+    Ok(())
 }

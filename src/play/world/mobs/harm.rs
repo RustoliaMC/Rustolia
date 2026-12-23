@@ -41,6 +41,19 @@ impl Simulation {
         for c in self.all_crystals() {
             consider(c.pose.pos, c.id, c.uuid, "minecraft:end_crystal");
         }
+        for group in self.displays.lock().unwrap().values() {
+            for display in group {
+                consider(display.pose.pos, display.id, display.uuid, display.kind.id());
+            }
+        }
+        for group in self.eyes.lock().unwrap().values() {
+            for eye in group.iter() {
+                consider(eye.pose.pos, eye.id, eye.uuid, "minecraft:eye_of_ender");
+            }
+        }
+        for spawner in self.ominous.lock().unwrap().values() {
+            consider(spawner.pose.pos, spawner.id, spawner.uuid, "minecraft:ominous_item_spawner");
+        }
         for t in self.tnt.lock().unwrap().values().flatten() {
             consider(t.pose.pos, t.id, t.uuid, "minecraft:tnt");
         }

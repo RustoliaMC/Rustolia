@@ -103,6 +103,46 @@ pub(in crate::play) struct Boat {
 }
 
 impl Boat {
+    pub(in crate::play::world::mobs) fn reload_command_data(
+        &mut self,
+        fields: &crate::nbt::Compound,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        let mut loaded = Self::from_record(self.id, fields, true)?;
+        for item in loaded.chest.iter().flat_map(|slots| slots.iter().flatten()) {
+            crate::menu::metadata(registry, item)?;
+        }
+        loaded.resolve_display(registry)?;
+        self.pose = loaded.pose;
+        self.name = loaded.name;
+        self.name_component = loaded.name_component;
+        self.name_visible = loaded.name_visible;
+        self.fire_ticks = loaded.fire_ticks;
+        self.chest = loaded.chest;
+        self.loot = loaded.loot;
+        self.loot_refill = loaded.loot_refill;
+        self.ticks = loaded.ticks;
+        self.persistent_data = loaded.persistent_data;
+        self.scoreboard_tags = loaded.scoreboard_tags;
+        self.portal_cooldown = loaded.portal_cooldown;
+        self.flipped = loaded.flipped;
+        self.java_has_ticked = loaded.java_has_ticked;
+        self.display = loaded.display;
+        self.display_offset = loaded.display_offset;
+        self.display_tag = loaded.display_tag;
+        self.leash = loaded.leash;
+        self.enabled = loaded.enabled;
+        self.engine = loaded.engine;
+        self.charge = loaded.charge;
+        self.command_cart = loaded.command_cart;
+        self.spawner_cart = loaded.spawner_cart;
+        let rider = self.java_nbt.rider;
+        self.java_nbt = Default::default();
+        self.java_nbt = store::JavaNbt::retain(fields, self.saved_vehicle()?, false);
+        self.java_nbt.rider = rider;
+        Ok(())
+    }
+
     pub(in crate::play) fn name_tag(&self) -> Option<crate::nbt::Tag> {
         super::plugin_entities::name_tag(self.name.as_deref(), &self.name_component)
     }

@@ -127,6 +127,7 @@ pub enum FunctionLoadError {
         name: Option<String>,
     },
     Command {
+        id: String,
         line: usize,
         error: SyntaxError,
     },
@@ -152,10 +153,10 @@ impl fmt::Display for FunctionLoadError {
                     None => f.write_str(" (if you intended to make a comment, use '#' not '//')"),
                 }
             }
-            Self::Command { line, error } => {
+            Self::Command { id, line, error } => {
                 write!(
                     f,
-                    "Whilst parsing command on line {line}: {}",
+                    "Whilst parsing command on line {line} of {id}: {}",
                     BrigadierExceptions::format_error(error)
                 )
             }
@@ -223,6 +224,7 @@ impl<S: ExecutionSource> CommandFunction<S> {
         source: &S,
         lines: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Self, FunctionLoadError> {
+        let id = id.into();
         let mut builder = FunctionBuilder::default();
         let mut lines = lines.into_iter().enumerate();
         while let Some((index, input)) = lines.next() {
@@ -255,6 +257,7 @@ impl<S: ExecutionSource> CommandFunction<S> {
                 Some('$') => builder.add_macro(&line[1..], line_number, source.clone())?,
                 _ => builder.add_command(parse_command(compiler, source, &line).map_err(
                     |error| FunctionLoadError::Command {
+                        id: id.clone(),
                         line: line_number,
                         error,
                     },
@@ -321,6 +324,7 @@ impl<S> PlainTextFunction<S> {
 enum MacroEntry<S> {
     Plain(UnboundEntryAction<S>),
     Template {
+        line: usize,
         template: StringTemplate,
         indices: Vec<usize>,
         source: S,
@@ -374,6 +378,7 @@ impl<S> FunctionBuilder<S> {
             })
             .collect();
         self.entries.push(MacroEntry::Template {
+            line,
             template,
             indices,
             source,
@@ -471,6 +476,7 @@ impl<S: ExecutionSource> MacroFunction<S> {
             .map(|entry| match entry {
                 MacroEntry::Plain(action) => Ok(action.clone()),
                 MacroEntry::Template {
+                    line,
                     template,
                     indices,
                     source,
@@ -488,7 +494,10 @@ impl<S: ExecutionSource> MacroFunction<S> {
                             "While instantiating macro %s: Command '%s' caused error: %s",
                             [
                                 TranslationArg::Utf16(NbtString::from_utf16(&command)),
-                                TranslationArg::String(BrigadierExceptions::format_error(&error)),
+                                TranslationArg::String(format!(
+                                    "line {line}: {}",
+                                    BrigadierExceptions::format_error(&error)
+                                )),
                             ],
                         )
                     })

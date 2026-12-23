@@ -293,7 +293,7 @@ impl LiveAntiXray {
     }
 }
 
-use super::game::command::functions::{Compiler, Library, Source};
+use super::game::command::functions::Library;
 
 pub(crate) struct ActivePackTable<T>(Arc<dyn Fn() -> Option<Arc<T>> + Send + Sync>);
 
@@ -511,11 +511,9 @@ impl DataPacks {
             recipe_revision: RECIPE_REVISIONS.fetch_add(1, Ordering::Relaxed),
             tables: PackTables::default(),
             function_loads: VecDeque::new(),
-            functions: Arc::new(Library::from_datapacks(
-                &load.overlay,
-                &Compiler,
-                &Source::default(),
-            )),
+            functions: Arc::new(client.as_ref().map_or_else(Library::default, |config| {
+                Library::from_datapacks(&load.overlay, config.registry.clone())
+            })),
             summary: load.summary(),
             overlay: Arc::new(load.overlay),
             selection: PackSelection {
@@ -3636,6 +3634,7 @@ impl World {
         settings.smithing = packs.tables.recipes.smithing.clone();
         settings.stonecutters = packs.tables.recipes.stonecutting.clone();
         settings.advancements = packs.tables.advancements.clone();
+        packs.functions = Arc::new(Library::from_datapacks(&packs.overlay, registry.clone()));
         packs.client = Some(configuration);
         let _ = self.datapack_runtime.set(runtime);
         Ok(registry)

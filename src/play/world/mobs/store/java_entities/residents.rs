@@ -130,7 +130,7 @@ impl Resident {
         ) || projectiles::supports(name)
     }
 
-    pub(super) fn load(
+    pub(in crate::play::world::mobs) fn load(
         record: &EntityRecord,
         fields: &Compound,
         registry: &RegistrySnapshot,
@@ -344,7 +344,7 @@ impl Resident {
         }
     }
 
-    pub(super) fn assign(&mut self, id: i32) {
+    pub(in crate::play::world::mobs) fn assign(&mut self, id: i32) {
         match self {
             Self::Flight(v, _) => {
                 v.id = id;
@@ -365,7 +365,7 @@ impl Resident {
         }
     }
 
-    pub(super) fn validate(&self, sim: &Simulation) -> io::Result<()> {
+    pub(in crate::play::world::mobs) fn validate(&self, sim: &Simulation) -> io::Result<()> {
         match self {
             Self::Cloud(v) => v.validate_java(sim),
             Self::Flight(v, _) if !v.kind.supports(&v.item, sim.potions.as_deref()) => {

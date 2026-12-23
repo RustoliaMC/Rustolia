@@ -846,10 +846,10 @@ impl Thrown {
         let mut motion = self.pose.motion;
         let hurting = self.kind.hurting();
         let rocket = matches!(self.kind, Kind::Firework { .. });
-        if let Kind::Firework { horizontal, .. } = self.kind
-            && !self.shot_at_angle
-        {
-            motion = rocket::accelerate(motion, horizontal);
+        if let Kind::Firework { horizontal, .. } = self.kind {
+            if !self.shot_at_angle {
+                motion = rocket::accelerate(motion, horizontal);
+            }
         } else if hurting {
             // AbstractWindCharge has unit inertia. A redirected charge can
             // have nonzero acceleration despite launching without it.
@@ -1116,4 +1116,26 @@ fn border_contact_only_clamps_inside_to_outside_sweeps() {
     assert_eq!(hit, Hit::Border([4, 71, 2], 5));
     assert_eq!(border_contact(edges, end, from), None);
     assert_eq!(border_contact(edges, from, [4.5, 72., 1.]), None);
+}
+
+#[test]
+fn angled_fireworks_keep_their_launch_velocity_across_ticks() -> io::Result<()> {
+    let mut registry = crate::registry::heightmap_registry();
+    registry.test_block_shape(0, &[]);
+    let kind = Kind::Firework { lifetime: 20, stars: 0, horizontal: false };
+    let item = Item::new("minecraft:firework_rocket", 1)?;
+    let motion = [1., 0., 0.];
+    let pose = EntityPose { pos: [0.5, 70., 0.5], motion, ..Default::default() };
+    let mut ordinary = Thrown::fresh(1, 0, kind, item, pose)?;
+    let mut angled = ordinary.clone();
+    angled.shot_at_angle = true;
+    for tick in 1..=3 {
+        assert!(angled.step(&registry, None, |_| Some(0), []));
+        assert_eq!(angled.hit, None);
+        assert_eq!(angled.pose.motion, motion);
+        assert_eq!(angled.pose.pos, [0.5 + f64::from(tick), 70., 0.5]);
+    }
+    assert!(ordinary.step(&registry, None, |_| Some(0), []));
+    assert_eq!(ordinary.pose.motion, rocket::accelerate(motion, false));
+    Ok(())
 }

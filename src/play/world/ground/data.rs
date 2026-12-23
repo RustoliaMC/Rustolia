@@ -1,6 +1,7 @@
 //! EntityDataAccessor for already materialized item stacks and XP orbs.
 use super::*;
 use crate::commands::data::{Candidate, Selector};
+use crate::nbt::Compound;
 
 impl Ground {
     pub(in crate::play::world) fn camera_ground(
@@ -243,26 +244,71 @@ impl Ground {
         }
     }
 
-    pub(in crate::play::world) fn data_item(
+    pub(in crate::play::world) fn reload_data(
         &self,
         key: ChunkPos,
+        destination: ChunkPos,
         target: Candidate,
-        edit: impl FnOnce(&mut GroundItem) -> io::Result<()>,
+        registry: &RegistrySnapshot,
+        fields: &Compound,
     ) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
-        let list = state
-            .items
-            .get_mut(&key)
-            .ok_or_else(|| invalid("No entity was found"))?;
-        let index = list
-            .iter()
-            .position(|item| {
-                item.id() == target.id && item.uuid() == target.uuid && !item.is_removed()
-            })
-            .ok_or_else(|| invalid("No entity was found"))?;
-        let mut item = list[index].clone();
-        edit(&mut item)?;
-        Arc::make_mut(list)[index] = item;
-        Ok(())
+        if target.kind == "minecraft:item" {
+            let mut fields = fields.clone();
+            for name in ["Health", "Age", "PickupDelay"] {
+                if let Some(value) = fields.get(name).and_then(numeric_short) {
+                    fields.insert(name, Tag::Short(value));
+                }
+            }
+            let item = GroundItem::from_nbt(target.id, &fields, registry)?;
+            reload_entry(&mut state.items, key, destination, |old| {
+                old.id() == target.id && old.uuid() == target.uuid && !old.is_removed()
+            }, item)
+        } else {
+            let mut fields = fields.clone();
+            for name in ["Health", "Age", "Fire"] {
+                if let Some(value) = fields.get(name).and_then(numeric_short) {
+                    fields.insert(name, Tag::Short(value));
+                }
+            }
+            let orb = Orb::from_nbt(target.id, &fields)?;
+            reload_entry(&mut state.orbs, key, destination, |old| {
+                old.id() == target.id && old.uuid() == target.uuid && !old.is_removed()
+            }, orb)
+        }
     }
+}
+
+fn numeric_short(value: &Tag) -> Option<i16> {
+    Some(match *value {
+        Tag::Byte(n) => i16::from(n),
+        Tag::Short(n) => n,
+        Tag::Int(n) => n as i16,
+        Tag::Long(n) => n as i16,
+        Tag::Float(bits) => f32::from_bits(bits) as i16,
+        Tag::Double(bits) => f64::from_bits(bits) as i16,
+        _ => return None,
+    })
+}
+
+fn reload_entry<T: Clone>(
+    groups: &mut HashMap<ChunkPos, Arc<Vec<T>>>,
+    source: ChunkPos,
+    destination: ChunkPos,
+    matches: impl Fn(&T) -> bool,
+    next: T,
+) -> io::Result<()> {
+    let group = groups.get_mut(&source).ok_or_else(|| invalid("No entity was found"))?;
+    let index = group.iter().position(matches).ok_or_else(|| invalid("No entity was found"))?;
+    let group = Arc::make_mut(group);
+    if source == destination {
+        group[index] = next;
+    } else {
+        group.remove(index);
+        if group.is_empty() {
+            groups.remove(&source);
+        }
+        Arc::make_mut(groups.entry(destination).or_default()).push(next);
+    }
+    Ok(())
 }

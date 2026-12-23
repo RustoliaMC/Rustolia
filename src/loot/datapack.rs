@@ -409,6 +409,13 @@ impl LootTables {
             .is_some_and(|tables| tables.has_table(name))
     }
 
+    pub(crate) fn selector_mob<'a>(
+        mob: &'a crate::mobs::Mob,
+        team: Option<&'a str>,
+    ) -> impl crate::predicates::entity::EntityView + 'a {
+        entity::Actor::from_mob(mob).with_team(team)
+    }
+
     pub(crate) fn test_predicate(
         &self,
         id: &str,
@@ -416,9 +423,10 @@ impl LootTables {
         origin: Position,
         actor: Option<&dyn crate::predicates::entity::EntityView>,
         random: &mut impl RandomSource,
+        parameters: crate::loot_tables::params::ParamSet,
     ) -> io::Result<Option<bool>> {
         if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
-            return active.test_predicate(id, world, origin, actor, random);
+            return active.test_predicate(id, world, origin, actor, random, parameters);
         }
         static VANILLA: std::sync::LazyLock<LootRegistry> = std::sync::LazyLock::new(|| {
             LootRegistry::vanilla().expect("valid bundled loot predicates")
@@ -437,7 +445,7 @@ impl LootTables {
                 actor,
             ));
         }
-        let params = params.build(Sets::COMMAND)?;
+        let params = params.build(parameters)?;
         let mut evaluation =
             crate::loot_providers::Evaluation::new(random, &params, &data.providers);
         Ok(Some(Condition::reference(id, &mut evaluation)))

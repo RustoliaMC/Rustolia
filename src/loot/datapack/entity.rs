@@ -16,16 +16,23 @@ use std::sync::LazyLock;
 pub(super) struct Actor<'a> {
     identity: DamageActor,
     mob: Option<&'a Mob>,
+    team: Option<&'a str>,
     equipment: [Option<Item>; 7],
     components: DataComponentMap,
     open_water: Option<bool>,
 }
 
-impl Actor<'_> {
+impl<'a> Actor<'a> {
+    pub(super) fn with_team(mut self, team: Option<&'a str>) -> Self {
+        self.team = team;
+        self
+    }
+
     fn new(identity: DamageActor) -> Self {
         Self {
             identity,
             mob: None,
+            team: None,
             equipment: Default::default(),
             components: Default::default(),
             open_water: None,
@@ -123,6 +130,12 @@ impl EntityView for Actor<'_> {
     fn living(&self) -> Option<&dyn LivingEntityView> {
         (self.entity_type() == "minecraft:player" || Kind::from_id(self.entity_type()).is_some())
             .then_some(self)
+    }
+    fn team(&self) -> Option<&str> {
+        self.team
+    }
+    fn has_tag(&self, tag: &str) -> bool {
+        self.mob.is_some_and(|mob| mob.scoreboard_tags.names().iter().any(|value| value == tag))
     }
     fn selected_item_nbt(&self) -> Option<Tag> {
         Some(self.equipment[0].as_ref()?.compound(None))

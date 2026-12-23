@@ -126,6 +126,9 @@ pub(super) fn select_in(
             .map(|t| t.objectives());
         let teams = time.filter(|_| !tests.teams.is_empty()).map(|t| t.teams());
         let registry = primary.registry.as_deref();
+        let predicate_tables = (!tests.predicates.is_empty())
+            .then(|| primary.command_loot_tables())
+            .flatten();
         let advancements = tests
             .advancements
             .as_ref()
@@ -233,50 +236,10 @@ pub(super) fn select_in(
                 let tags = tags.lock().unwrap().clone();
                 let entities = roster.entities_for(*dimension);
                 if !tests.nbt.is_empty() {
-                    use crate::nbt::{Compound, Tag};
-                    let mut data = Compound::new();
-                    tags.write(&mut data);
-                    data.insert("XpLevel", Tag::Int(xp_level));
-                    data.insert("playerGameType", Tag::Int(i32::from(mode.id())));
-                    data.insert(
-                        "Pos",
-                        Tag::List(actor.pos.map(|x| Tag::Double(x.to_bits())).to_vec()),
+                    let data = player_selector_data(
+                        *actor, mode, xp_level, rotation, &tags, entities.details(actor.id),
                     );
-                    data.insert(
-                        "Rotation",
-                        Tag::List(rotation.map(|x| Tag::Float(x.to_bits())).to_vec()),
-                    );
-                    data.insert(
-                        "UUID",
-                        Tag::IntArray(
-                            actor
-                                .uuid
-                                .as_chunks::<4>()
-                                .0
-                                .iter()
-                                .map(|&b| i32::from_be_bytes(b))
-                                .collect(),
-                        ),
-                    );
-                    if let Some(d) = entities.details(actor.id) {
-                        data.insert("SelectedItemSlot", Tag::Int(d.selected as i32));
-                        data.insert("Health", Tag::Float(d.vitals.health.to_bits()));
-                        data.insert("XpTotal", Tag::Int(d.experience.total));
-                        if let Some(Some(stack)) = d.inventory.get(d.selected) {
-                            data.insert("SelectedItem", stack.compound(None));
-                        }
-                        data.insert(
-                            "Inventory",
-                            Tag::List(
-                                d.inventory
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(i, s)| Some(s.as_ref()?.compound(Some(i))))
-                                    .collect(),
-                            ),
-                        );
-                    }
-                    if !selector.matches_nbt(Tag::Compound(data)) {
+                    if !selector.matches_nbt(crate::nbt::Tag::Compound(data)) {
                         return false;
                     }
                 }
@@ -316,7 +279,21 @@ pub(super) fn select_in(
             }) {
                 return false;
             }
-            selector.matches_bounds(origin, *actor, rotation, size)
+            if !selector.matches_bounds(origin, *actor, rotation, size) {
+                return false;
+            }
+            if tests.predicates.is_empty() {
+                return true;
+            }
+            let Some((tables, registry)) = &predicate_tables else {
+                return false;
+            };
+            Target {
+                actor: *actor,
+                player: player.clone(),
+                dimension: *dimension,
+            }
+            .matches_predicates(level, roster, time, registry, tables, &tests.predicates)
         });
     }
     selector.finish(&mut actors);
@@ -331,6 +308,60 @@ pub(super) fn select_in(
             })
         })
         .collect()
+}
+
+pub(super) fn player_selector_data(
+    actor: Candidate,
+    mode: crate::properties::GameMode,
+    xp_level: i32,
+    rotation: [f32; 2],
+    tags: &crate::auxiliary::EntityTags,
+    details: Option<crate::play::roster::PlayerDetails>,
+) -> crate::nbt::Compound {
+    use crate::nbt::{Compound, Tag};
+    let mut data = Compound::new();
+    tags.write(&mut data);
+    data.insert("XpLevel", Tag::Int(xp_level));
+    data.insert("playerGameType", Tag::Int(i32::from(mode.id())));
+    data.insert(
+        "Pos",
+        Tag::List(actor.pos.map(|x| Tag::Double(x.to_bits())).to_vec()),
+    );
+    data.insert(
+        "Rotation",
+        Tag::List(rotation.map(|x| Tag::Float(x.to_bits())).to_vec()),
+    );
+    data.insert(
+        "UUID",
+        Tag::IntArray(
+            actor
+                .uuid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&b| i32::from_be_bytes(b))
+                .collect(),
+        ),
+    );
+    if let Some(d) = details {
+        data.insert("SelectedItemSlot", Tag::Int(d.selected as i32));
+        data.insert("Health", Tag::Float(d.vitals.health.to_bits()));
+        data.insert("XpTotal", Tag::Int(d.experience.total));
+        if let Some(Some(stack)) = d.inventory.get(d.selected) {
+            data.insert("SelectedItem", stack.compound(None));
+        }
+        data.insert(
+            "Inventory",
+            Tag::List(
+                d.inventory
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| Some(s.as_ref()?.compound(Some(i))))
+                    .collect(),
+            ),
+        );
+    }
+    data
 }
 
 impl Target {

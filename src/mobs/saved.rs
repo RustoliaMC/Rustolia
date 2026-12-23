@@ -1562,6 +1562,88 @@ impl Mob {
         Ok(mob)
     }
 
+    pub(crate) fn retain_command_runtime(&mut self, previous: &Self, old: &Compound, data: &Compound) {
+        let loaded = std::mem::replace(&mut self.brain, previous.brain.clone());
+        self.brain.unaware = loaded.unaware;
+        self.brain.cannot_join_raid = loaded.cannot_join_raid;
+        self.brain.patrol_leader = loaded.patrol_leader;
+        self.brain.raid = loaded.raid;
+        self.brain.raid_enchant = loaded.raid_enchant;
+        self.brain.bow.unarmed = loaded.bow.unarmed;
+        self.brain.casting.ticks = loaded.casting.ticks;
+        self.brain.enderman.anger_end = loaded.enderman.anger_end;
+        self.brain.enderman.angry_at = loaded.enderman.angry_at;
+        self.brain.ghast.power = loaded.ghast.power;
+        self.brain.ghast.home = loaded.ghast.home;
+        self.brain.ghast.still = loaded.ghast.still;
+        self.brain.guardian.home = loaded.guardian.home;
+        self.brain.peek = loaded.peek;
+        self.brain.covered = loaded.covered;
+        self.brain.shulker_face = loaded.shulker_face;
+        self.brain.piglin.anger_end = loaded.piglin.anger_end;
+        self.brain.piglin.angry_at = loaded.piglin.angry_at;
+        self.brain.piglin.portal = loaded.piglin.portal;
+        self.brain.piglin.spear = loaded.piglin.spear;
+        self.brain.vex = loaded.vex;
+        if old.get("equipment") != data.get("equipment") && self.kind == Kind::Witch {
+            self.brain.witch.get_or_insert_default().potion = loaded.witch.and_then(|witch| witch.potion);
+        }
+        let last_pose_tick = self.camel.last_pose_tick;
+        self.camel = previous.camel.clone();
+        self.camel.last_pose_tick = last_pose_tick;
+        self.villager.trades.customer.clone_from(&previous.villager.trades.customer);
+        if self.villager.trades.offers == previous.villager.trades.offers {
+            self.villager.trades.offers.clone_from(&previous.villager.trades.offers);
+        }
+        if self.brain.johnny && !loaded.johnny
+            && let Some(prey) = self.brain.johnny_prey.take()
+            && self.brain.prey == Some(prey)
+        {
+            self.brain.prey = None;
+            self.brain.pursuing = false;
+            self.brain.target = None;
+            self.brain.path.clear();
+        }
+        self.brain.johnny = loaded.johnny;
+        if previous.no_ai != self.no_ai || previous.pose.pos != self.pose.pos {
+            self.brain.target = None;
+            self.brain.path.clear();
+        }
+        if previous.pose.rotation != self.pose.rotation {
+            self.brain.head_yaw = self.pose.rotation[0];
+            self.brain.body_yaw = self.pose.rotation[0];
+        }
+        self.brain.was_on_ground = self.pose.grounded;
+        self.brain.impulse_revision = self.brain.impulse_revision.wrapping_add(1);
+        self.plugin_teleports = previous.plugin_teleports.wrapping_add(u32::from(
+            previous.pose.pos != self.pose.pos || previous.pose.rotation != self.pose.rotation,
+        ));
+        self.name_revision = previous.name_revision.wrapping_add(u32::from(
+            previous.name_tag() != self.name_tag(),
+        ));
+        self.waypoint.revision = previous.waypoint.revision.wrapping_add(u64::from(
+            old.get("locator_bar_icon") != data.get("locator_bar_icon"),
+        ));
+        if old.get("attributes") == data.get("attributes") {
+            self.attributes = previous.attributes.clone();
+            self.transient_modifiers = previous.transient_modifiers.clone();
+        }
+        self.attributes.cap_absorption(&mut self.effects);
+        self.baby_speed = previous.baby_speed;
+        self.damage_sequence = previous.damage_sequence;
+        self.last_damage = previous.last_damage;
+        self.max_damage_ticks = previous.max_damage_ticks;
+        self.direct_hit = previous.direct_hit;
+        self.damage_type = previous.damage_type;
+        self.attacker = previous.attacker;
+        self.damage_projectile = previous.damage_projectile;
+        if old.get(LAST_PLAYER) == data.get(LAST_PLAYER)
+            && old.get(MEMORY_TIME) == data.get(MEMORY_TIME)
+        {
+            self.kill_credit = previous.kill_credit;
+        }
+    }
+
     /// The world validates the live pose and filters dying mobs before saving.
     pub fn save(&self) -> Compound {
         let mut tag = if self.transient_modifiers.is_empty() {

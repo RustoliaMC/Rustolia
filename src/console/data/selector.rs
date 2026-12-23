@@ -151,7 +151,7 @@ impl Selector {
             let value = value.trim_start();
             let negated = value.starts_with('!');
             let value = value.strip_prefix('!').unwrap_or(value).trim_start();
-            if negated && !matches!(key, "name" | "type" | "tag" | "team" | "gamemode" | "nbt") {
+            if negated && !matches!(key, "name" | "type" | "tag" | "team" | "gamemode" | "nbt" | "predicate") {
                 return Err(invalid(USAGE));
             }
             // Brigadier's readString accepts quoted names, so a comma or a
@@ -224,6 +224,10 @@ impl Selector {
                         return Err(invalid(USAGE));
                     }
                     filter.tests.level = Some((low.max(0), high));
+                }
+                "predicate" => {
+                    let id = crate::data_core::Identifier::parse(value).map_err(|_| invalid(USAGE))?;
+                    filter.tests.predicates.push((negated, id.to_string()));
                 }
                 "tag" => filter.tests.tags.push((negated, value.to_owned())),
                 "team" if filter.tests.teams.iter().all(|(neg, _)| *neg) => {
@@ -571,6 +575,7 @@ pub(crate) struct Conditions {
     pub advancements: Option<Vec<(String, AdvancementTest)>>,
     pub type_tags: Vec<(bool, String)>,
     pub nbt: Vec<(bool, Tag)>,
+    pub predicates: Vec<(bool, String)>,
 }
 
 impl Selector {
@@ -654,4 +659,19 @@ fn advancement_selector_keeps_nested_criteria_and_following_arguments() {
     ] {
         assert!(Selector::read_entities(&mut malformed, true).is_err());
     }
+}
+
+#[test]
+fn predicate_selector_parses_repeated_and_inverted_keys() -> std::io::Result<()> {
+    let mut input = "@e[predicate=eligible,predicate= ! demo:protected] next";
+    let selector = Selector::read_entities(&mut input, true)?;
+    assert_eq!(input, "next");
+    assert_eq!(
+        selector.conditions().unwrap().predicates,
+        [(false, "minecraft:eligible".into()), (true, "demo:protected".into())],
+    );
+    for mut input in ["@e[predicate=]", "@e[predicate=!#demo:tag]", "@e[predicate=demo:UPPER]"] {
+        assert!(Selector::read_entities(&mut input, true).is_err());
+    }
+    Ok(())
 }

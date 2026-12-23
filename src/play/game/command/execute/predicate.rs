@@ -194,6 +194,7 @@ pub(in crate::play::game) fn with_criterion_context<T>(
             sleep_ticks: details.sleep_ticks,
         }),
         effects: player.life.effects.clone(),
+        stand_equipment: None,
         data: Compound::new(),
         game_tick: world.time.as_ref().and_then(|t| t.game_time()).unwrap_or_default(),
         flags: EntityFlags {
@@ -329,9 +330,88 @@ impl<'a> CommandWorld<'a> {
                 origin,
                 actor.map(|actor| actor as &dyn EntityView),
                 &mut random,
+                crate::loot_tables::LootContextParamSets::COMMAND,
             )
             .map_err(|error| team::failure(error.to_string()))?
             .ok_or_else(|| team::failure(format!("Unknown predicate {id}")))
+    }
+}
+
+impl targets::Target {
+    pub(in crate::play::game::command) fn matches_predicates(
+        &self,
+        world: &World,
+        roster: &super::Roster,
+        time: Option<&crate::play::time::Time>,
+        registry: &RegistrySnapshot,
+        tables: &LootTables,
+        tests: &[(bool, String)],
+    ) -> bool {
+        let mut runtime = CommandWorld::new(world, registry, time);
+        let mut actor = Actor::new(self, roster, &runtime);
+        let mob = self.player.is_none().then(|| world.selector_mob(self.actor)).flatten();
+        if self.player.is_some() {
+            let Some((mode, level, rotation, tags)) = roster.selector_state(self.actor.id, self.actor.uuid) else {
+                return false;
+            };
+            actor.movement = roster.entities_for(self.dimension)
+                .plugin_player_velocity(self.actor.id).unwrap_or_default();
+            actor.data = targets::player_selector_data(
+                self.actor, mode, level, rotation, &tags.lock().unwrap(), actor.inventory.clone(),
+            );
+        } else if mob.is_none() {
+            let Ok(data) = world.selector_data(self.actor) else {
+                return false;
+            };
+            actor.tags = crate::auxiliary::EntityTags::read(&data).names().to_vec();
+            actor.flags.on_ground = matches!(data.get("OnGround"), Some(Tag::Byte(1)));
+            actor.flags.on_fire = matches!(data.get("Fire"), Some(Tag::Short(n)) if *n > 0);
+            if let Some(Tag::List(motion)) = data.get("Motion")
+                && let [Tag::Double(x), Tag::Double(y), Tag::Double(z)] = motion.as_slice()
+            {
+                actor.movement = [*x, *y, *z].map(f64::from_bits);
+            }
+            if actor.kind == "minecraft:armor_stand"
+                && let Some(Tag::Compound(equipment)) = data.get("equipment")
+            {
+                actor.stand_equipment = Some(Box::new(
+                    ["mainhand", "offhand", "feet", "legs", "chest", "head"].map(|key| {
+                        match equipment.get(key) {
+                            Some(Tag::Compound(item)) => crate::player_data::Item::parse(item).ok(),
+                            _ => None,
+                        }
+                    }),
+                ));
+            }
+            actor.data = data;
+        }
+        runtime.actor_name = Some(actor.score_name());
+        let teams = time.map(|time| time.teams());
+        let team = teams.as_ref().and_then(|teams| teams.by_member(&actor.name));
+        if !actor.player {
+            actor.team = team.map(|team| team.name.clone());
+        }
+        let mob_actor = mob.as_ref().map(|mob| {
+            LootTables::selector_mob(mob, team.map(|t| t.name.as_str()))
+        });
+        let entity = mob_actor.as_ref().map_or(&actor as &dyn EntityView, |mob| mob);
+        let mut seed = [0; 8];
+        if getrandom::fill(&mut seed).is_err() {
+            return false;
+        }
+        let mut random = XoroshiroRandomSource::new(i64::from_ne_bytes(seed));
+        tests.iter().all(|(inverted, id)| {
+            tables
+                .test_predicate(
+                    id,
+                    &runtime,
+                    entity.position(),
+                    Some(entity),
+                    &mut random,
+                    crate::loot_tables::LootContextParamSets::SELECTOR,
+                )
+                .is_ok_and(|value| value.is_some_and(|passed| passed != *inverted))
+        })
     }
 }
 
@@ -603,6 +683,7 @@ struct Actor {
     player: bool,
     inventory: Option<crate::play::roster::PlayerDetails>,
     effects: crate::effects::ActiveEffects,
+    stand_equipment: Option<Box<[Option<crate::player_data::Item>; 6]>>,
     game_tick: i64,
     flags: EntityFlags,
     team: Option<String>,
@@ -634,6 +715,7 @@ impl Actor {
             player: player.is_some(),
             inventory: entities.details(id),
             effects: entities.plugin_effects(id).unwrap_or_default(),
+            stand_equipment: None,
             game_tick: runtime.time.as_ref().and_then(|t| t.game_time()).unwrap_or_default(),
             flags: player.map_or_else(EntityFlags::default, |player| EntityFlags {
                 on_ground: player.grounded,
@@ -676,12 +758,16 @@ impl EntityView for Actor {
         self.movement
     }
     fn fall_distance(&self) -> f64 {
-        self.inventory
-            .as_ref()
-            .map_or(0., |details| details.vitals.fall_distance)
+        match self.data.get("fall_distance") {
+            Some(Tag::Double(bits)) => f64::from_bits(*bits),
+            _ => self.inventory.as_ref().map_or(0., |details| details.vitals.fall_distance),
+        }
     }
     fn tick_count(&self) -> i32 {
-        self.game_tick as i32
+        match self.data.get("Spigot.ticksLived") {
+            Some(Tag::Int(ticks)) => *ticks,
+            _ => self.game_tick as i32,
+        }
     }
     fn stepping_on(&self) -> BlockPos {
         let [x, y, z] = self.position();
@@ -698,7 +784,7 @@ impl EntityView for Actor {
         Some(self.item(self.inventory.as_ref()?.selected)?.compound(None))
     }
     fn living(&self) -> Option<&dyn LivingEntityView> {
-        self.player.then_some(self)
+        (self.player || self.kind == "minecraft:armor_stand").then_some(self)
     }
     fn team(&self) -> Option<&str> {
         self.team.as_deref()
@@ -723,6 +809,22 @@ impl LivingEntityView for Actor {
     }
 
     fn equipment(&self, slot: EquipmentSlot) -> ItemView<'_> {
+        if let Some(equipment) = &self.stand_equipment {
+            let index = match slot {
+                EquipmentSlot::Mainhand => 0,
+                EquipmentSlot::Offhand => 1,
+                EquipmentSlot::Feet => 2,
+                EquipmentSlot::Legs => 3,
+                EquipmentSlot::Chest => 4,
+                EquipmentSlot::Head => 5,
+                EquipmentSlot::Body => return ItemView::empty(),
+            };
+            return equipment[index].as_ref().map_or_else(|| ItemView::empty(), |item| ItemView {
+                id: &item.id,
+                count: i32::from(item.count),
+                components: item.components(),
+            });
+        }
         let index = match slot {
             EquipmentSlot::Mainhand => self
                 .inventory
@@ -909,4 +1011,58 @@ fn execute_predicates_follow_live_datapack_reload() -> std::io::Result<()> {
         );
     }
     server.shutdown()
+}
+
+#[test]
+fn native_selectors_evaluate_candidate_origin_inversion_and_live_predicates() -> std::io::Result<()> {
+    use crate::datapack::tests::write_pack;
+    use crate::play::{LocalServer, PlaySettings};
+
+    let root = tempfile::tempdir()?;
+    let predicate = "example/predicate/eligible.json";
+    write_pack(
+        root.path(),
+        "selectors",
+        None,
+        &[(predicate, r#"[
+            {"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:entity_type":"minecraft:armor_stand"}},
+            {"type":"minecraft:location_check","predicate":{"position":{"x":{"min":4,"max":5}}}}
+        ]"#)],
+    )?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = LocalServer::with_settings(root.path(), 0, registry, PlaySettings::default())?;
+    let world = &server.world;
+    let (_view, _) = world.watch(crate::region::ChunkPos::new(0, 0))?;
+    server.world_command("summon armor_stand 4.5 100 4.5 {NoGravity:1b}")?;
+    server.world_command("summon armor_stand 8.5 100 4.5 {NoGravity:1b}")?;
+    let select = |raw| {
+        targets::console(&server.worlds, world, &server.roster, [8.5, 100., 4.5], raw, false)
+            .into_iter()
+            .map(|t| t.actor.pos[0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        select("@n[type=armor_stand,predicate=example:eligible]"),
+        [4.5],
+    );
+    assert_eq!(
+        select("@e[type=armor_stand,predicate=!example:eligible]"),
+        [8.5],
+    );
+    assert!(
+        select("@e[type=armor_stand,predicate=example:eligible,predicate=!example:missing]")
+            .is_empty(),
+    );
+    assert!(select("@e[type=armor_stand,predicate=example:missing]").is_empty());
+
+    write_pack(
+        root.path(),
+        "selectors",
+        None,
+        &[(predicate, r#"{"type":"minecraft:random_chance","chance":0}"#)],
+    )?;
+    world.reload_datapacks(|_| Ok(None))?;
+    assert!(select("@e[type=armor_stand,predicate=example:eligible]").is_empty());
+    assert_eq!(select("@n[type=armor_stand,predicate=!example:eligible]"), [8.5]);
+    Ok(())
 }

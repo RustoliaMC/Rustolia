@@ -404,6 +404,56 @@ impl Runtime {
         Ok(fields)
     }
 
+    pub(in crate::play::world) fn reload_command_data(
+        &self,
+        target: crate::commands::data::Candidate,
+        data: &Compound,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        let missing = || invalid("No entity was found");
+        let (_, handle) = self.locate(target.id).ok_or_else(missing)?;
+        let mut guard = handle.lock().unwrap();
+        let actor = guard.as_mut().filter(|actor| {
+            actor.body.id == target.id
+                && actor.body.uuid == target.uuid
+                && actor.body.health > 0.
+                && actor.body.pose.chunk() == target.chunk()
+        }).ok_or_else(missing)?;
+        let mut loaded = Actor::decode(
+            actor.body.id, data, registry, actor.route.clone(), actor.xp, actor.java,
+        )?;
+        if loaded.body.pose != actor.body.pose {
+            let delta: [f64; 3] = std::array::from_fn(|i| loaded.body.pose.pos[i] - actor.body.pose.pos[i]);
+            for part in actor.body.parts.iter_mut().chain(&mut actor.body.previous_parts) {
+                for i in 0..3 {
+                    part[i] += delta[i];
+                }
+            }
+            for (height, yaw) in &mut actor.history {
+                *height += delta[1];
+                *yaw += loaded.body.pose.rotation[0] - actor.body.pose.rotation[0];
+            }
+            actor.body.pose = loaded.body.pose;
+        }
+        if actor.body.phase != loaded.body.phase {
+            actor.body.phase = loaded.body.phase;
+            actor.phase_ticks = 0;
+            actor.target = None;
+            actor.path.clear();
+        }
+        actor.body.health = loaded.body.health;
+        actor.body.death_ticks = loaded.body.death_ticks;
+        actor.body.ticks = loaded.body.ticks;
+        actor.sitting_damage = loaded.sitting_damage;
+        actor.xp = loaded.xp;
+        loaded.waypoint.revision = actor.waypoint.revision.wrapping_add(u64::from(
+            data.get("locator_bar_icon") != actor.original.get("locator_bar_icon"),
+        ));
+        actor.waypoint = loaded.waypoint;
+        actor.original = loaded.original;
+        Ok(())
+    }
+
     fn locate(&self, id: i32) -> Option<(ChunkPos, Handle)> {
         let actors = self.independent.lock().unwrap();
         let handle = actors

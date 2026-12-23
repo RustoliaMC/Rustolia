@@ -740,8 +740,11 @@ impl CommandSet {
                 let action = vanilla::parse_return(args)?;
                 if let vanilla::Return::Run(nested) = &action {
                     let nested = nested.strip_prefix("minecraft:").unwrap_or(nested);
-                    self.parse_bounded(nested, source, registry, depth + 1)
-                        .map_err(|error| error.plain())?;
+                    if let Err(DispatchError::Syntax(error)) =
+                        self.parse_bounded(nested, source, registry, depth + 1)
+                    {
+                        return Err(error.into());
+                    }
                 }
                 Ok(Command::Return(action))
             }
@@ -1119,9 +1122,13 @@ impl FunctionCall {
                 let id = crate::data_core::Identifier::parse(id)
                     .map_err(|_| USAGE)?
                     .to_string();
+                let path = path.trim();
+                if !path.is_empty() {
+                    data::validate_path(path).map_err(|_| USAGE)?;
+                }
                 FunctionArguments::Storage {
                     id,
-                    path: (!path.trim().is_empty()).then(|| path.trim().into()),
+                    path: (!path.is_empty()).then(|| path.into()),
                 }
             } else {
                 FunctionArguments::Compound(crate::nbt::snbt::compound(args).map_err(|_| USAGE)?)

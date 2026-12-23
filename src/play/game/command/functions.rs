@@ -6,7 +6,7 @@ use crate::command_exec::{
     tasks::{ContextChain, Executable, ExecutionSource},
 };
 use crate::commands::{
-    FunctionArguments, FunctionCall,
+    CommandSet, DispatchError, FunctionArguments, FunctionCall,
     vanilla::{Return, Schedule},
 };
 use crate::nbt::Compound;
@@ -49,9 +49,9 @@ impl ExecutionSource for Source {
     }
 }
 
-pub(in crate::play) struct Compiler;
+struct Compiler<'a>(&'a crate::registry::RegistrySnapshot);
 
-impl FunctionCompiler<Source> for Compiler {
+impl FunctionCompiler<Source> for Compiler<'_> {
     fn parse(
         &self,
         _: &Source,
@@ -61,7 +61,14 @@ impl FunctionCompiler<Source> for Compiler {
         if !crate::commands::function_command_root(line) {
             return Ok(None);
         }
-        let line: Arc<str> = Arc::from(line.strip_prefix("minecraft:").unwrap_or(line));
+        let line = line.strip_prefix("minecraft:").unwrap_or(line);
+        match CommandSet::all().parse_for_dispatch(line, [0.; 3], self.0) {
+            Ok(_) | Err(DispatchError::GiveLimit { .. }) => {}
+            Err(DispatchError::Syntax(error)) => {
+                return Err(reader.error("command.exception", vec![error.to_string()]));
+            }
+        }
+        let line: Arc<str> = Arc::from(line);
         reader.reset(reader.input().len());
         Ok(Some(ContextChain::new(
             Vec::new(),
@@ -80,20 +87,23 @@ pub(in crate::play) struct Library {
     inner: Arc<ServerFunctionLibrary<Source>>,
     single: Option<ResourceId>,
     worker: Option<Arc<super::vanilla::Runtime>>,
+    registry: Option<Arc<crate::registry::RegistrySnapshot>>,
 }
 
 impl Library {
     pub(in crate::play) fn from_datapacks(
         overlay: &crate::datapack::DataPackOverlay,
-        compiler: &Compiler,
-        source: &Source,
+        registry: Arc<crate::registry::RegistrySnapshot>,
     ) -> Self {
         Self {
             inner: Arc::new(ServerFunctionLibrary::from_datapacks(
-                overlay, compiler, source,
+                overlay,
+                &Compiler(&registry),
+                &Source::default(),
             )),
             single: None,
             worker: None,
+            registry: Some(registry),
         }
     }
 
@@ -194,7 +204,10 @@ pub(in crate::play) fn instantiate(
     };
     let scripts = functions
         .iter()
-        .map(|function| function.instantiate(args.as_ref(), &Compiler))
+        .map(|function| {
+            let registry = library.registry.as_ref().expect("loaded function registry");
+            function.instantiate(args.as_ref(), &Compiler(registry))
+        })
         .collect::<Result<_, _>>()
         .map_err(|error| io::Error::other(error.to_string()))?;
     Ok(Batches {
@@ -624,7 +637,7 @@ fn datapack_functions_compile_tags_macros_and_schedule() -> io::Result<()> {
         ],
     )?;
     let packs = DataPackOverlay::discover(world.path(), &[], &[])?;
-    let library = Library::from_datapacks(&packs.overlay, &Compiler, &Source::default());
+    let library = Library::from_datapacks(&packs.overlay, Arc::new(crate::registry::heightmap_registry()));
     let call = |id: &str, tag, arguments| FunctionCall {
         id: Identifier::parse(id).unwrap(),
         tag,
@@ -702,18 +715,20 @@ fn datapack_functions_compile_tags_macros_and_schedule() -> io::Result<()> {
 
 #[cfg(test)]
 fn test_batches(entries: &[&str]) -> Batches {
+    let registry = crate::registry::heightmap_registry();
+    let compiler = Compiler(&registry);
     Batches {
         scripts: entries
             .iter()
             .map(|text| {
                 crate::command_exec::functions::CommandFunction::from_text(
                     "demo:test",
-                    &Compiler,
+                    &compiler,
                     &Source::default(),
                     text,
                 )
                 .unwrap()
-                .instantiate(None, &Compiler)
+                .instantiate(None, &compiler)
                 .unwrap()
             })
             .collect(),
@@ -818,5 +833,85 @@ fn rule_budget_stops_recursive_queue_without_a_stack_limit() -> io::Result<()> {
     });
     assert!(run.cost().is_ok());
     assert!(run.cost().is_err());
+    Ok(())
+}
+
+#[test]
+fn static_function_commands_validate_nested_arguments_before_loading() {
+    use crate::command_exec::functions::{CommandFunction, FunctionLoadError};
+
+    let registry = crate::registry::heightmap_registry();
+    let error = CommandFunction::from_text(
+        "demo:static",
+        &Compiler(&registry),
+        &Source::default(),
+        "say beginning\n# comment\nexecute as @s run kill @e[limit=0]",
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(error, FunctionLoadError::Command { line: 3, .. }));
+    assert!(error.to_string().contains("demo:static"));
+}
+
+#[test]
+fn invalid_macro_arguments_prevent_all_entries_from_being_queued() -> io::Result<()> {
+    use crate::command_exec::functions::CommandFunction;
+
+    let registry = crate::registry::heightmap_registry();
+    let compiler = Compiler(&registry);
+    let function = CommandFunction::from_text(
+        "demo:macro_validation",
+        &compiler,
+        &Source::default(),
+        "say beginning\n# comment\n$give @s $(item)",
+    )
+    .map_err(io::Error::other)?;
+    let arguments = crate::nbt::snbt::compound(r#"{item:"minecraft:stone["}"#)?;
+    let error = function.instantiate(Some(&arguments), &compiler).err().unwrap().to_string();
+    assert!(error.contains("demo:macro_validation"), "{error}");
+    assert!(error.contains("line 3"), "{error}");
+    assert!(error.contains("give @s minecraft:stone["), "{error}");
+    let arguments = crate::nbt::snbt::compound(r#"{item:"minecraft:stone"}"#)?;
+    let script = function.instantiate(Some(&arguments), &compiler).map_err(io::Error::other)?;
+    assert_eq!(command_line(&script, 0)?.as_ref(), "say beginning");
+    assert_eq!(command_line(&script, 1)?.as_ref(), "give @s minecraft:stone");
+    Ok(())
+}
+
+#[test]
+fn macro_parse_failure_keeps_earlier_storage_mutation_from_running() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    crate::datapack::tests::write_pack(
+        root.path(),
+        "functions",
+        None,
+        &[
+            (
+                "demo/function/macro_validation.mcfunction",
+                "data merge storage demo:proof {ran:1b}\n$give @s $(item)\n",
+            ),
+            (
+                "demo/function/static_validation.mcfunction",
+                "data merge storage demo:proof {ran:1b}\nfunction demo:missing with storage demo:proof invalid[\n",
+            ),
+        ],
+    )?;
+    let registry = Arc::new(crate::registry::RegistrySnapshot::load(
+        crate::registry::VANILLA_SNAPSHOT,
+    )?);
+    let server = crate::play::LocalServer::with_settings(
+        root.path(), 0, registry, crate::play::PlaySettings::default(),
+    )?;
+    assert!(!server.world.function_library().functions()
+        .contains_key(&"demo:static_validation".parse()?));
+
+    server.world_command("data merge storage demo:proof {ran:0b}")?;
+    let error = server
+        .world_command(r#"function demo:macro_validation {item:"minecraft:stone["}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("demo:macro_validation") && error.contains("line 2"), "{error}");
+    let result = server.world_command("data get storage demo:proof ran")?;
+    assert!(result.contains("0b"), "{result}");
     Ok(())
 }
