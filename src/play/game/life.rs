@@ -234,6 +234,9 @@ pub(super) struct Life {
     pub previous_death: Option<(String, [i32; 3])>,
     pub sent: Option<(f32, i32, bool)>,
     pub sent_max_health: Option<f32>,
+    pub(super) health_scale: Option<f64>,
+    pub(super) health_scaled: bool,
+    pub(super) applying_plugin_attack: bool,
     pub scores: Option<[i32; 6]>,
     pub old_level: Option<i32>,
     pub tick: Option<i64>,
@@ -298,7 +301,10 @@ impl Player {
         if let Some(saturation) = self.life.food_saturation.take() {
             self.life.state.saturation = saturation;
         }
-        let v = self.life.state;
+        let mut v = self.life.state;
+        if self.life.health_scaled {
+            v.health = (f64::from(v.health) * self.life.health_scale.unwrap_or(20.) / f64::from(self.max_health())) as f32;
+        }
         let indicator = (v.health, v.food, v.saturation == 0.);
         if self.life.sent != Some(indicator) {
             session.conn.send(106, &v.packet())?;

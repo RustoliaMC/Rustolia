@@ -104,11 +104,7 @@ impl Player {
                 | (u8::from(glowing) << 6),
             frozen: self.life.exposure.frozen,
             scale_bits: self.scale().to_bits(),
-            stance: match (sleeping_pos, self.motion.stance) {
-                (Some(_), _) => Stance::Sleeping,
-                (None, Stance::Sleeping) => Stance::Standing,
-                (None, stance) => stance,
-            },
+            stance: self.motion.fixed_pose.unwrap_or(self.motion.stance),
             living: self.life.flags,
             dead: self.dead(),
             arrow_count: self.life.arrow_count,
@@ -123,8 +119,8 @@ impl Player {
     }
 
     pub(super) fn sync_sleep_metadata(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        self.resolve_stance(session)?;
         let next = self.metadata(&session.world.visual_settings());
-        self.motion.stance = next.stance;
         // Active-use flags are sent separately by the use handler.
         self.life.metadata.living = self.life.flags;
         self.life

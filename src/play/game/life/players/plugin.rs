@@ -3,6 +3,7 @@
 use super::*;
 use crate::attributes::{Attributes, Key, Native};
 use crate::play::PluginBlockError::{self, Unavailable};
+use crate::play::roster::Stance;
 use crate::player_data::PlayerData;
 use std::sync::Mutex;
 
@@ -10,6 +11,15 @@ enum Edit {
     Sneak(bool),
     Sprint(bool),
     ResetAttack,
+    Attack(i32, BuiltinDimension),
+    Swim(bool),
+    Glide(bool),
+    Riptide(bool),
+    StartRiptide(i32, f32, Option<Box<Item>>),
+    Pose(Option<(Stance, bool)>),
+    Rotation([f32; 2], u8),
+    HealthScale(f64),
+    HealthScaled(bool),
     ResetFlying,
     Arrows(i32),
     Refresh(BuiltinDimension, ChunkPos),
@@ -49,7 +59,8 @@ enum Edit {
 
 #[derive(Default)]
 struct Living {
-    attack: (f32, bool),
+    attack: attack::AttackSample,
+    fixed_pose: bool,
     invulnerable: bool,
     cooldown: PlayerCooldown,
     absorption: Option<f32>,
@@ -107,7 +118,122 @@ impl PlayerEntities {
     pub(crate) fn plugin_attack_status(&self, id: i32) -> Option<(f32, bool)> {
         self.plugin_player_uuid(id)?;
         let inbox = self.living_inbox(id, true)?;
-        Some(inbox.lock().ok()?.attack)
+        let attack = inbox.lock().ok()?.attack;
+        Some((attack.strength(0.), attack.critical))
+    }
+
+    pub fn plugin_control_state(&self, id: i32, field: i32) -> Option<i32> {
+        let inbox = self.living_inbox(id, true)?;
+        if matches!(field, 71 | 72) {
+            let attack = inbox.lock().ok()?.attack;
+            return Some(match field {
+                71 if attack.legacy => -1,
+                71 => attack.elapsed,
+                _ => attack.period.to_bits() as i32,
+            });
+        }
+        let player = self.state(id)?;
+        let living = self.living_state(id)?;
+        let state = inbox.lock().ok()?;
+        match field {
+            75 => {
+                let mut flags = i32::from(player.flags) | (i32::from(living.living & 4 != 0) << 8);
+                for edit in &state.edits {
+                    let (mask, value) = match edit {
+                        Edit::Sneak(value) => (0x02, *value),
+                        Edit::Sprint(value) => (0x08, *value),
+                        Edit::Swim(value) => (0x10, *value),
+                        Edit::Glide(value) => (0x80, *value),
+                        Edit::Riptide(value) => (0x100, *value),
+                        Edit::StartRiptide(..) => (0x100, true),
+                        _ => continue,
+                    };
+                    flags = (flags & !mask) | if value { mask } else { 0 };
+                }
+                Some(flags)
+            }
+            81 => {
+                let mut pose = i32::from(player.stance);
+                let mut fixed = state.fixed_pose;
+                for edit in &state.edits {
+                    match edit {
+                        Edit::Pose(Some((next, lock))) => {
+                            pose = *next as i32;
+                            fixed = *lock;
+                        }
+                        Edit::Pose(None) => fixed = false,
+                        _ => {}
+                    }
+                }
+                Some(pose | (i32::from(fixed) << 8))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn project_plugin_rotation(&self, id: i32, mut rotation: [f32; 2]) -> [f32; 2] {
+        if let Some(inbox) = self.living_inbox(id, false) {
+            for edit in &inbox.lock().unwrap().edits {
+                if let Edit::Rotation(angles, relative) = edit {
+                    rotation = apply_rotation(rotation, *angles, *relative);
+                }
+            }
+        }
+        rotation
+    }
+
+    pub fn plugin_edit_control(&self, id: i32, field: i32, value: i32) -> Result<bool, PluginBlockError> {
+        match field {
+            73 => self.plugin_edit_living(id, 24, 0),
+            74 if value > 0 && value != id => {
+                self.queue_living(id, Edit::Attack(value, self.dimension(id).ok_or(Unavailable)?))
+            }
+            76..=80 | 82 if matches!(value, 0 | 1) => {
+                let enabled = value != 0;
+                self.queue_living(id, match field {
+                    76 => Edit::Sneak(enabled),
+                    77 => Edit::Sprint(enabled),
+                    78 => Edit::Swim(enabled),
+                    79 => Edit::Glide(enabled),
+                    80 => Edit::Riptide(enabled),
+                    _ => Edit::HealthScaled(enabled),
+                })
+            }
+            81 if value == -1 => self.queue_living(id, Edit::Pose(None)),
+            81 if (0..512).contains(&value) => {
+                let pose = Stance::from_id((value & 255) as u8).ok_or(Unavailable)?;
+                self.queue_living(id, Edit::Pose(Some((pose, value & 256 != 0))))
+            }
+            _ => Err(Unavailable),
+        }
+    }
+
+    fn queue_living(&self, id: i32, edit: Edit) -> Result<bool, PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        let inbox = self.living_inbox(id, true).ok_or(Unavailable)?;
+        inbox.lock().map_err(|_| Unavailable)?.push(edit)?;
+        Ok(true)
+    }
+
+    pub fn plugin_rotate(&self, id: i32, rotation: [f32; 2], relative: u8) -> Result<bool, PluginBlockError> {
+        if !rotation.into_iter().all(f32::is_finite) || relative > 7 {
+            return Err(Unavailable);
+        }
+        self.queue_living(id, Edit::Rotation(rotation, relative))
+    }
+
+    pub fn plugin_health_scale(&self, id: i32, scale: f64) -> Result<bool, PluginBlockError> {
+        if !((scale as f32).is_finite() && (scale as f32) > 0.) {
+            return Err(Unavailable);
+        }
+        self.queue_living(id, Edit::HealthScale(scale))
+    }
+
+    pub fn plugin_start_riptide(&self, id: i32, duration: i32, damage: f32, item: Option<Item>) -> Result<bool, PluginBlockError> {
+        if duration <= 0 || !damage.is_finite() || damage < 0. {
+            return Err(Unavailable);
+        }
+        self.queue_living(id, Edit::StartRiptide(duration, damage, item.map(Box::new)))
     }
 
     pub fn plugin_refresh_chunk(&self, id: i32, dimension: BuiltinDimension, pos: ChunkPos) -> bool {
@@ -248,7 +374,8 @@ impl PlayerEntities {
             23 if matches!(value, 0 | 1) => state.push(Edit::Sprint(value != 0))?,
             24 => {
                 state.push(Edit::ResetAttack)?;
-                state.attack = (0., false);
+                state.attack.elapsed = 0;
+                state.attack.critical = false;
             }
             25 => state.push(Edit::ResetFlying)?,
             26 if value >= 0 => state.push(Edit::Arrows(value))?,
@@ -472,6 +599,13 @@ impl PlayerEntities {
     }
 }
 
+fn apply_rotation(current: [f32; 2], angles: [f32; 2], relative: u8) -> [f32; 2] {
+    let [yaw, pitch] = std::array::from_fn(|i| {
+        angles[i] + if relative & (1 << i) != 0 { current[i] } else { 0. }
+    });
+    [yaw % 360., pitch.clamp(-90., 90.)]
+}
+
 impl Player {
     pub(in crate::play::game::life) fn apply_plugin_living(
         &mut self,
@@ -498,13 +632,76 @@ impl Player {
             std::mem::take(&mut state.edits)
         };
         for edit in edits {
+            let sync_movement = matches!(edit, Edit::Sneak(_) | Edit::Sprint(_) | Edit::Swim(_)
+                | Edit::Glide(_) | Edit::Riptide(_) | Edit::StartRiptide(..) | Edit::Pose(_));
             match edit {
                 Edit::Sneak(value) => {
                     self.motion.shift = value;
                     self.resolve_stance(session)?;
                 }
                 Edit::Sprint(value) => self.motion.sprint = value,
-                Edit::ResetAttack => self.attack.on_attack(session.slot.tick()),
+                Edit::ResetAttack => {
+                    self.tick_attack(session)?;
+                    self.attack.on_attack(session.slot.tick());
+                    self.publish_attack_sample(session);
+                }
+                Edit::Attack(target, dimension) => {
+                    if !self.dead() && !self.waiting && self.sleeping_pos().is_none()
+                        && self.abilities.mode != GameMode::Spectator
+                        && dimension == session.world.dimension()
+                    {
+                        // While waiting on a peer, service hits without reordering these edits.
+                        self.life.applying_plugin_attack = true;
+                        let result = self.attack_entity(session, target);
+                        self.life.applying_plugin_attack = false;
+                        result?;
+                    }
+                }
+                Edit::Swim(value) => {
+                    let previous = std::mem::replace(&mut self.motion.swimming, value);
+                    self.review_swimming(session, previous)?;
+                    self.resolve_stance(session)?;
+                }
+                Edit::Glide(value) => self.set_plugin_gliding(session, value)?,
+                Edit::Riptide(value) => self.set_plugin_riptiding(session, value)?,
+                Edit::StartRiptide(duration, damage, item) => {
+                    self.start_plugin_riptide(session, duration, damage, item.map(|item| *item))?;
+                }
+                Edit::Pose(pose) => {
+                    self.motion.fixed_pose = pose.and_then(|(stance, fixed)| fixed.then_some(stance));
+                    if let Some((stance, _)) = pose {
+                        self.motion.stance = stance;
+                    } else {
+                        self.resolve_stance(session)?;
+                    }
+                    inbox.lock().unwrap().fixed_pose = self.motion.fixed_pose.is_some();
+                }
+                Edit::Rotation(angles, relative) => {
+                    self.pose.rotation = apply_rotation(self.pose.rotation, angles, relative);
+                    if let Some(confirmed) = &mut self.confirmed {
+                        confirmed.rotation = self.pose.rotation;
+                    }
+                    // The look-at binding already queues its own client packet.
+                    if relative & 4 == 0 {
+                        let mut body = Vec::with_capacity(10);
+                        for (i, angle) in angles.into_iter().enumerate() {
+                            body.extend(angle.to_be_bytes());
+                            body.push(u8::from(relative & (1 << i) != 0));
+                        }
+                        session.conn.send(74, &body)?;
+                    }
+                }
+                Edit::HealthScale(scale) => {
+                    self.life.health_scale = Some(scale);
+                    self.life.health_scaled = true;
+                    self.refresh_health_display(session)?;
+                }
+                Edit::HealthScaled(enabled) => {
+                    if self.life.health_scaled != enabled {
+                        self.life.health_scaled = enabled;
+                        self.refresh_health_display(session)?;
+                    }
+                }
                 Edit::ResetFlying => self.motion.reset_flying_ticks(),
                 Edit::Arrows(count) => self.set_arrow_count(session, count, false)?,
                 Edit::StationInput(token, slot, item) => {
@@ -613,15 +810,19 @@ impl Player {
                 }
             }
             self.sync_health(session)?;
+            if sync_movement {
+                let metadata = self.metadata(&session.world.visual_settings());
+                self.life.metadata.sync(session.conn, slot.id, metadata)?;
+            }
             session.publish(self);
         }
-        let attack = self.plugin_attack_status(session);
+        self.publish_attack_sample(session);
         let mut state = inbox.lock().unwrap();
+        state.fixed_pose = self.motion.fixed_pose.is_some();
         if self.dead() {
             self.life.cooldown.reset();
         }
         if state.edits.is_empty() {
-            state.attack = attack;
             state.invulnerable = self.life.invulnerable;
             state.cooldown = self.life.cooldown;
             state.health = None;
@@ -632,6 +833,17 @@ impl Player {
             }
         }
         Ok(())
+    }
+
+    pub(in crate::play::game) fn publish_attack_sample(&self, session: &Session<'_>) {
+        let slot = session.slot;
+        if let Some(inbox) = slot.roster.entities().living_inbox(slot.id, session.player_details) {
+            let attack = self.plugin_attack_sample(session);
+            let mut state = inbox.lock().unwrap();
+            if !state.edits.iter().any(|edit| matches!(edit, Edit::ResetAttack)) {
+                state.attack = attack;
+            }
+        }
     }
 
     // The owner reads a projection while edits are queued. Once drained,
@@ -1132,4 +1344,180 @@ fn native_damage_retains_custom_window_and_independent_absorption() -> io::Resul
     drop(slot);
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[cfg(test)]
+mod player_api_tests {
+    use super::*;
+
+    fn with_player(
+        test: impl FnOnce(&mut Player, &mut Session<'_>, PlayerEntities) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+        let roster = Roster::default();
+        world.registry = Some(registry.clone());
+        world.install_ground(dir.path(), registry.clone(), Default::default(), Default::default())?;
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        world.time = Some(time.clone());
+        let settings = PlaySettings::default();
+        let players = roster.entities();
+        world.install_mobs(dir.path(), registry.clone(), players.clone(), &settings, false)?;
+        let slot = roster.reserve(
+            &world,
+            &Profile { name: "Owner".into(), id: [3; 16], properties: Vec::new() },
+        )?.unwrap();
+        let (view, _) = world.watch(CENTER)?;
+        let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        session.player_details = true;
+        let mut player = Player::default();
+        player.waiting = false;
+        player.client_load.confirm();
+        player.abilities.change_mode(GameMode::Survival, true);
+        player.pose.pos = [40., 65., 40.];
+        player.pose.grounded = true;
+        player.confirmed = Some(player.pose);
+        session.refresh(&player)?;
+        test(&mut player, &mut session, players)?;
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    fn wire_packets(session: &mut Session<'_>) -> io::Result<Vec<Packet>> {
+        session.conn.flush_packets()?;
+        let transport::Transport::Memory(io) = session.conn.stream() else { unreachable!() };
+        let mut wire = Connection::new(std::io::Cursor::new(io.get_ref().clone()));
+        let mut packets = Vec::new();
+        while (wire.stream().position() as usize) < io.get_ref().len() {
+            packets.push(wire.receive()?);
+        }
+        Ok(packets)
+    }
+
+    #[test]
+    fn plugin_attack_uses_native_weapon_and_consumes_the_live_charge() -> io::Result<()> {
+        with_player(|player, session, players| {
+            let id = session.slot.id;
+            for (weapon, damage) in [("minecraft:diamond_sword", 7.), ("minecraft:diamond_spear", 4.)] {
+                let mob = session.world.summon(&session.view, "minecraft:cow", [41.5, 65., 40.])?;
+                player.inventory[0] = Some(Item::new(weapon, 1)?);
+                player.tick_attack(session)?;
+                player.attack.on_attack(session.slot.tick() - 100);
+                player.publish_attack_sample(session);
+                assert_eq!(players.plugin_attack_status(id).unwrap().0, 1.);
+                let period = f32::from_bits(players.plugin_control_state(id, 72).unwrap() as u32);
+                assert_eq!(period, player.plugin_attack_sample(session).period);
+                let world = session.world;
+                let health = || {
+                    world.mob_snapshot(CENTER).iter().flat_map(|group| group.iter())
+                        .find(|entity| entity.id == mob).unwrap().health
+                };
+                let before = health();
+                if weapon.ends_with("_spear") {
+                    player.attack_from_client(session, mob)?;
+                    assert_eq!(health(), before);
+                }
+                let owner = players.clone();
+                session.slot.on_owner(&session.world.live, move || owner.plugin_edit_control(id, 74, mob).unwrap())?;
+                player.apply_plugin_living(session)?;
+                assert_eq!(before - health(), damage, "{weapon}");
+                // The region may tick while the hit receipt is in flight.
+                let elapsed = players.plugin_control_state(id, 71).unwrap();
+                assert!(elapsed >= 0 && (elapsed as f32) < period);
+                assert_eq!(players.plugin_attack_status(id).unwrap().0, elapsed as f32 / period);
+            }
+
+            player.attack.on_attack(session.slot.tick() - 100);
+            player.publish_attack_sample(session);
+            let owner = players.clone();
+            session.slot.on_owner(&session.world.live, move || {
+                owner.plugin_edit_control(id, 73, 0).unwrap();
+                assert_eq!(owner.plugin_control_state(id, 71), Some(0));
+            })?;
+            player.apply_plugin_living(session)?;
+            assert!(players.plugin_attack_status(id).unwrap().0 < 1.);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn owner_movement_edits_publish_and_native_input_can_replace_them() -> io::Result<()> {
+        with_player(|player, session, players| {
+            let id = session.slot.id;
+            let owner = players.clone();
+            session.slot.on_owner(&session.world.live, move || {
+                for field in [76, 77, 78, 79] {
+                    owner.plugin_edit_control(id, field, 1).unwrap();
+                }
+                owner.plugin_start_riptide(id, 3, 4., None).unwrap();
+                owner.plugin_edit_control(id, 81, Stance::Crouching as i32 | 256).unwrap();
+                owner.plugin_rotate(id, [45., 10.], 0).unwrap();
+                owner.plugin_rotate(id, [15., -5.], 3).unwrap();
+                assert_eq!(owner.project_plugin_rotation(id, [0., 0.]), [60., 5.]);
+                assert_eq!(owner.plugin_control_state(id, 75).unwrap() & 0x19a, 0x19a);
+            })?;
+            player.apply_plugin_living(session)?;
+            assert!(player.motion.shift && player.motion.sprint && player.motion.swimming && player.gliding());
+            assert_eq!(player.spin_damage(), Some(4.));
+            assert_eq!(player.metadata(&Default::default()).stance, Stance::Crouching);
+            assert_eq!(players.state(id).unwrap().location.rotation, [60., 5.]);
+            let packets = wire_packets(session)?;
+            assert!(packets.iter().any(|packet| packet.id == 101 && packet.payload.windows(3).any(|v| v == [8, 0, 4])));
+            let rotations: Vec<_> = packets.iter().filter(|packet| packet.id == 74).collect();
+            assert_eq!(rotations.len(), 2);
+            assert_eq!((rotations[1].payload[4], rotations[1].payload[9]), (1, 1));
+
+            let owner = players.clone();
+            session.slot.on_owner(&session.world.live, move || {
+                for field in [78, 79, 80] {
+                    owner.plugin_edit_control(id, field, 0).unwrap();
+                }
+                owner.plugin_edit_control(id, 81, -1).unwrap();
+            })?;
+            player.apply_plugin_living(session)?;
+            player.end_riptide(session)?;
+            // Client input arrives through the same movement path as normal play.
+            player.input(session, &[32])?;
+            player.input(session, &[0])?;
+            session.publish(player);
+            assert_eq!(players.plugin_control_state(id, 75).unwrap() & 0x192, 0);
+            assert_eq!(players.plugin_control_state(id, 81), Some(Stance::Standing as i32));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn health_scale_refreshes_attributes_before_health_and_scales_later_updates() -> io::Result<()> {
+        with_player(|player, session, players| {
+            let id = session.slot.id;
+            player.life.state.health = 8.;
+            let owner = players.clone();
+            session.slot.on_owner(&session.world.live, move || owner.plugin_health_scale(id, 40.).unwrap())?;
+            player.apply_plugin_living(session)?;
+            assert_eq!(player.max_health(), 20.);
+            assert_eq!(player.life.state.health, 8.);
+            player.life.state.health = 10.;
+            player.sync_health(session)?;
+            session.slot.on_owner(&session.world.live, move || players.plugin_edit_control(id, 82, 0).unwrap())?;
+            player.apply_plugin_living(session)?;
+
+            let packets = wire_packets(session)?;
+            let mut display = Vec::new();
+            for packet in packets {
+                let mut body = packet.payload.as_slice();
+                if packet.id == crate::armor::UPDATE_ATTRIBUTES {
+                    assert_eq!(varint(&mut body, 5)? as i32, id);
+                    assert_eq!(varint(&mut body, 5)?, 1);
+                    assert_eq!(Some(varint(&mut body, 5)?), session.registry.id("minecraft:attribute", "minecraft:max_health"));
+                    display.push((packet.id, f64::from_be_bytes(read(&mut body)?) as f32));
+                } else if packet.id == 106 {
+                    display.push((packet.id, f32::from_be_bytes(read(&mut body)?)));
+                }
+            }
+            assert_eq!(display, [(134, 40.), (106, 16.), (106, 20.), (134, 20.), (106, 10.)]);
+            Ok(())
+        })
+    }
 }

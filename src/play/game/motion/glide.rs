@@ -81,6 +81,18 @@ fn on_ladder(view: &View, [x, y, z]: [i32; 3]) -> bool {
 }
 
 impl Player {
+    pub(in crate::play::game) fn set_plugin_gliding(&mut self, session: &mut Session<'_>, enabled: bool) -> io::Result<()> {
+        if enabled != self.gliding() {
+            if enabled {
+                self.restore_glide(self.velocity);
+            } else {
+                self.motion.glide = Glide::default();
+            }
+            self.resolve_stance(session)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::play::game) fn gliding(&self) -> bool {
         self.motion.glide.active
     }

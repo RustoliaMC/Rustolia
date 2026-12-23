@@ -440,10 +440,10 @@ use crate::play::roster::{PlayerGeometry, Stance};
 impl Stance {
     pub(in crate::play) fn eye(self) -> f64 {
         f64::from(match self {
-            Self::Standing => 1.62_f32,
             Self::Sleeping => 0.2,
             Self::Crouching => 1.27,
             Self::Swimming | Self::SpinAttack | Self::FallFlying => 0.4,
+            _ => 1.62_f32,
         })
     }
 
@@ -455,7 +455,7 @@ impl Stance {
 
 impl Player {
     pub(super) fn geometry(&self) -> PlayerGeometry {
-        self.motion.stance.scaled(self.scale())
+        self.motion.fixed_pose.unwrap_or(self.motion.stance).scaled(self.scale())
     }
 }
 
@@ -467,10 +467,11 @@ impl PlayerGeometry {
     pub(in crate::play) fn dimensions(self) -> [f64; 2] {
         // LivingEntity.SLEEPING_DIMENSIONS changes width as well as height.
         let (width, height) = match self.stance {
-            Stance::Standing => (0.6_f32, 1.8_f32),
+            Stance::Dying => (0.2_f32, 0.2_f32),
             Stance::Sleeping => (0.2, 0.2),
             Stance::Crouching => (0.6, 1.5),
             Stance::Swimming | Stance::SpinAttack | Stance::FallFlying => (0.6, 0.6),
+            _ => (0.6, 1.8),
         };
         [width, height].map(|value| f64::from(value * self.scale))
     }
@@ -496,6 +497,7 @@ pub(super) struct Movement {
     pub sprint: bool,
     pub swimming: bool,
     pub stance: Stance,
+    pub fixed_pose: Option<Stance>,
     pending_position: Option<(u32, i64)>,
     boots: boots::SoulSpeed,
     steps: steps::Steps,
@@ -522,7 +524,7 @@ impl Movement {
             | (u8::from(self.swimming) << 4)
             | (u8::from(self.glide.active) << 7)
     }
-    fn choose(&self, flying: bool, free: impl Fn(Stance) -> bool) -> Stance {
+    fn choose(&self, flying: bool, spinning: bool, free: impl Fn(Stance) -> bool) -> Stance {
         use Stance::*;
         if !free(Swimming) {
             return self.stance;
@@ -531,7 +533,7 @@ impl Movement {
             Swimming
         } else if self.glide.active {
             FallFlying
-        } else if self.spin.is_some() {
+        } else if spinning {
             SpinAttack
         } else if self.shift && !flying {
             Crouching
@@ -658,7 +660,7 @@ impl Player {
                     self.ride.as_ref().map(|ride| ride.vehicle_id()),
                 )
             };
-        self.motion.stance = self.motion.choose(self.abilities.flying, |stance| {
+        self.motion.stance = self.motion.choose(self.abilities.flying, self.life.flags & 4 != 0, |stance| {
             // Player.updatePlayerPose retains the swimming clearance gate,
             // then accepts a passenger's desired pose directly.
             if self.ride.is_some() && stance != Stance::Swimming {
@@ -927,17 +929,17 @@ mod tests {
         use Stance::*;
         let mut input = Movement::default();
         let free = |gap: f64| move |stance: Stance| stance.body([0.; 3]).max[1] <= gap;
-        assert_eq!(input.choose(false, free(2.)), Standing);
-        assert_eq!(input.choose(false, free(1.5)), Crouching);
-        assert_eq!(input.choose(false, free(1.)), Swimming);
+        assert_eq!(input.choose(false, false, free(2.)), Standing);
+        assert_eq!(input.choose(false, false, free(1.5)), Crouching);
+        assert_eq!(input.choose(false, false, free(1.)), Swimming);
         assert_eq!(input.flags(false) & 0x10, 0);
-        assert_eq!(input.choose(false, free(0.)), Standing);
+        assert_eq!(input.choose(false, false, free(0.)), Standing);
         input.shift = true;
-        assert_eq!(input.choose(false, free(2.)), Crouching);
-        assert_eq!(input.choose(true, free(2.)), Standing);
+        assert_eq!(input.choose(false, false, free(2.)), Crouching);
+        assert_eq!(input.choose(true, false, free(2.)), Standing);
         input.swimming = true;
         input.sprint = true;
-        assert_eq!(input.choose(false, free(2.)), Swimming);
+        assert_eq!(input.choose(false, false, free(2.)), Swimming);
         assert_eq!(input.flags(true), 27);
     }
     #[test]

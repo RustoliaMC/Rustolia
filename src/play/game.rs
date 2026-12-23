@@ -1200,7 +1200,7 @@ impl Player {
                 if entity == session.slot.id {
                     return Err(invalid("cannot attack self").into());
                 }
-                self.attack_entity(session, entity)?;
+                self.attack_from_client(session, entity)?;
             }
             2 | 25 => self.tag_query(session, packet.id, data)?,
             4 => {

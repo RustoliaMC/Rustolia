@@ -59,13 +59,21 @@ impl Player {
         self.attribute_value(crate::attributes::Key::MaxHealth) as f32
     }
 
+    pub(super) fn displayed_max_health(&self) -> f32 {
+        if self.life.health_scaled { self.life.health_scale.unwrap_or(20.) as f32 } else { self.max_health() }
+    }
+
     // ServerPlayer.doTick forces CraftPlayer.updateScaledHealth on changes
     // to the effective maximum, in addition to the tracked attribute.
     pub(super) fn sync_max_health(&mut self, session: &mut Session<'_>) -> io::Result<()> {
-        let max = self.max_health();
-        if self.life.sent_max_health.unwrap_or(20.) == max {
+        if self.life.sent_max_health.unwrap_or(20.) == self.displayed_max_health() {
             return Ok(());
         }
+        self.refresh_health_display(session)
+    }
+
+    pub(super) fn refresh_health_display(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let max = self.displayed_max_health();
         let mut body = Vec::new();
         crate::protocol::put_varint(&mut body, session.slot.id as usize);
         body.push(1);

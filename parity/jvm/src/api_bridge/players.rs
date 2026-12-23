@@ -84,6 +84,9 @@ pub fn state(id: i32, field: i32) -> Option<i32> {
             state.stance,
         ]));
     }
+    if (71..=82).contains(&field) {
+        return live.players.plugin_control_state(id, field);
+    }
     live.players
         .plugin_player_state(id, field)
         .map(|value| exposure(field, value))
@@ -97,10 +100,12 @@ pub fn edit_state(id: i32, field: i32, value: i32) -> Option<i32> {
         };
     }
     let live = crate::plugins::live_access()?;
-    match live
-        .players
-        .plugin_edit_player_state(id, field, exposure(field, value))
-    {
+    let result = if (71..=82).contains(&field) {
+        live.players.plugin_edit_control(id, field, value)
+    } else {
+        live.players.plugin_edit_player_state(id, field, exposure(field, value))
+    };
+    match result {
         Ok(true) => Some(1),
         Ok(false) => Some(-3),
         Err(WrongOwner) => Some(-2),

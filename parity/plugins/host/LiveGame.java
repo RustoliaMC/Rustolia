@@ -35,7 +35,14 @@ import com.destroystokyo.paper.profile.PlayerProfile;
 import com.mojang.authlib.GameProfile;
 import io.papermc.paper.entity.LookAnchor;
 import io.papermc.paper.entity.PlayerPostEffects;
+import io.papermc.paper.math.Angle;
 import io.papermc.paper.math.Position;
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.WrittenBookContent;
+import io.papermc.paper.dialog.Dialog;
+import io.papermc.paper.dialog.PaperDialog;
+import net.kyori.adventure.dialog.DialogLike;
+import net.kyori.adventure.inventory.Book;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.object.ObjectContents;
@@ -45,7 +52,10 @@ import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundMapItemDataPacket;
+import net.minecraft.network.protocol.common.ClientboundClearDialogPacket;
+import net.minecraft.network.protocol.common.ClientboundShowDialogPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenBookPacket;
+import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenSignEditorPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerLookAtPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
@@ -62,6 +72,7 @@ import org.bukkit.Material;
 import org.bukkit.block.Sign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.craftbukkit.map.CraftMapCursor;
 import org.bukkit.craftbukkit.map.CraftMapView;
 import org.bukkit.entity.Entity;
@@ -92,6 +103,8 @@ import static org.mockito.Mockito.*;
 /** Scripted two-lifetime fixture using the shared JVM host. */
 @SuppressWarnings({"deprecation", "removal"})
 final class LiveGame extends LiveHost {
+    private static final int LOOK_AT_ROTATION = 4;
+
     private JavaPlugin plugin;
     private PermissibleBase permissions;
     private PermissionAttachment grant;
@@ -238,7 +251,7 @@ final class LiveGame extends LiveHost {
         var packets = new PlayPackets(host.symbols);
         attachPlayerState(host, player);
         attachLivingMethods(host, player, packets);
-        attachEntityMethods(player, packets);
+        attachEntityMethods(host, player, packets);
         attachProfile(host, player);
         attachPlayerPresentation(host, player, packets);
         attachHumanMethods(host, player);
@@ -262,7 +275,6 @@ final class LiveGame extends LiveHost {
         doReturn(org.bukkit.entity.EntityCategory.NONE).when(player).getCategory();
         doReturn(true).when(player).isCollidable();
         doReturn(java.util.concurrent.ConcurrentHashMap.<UUID>newKeySet()).when(player).getCollidableExemptions();
-        doAnswer(call -> player.getPose() == org.bukkit.entity.Pose.FALL_FLYING).when(player).isGliding();
         doAnswer(call -> player.isHandRaised() ? player.getActiveItem() : null).when(player).getItemInUse();
         doAnswer(call ->
             EntityAdapterDefaults.hasLineOfSight(player, call.getArgument(0))).when(player).hasLineOfSight(nullable(org.bukkit.entity.Entity.class));
@@ -281,7 +293,6 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> new java.util.ArrayList<>(player.getWorld().getNearbyEntities(player.getBoundingBox()
             .expand(call.<Double>getArgument(0), call.<Double>getArgument(1), call.<Double>getArgument(2)),
             entity -> entity != player))).when(player).getNearbyEntities(anyDouble(), anyDouble(), anyDouble());
-        doAnswer(call -> (float) (20.0 / attackSpeed(player))).when(player).getCooldownPeriod();
         doAnswer(call -> Bukkit.getWorlds().stream()
             .flatMap(world -> world.getEntities().stream()).filter(EnderPearl.class::isInstance).map(EnderPearl.class::cast)
             .filter(pearl -> player.getUniqueId().equals(pearl.getOwnerUniqueId())).toList()).when(player).getEnderPearls();
@@ -386,11 +397,11 @@ final class LiveGame extends LiveHost {
         volatile double healthScale = 20;
         volatile boolean healthScaled, seenWinScreen;
         volatile Instant activeSince = Instant.now();
-        volatile Integer attackResetTick;
     }
 
     private static void attachPlayerPresentation(LiveHost host, Player player, PlayPackets packets) {
         var state = new Presentation();
+        int id = player.getEntityId();
         doAnswer(call -> state.healthScale).when(player).getHealthScale();
         doAnswer(call -> state.healthScaled).when(player).isHealthScaled();
         doAnswer(call -> {
@@ -398,11 +409,19 @@ final class LiveGame extends LiveHost {
             if (!(scale > 0) || !Float.isFinite((float) scale) || (float) scale == 0) {
                 throw new IllegalArgumentException("Health scale must be finite and positive");
             }
+            host.api.editLiving(RustApiBridge.PLAYER, id, RustApiBridge.PLAYER_HEALTH_SCALE, 0, Double.toString(scale));
             state.healthScale = scale;
             state.healthScaled = true;
             return null;
         }).when(player).setHealthScale(anyDouble());
-        doAnswer(call -> { state.healthScaled = call.getArgument(0); return null; }).when(player).setHealthScaled(anyBoolean());
+        doAnswer(call -> {
+            boolean scaled = call.getArgument(0);
+            if (state.healthScaled != scaled) {
+                host.api.editPlayerState(id, RustApiBridge.PlayerState.HEALTH_SCALED, scaled ? 1 : 0);
+                state.healthScaled = scaled;
+            }
+            return null;
+        }).when(player).setHealthScaled(anyBoolean());
         doAnswer(call -> Duration.between(state.activeSince, Instant.now())).when(player).getIdleDuration();
         doAnswer(call -> { state.activeSince = Instant.now(); return null; }).when(player).resetIdleDuration();
         doAnswer(call -> state.seenWinScreen).when(player).hasSeenWinScreen();
@@ -441,24 +460,7 @@ final class LiveGame extends LiveHost {
             return null;
         }).when(player).sendOpLevel(anyByte());
         doAnswer(call -> sendMap(packets, player, call.getArgument(0))).when(player).sendMap(nullable(MapView.class));
-        doAnswer(call -> {
-            org.bukkit.inventory.ItemStack book = Objects.requireNonNull(call.getArgument(0), "book");
-            if (!player.isOnline()) return null;
-            if (book.getType() != Material.WRITTEN_BOOK) throw new IllegalArgumentException("Book must be a written book");
-            var inventory = player.getInventory();
-            int slot = inventory.getHeldItemSlot();
-            var current = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(inventory.getItemInMainHand());
-            var contents = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(book);
-            var temporary = new net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket(slot, contents);
-            if (packets.send(player.getEntityId(), temporary)) {
-                try {
-                    packets.send(player.getEntityId(), new ClientboundOpenBookPacket(InteractionHand.MAIN_HAND));
-                } finally {
-                    packets.send(player.getEntityId(), new net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket(slot, current));
-                }
-            }
-            return null;
-        }).when(player).openBook(nullable(org.bukkit.inventory.ItemStack.class));
+        attachBooksAndDialogs(player, packets);
         doCallRealMethod().when(player).openSign(nullable(Sign.class));
         doAnswer(call -> {
             Sign sign = Objects.requireNonNull(call.getArgument(0), "sign");
@@ -477,12 +479,12 @@ final class LiveGame extends LiveHost {
             return null;
         }).when(player).updateCommands();
         doAnswer(call -> null).when(player).resetFlyingTicks();
-        doAnswer(call -> { state.attackResetTick = Bukkit.getCurrentTick(); return null; }).when(player).resetCooldown();
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.RESET_ATTACK, 0)).when(player).resetCooldown();
+        doAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.ATTACK_PERIOD)).when(player).getCooldownPeriod();
         doAnswer(call -> {
-            var reset = state.attackResetTick;
-            if (reset == null) return 1F;
-            float elapsed = Bukkit.getCurrentTick() - reset + call.<Float>getArgument(0);
-            return Math.clamp(elapsed / player.getCooldownPeriod(), 0F, 1F);
+            int elapsed = host.api.playerState(id, RustApiBridge.PlayerState.ATTACK_ELAPSED);
+            if (elapsed == -1) return 1F;
+            return Math.clamp((elapsed + call.<Float>getArgument(0)) / player.getCooldownPeriod(), 0F, 1F);
         }).when(player).getCooledAttackStrength(anyFloat());
         doCallRealMethod().when(player).banPlayerIP(nullable(String.class));
         doCallRealMethod().when(player).banPlayerIP(nullable(String.class), anyBoolean());
@@ -538,6 +540,43 @@ final class LiveGame extends LiveHost {
 
     private static Void sendIfOnline(PlayPackets packets, Player player, Packet<? super ClientGamePacketListener> packet) {
         if (player.isOnline()) packets.send(player.getEntityId(), packet);
+        return null;
+    }
+
+    static void attachBooksAndDialogs(Player player, PlayPackets packets) {
+        doAnswer(call -> {
+            org.bukkit.inventory.ItemStack book = call.getArgument(0);
+            if (book == null || !book.hasData(DataComponentTypes.WRITTEN_BOOK_CONTENT)) {
+                throw new IllegalArgumentException("ItemStack must have a written_book_content component");
+            }
+            return openBook(packets, player, CraftItemStack.asNMSCopy(book));
+        }).when(player).openBook(nullable(org.bukkit.inventory.ItemStack.class));
+        doAnswer(call -> {
+            Book book = Objects.requireNonNull(call.getArgument(0), "book");
+            var item = org.bukkit.inventory.ItemType.WRITTEN_BOOK.createItemStack();
+            item.setData(DataComponentTypes.WRITTEN_BOOK_CONTENT,
+                WrittenBookContent.writtenBookContent("", "").addPages(book.pages()));
+            return openBook(packets, player, CraftItemStack.unwrap(item));
+        }).when(player).openBook(nullable(Book.class));
+        doAnswer(call -> {
+            if (!player.isOnline()) return null;
+            DialogLike dialog = Objects.requireNonNull(call.getArgument(0), "dialog");
+            return sendIfOnline(packets, player,
+                new ClientboundShowDialogPacket(PaperDialog.bukkitToMinecraftHolder((Dialog) dialog)));
+        }).when(player).showDialog(nullable(DialogLike.class));
+        doAnswer(call -> sendIfOnline(packets, player, ClientboundClearDialogPacket.INSTANCE)).when(player).closeDialog();
+    }
+
+    private static Void openBook(PlayPackets packets, Player player, ItemStack book) {
+        if (player.isOnline()) {
+            var inventory = player.getInventory();
+            int slot = inventory.getHeldItemSlot();
+            var held = CraftItemStack.asNMSCopy(inventory.getItemInMainHand());
+            packets.sendBundle(player.getEntityId(), List.of(
+                new ClientboundSetPlayerInventoryPacket(slot, book),
+                new ClientboundOpenBookPacket(InteractionHand.MAIN_HAND),
+                new ClientboundSetPlayerInventoryPacket(slot, held)));
+        }
         return null;
     }
 
@@ -743,7 +782,7 @@ final class LiveGame extends LiveHost {
         doCallRealMethod().when(player).fireworkBoost();
         doAnswer(call -> entitySource(host, player).playerFirework(player, call.getArgument(0), true, null, null))
             .when(player).fireworkBoost(nullable(org.bukkit.inventory.ItemStack.class));
-        doAnswer(call -> player.getCooledAttackStrength(0F)).when(player).getAttackCooldown();
+        doAnswer(call -> player.getCooledAttackStrength(0.5F)).when(player).getAttackCooldown();
         attachSleep(host, player);
         doAnswer(call -> player.getRespawnLocation()).when(player).getPotentialBedLocation();
         doAnswer(call -> {
@@ -759,32 +798,18 @@ final class LiveGame extends LiveHost {
         attachItemUse(host.api, player);
         doAnswer(call -> player.isSleeping() && player.getSleepTicks() >= 100).when(player).isDeeplySleeping();
         doReturn(false).when(player).setWindowProperty(nullable(InventoryView.Property.class), anyInt());
-        var riptide = new AtomicReference<RiptideAttack>();
-        var nativeRiptide = previousAnswer(player, "isRiptiding", false);
         doAnswer(call -> {
             int duration = call.getArgument(0);
-            float strength = call.getArgument(1);
-            org.bukkit.inventory.ItemStack item = call.getArgument(2);
-            riptide.set(new RiptideAttack(Bukkit.getCurrentTick() + Math.max(0, duration), strength,
-                item == null ? null : item.clone()));
+            float damage = call.getArgument(1);
+            if (duration <= 0 || !Float.isFinite(damage) || damage < 0) {
+                throw new IllegalArgumentException("Riptide requires a positive duration and finite, non-negative damage");
+            }
+            var item = CraftItemStack.asNMSCopy(call.<org.bukkit.inventory.ItemStack>getArgument(2));
+            host.api.startRiptide(player.getEntityId(), duration, damage, PlayerInventoryView.stackPayload(item));
             return null;
         }).when(player).startRiptideAttack(anyInt(), anyFloat(), nullable(org.bukkit.inventory.ItemStack.class));
-        var riptideOverride = new AtomicReference<Boolean>();
-        doAnswer(call -> {
-            riptide.set(null);
-            riptideOverride.set(call.getArgument(0));
-            return null;
-        }).when(player).setRiptiding(anyBoolean());
-        doAnswer(call -> {
-            var attack = riptide.get();
-            if (attack != null && Bukkit.getCurrentTick() - attack.endTick() < 0) return true;
-            var override = riptideOverride.get();
-            return override == null ? nativeRiptide.answer(call) : override;
-        }).when(player).isRiptiding();
         if (host.commands == null) new PluginMenus(host, MemorySegment.NULL).attach(player);
     }
-
-    private record RiptideAttack(int endTick, float strength, org.bukkit.inventory.ItemStack item) {}
 
     // Preserve the installed live getter until a plugin supplies an override.
     private static org.mockito.stubbing.Answer<?> previousAnswer(Player player, String name, Object fallback) {
@@ -796,7 +821,7 @@ final class LiveGame extends LiveHost {
         return answer;
     }
 
-    private static void attachEntityMethods(Player player, PlayPackets packets) {
+    private static void attachEntityMethods(LiveHost host, Player player, PlayPackets packets) {
         org.mockito.stubbing.Answer<Object> shared = call ->
             EntityAdapterDefaults.entity(player, call.getMethod().getName(), call.getArguments());
         doAnswer(shared).when(player).getAdditionalAlliedRules();
@@ -818,38 +843,44 @@ final class LiveGame extends LiveHost {
         doAnswer(shared).when(player).eject();
         doAnswer(shared).when(player).spawnAt(nullable(Location.class), nullable(SpawnReason.class));
         doAnswer(shared).when(player).spawnAt(nullable(Location.class));
-        var sneaking = new AtomicReference<Boolean>();
-        var sprinting = new AtomicReference<Boolean>();
-        var nativeSneaking = previousAnswer(player, "isSneaking", false);
-        var nativeSprinting = previousAnswer(player, "isSprinting", false);
-        doAnswer(call -> {
-            var override = sneaking.get();
-            return override == null ? nativeSneaking.answer(call) : override;
-        }).when(player).isSneaking();
-        doAnswer(call -> {
-            var override = sprinting.get();
-            return override == null ? nativeSprinting.answer(call) : override;
-        }).when(player).isSprinting();
-        doAnswer(call -> { sneaking.set(call.getArgument(0)); return null; }).when(player).setSneaking(anyBoolean());
-        doAnswer(call -> { sprinting.set(call.getArgument(0)); return null; }).when(player).setSprinting(anyBoolean());
-        var nativePose = previousAnswer(player, "getPose", Pose.STANDING);
-        var fixedPose = new AtomicReference<Pose>();
-        doAnswer(call -> {
-            var pose = fixedPose.get();
-            return pose == null ? nativePose.answer(call) : pose;
-        }).when(player).getPose();
+        int id = player.getEntityId();
+        doAnswer(call -> movementFlag(host, id, 0x02)).when(player).isSneaking();
+        doAnswer(call -> movementFlag(host, id, 0x08)).when(player).isSprinting();
+        doAnswer(call -> movementFlag(host, id, 0x10)).when(player).isSwimming();
+        doAnswer(call -> movementFlag(host, id, 0x80)).when(player).isGliding();
+        doAnswer(call -> movementFlag(host, id, 0x100)).when(player).isRiptiding();
+        doAnswer(call -> editFlag(host, id, RustApiBridge.PlayerState.SNEAK, call.getArgument(0))).when(player).setSneaking(anyBoolean());
+        doAnswer(call -> editFlag(host, id, RustApiBridge.PlayerState.SPRINT, call.getArgument(0))).when(player).setSprinting(anyBoolean());
+        doAnswer(call -> editFlag(host, id, RustApiBridge.PlayerState.SWIM, call.getArgument(0))).when(player).setSwimming(anyBoolean());
+        doAnswer(call -> editFlag(host, id, RustApiBridge.PlayerState.GLIDE, call.getArgument(0))).when(player).setGliding(anyBoolean());
+        doAnswer(call -> editFlag(host, id, RustApiBridge.PlayerState.RIPTIDE, call.getArgument(0))).when(player).setRiptiding(anyBoolean());
+        doAnswer(call -> Pose.values()[host.api.playerState(id, RustApiBridge.PlayerState.POSE) & 255]).when(player).getPose();
         doAnswer(call -> {
             var pose = Objects.requireNonNull(call.<Pose>getArgument(0), "pose");
-            fixedPose.set(call.<Boolean>getArgument(1) ? pose : null);
-            return null;
+            int flags = call.<Boolean>getArgument(1) ? 256 : 0;
+            return host.api.editPlayerState(id, RustApiBridge.PlayerState.POSE, pose.ordinal() | flags);
         }).when(player).setPose(nullable(Pose.class), anyBoolean());
         doCallRealMethod().when(player).setPose(nullable(Pose.class));
-        doAnswer(call -> fixedPose.get() != null).when(player).hasFixedPose();
-        doAnswer(call -> { fixedPose.set(null); return null; }).when(player).unsetFixedPose();
+        doAnswer(call -> (host.api.playerState(id, RustApiBridge.PlayerState.POSE) & 256) != 0).when(player).hasFixedPose();
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.POSE, -1)).when(player).unsetFixedPose();
+        doAnswer(call -> setRotation(host, id, call.getArgument(0), call.getArgument(1), 0))
+            .when(player).setRotation(anyFloat(), anyFloat());
+        doAnswer(call -> {
+            Angle yaw = Objects.requireNonNull(call.getArgument(0), "yaw");
+            Angle pitch = Objects.requireNonNull(call.getArgument(1), "pitch");
+            int flags = (yaw.relative() ? 1 : 0) | (pitch.relative() ? 2 : 0);
+            return setRotation(host, id, yaw.degrees(), pitch.degrees(), flags);
+        }).when(player).setRotation(nullable(Angle.class), nullable(Angle.class));
         doAnswer(call -> {
             double x = call.getArgument(0), y = call.getArgument(1), z = call.getArgument(2);
-            LookAnchor anchor = call.getArgument(3);
-            shared.answer(call);
+            LookAnchor anchor = Objects.requireNonNull(call.getArgument(3), "anchor");
+            var at = anchor == LookAnchor.EYES ? player.getEyeLocation() : player.getLocation();
+            double dx = x - at.getX(), dy = y - at.getY(), dz = z - at.getZ();
+            var delta = new org.bukkit.util.Vector(dx, dy, dz);
+            delta.checkFinite();
+            float yaw = (float) Math.toDegrees(net.minecraft.util.Mth.atan2(dz, dx)) - 90F;
+            float pitch = (float) -Math.toDegrees(net.minecraft.util.Mth.atan2(dy, Math.hypot(dx, dz)));
+            setRotation(host, id, yaw, pitch, LOOK_AT_ROTATION);
             return sendIfOnline(packets, player, new ClientboundPlayerLookAtPacket(
                 anchor == LookAnchor.EYES ? EntityAnchorArgument.Anchor.EYES : EntityAnchorArgument.Anchor.FEET, x, y, z));
         }).when(player).lookAt(anyDouble(), anyDouble(), anyDouble(), nullable(LookAnchor.class));
@@ -862,8 +893,20 @@ final class LiveGame extends LiveHost {
             player.lookAt(at.getX(), at.getY(), at.getZ(), call.getArgument(1));
             return null;
         }).when(player).lookAt(nullable(Entity.class), nullable(LookAnchor.class), nullable(LookAnchor.class));
-        doAnswer(call -> EntityAdapterDefaults.orientation(player, player.getLocation()).getYaw()).when(player).getYaw();
-        doAnswer(call -> EntityAdapterDefaults.orientation(player, player.getLocation()).getPitch()).when(player).getPitch();
+    }
+
+    private static boolean movementFlag(LiveHost host, int id, int mask) {
+        return (host.api.playerState(id, RustApiBridge.PlayerState.MOVEMENT_FLAGS) & mask) != 0;
+    }
+
+    private static Void editFlag(LiveHost host, int id, RustApiBridge.PlayerState field, boolean value) {
+        return host.api.editPlayerState(id, field, value ? 1 : 0);
+    }
+
+    private static Void setRotation(LiveHost host, int id, float yaw, float pitch, int flags) {
+        if (!Float.isFinite(yaw) || !Float.isFinite(pitch)) throw new IllegalArgumentException("Rotation must be finite");
+        return host.api.editLiving(RustApiBridge.PLAYER, id, RustApiBridge.PLAYER_ROTATION, 0,
+            Location.normalizeYaw(yaw) + " " + Location.normalizePitch(pitch) + " " + flags);
     }
 
     private static int encodeOverride(TriState value) {
@@ -973,13 +1016,6 @@ final class LiveGame extends LiveHost {
             // Clamp before narrowing to float. The native attribute can impose a lower limit.
             return api.editAmount(playerTarget, login, RustApiBridge.ABSORPTION, Math.min(amount, 2048.0));
         }).when(player).setAbsorptionAmount(anyDouble());
-        var nativeSwimming = previousAnswer(player, "isSwimming", false);
-        var swimming = new AtomicReference<Boolean>();
-        doAnswer(call -> { swimming.set(call.getArgument(0)); return null; }).when(player).setSwimming(anyBoolean());
-        doAnswer(call -> {
-            var override = swimming.get();
-            return override == null ? nativeSwimming.answer(call) : override;
-        }).when(player).isSwimming();
         doAnswer(call -> {
             shared.answer(call);
             player.sendHurtAnimation(call.getArgument(0));
@@ -1066,19 +1102,11 @@ final class LiveGame extends LiveHost {
         doAnswer(shared).when(player).damageItemStack(any(org.bukkit.inventory.ItemStack.class), anyInt());
         doAnswer(shared).when(player).damageItemStack(any(EquipmentSlot.class), anyInt());
         doAnswer(call -> {
-            org.bukkit.entity.Entity target = call.getArgument(0);
-            if (target == player || target.getWorld() != player.getWorld()
-                    || !(target instanceof org.bukkit.entity.Damageable damageable)) return null;
-            if (!host.ownsEntity(player) || !host.ownsEntity(target)) {
-                throw new IllegalStateException("Attacking requires the player and target owner");
-            }
-            float strength = player.getCooledAttackStrength(0.5F);
-            if (!AttackEvents.attack(host, player, target, strength).equals("cancel")) {
-                double damage = EntityAdapterDefaults.attackDamage(player) * (0.2 + 0.8 * strength * strength);
-                if (damage > 0) damageable.damage(damage, player);
-            }
-            return null;
-        }).when(player).attack(any(org.bukkit.entity.Entity.class));
+            Entity target = call.getArgument(0);
+            if (target == null) throw new IllegalArgumentException("target == null");
+            if (target == player || target.getWorld() != player.getWorld()) return null;
+            return api.editPlayerState(login, RustApiBridge.PlayerState.ATTACK_TARGET, target.getEntityId());
+        }).when(player).attack(nullable(Entity.class));
         doAnswer(shared).when(player).knockback(anyDouble(), anyDouble(), anyDouble());
         doAnswer(call -> {
             broadcastSlotBreak(packets, player, call.getArgument(0), player.getWorld().getPlayers());
@@ -1098,16 +1126,6 @@ final class LiveGame extends LiveHost {
         for (var viewer : viewers) packets.send(viewer.getEntityId(), packet);
     }
 
-    private static double attackSpeed(Player player) {
-        var actual = player.getAttribute(org.bukkit.attribute.Attribute.ATTACK_SPEED);
-        if (actual != null) return actual.getValue();
-        var hand = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(player.getInventory().getItemInMainHand());
-        var modifiers = hand.getOrDefault(net.minecraft.core.component.DataComponents.ATTRIBUTE_MODIFIERS,
-            net.minecraft.world.item.component.ItemAttributeModifiers.EMPTY);
-        return modifiers.compute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_SPEED, 4.0,
-            net.minecraft.world.entity.EquipmentSlot.MAINHAND);
-    }
-
     private static Object sendCompletions(PlayPackets packets, Player player, Action action, Collection<String> entries) {
         if (player.isOnline()) {
             packets.send(player.getEntityId(), new ClientboundCustomChatCompletionsPacket(action, List.copyOf(entries)));
@@ -1124,20 +1142,40 @@ final class LiveGame extends LiveHost {
         }
 
         boolean send(int player, Packet<? super ClientGamePacketListener> packet) {
+            return sendEncoded(player, List.of(packet), false);
+        }
+
+        boolean sendBundle(int player, List<Packet<? super ClientGamePacketListener>> packets) {
+            return sendEncoded(player, packets, true);
+        }
+
+        private boolean sendEncoded(int player, List<Packet<? super ClientGamePacketListener>> packets, boolean bundle) {
             var registry = org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry();
-            var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), registry);
+            var codec = GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(registry)).codec();
+            var output = new RegistryFriendlyByteBuf(Unpooled.buffer(), registry);
+            var encoded = bundle ? new RegistryFriendlyByteBuf(Unpooled.buffer(), registry) : output;
             try (var arena = Arena.ofConfined()) {
-                GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(registry)).codec().encode(buffer, packet);
-                int size = buffer.readableBytes();
+                // The bridge expands this length-delimited delivery between two bundle delimiters.
+                if (bundle) output.writeVarInt(0);
+                for (var packet : packets) {
+                    encoded.clear();
+                    codec.encode(encoded, packet);
+                    if (bundle) {
+                        output.writeVarInt(encoded.readableBytes());
+                        output.writeBytes(encoded);
+                    }
+                }
+                int size = output.readableBytes();
                 byte[] bytes = new byte[size];
-                buffer.readBytes(bytes);
+                output.readBytes(bytes);
                 return (int) send.invokeExact(player, arena.allocateFrom(JAVA_BYTE, bytes), size) == 1;
             } catch (RuntimeException | Error failure) {
                 throw failure;
             } catch (Throwable failure) {
                 throw new IllegalStateException("Could not send play packet", failure);
             } finally {
-                buffer.release();
+                if (bundle) encoded.release();
+                output.release();
             }
         }
     }

@@ -39,9 +39,9 @@ impl Player {
             id,
             registry,
             |key| self.native_attribute(key, stats, legacy),
-            self.max_health(),
+            self.displayed_max_health(),
         )?;
-        let command = self.command_attributes_packet(session, stats, legacy)?;
+        let command = self.command_attributes_packet(session, stats, legacy, self.max_health())?;
         let next = self.metadata(&visuals);
         let metadata = self.transfer_metadata(id, registry, session.appearance, next)?;
         session
@@ -53,7 +53,7 @@ impl Player {
         self.life.armor = self.resolve_armor_attributes(stats);
         self.life.passives = self.passives();
         self.life.metadata = next;
-        self.life.sent_max_health = Some(self.max_health());
+        self.life.sent_max_health = Some(self.displayed_max_health());
         Ok(())
     }
 

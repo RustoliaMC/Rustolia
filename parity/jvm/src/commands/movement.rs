@@ -22,9 +22,10 @@ pub struct Position {
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_live_player_position(id: i32) -> Position {
     std::panic::catch_unwind(|| {
-        let snapshot = crate::plugins::live_access()?.players.state(id)?;
+        let live = crate::plugins::live_access()?;
+        let snapshot = live.players.state(id)?;
         let [x, y, z] = snapshot.location.pos;
-        let [yaw, pitch] = snapshot.location.rotation;
+        let [yaw, pitch] = live.players.project_plugin_rotation(id, snapshot.location.rotation);
         Some(Position {
             x,
             y,

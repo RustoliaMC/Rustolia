@@ -386,10 +386,16 @@ impl Player {
             .world
             .combat_settings()
             .restore_old_attack_delay_mechanics;
-        if let Some(body) = self.command_attributes_packet(session, stats, legacy)?
+        if let Some(body) = self.command_attributes_packet(session, stats, legacy, self.max_health())?
             && self.attribute_packet.as_deref() != Some(body.as_slice())
         {
-            session.conn.send(crate::armor::UPDATE_ATTRIBUTES, &body)?;
+            if self.life.health_scaled {
+                if let Some(display) = self.command_attributes_packet(session, stats, legacy, self.displayed_max_health())? {
+                    session.conn.send(crate::armor::UPDATE_ATTRIBUTES, &display)?;
+                }
+            } else {
+                session.conn.send(crate::armor::UPDATE_ATTRIBUTES, &body)?;
+            }
             self.cache_attributes(session, Some(body));
         }
         Ok(())
@@ -411,6 +417,7 @@ impl Player {
         session: &Session<'_>,
         stats: ArmorStats,
         legacy: bool,
+        max_health: f32,
     ) -> io::Result<Option<Vec<u8>>> {
         let mut equipment_keys = self.equipment_attribute_keys.clone();
         for key in self.direct_equipment_keys() {
@@ -422,7 +429,7 @@ impl Player {
             session.slot.id,
             session.registry,
             |key| self.native_attribute(key, stats, legacy),
-            self.max_health(),
+            max_health,
             &equipment_keys,
         )
     }

@@ -488,8 +488,12 @@ final class RustApiBridge {
         Throwable failure;
 
         TextReader(String first, String second) {
-            this.first = first.getBytes(StandardCharsets.UTF_8);
-            this.second = second == null ? null : second.getBytes(StandardCharsets.UTF_8);
+            this(first.getBytes(StandardCharsets.UTF_8), second == null ? null : second.getBytes(StandardCharsets.UTF_8));
+        }
+
+        TextReader(byte[] first, byte[] second) {
+            this.first = first;
+            this.second = second;
         }
 
         int read(int index, int offset) {
@@ -1272,6 +1276,7 @@ final class RustApiBridge {
         FRESH_HIT = 22, STRONGER_HIT = 23, TARGET = 24, AWARE = 25, AGGRESSIVE = 26;
     static final int RIDE_MOB = 27, RIDE_PLAYER = 28, LEAVE_PLAYER = 29;
     static final int FISHING_EDIT = 30;
+    static final int PLAYER_ROTATION = 31, PLAYER_HEALTH_SCALE = 32, PLAYER_START_RIPTIDE = 33;
     static final int ITEM_PICKUP_DELAY = 0x7ff9, FISHING_STATE = 0x7ffb, PLAYER_RIDERS = 0x7ffc, MOUNTS = 0x7ffd;
     static final int PROJECTILE_PROPERTIES = 0x7ffe, MOB_AI = 0x7fff;
 
@@ -1313,11 +1318,20 @@ final class RustApiBridge {
 
     static final int COMPONENT_NAME = 19;
 
+    void startRiptide(int id, int duration, float damage, byte[] stack) {
+        byte[] payload = ByteBuffer.allocate(8 + stack.length).putInt(duration).putFloat(damage).put(stack).array();
+        int status = editEntityPayload(PLAYER, id, PLAYER_START_RIPTIDE, 0, new TextReader(payload, null));
+        requirePlayerAction(status, "Player riptide edit is unavailable");
+    }
+
     int editEntity(int dimension, int id, int field, int value, String name) {
+        return editEntityPayload(dimension, id, field, value, name == null ? null : new TextReader(name, null));
+    }
+
+    private int editEntityPayload(int dimension, int id, int field, int value, TextReader reader) {
         try (var arena = Arena.ofConfined()) {
             MemorySegment read = MemorySegment.NULL;
-            if (name != null) {
-                var reader = new TextReader(name, null);
+            if (reader != null) {
                 value = reader.first.length;
                 read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
             }
@@ -1673,7 +1687,10 @@ final class RustApiBridge {
         USE_MAIN(52), USE_OFF(53), SHIELD_MAIN(54), SHIELD_OFF(55), USE_REMAINING(56),
         END_USE(57), USE_HAND(58), USE_ELAPSED(59), BLOCKING(60), SLEEP_IGNORED(61),
         WAKE(62), SLEEPING(63), BED_X(64), BED_Y(65), BED_Z(66), VEHICLE(67), SLEEP_TICKS(68),
-        AFFECTS_SPAWNING(69), ENVIRONMENT(70);
+        AFFECTS_SPAWNING(69), ENVIRONMENT(70),
+        ATTACK_ELAPSED(71), ATTACK_PERIOD(72), RESET_ATTACK(73), ATTACK_TARGET(74),
+        MOVEMENT_FLAGS(75), SNEAK(76), SPRINT(77), SWIM(78), GLIDE(79), RIPTIDE(80),
+        POSE(81), HEALTH_SCALED(82);
 
         private final int field;
         PlayerState(int field) { this.field = field; }

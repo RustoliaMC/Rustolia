@@ -474,6 +474,40 @@ fn living_edit(
     if !player && crate::live::in_event_frame() {
         return None;
     }
+    if player && (31..=33).contains(&field) {
+        let read = read?;
+        return entity_status(match field {
+            31 => {
+                let payload = crate::plugins::bridge_text(value, 96, |offset| read(offset))?;
+                let mut parts = payload.split(' ');
+                let yaw = parts.next()?.parse::<f32>().ok()?;
+                let pitch = parts.next()?.parse::<f32>().ok()?;
+                let flags = parts.next()?.parse::<u8>().ok()?;
+                if parts.next().is_some() {
+                    return None;
+                }
+                live.players.plugin_rotate(id, [yaw, pitch], flags)
+            }
+            32 => {
+                let scale = crate::plugins::bridge_text(value, 32, |offset| read(offset))?.parse::<f64>().ok()?;
+                live.players.plugin_health_scale(id, scale)
+            }
+            33 => {
+                let length = usize::try_from(value).ok()?;
+                if !(10..=LIMIT + 8).contains(&length) {
+                    return None;
+                }
+                let bytes = (0..value).map(|offset| u8::try_from(read(offset)).ok())
+                    .collect::<Option<Vec<_>>>()?;
+                let (header, stack) = bytes.split_first_chunk::<8>()?;
+                let duration = i32::from_be_bytes(header[..4].try_into().ok()?);
+                let damage = f32::from_be_bytes(header[4..].try_into().ok()?);
+                let item = rustolia::menu::read_plugin_stacks(stack, 1, &live.registry).ok()?.pop()?;
+                live.players.plugin_start_riptide(id, duration, damage, item)
+            }
+            _ => unreachable!(),
+        });
+    }
     if matches!(field, 15..=18) {
         let read = read?;
         let payload = crate::plugins::bridge_text(value, 4096, |offset| read(offset))?;

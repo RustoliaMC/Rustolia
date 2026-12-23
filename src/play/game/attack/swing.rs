@@ -151,6 +151,7 @@ impl Player {
         }
         // handlePunch resets attack strength even if SwingState rejects the restart.
         self.attack.on_attack(tick);
+        self.publish_attack_sample(session);
         self.apply_swing(session, self.held_swing(false), true, false)
     }
 
@@ -208,6 +209,7 @@ impl Player {
             }
             if !self.dead() && !self.waiting {
                 self.attack.on_attack(tick);
+                self.publish_attack_sample(session);
                 if self.selected_spear().is_some() {
                     self.spear_lunge(session, lunge)?;
                 }
@@ -482,10 +484,13 @@ impl Player {
         predicted: bool,
         reset_attack: bool,
     ) -> io::Result<()> {
-        if let Some(data) = self.start_swing(session.slot, session.slot.tick(), animation, reset_attack)
-            && !predicted
-        {
-            session.conn.send(Swing::PACKET_ID, &data)?;
+        if let Some(data) = self.start_swing(session.slot, session.slot.tick(), animation, reset_attack) {
+            if reset_attack {
+                self.publish_attack_sample(session);
+            }
+            if !predicted {
+                session.conn.send(Swing::PACKET_ID, &data)?;
+            }
         }
         Ok(())
     }

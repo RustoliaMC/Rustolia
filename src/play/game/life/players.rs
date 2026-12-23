@@ -63,7 +63,9 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
     ) -> io::Result<()> {
-        self.apply_plugin_living(session)?;
+        if !self.life.applying_plugin_attack {
+            self.apply_plugin_living(session)?;
+        }
         let slot = session.slot;
         for request in slot.incoming_hits.try_iter().take(CAPACITY) {
             let outcome = self.receive_hit(session, &request)?;

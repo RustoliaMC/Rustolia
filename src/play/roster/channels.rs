@@ -23,6 +23,7 @@ enum Delivery {
     ScoreThrough(u64),
     Packet(Packet),
     Virtual(Packet),
+    VirtualBundle(Vec<Packet>),
     Blocks(BuiltinDimension, Vec<Packet>),
     Bundle(Vec<Packet>),
 }
@@ -146,27 +147,23 @@ impl PlayerEntities {
         };
         channels.lock().unwrap().reliable(packet)
     }
-    /// Queue an encoded Protocol 777 play packet for this login's existing TCP writer.
+    /// Queue an encoded play packet or one length-delimited virtual bundle.
     pub fn send_virtual_packet(&self, id: i32, mut bytes: &[u8]) -> bool {
+        let size = bytes.len();
+        if size > 1024 * 1024 {
+            return false;
+        }
         let Ok(packet_id) = crate::protocol::varint(&mut bytes, 5) else {
             return false;
         };
-        let Some(registration) = crate::protocol_game::CLIENTBOUND_TEMPLATE.by_id(packet_id as i32)
-        else {
-            return false;
+        let delivery = if packet_id == 0 {
+            let Some(packets) = virtual_bundle(bytes) else { return false };
+            Delivery::VirtualBundle(packets)
+        } else {
+            let Some(packet) = virtual_packet(packet_id, bytes) else { return false };
+            Delivery::Virtual(packet)
         };
-        if registration.packet_type.is_terminal() || bytes.len() > 1024 * 1024 {
-            return false;
-        }
-        self.channels(id).is_some_and(|channels| {
-            channels.lock().unwrap().push(
-                Delivery::Virtual(Packet {
-                    id: packet_id,
-                    payload: bytes.to_vec(),
-                }),
-                bytes.len(),
-            )
-        })
+        self.channels(id).is_some_and(|channels| channels.lock().unwrap().push(delivery, size))
     }
     pub fn request_cookie(&self, id: i32, key: &str) -> bool {
         let Some(channels) = self.channels(id) else {
@@ -198,6 +195,34 @@ impl PlayerEntities {
         };
         channels.lock().unwrap().enqueue(packet)
     }
+}
+
+fn virtual_packet(id: u32, payload: &[u8]) -> Option<Packet> {
+    let registration = crate::protocol_game::CLIENTBOUND_TEMPLATE.by_id(id as i32)?;
+    (!registration.packet_type.is_terminal() && id != 0).then(|| Packet {
+        id,
+        payload: payload.to_vec(),
+    })
+}
+
+fn virtual_bundle(mut bytes: &[u8]) -> Option<Vec<Packet>> {
+    let delimiter = || Packet { id: 0, payload: Vec::new() };
+    let mut packets = vec![delimiter()];
+    while !bytes.is_empty() {
+        if packets.len() > 4096 {
+            return None;
+        }
+        let length = crate::protocol::varint(&mut bytes, 5).ok()? as usize;
+        let (mut packet, remainder) = bytes.split_at_checked(length)?;
+        bytes = remainder;
+        let id = crate::protocol::varint(&mut packet, 5).ok()?;
+        packets.push(virtual_packet(id, packet)?);
+    }
+    if packets.len() == 1 {
+        return None;
+    }
+    packets.push(delimiter());
+    Some(packets)
 }
 
 impl Slot {
@@ -249,6 +274,7 @@ impl Slot {
                 Delivery::ScoreThrough(end) => scoreboard(None, end, &mut packets)?,
                 Delivery::Packet(packet) if packet.id != u32::MAX => packets.push((packet, false)),
                 Delivery::Virtual(packet) => packets.push((packet, true)),
+                Delivery::VirtualBundle(bundle) => packets.extend(bundle.into_iter().map(|packet| (packet, true))),
                 Delivery::Bundle(batch) => packets.extend(batch.into_iter().map(|p| (p, false))),
                 Delivery::Blocks(world, batch) if world == dimension => {
                     packets.extend(batch.into_iter().map(|packet| (packet, false)))
@@ -495,4 +521,16 @@ mod tests {
         }
         assert_eq!((received, queue.bytes), (600, 0));
     }
+}
+
+#[test]
+fn virtual_book_bundle_keeps_slot_replacement_open_and_restore_together() {
+    let packets = virtual_bundle(&[3, 110, 2, 9, 2, 59, 0, 3, 110, 2, 0]).unwrap();
+    let ordered: Vec<_> = packets.iter().map(|packet| (packet.id, packet.payload.as_slice())).collect();
+    assert_eq!(ordered, [(0, &[][..]), (110, &[2, 9]), (59, &[0]), (110, &[2, 0]), (0, &[])]);
+    assert!(virtual_bundle(&[1, 0]).is_none());
+    assert!(virtual_bundle(&[3, 110, 2]).is_none());
+    assert!(virtual_bundle(&[]).is_none());
+    assert!(virtual_packet(143, &[1]).is_some());
+    assert!(virtual_packet(142, &[]).is_some());
 }

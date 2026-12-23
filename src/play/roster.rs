@@ -173,6 +173,18 @@ pub(super) enum Stance {
     Swimming = 3,
     SpinAttack = 4,
     Crouching = 5,
+    LongJumping,
+    Dying,
+    Croaking,
+    UsingTongue,
+    Sitting,
+    Roaring,
+    Sniffing,
+    Emerging,
+    Digging,
+    Sliding,
+    Shooting,
+    Inhaling,
 }
 
 /// LivingEntity.getDimensions combines pose and scale. Sleeping dimensions
@@ -184,10 +196,19 @@ pub(super) struct PlayerGeometry {
 }
 
 impl Stance {
+    pub(super) fn from_id(id: u8) -> Option<Self> {
+        use Stance::*;
+        const POSES: [Stance; 18] = [
+            Standing, FallFlying, Sleeping, Swimming, SpinAttack, Crouching, LongJumping, Dying,
+            Croaking, UsingTongue, Sitting, Roaring, Sniffing, Emerging, Digging, Sliding, Shooting, Inhaling,
+        ];
+        POSES.get(usize::from(id)).copied()
+    }
+
     pub(super) fn scaled(self, scale: f32) -> PlayerGeometry {
         PlayerGeometry {
             stance: self,
-            scale: if self == Stance::Sleeping { 1. } else { scale },
+            scale: if matches!(self, Stance::Sleeping | Stance::Dying) { 1. } else { scale },
         }
     }
 }

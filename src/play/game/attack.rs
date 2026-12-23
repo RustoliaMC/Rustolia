@@ -198,6 +198,26 @@ fn attack_scale(speed: f64, elapsed: i64, legacy: bool, partial_tick: f32) -> f3
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct AttackSample {
+    pub elapsed: i32,
+    pub period: f32,
+    pub legacy: bool,
+    pub critical: bool,
+}
+
+impl Default for AttackSample {
+    fn default() -> Self {
+        Self { elapsed: 0, period: 5., legacy: false, critical: false }
+    }
+}
+
+impl AttackSample {
+    pub(super) fn strength(self, partial_tick: f32) -> f32 {
+        if self.legacy { 1. } else { ((self.elapsed as f32 + partial_tick) / self.period).clamp(0., 1.) }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct AttackCharge {
     damage: f32,
     cooled: f32,
@@ -417,6 +437,7 @@ impl Player {
     pub(super) fn tick_attack(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         if self.dead() {
             self.attack = AttackState::default();
+            self.publish_attack_sample(session);
             return Ok(());
         }
         let tick = session.slot.tick();
@@ -438,16 +459,21 @@ impl Player {
         if changed || legacy || self.attack.since.is_some_and(|start| tick < start) {
             self.attack.since = Some(tick);
         }
+        self.publish_attack_sample(session);
         Ok(())
     }
 
-    pub(super) fn plugin_attack_status(&self, session: &Session<'_>) -> (f32, bool) {
+    pub(super) fn plugin_attack_sample(&self, session: &Session<'_>) -> AttackSample {
         let legacy = session.world.combat_settings().restore_old_attack_delay_mechanics;
         let elapsed = self.attack.elapsed(session.slot.tick());
         let speed = self.attack_speed();
-        let critical = attack_scale(speed, elapsed, legacy, 0.5) > 0.9
-            && self.can_critical_attack(session).unwrap_or(false);
-        (attack_scale(speed, elapsed, legacy, 0.), critical)
+        AttackSample {
+            elapsed: elapsed.min(i64::from(i32::MAX)) as i32,
+            period: if legacy { 0. } else { (20. / speed) as f32 },
+            legacy,
+            critical: attack_scale(speed, elapsed, legacy, 0.5) > 0.9
+                && self.can_critical_attack(session).unwrap_or(false),
+        }
     }
 
     // Player.canCriticalAttack already excludes sprinting. The additional
@@ -462,14 +488,25 @@ impl Player {
             && !hazards::Contact::at(session, self, false)?.water)
     }
 
-    // The packet dispatcher already excludes dead, loading, teleporting
-    // and spectator players. Piercing items use a separate attack action.
+    pub(super) fn attack_from_client(&mut self, session: &mut Session<'_>, entity: i32) -> io::Result<()> {
+        // The attack packet excludes piercing weapons. Direct attacks enter
+        // the melee operation below without the packet's weapon filter.
+        let weapon = self.spin_weapon().map(|(weapon, _)| weapon)
+            .or(self.inventory[self.selected].as_ref());
+        if weapon.is_some_and(|item| item.id.ends_with("_spear")) {
+            return self.tick_attack(session);
+        }
+        self.attack_entity(session, entity)
+    }
+
     pub(super) fn attack_entity(
         &mut self,
         session: &mut Session<'_>,
         entity: i32,
     ) -> io::Result<()> {
-        self.strike(session, entity, None, None)
+        self.strike(session, entity, None, None)?;
+        self.publish_attack_sample(session);
+        Ok(())
     }
 
     pub(super) fn attack_spin_contact(
@@ -478,7 +515,9 @@ impl Player {
         entity: i32,
         bounds: crate::registry::CollisionBox,
     ) -> io::Result<()> {
-        self.strike(session, entity, None, Some(bounds))
+        self.strike(session, entity, None, Some(bounds))?;
+        self.publish_attack_sample(session);
+        Ok(())
     }
 
     /// Jab targets share the charge sampled before the piercing attack.
@@ -496,10 +535,13 @@ impl Player {
         let tick = session.slot.tick();
         let combat = &session.world.combat_settings();
         let spin = self.spin_weapon().filter(|_| !stab);
-        let spinning = spin.is_some();
-        let held = spin
-            .map(|(weapon, _)| weapon)
-            .or(self.inventory[self.selected].as_ref());
+        let spin_damage = self.spin_damage().filter(|_| !stab);
+        let spinning = spin_damage.is_some();
+        let held = if spinning {
+            spin.map(|(weapon, _)| weapon)
+        } else {
+            self.inventory[self.selected].as_ref()
+        };
         let id = held.map_or("", |item| item.id.as_str());
         let max_damage = if held.is_some() {
             let Some(meta) = session
@@ -509,7 +551,7 @@ impl Player {
             else {
                 return Ok(());
             };
-            if !meta.enabled || (id.ends_with("_spear") && !stab) {
+            if !meta.enabled {
                 return Ok(());
             }
             meta.max_damage
@@ -541,7 +583,7 @@ impl Player {
             * held.map_or(0., |item| {
                 melee_enchantment_damage(session.registry, item, player, species)
             });
-        let mut base = if let Some((_, spin_damage)) = spin {
+        let mut base = if let Some(spin_damage) = spin_damage {
             scaled_damage(spin_damage, 0., charge)
         } else if self.attributes.has(crate::attributes::Key::AttackDamage)
             || self.equipment_affected(crate::attributes::Key::AttackDamage)

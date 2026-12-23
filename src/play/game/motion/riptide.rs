@@ -6,9 +6,9 @@ use super::*;
 const SPIN_FLAG: u8 = 4;
 
 pub(super) struct Spin {
-    weapon: Item,
+    weapon: Option<Item>,
     damage: f32,
-    remaining: u8,
+    remaining: i32,
 }
 
 impl Spin {
@@ -18,7 +18,7 @@ impl Spin {
             *held = weapon.clone();
         }
         Self {
-            weapon,
+            weapon: Some(weapon),
             damage: 8.,
             remaining: 20,
         }
@@ -82,15 +82,32 @@ impl Player {
         let weapon = self
             .spin_weapon_slot()
             .and_then(|slot| self.inventory[slot].as_ref());
-        Some((weapon.unwrap_or(&spin.weapon), spin.damage))
+        Some((weapon.or(spin.weapon.as_ref())?, spin.damage))
+    }
+
+    pub(in crate::play::game) fn spin_damage(&self) -> Option<f32> {
+        self.motion.spin.as_ref().map(|spin| spin.damage)
+    }
+
+    pub(in crate::play::game) fn set_plugin_riptiding(&mut self, session: &mut Session<'_>, enabled: bool) -> io::Result<()> {
+        self.life.flags = (self.life.flags & !SPIN_FLAG) | if enabled { SPIN_FLAG } else { 0 };
+        self.resolve_stance(session)
+    }
+
+    pub(in crate::play::game) fn start_plugin_riptide(
+        &mut self, session: &mut Session<'_>, duration: i32, damage: f32, weapon: Option<Item>,
+    ) -> io::Result<()> {
+        self.release_shoulders(session)?;
+        self.motion.spin = Some(Spin { weapon, damage, remaining: duration });
+        self.set_plugin_riptiding(session, true)
     }
 
     pub(in crate::play::game) fn spin_weapon_slot(&self) -> Option<usize> {
-        let spin = self.motion.spin.as_ref()?;
+        let weapon = self.motion.spin.as_ref()?.weapon.as_ref()?;
         self.inventory.iter().position(|stack| {
             stack
                 .as_ref()
-                .is_some_and(|stack| stack.same_riptide_launch(&spin.weapon))
+                .is_some_and(|stack| stack.same_riptide_launch(weapon))
         })
     }
 
