@@ -101,7 +101,7 @@ final class ExplosionEvents {
             if (event.isCancelled()) return "cancel";
             updated = event.getYield();
         }
-        if (blocks.size() > count || (chance != updated && !(updated >= 0 && updated <= 1))) return "cancel";
+        if (blocks.size() > count + 2048 || (chance != updated && !(updated >= 0 && updated <= 1))) return "cancel";
 
         if (chance == updated && blocks.size() == count) {
             int i = 0;
@@ -111,6 +111,20 @@ final class ExplosionEvents {
 
         int width = count > 2048 ? 8 : 3;
         var hex = HexFormat.of();
+        // Keep compact indices for ordinary removals and reordering. A new
+        // block (including a fresh wrapper for an old cell) needs coordinates.
+        if (!indices.keySet().containsAll(blocks)) {
+            if (blocks.size() > (Integer.MAX_VALUE - 13) / 24) return "cancel";
+            var reply = new StringBuilder("list ").append(hex.toHexDigits(Float.floatToRawIntBits(updated)));
+            for (var block : blocks) {
+                if (block == null || block.getWorld() != level.world) return "cancel";
+                int x = block.getX(), y = block.getY(), z = block.getZ();
+                if (y < level.world.getMinHeight() || y >= level.world.getMaxHeight()
+                    || !host.owns(level.world, x >> 4, z >> 4)) return "cancel";
+                reply.append(hex.toHexDigits(x)).append(hex.toHexDigits(y)).append(hex.toHexDigits(z));
+            }
+            return reply.toString();
+        }
         var reply = new StringBuilder("edit ").append(hex.toHexDigits(Float.floatToRawIntBits(updated)));
         for (int i = 0; i < blocks.size(); i++) {
             var index = indices.remove(blocks.get(i));

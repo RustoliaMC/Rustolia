@@ -292,6 +292,17 @@ pub(super) fn ground_test(
     + Send
     + 'static,
 ) -> io::Result<()> {
+    ground_test_with_anger(players, false, test)
+}
+
+#[cfg(test)]
+pub(super) fn ground_test_with_anger(
+    players: bool,
+    universal: bool,
+    test: impl FnOnce(&Simulation, &TickWorld, &Chunks, ChunkPos, &ground::Ground) -> io::Result<()>
+    + Send
+    + 'static,
+) -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
     let (mut world, executor) = World::open(root.path(), TickRate::default())?;
@@ -303,6 +314,15 @@ pub(super) fn ground_test(
         Default::default(),
     )?;
     world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    if universal {
+        use crate::gamerules::{Rule, Value};
+        world.time.as_ref().unwrap().edit_rules(
+            &world,
+            -1,
+            vec![(Rule::UniversalAnger, Value::Bool(true))],
+            false,
+        )?;
+    }
     let roster = Roster::default();
     world.install_mobs(
         root.path(),
@@ -316,7 +336,8 @@ pub(super) fn ground_test(
     let mut slots = Vec::new();
     if players {
         use crate::properties::GameMode;
-        for (index, mode) in [GameMode::Survival, GameMode::Creative, GameMode::Spectator]
+        let second = if universal { GameMode::Survival } else { GameMode::Creative };
+        for (index, mode) in [GameMode::Survival, second, GameMode::Spectator]
             .into_iter()
             .enumerate()
         {

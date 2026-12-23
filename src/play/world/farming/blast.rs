@@ -296,6 +296,31 @@ fn add_or_append_stack(drops: &mut Vec<(Pos, Item)>, mut stack: Item, pos: Pos, 
     drops.push((pos, stack));
 }
 
+// The listener may replace the entire list. Validate its coordinates against
+// the editable owner snapshot before applying any part of the decision.
+pub(super) fn valid_targets(
+    patch: &Patch<'_>,
+    owner: &TickWorld,
+    edited: &[Pos],
+    fraction: f32,
+) -> bool {
+    let height = patch.sim.dimension.build_range();
+    let mut seen = HashSet::with_capacity(edited.len());
+    (0.0..=1.0).contains(&fraction)
+        && edited.iter().all(|&pos @ [x, y, z]| {
+            let key = cell(pos);
+            height.contains(&y)
+                && seen.insert(pos)
+                && !patch.writing.contains(&key)
+                && owner.owns(key)
+                && patch
+                    .terrain
+                    .get(&key)
+                    .and_then(|c| c.block(x, y, z))
+                    .is_some()
+        })
+}
+
 fn targets(
     patch: &Patch<'_>,
     center: [f64; 3],
@@ -341,7 +366,6 @@ fn targets(
         return Some((blocks, default));
     }
     let origin = center.map(|n| n.floor() as i32);
-    let mut permitted: HashSet<_> = blocks.iter().copied().collect();
     let chunks = blocks
         .iter()
         .copied()
@@ -350,7 +374,6 @@ fn targets(
         .filter_map(|key| patch.terrain.get(&key).map(|data| (key, data.clone())))
         .collect();
     let dimension = patch.sim.dimension;
-    let owner = owner.clone();
     let (edited, fraction) = match source {
         BlastSource::Pillar => return Some((blocks, default)),
         BlastSource::Block { .. } | BlastSource::Plugin { .. } => {
@@ -368,7 +391,7 @@ fn targets(
                 decay,
                 blocks,
                 chunks,
-                owner,
+                owner: owner.clone(),
             })
         }
         BlastSource::Crystal { .. }
@@ -433,14 +456,11 @@ fn targets(
                 decay,
                 blocks,
                 chunks,
-                owner,
+                owner: owner.clone(),
             })
         }
     }?;
-    if !(0.0..=1.0).contains(&fraction) || edited.iter().any(|p| !permitted.remove(p)) {
-        return None;
-    }
-    Some((edited, fraction))
+    valid_targets(patch, owner, &edited, fraction).then_some((edited, fraction))
 }
 
 pub(in crate::play::world) fn detonate(
@@ -641,7 +661,10 @@ fn run_explosion(
         let Some(state) = patch.block(pos) else {
             continue;
         };
-        if patch.writing.contains(&cell(pos)) || *state.name() == "minecraft:moving_piston" {
+        if patch.registry.is_air(&state)
+            || patch.writing.contains(&cell(pos))
+            || *state.name() == "minecraft:moving_piston"
+        {
             continue;
         }
         let Some(meta) = patch.registry.chunk_metadata(&state) else {
@@ -803,4 +826,69 @@ fn run_explosion(
         sim.release_silverfish(chunks, mob);
     }
     Ok(true)
+}
+
+#[test]
+fn listener_can_destroy_a_new_owned_block_even_when_the_ray_list_is_empty() -> io::Result<()> {
+    use crate::gamerules::{Rule, Value};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let time = time::Time::start(root.path(), &registry, &world, None)?;
+    time.edit_rules(
+        &world,
+        -1,
+        vec![(Rule::BlockDrops, Value::Bool(false))],
+        false,
+    )?;
+    world.time = Some(time);
+    let added = [45, 124, 42];
+    let settings = PlaySettings {
+        block_explode_events: Some(Arc::new(move |event| {
+            assert!(event.blocks.is_empty());
+            Some((vec![added], 0.5))
+        })),
+        ..Default::default()
+    };
+    let roster = Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    let key = cell(added);
+    let (view, _) = world.watch(key)?;
+    assert!(world.set_block(&view, added, BlockState::new("minecraft:stone"))?);
+    let simulation = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(key, move |chunks| -> io::Result<()> {
+        let sim = simulation.get().unwrap();
+        let ground = ground.get().unwrap();
+        let owner = sim.owner.upgrade().unwrap();
+        let patch = Patch::new(sim, chunks, ground);
+        assert!(!valid_targets(&patch, &owner, &[added, [45, 400, 42]], 1.));
+        assert!(!valid_targets(&patch, &owner, &[added, [20000, 64, 20000]], 1.));
+        assert!(!valid_targets(&patch, &owner, &[added, added], 1.));
+        drop(patch);
+        assert!(explode_plugin(
+            sim,
+            chunks,
+            ground,
+            None,
+            [40.5, 124.5, 40.5],
+            0.,
+            false,
+            true,
+        )?);
+        let [x, y, z] = added;
+        let data = chunks[&key].chunk.read().unwrap();
+        assert_eq!(*data.block(x, y, z).unwrap().name(), "minecraft:air");
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

@@ -32,6 +32,7 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.UnconfiguredPipelineHandler;
 import net.minecraft.network.Utf8String;
 import net.minecraft.network.VarInt;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.server.network.CommonListenerCookie;
@@ -111,7 +112,12 @@ final class VirtualChannelManager implements AutoCloseable {
         doReturn(TextFilter.DUMMY).when(handle).getTextFilter();
         boolean transferred = player.isTransferred();
         loop.submit(() -> {
-            var connection = new Connection(PacketFlow.SERVERBOUND);
+            var connection = new Connection(PacketFlow.SERVERBOUND) {
+                @Override protected void channelRead0(ChannelHandlerContext ctx, Packet<?> packet) {
+                    // Rust owns gameplay. Finish the read here instead of dispatching twice.
+                    ((VirtualPlayerChannel) ctx.channel()).receive(packet);
+                }
+            };
             var pipeline = channel.pipeline();
             try {
                 configure(pipeline, connection);
@@ -124,11 +130,11 @@ final class VirtualChannelManager implements AutoCloseable {
                 var game = new ServerGamePacketListenerImpl(server, connection, handle,
                     CommonListenerCookie.createInitial(handle.getGameProfile(), transferred));
                 var registries = RegistryFriendlyByteBuf.decorator(CraftRegistry.getMinecraftRegistry());
-                connection.setupInboundProtocol(GameProtocols.SERVERBOUND_TEMPLATE.bind(registries, new GameProtocols.Context() {
-                    @Override public boolean hasInfiniteMaterials() { return false; }
-                    @Override public boolean canUseCommandBlocks() { return false; }
-                }), game);
-                connection.setupOutboundProtocol(GameProtocols.CLIENTBOUND_TEMPLATE.bind(registries));
+                var inbound = GameProtocols.SERVERBOUND_TEMPLATE.bind(registries, game);
+                var outbound = GameProtocols.CLIENTBOUND_TEMPLATE.bind(registries);
+                connection.setupInboundProtocol(inbound, game);
+                connection.setupOutboundProtocol(outbound);
+                channel.playProtocols(inbound, outbound);
                 if (channel.hasCustomHandlers()) {
                     int protocolVersion = player.getProtocolVersion();
                     if (protocolVersion <= 0) protocolVersion = SharedConstants.getProtocolVersion();
@@ -194,13 +200,6 @@ final class VirtualChannelManager implements AutoCloseable {
         pipeline.replace(HandlerNames.PREPENDER, HandlerNames.PREPENDER, new ChannelDuplexHandler());
         pipeline.replace(HandlerNames.DECODER, HandlerNames.INBOUND_CONFIG, new UnconfiguredPipelineHandler.Inbound());
         connection.configurePacketHandler(pipeline);
-        pipeline.addBefore(HandlerNames.PACKET_HANDLER, "rustolia_virtual_inbound", new ChannelInboundHandlerAdapter() {
-            @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
-                // Rust owns gameplay. An injected read can traverse Netty handlers
-                // without invoking the headless NMS gameplay listener.
-                ReferenceCountUtil.release(message);
-            }
-        });
     }
 
     void detach(CraftPlayer player) {
@@ -244,33 +243,33 @@ final class VirtualChannelManager implements AutoCloseable {
         var original = channel.alloc().directBuffer(VarInt.getByteSize(packetId) + length);
         boolean submitted = false;
         try {
-            // The native payload is only valid during the upcall. Keep a private
-            // snapshot for comparison even if the plugin edits its frame in place.
+            // Copy the borrowed FFM bytes before handing the frame to Netty.
             VarInt.write(original, packetId);
             if (length > 0) original.writeBytes(data.reinterpret(length).asByteBuffer());
-            if (loop.inEventLoop()) return channel.intercept(outbound, original);
-            loop.execute(() -> {
+            Runnable start = () -> {
+                // The caller may have timed out while the loop was busy.
+                request.addListener(ignored -> original.release());
+                if (request.isDone()) return;
                 try {
-                    if (request.setUncancellable()) request.setSuccess(channel.intercept(outbound, original));
+                    channel.intercept(outbound, original, request);
                 } catch (Throwable failure) {
-                    request.setFailure(failure);
-                } finally {
-                    original.release();
+                    request.tryFailure(failure);
                 }
-            });
-            submitted = true;
-            try {
-                if (!request.await(5, TimeUnit.SECONDS)) {
-                    request.cancel(false);
-                    return VirtualPlayerChannel.UNCHANGED;
-                }
-            } catch (InterruptedException failure) {
-                request.cancel(false);
-                throw failure;
+            };
+            if (loop.inEventLoop()) {
+                submitted = true;
+                start.run();
+                // A reentrant upcall must never wait on its own event loop.
+                if (!request.isDone()) request.trySuccess(null);
+            } else {
+                loop.execute(start);
+                submitted = true;
+                if (!request.await(5, TimeUnit.SECONDS)) return VirtualPlayerChannel.UNCHANGED;
             }
             if (!request.isSuccess()) throw request.cause();
             return request.getNow();
         } finally {
+            request.cancel(false);
             if (!submitted) original.release();
         }
     }

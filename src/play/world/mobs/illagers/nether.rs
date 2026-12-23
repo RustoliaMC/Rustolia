@@ -362,6 +362,12 @@ impl Goals<'_> {
         let sense = mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) % 20 == 0;
         let neighbors =
             (kind == Kind::Hoglin && !baby && sense).then(|| self.hoglin_neighbors(mob));
+        let hit = mob.attacker.filter(|_| mob.hurt_ticks == 9);
+        if kind == Kind::Piglin
+            && let Some(overflow) = self.sim.piglin_admiration(mob, hit.is_some())
+        {
+            drops.extend(ground.prepare(chunks, ground::Source::Mob(pos), vec![overflow])?);
+        }
         let n = mob.nether.as_mut().unwrap();
         if let Some((piglin, outnumbered)) = neighbors {
             n.nearest_adult_piglin = piglin;
@@ -388,8 +394,7 @@ impl Goals<'_> {
         if kind == Kind::Hoglin && n.repellent.is_some() {
             n.pacified = 200;
         }
-        if mob.hurt_ticks == 9
-            && let Some(id) = mob.attacker
+        if let Some(id) = hit
             && let Some(attacker) = decisions.resolve(id)
         {
             let player = self.sim.players.piglin_player(id);
@@ -398,8 +403,6 @@ impl Goals<'_> {
                 if player.is_some() {
                     n.disabled = 400
                 }
-                n.offhand = None;
-                n.admiring = 0;
                 n.dancing = 0;
             }
             if baby && matches!(kind, Kind::Piglin | Kind::Hoglin) {

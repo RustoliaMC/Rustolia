@@ -174,7 +174,6 @@ fn approve(
     let Some(hook) = &patch.sim.entity_explode_events else {
         return Some((blocks, 0.));
     };
-    let mut allowed: HashSet<_> = blocks.iter().copied().collect();
     let mut chunks = HashMap::new();
     for key in blocks
         .iter()
@@ -205,10 +204,7 @@ fn approve(
         chunks,
         owner: owner.clone(),
     })?;
-    if !(0.0..=1.0).contains(&fraction) || edited.iter().any(|pos| !allowed.remove(pos)) {
-        return None;
-    }
-    Some((edited, fraction))
+    blast::valid_targets(patch, owner, &edited, fraction).then_some((edited, fraction))
 }
 
 fn remove(

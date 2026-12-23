@@ -716,10 +716,8 @@ pub(super) fn exchange_bytes(
         } else {
             0
         },
-        explosion_reply_limit: if matches!(kind, 204 | 231) && id == -1 {
-            // Edited lists use at most eight bytes per twelve-byte input cell.
-            // The input also includes the actor and explosion fields.
-            input.len()
+        explosion_reply_limit: if matches!(kind, 84 | 87 | 99 | 121 | 204 | 231) && id == -1 {
+            crate::live::explosion::reply_limit(input.len())
         } else {
             0
         },

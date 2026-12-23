@@ -2265,7 +2265,6 @@ impl Simulation {
                             illagers.tick(&mut mob, chunks, &village, &decisions)?
                         } else if mob.kind.nether() {
                             let goal = if mob.kind == Kind::Piglin {
-                                self.piglin_admiration(&mut mob);
                                 goal.or_else(|| {
                                     piglin_pickups.wanted(self, &mob, &nearby_items, &block)
                                 })

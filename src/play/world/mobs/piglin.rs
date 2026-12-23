@@ -139,16 +139,23 @@ impl Simulation {
             mob.brain.piglin.angry_at = None;
             mob.brain.piglin.anger_end = -1;
         }
+        // The reset goal tests the identity and timestamp of the hit, even
+        // when the player is outside the retaliation selector's range.
+        let fresh_hit = mob.brain.piglin.hurt_sequence != Some(mob.damage_sequence);
+        if fresh_hit
+            && let Some(id) = mob.attacker
+            && self.clock.rules().universal_anger
+            && self.players.shot_player(id, decisions.live).is_some()
+        {
+            self.universal_anger(mob, decisions);
+            mob.brain.piglin.alert = true;
+            return None;
+        }
         if select
             && mob.hurt_ticks > 0
-            && mob.brain.piglin.hurt_sequence != Some(mob.damage_sequence)
+            && fresh_hit
             && let Some(p) = mob.attacker.and_then(|id| find(mob, id))
         {
-            if self.clock.rules().universal_anger && decisions.entity(p.id).is_none() {
-                self.universal_anger(mob, decisions);
-                mob.brain.piglin.alert = true;
-                return None;
-            }
             mob.brain.piglin.hurt_sequence = Some(mob.damage_sequence);
             target(mob, p.id);
             mob.brain.retaliating = true;
@@ -579,33 +586,43 @@ impl Simulation {
             .map(Pickup::Equip)
     }
 
-    /// Finish a non-currency admiration before the existing offhand timer
-    /// dispatches a barter. Babies never pay for a barter.
-    pub(super) fn piglin_admiration(&self, mob: &mut Mob) {
+    /// Leave only a completed adult payment for the barter timer. Return
+    /// overflow to the owner tick so it can stage a ground drop.
+    pub(super) fn piglin_admiration(&self, mob: &mut Mob, interrupted: bool) -> Option<Item> {
         mob.brain.piglin.ate_recently = mob.brain.piglin.ate_recently.saturating_sub(1);
-        let Some(n) = mob.nether.as_ref() else { return };
-        let Some(stack) = n.offhand.as_ref() else {
-            return;
-        };
-        if n.admiring > 1 || stack.id == INGOT && !n.baby {
-            return;
+        let n = mob.nether.as_mut()?;
+        if interrupted {
+            n.admiring = 0;
+        } else if n.admiring > 1 {
+            return None;
         }
+        let stack = n.offhand.as_ref()?;
+        if stack.id == INGOT && !n.baby {
+            if interrupted {
+                n.offhand = None;
+            }
+            return None;
+        }
+        n.admiring = 0;
+        let stack = n.offhand.take()?;
         let slot = self
             .registry
             .id("minecraft:item", &stack.id)
             .and_then(|id| {
                 self.piglin_interests
-                    .upgrade(&self.registry, mob, stack, id)
+                    .upgrade(&self.registry, mob, &stack, id)
             });
-        let n = mob.nether.as_mut().unwrap();
-        let stack = n.offhand.take().unwrap();
-        n.admiring = 0;
         if let Some(slot) = slot {
             equip(mob, stack, slot);
         } else {
             let max = crate::drops::stack_limit(&stack, &self.registry).unwrap_or(1);
-            store(&mut n.inventory, stack, max);
+            let inventory = &mut mob.nether.as_mut().unwrap().inventory;
+            if !space(inventory, &stack, stack.count, max) {
+                return Some(stack);
+            }
+            store(inventory, stack, max);
         }
+        None
     }
 }
 
@@ -644,6 +661,7 @@ fn accept(mob: &mut Mob, action: Pickup, stack: Item, max: u8) {
         Pickup::Store => store(&mut mob.nether.as_mut().unwrap().inventory, stack, max),
         Pickup::Equip(slot) => equip(mob, stack, slot),
         Pickup::Admire => {
+            mob.persistent |= stack.id != INGOT;
             let n = mob.nether.as_mut().unwrap();
             n.admiring = 119;
             n.offhand = Some(stack);
@@ -874,7 +892,7 @@ fn piglin_ground_loved_items_pay_only_with_ingots_and_upgrade_gear() -> io::Resu
         accept(&mut mob, Pickup::Eat, item("porkchop"), 64);
         assert_eq!(pickup(&mob, "cooked_porkchop"), None);
         for _ in 0..200 {
-            sim.piglin_admiration(&mut mob);
+            assert!(sim.piglin_admiration(&mut mob, false).is_none());
         }
         assert_eq!(pickup(&mob, "cooked_porkchop"), Some(Pickup::Eat));
         for name in ["clock", "golden_sword", "golden_helmet", INGOT] {
@@ -884,14 +902,14 @@ fn piglin_ground_loved_items_pay_only_with_ingots_and_upgrade_gear() -> io::Resu
             assert_eq!(mob.nether.as_ref().unwrap().admiring, 119);
             assert!(pickup(&mob, "bell").is_none());
             mob.nether.as_mut().unwrap().admiring = 1;
-            sim.piglin_admiration(&mut mob);
+            assert!(sim.piglin_admiration(&mut mob, false).is_none());
             assert_eq!(mob.offhand().is_some(), name == INGOT);
         }
         assert_eq!(mob.nether.as_ref().unwrap().inventory, [item("clock")]);
         assert_eq!(mob.equipped_item(0), Some(item("golden_sword")));
         assert_eq!(mob.equipped_item(5), Some(item("golden_helmet")));
         mob.nether.as_mut().unwrap().baby = true;
-        sim.piglin_admiration(&mut mob);
+        assert!(sim.piglin_admiration(&mut mob, false).is_none());
         assert!(mob.offhand().is_none());
         mob.nether.as_mut().unwrap().baby = false;
         assert_eq!(pickup(&mob, "crossbow"), Some(Pickup::Equip(0)));
@@ -1089,6 +1107,153 @@ fn dropped_gear_upgrades_persist_and_return_displaced_items() -> io::Result<()> 
             sim.pickup_action(&skeleton, &Item::new("diamond_boots", 1)?),
             Some(Pickup::Equip(2))
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn interrupted_admiration_preserves_loved_items_without_paying_for_ingots() -> io::Result<()> {
+    alerts::ground_test(true, |sim, live, chunks, key, ground| {
+        let players = sim.players.mob_targets();
+        let attacker = players.iter().find(|p| p.vulnerable).unwrap().id;
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &players, &[]);
+        let air = sim.registry.default_block_state("minecraft:air");
+        let block = |_, _, _| air;
+        let mut goals = illagers::Goals::new(sim, live, &[], &players, &block);
+        let mut gold = nether::Pickups::new(chunks, ground, false);
+        for (name, full) in [
+            ("gold_block", false),
+            ("gold_block", true),
+            ("golden_helmet", false),
+            (INGOT, false),
+        ] {
+            let mut pig = sim.spawn(Kind::Piglin, [40., 64., 40.], false)?;
+            let stack = Item::new(name, 1)?;
+            assert_eq!(sim.piglin_pickup(&pig, &stack), Some(Pickup::Admire));
+            let mut items =
+                ground.prepare(chunks, ground::Source::Mob(pig.pose.pos), vec![stack.clone()])?;
+            items[0].set_pickup_delay(0);
+            ground.publish(items);
+            let items = ground.village_items(chunks);
+            let mut pickups = Pickups::default();
+            assert!(pickups.wanted(sim, &pig, &items, &block).is_some());
+            let item = pickups.0[0].2.clone();
+            sim.state.lock().unwrap().insert(pig);
+            pickups.collect(sim, chunks, ground)?;
+            assert!(!ground.still_present(&item));
+            pig = sim.state.lock().unwrap().by_chunk[&key]
+                .last()
+                .unwrap()
+                .clone();
+            assert_eq!(pig.offhand().as_ref(), Some(&stack));
+            assert_eq!(pig.persistent, name != INGOT);
+            if full {
+                pig.nether.as_mut().unwrap().inventory = vec![Item::new("stone", 64)?; 8];
+            }
+            pig.hurt_ticks = 9;
+            pig.attacker = Some(attacker);
+            let mut drops = Vec::new();
+            goals.nether_tick(
+                &mut pig, chunks, &decisions, None, &mut gold, ground, &mut drops,
+            )?;
+            let n = pig.nether.as_ref().unwrap();
+            assert!(n.offhand.is_none());
+            assert_eq!((n.admiring, n.disabled), (0, 400));
+            assert_eq!(drops.len(), usize::from(full));
+            if full {
+                assert_eq!(drops[0].item(), Some(&stack));
+                assert_eq!(n.inventory.len(), 8);
+            } else if name == "golden_helmet" {
+                assert_eq!(pig.equipped_item(5), Some(stack));
+            } else if name == INGOT {
+                assert!(n.inventory.is_empty());
+            } else {
+                let restored = Mob::load(pig.id, &pig.save())?;
+                assert!(restored.persistent);
+                assert_eq!(restored.nether.unwrap().inventory, [stack]);
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn new_player_hit_resets_universal_anger_once_even_outside_target_range() -> io::Result<()> {
+    alerts::ground_test_with_anger(true, true, |sim, live, chunks, key, _| {
+        let players = sim.players.mob_targets();
+        assert_eq!(players.len(), 2);
+        let attacker = players[0].id;
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &players, &[]);
+        let mut pig = sim.spawn(Kind::ZombifiedPiglin, [40., 114., 40.], false)?;
+        let mut busy = sim.spawn(Kind::ZombifiedPiglin, [41., 114., 40.], false)?;
+        let far = sim.spawn(Kind::ZombifiedPiglin, [40., 132., 40.], false)?;
+        let other = sim.spawn(Kind::Piglin, [41., 114., 40.], false)?;
+        for mob in [&mut pig, &mut busy] {
+            target(mob, attacker);
+            mob.brain.piglin.angry_at = Some([7; 16]);
+        }
+        pig.attacker = Some(attacker);
+        pig.damage_sequence = 1;
+        pig.hurt_ticks = 9;
+        let prior = pig.clone();
+        let block = |_, _, _| sim.registry.default_block_state("minecraft:air");
+        assert!(decisions.combat_target(&pig, attacker).is_none());
+        assert!(sim.piglin_ai(&mut pig, chunks, &block, &players, &decisions).is_none());
+        let mut batch = alerts::Batch::default();
+        batch.observe(&prior, &pig);
+        let mut next = HashMap::from([(key, vec![busy, far, other])]);
+        batch.publish(sim, &mut next, &decisions, &block);
+        for mob in [&pig, &next[&key][0]] {
+            assert_eq!(mob.brain.prey, None);
+            assert_eq!(mob.brain.piglin.angry_at, None);
+            assert!(mob.brain.piglin.anger_end > sim.clock.game_time());
+            assert_eq!(mob.attacker, None);
+        }
+        for mob in &next[&key][1..] {
+            assert!(mob.brain.piglin.anger_end <= sim.clock.game_time());
+        }
+        pig.attacker = Some(attacker);
+        let end = pig.brain.piglin.anger_end;
+        sim.piglin_ai(&mut pig, chunks, &block, &players, &decisions);
+        assert!(!pig.brain.piglin.alert);
+        assert_eq!(pig.brain.piglin.anger_end, end);
+        pig.pose.pos[1] = 64.;
+        // Only the other player is in sight when the next search runs.
+        for _ in 0..200 {
+            if sim.piglin_ai(&mut pig, chunks, &block, &players[1..], &decisions).is_some() {
+                break;
+            }
+        }
+        assert_eq!(pig.brain.prey, Some(players[1].id));
+        pig.damage_sequence += 1;
+        sim.piglin_ai(&mut pig, chunks, &block, &players, &decisions);
+        assert!(pig.brain.piglin.alert && pig.brain.prey.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn ordinary_player_retaliation_keeps_its_target_and_alert_delay() -> io::Result<()> {
+    alerts::owner_test(true, |sim, live, chunks, key| {
+        let players = sim.players.mob_targets();
+        let attacker = players.iter().find(|p| p.vulnerable).unwrap().id;
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &players, &[]);
+        let mut pig = sim.spawn(Kind::ZombifiedPiglin, [40., 64., 40.], false)?;
+        pig.attacker = Some(attacker);
+        pig.damage_sequence = 1;
+        pig.hurt_ticks = 9;
+        let block = |_, _, _| sim.registry.default_block_state("minecraft:air");
+        let selected = sim.piglin_ai(&mut pig, chunks, &block, &players, &decisions);
+        assert_eq!(selected.map(|p| p.id), Some(attacker));
+        assert_eq!(pig.brain.piglin.angry_at, decisions.target_uuid(attacker));
+        let delay = pig.brain.piglin.alert_delay;
+        assert!(pig.brain.piglin.alert && (79..=119).contains(&delay));
+        sim.piglin_ai(&mut pig, chunks, &block, &players, &decisions);
+        assert!(!pig.brain.piglin.alert);
+        assert_eq!(pig.brain.piglin.alert_delay, delay - 1);
         Ok(())
     })
 }

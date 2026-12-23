@@ -4,10 +4,18 @@
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.DefaultChannelPromise;
+import io.netty.handler.codec.DecoderException;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.Promise;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import net.minecraft.network.PacketDecoder;
+import net.minecraft.network.ProtocolInfo;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ServerGamePacketListener;
 import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.network.HandlerNames;
@@ -39,10 +47,9 @@ final class VirtualPlayerChannel extends AbstractChannel {
         this.send = send;
     }
 
-    private static final String INBOUND_CAPTURE = "rustolia_wire_inbound";
     private static final String OUTBOUND_CAPTURE = "rustolia_wire_outbound";
     private static final Set<String> BUILTIN_HANDLERS = Set.of(
-        OUTBOUND_CAPTURE, INBOUND_CAPTURE, "rustolia_virtual_inbound", "rustolia_login_sink",
+        OUTBOUND_CAPTURE, "rustolia_login_sink",
         HandlerNames.SPLITTER, HandlerNames.PREPENDER, HandlerNames.DECODER, HandlerNames.ENCODER,
         HandlerNames.INBOUND_CONFIG, HandlerNames.OUTBOUND_CONFIG, HandlerNames.PACKET_HANDLER,
         HandlerNames.UNBUNDLER, HandlerNames.BUNDLER, HandlerNames.COMPRESS, HandlerNames.DECOMPRESS,
@@ -51,8 +58,9 @@ final class VirtualPlayerChannel extends AbstractChannel {
     private Set<String> baselineNames = Set.of();
     private volatile boolean suppressOutbound;
     private volatile boolean intercepting;
-    private boolean capturingInbound;
-    private byte[] inbound;
+    private ProtocolInfo<ServerGamePacketListener> serverbound;
+    private ProtocolInfo<ClientGamePacketListener> clientbound;
+    private Capture inbound;
 
     void monitor(Consumer<Boolean> enabled) {
         pipeline().addFirst(OUTBOUND_CAPTURE, new ChannelOutboundHandlerAdapter() {
@@ -78,6 +86,7 @@ final class VirtualPlayerChannel extends AbstractChannel {
         });
         baselineNames = Set.copyOf(pipeline().names());
         closeFuture().addListener(ignored -> {
+            if (inbound != null) inbound.trySuccess();
             if (intercepting) enabled.accept(false);
         });
     }
@@ -103,9 +112,17 @@ final class VirtualPlayerChannel extends AbstractChannel {
         ByteBuf original;
         byte[] bytes;
 
-        Capture(ByteBuf original) {
+        Capture(ByteBuf original, Promise<byte[]> result) {
             super(VirtualPlayerChannel.this);
             this.original = original;
+            addListener(done -> {
+                if (done.isSuccess()) result.trySuccess(bytes);
+                else result.tryFailure(done.cause());
+            });
+            result.addListener(done -> {
+                if (inbound == this) inbound = null;
+                this.original = null;
+            });
         }
     }
 
@@ -118,36 +135,78 @@ final class VirtualPlayerChannel extends AbstractChannel {
         return bytes;
     }
 
-    byte[] intercept(boolean outbound, ByteBuf original) {
-        if (outbound) {
-            var capture = new Capture(original);
-            try {
-                // PacketEncoder passes already encoded ByteBufs through unchanged.
-                writeAndFlush(original.copy(), capture);
-                if (capture.cause() != null) throw new IllegalStateException("Virtual outbound write failed", capture.cause());
-                return capture.bytes;
-            } finally {
-                // A handler may forward the write after synchronous interception has ended.
-                capture.original = null;
-            }
+    void playProtocols(ProtocolInfo<ServerGamePacketListener> serverbound,
+                       ProtocolInfo<ClientGamePacketListener> clientbound) {
+        this.serverbound = serverbound;
+        this.clientbound = clientbound;
+        // Keep the NMS decoder and its protocol transitions. Unknown wire
+        // frames still belong to the raw handlers and the native reader.
+        var decoder = pipeline().get(HandlerNames.DECODER);
+        if (decoder != null && decoder.getClass() == PacketDecoder.class) {
+            pipeline().replace(HandlerNames.DECODER, HandlerNames.DECODER, new PacketDecoder<>(serverbound) {
+                @Override protected void decode(ChannelHandlerContext ctx, ByteBuf input, List<Object> out)
+                        throws Exception {
+                    int start = input.readerIndex();
+                    try {
+                        super.decode(ctx, input, out);
+                    } catch (DecoderException | IOException invalid) {
+                        var pending = inbound;
+                        if (pending == null) throw invalid;
+                        input.readerIndex(start);
+                        pending.bytes = capture(input, pending.original);
+                        input.skipBytes(input.readableBytes());
+                        pending.trySuccess();
+                    }
+                }
+            });
         }
-        var pipeline = pipeline();
-        if (pipeline.context(HandlerNames.DECODER) == null) return null;
-        // Insert at the point where the native decoder would see the final bytes.
-        pipeline.addBefore(HandlerNames.DECODER, INBOUND_CAPTURE, new ChannelInboundHandlerAdapter() {
-            @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
-                if (message instanceof ByteBuf data && capturingInbound) inbound = capture(data, original);
-                ReferenceCountUtil.release(message);
-            }
-        });
-        capturingInbound = true;
+    }
+
+    // Called by the connection at packet_handler, after all decoded handlers.
+    @SuppressWarnings("unchecked")
+    void receive(Packet<?> packet) {
+        var pending = inbound;
+        if (pending == null) return;
+        var encoded = alloc().buffer();
         try {
-            pipeline.fireChannelRead(original.copy()).fireChannelReadComplete();
-            return inbound;
+            serverbound.codec().encode(encoded, (Packet<? super ServerGamePacketListener>) packet);
+            pending.bytes = capture(encoded, pending.original);
+            pending.trySuccess();
+        } catch (RuntimeException failure) {
+            pending.tryFailure(failure);
         } finally {
-            capturingInbound = false;
-            inbound = null;
-            if (pipeline.context(INBOUND_CAPTURE) != null) pipeline.remove(INBOUND_CAPTURE);
+            encoded.release();
+        }
+    }
+
+    private Object outboundMessage(ByteBuf original) {
+        var input = original.duplicate();
+        try {
+            var packet = clientbound.codec().decode(input);
+            if (!input.isReadable()) return packet;
+            ReferenceCountUtil.release(packet);
+        } catch (DecoderException invalid) {
+            // Opaque frames can still be edited or dropped by raw handlers.
+        }
+        return original.copy();
+    }
+
+    void intercept(boolean outbound, ByteBuf original, Promise<byte[]> result) {
+        var pending = new Capture(original, result);
+        if (outbound) {
+            writeAndFlush(outboundMessage(original), pending);
+        } else {
+            if (inbound != null || pipeline().context(HandlerNames.DECODER) == null) {
+                pending.trySuccess();
+                return;
+            }
+            inbound = pending;
+            pipeline().fireChannelRead(original.copy()).fireChannelReadComplete();
+        }
+        // An inbound handler can swallow a read without signalling a drop.
+        // Allow deferred forwarding without blocking the shared event loop.
+        if (!pending.isDone()) {
+            eventLoop().schedule(() -> pending.trySuccess(), 250, TimeUnit.MILLISECONDS);
         }
     }
 

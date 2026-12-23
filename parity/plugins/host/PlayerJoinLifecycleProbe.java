@@ -44,6 +44,8 @@ import net.minecraft.network.HandlerNames;
 import net.minecraft.network.VarInt;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.ping.ClientboundPongResponsePacket;
+import net.minecraft.network.protocol.ping.ServerboundPingRequestPacket;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -315,6 +317,7 @@ public final class PlayerJoinLifecycleProbe {
                     "Injected virtual channel must register a non-NULL native interceptor");
                 verifyInterceptResults(arena, packetEvents);
                 packetEvents.action = PacketAction.PASS;
+                verifyDecodedInterception(arena, channel, packetEvents);
                 channel.writeAndFlush(channel.alloc().buffer(3).writeBytes(new byte[] {0x01, 0x23, 0x45}))
                     .syncUninterruptibly();
                 check(traffic.packets.get() == 1 && Arrays.equals(traffic.sent, new byte[] {0x01, 0x23, 0x45}),
@@ -324,6 +327,65 @@ public final class PlayerJoinLifecycleProbe {
             }
             check(traffic.callbacks.getLast() == 0, "Detach must clear the native interceptor");
         }
+    }
+
+    private void verifyDecodedInterception(Arena arena, VirtualPlayerChannel channel, PacketEventsProbe raw)
+            throws Throwable {
+        var seen = new CopyOnWriteArrayList<Long>();
+        channel.eventLoop().submit(() -> {
+            var pipeline = channel.pipeline();
+            pipeline.addBefore(HandlerNames.PACKET_HANDLER, "test_decoded_in", new ChannelInboundHandlerAdapter() {
+                @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
+                    if (!(message instanceof ServerboundPingRequestPacket ping)) {
+                        ctx.fireChannelRead(message);
+                        return;
+                    }
+                    seen.add(ping.getTime());
+                    if (ping.getTime() == 2) {
+                        ctx.executor().execute(() -> ctx.fireChannelRead(new ServerboundPingRequestPacket(42)));
+                    } else if (ping.getTime() != 3) {
+                        ctx.fireChannelRead(message);
+                    }
+                }
+            });
+            pipeline.addAfter(HandlerNames.ENCODER, "test_decoded_out", new ChannelOutboundHandlerAdapter() {
+                @Override public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
+                    if (!(message instanceof ClientboundPongResponsePacket pong)) {
+                        ctx.write(message, promise);
+                        return;
+                    }
+                    seen.add(pong.time());
+                    if (pong.time() == 2) {
+                        ctx.executor().execute(() -> ctx.writeAndFlush(new ClientboundPongResponsePacket(42), promise));
+                    } else if (pong.time() == 3) {
+                        promise.trySuccess();
+                    } else {
+                        ctx.write(message, promise);
+                    }
+                }
+            });
+        }).syncUninterruptibly();
+        var signature = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT);
+        var callback = MemorySegment.ofAddress(traffic.callbacks.getLast());
+        var intercept = Linker.nativeLinker().downcallHandle(callback, signature);
+        for (int outbound = 0; outbound <= 1; outbound++) {
+            int id = outbound == 0 ? 38 : 63;
+            int rewrites = traffic.rewrites.get();
+            var wire = outbound == 0 ? raw.inbound : raw.outbound;
+            int before = wire.size();
+            for (int stamp = 1; stamp <= 3; stamp++) {
+                var bytes = ByteBuffer.allocate(8).putLong(stamp).array();
+                var payload = arena.allocateFrom(JAVA_BYTE, bytes);
+                int result = (int) intercept.invokeExact(ID, outbound, id, payload, bytes.length);
+                check(result == (stamp == 1 ? -1 : stamp == 2 ? 1 : 0), "Decoded interception failed");
+            }
+            check(traffic.rewrites.get() == rewrites + 1 && Arrays.equals(traffic.rewritten,
+                ByteBuffer.allocate(9).put((byte) id).putLong(42).array()), "Decoded edit did not reach Rust");
+            check(wire.size() == before + (outbound == 0 ? 3 : 2) && wire.getLast() == id,
+                "Wire handler ran on the wrong side of the codec");
+        }
+        check(seen.equals(List.of(1L, 2L, 3L, 1L, 2L, 3L)), "Unexpected decoded packet order " + seen);
+        check(traffic.packets.get() == 0, "Interception sent a duplicate packet");
     }
 
     private void verifyInterceptResults(Arena arena, PacketEventsProbe packetEvents) throws Throwable {
