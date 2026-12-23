@@ -110,6 +110,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.DyeColor;
 import org.bukkit.GameRule;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
 import org.bukkit.PortalType;
 import org.bukkit.World;
 import org.bukkit.advancement.Advancement;
@@ -200,6 +201,10 @@ final class PaperExtraEvents {
             case 265 -> switch (subtype) {
                 case 7 -> listening(PlayerFailMoveEvent.getHandlerList());
                 case 8 -> listening(EnderDragonFlameEvent.getHandlerList());
+                case 9 -> listening(EntityLungeEvent.getHandlerList());
+                case 10 -> listening(PlayerNaturallySpawnCreaturesEvent.getHandlerList());
+                case 11 -> listening(PlayerAdvancementCriterionRevokeEvent.getHandlerList());
+                case 12 -> listening(PlayerLoomPatternSelectEvent.getHandlerList());
                 default -> WorldLifecycleEvents.listeningSupplemental(subtype);
             };
             default -> false;
@@ -240,10 +245,59 @@ final class PaperExtraEvents {
             case 265 -> switch (subtype) {
                 case 7 -> dispatchFailMove(host, level, id, input);
                 case 8 -> dispatchDragonFlame(host, level.world, input);
+                case 9, 10, 11, 12 -> dispatchPlayerDecision(host, level, id, subtype, input);
                 default -> WorldLifecycleEvents.dispatchSupplemental(host, level, id, subtype, input);
             };
             default -> null;
         };
+    }
+
+    private static String dispatchPlayerDecision(LiveHost host, RustWorld level, int id, int subtype, ByteBuffer input) {
+        if (!(level.liveEntity(id) instanceof Player player) || !host.ownsEntity(player)) return null;
+        return switch (subtype) {
+            case 9 -> {
+                if (input.remaining() != Integer.BYTES) yield null;
+                var event = entityLunge(host.manager, player, input.getInt());
+                yield event == null ? "allow" : event.isCancelled() ? "cancel" : "value " + event.getLungePower();
+            }
+            case 10 -> {
+                if (input.remaining() != Integer.BYTES) yield null;
+                int radius = input.getInt();
+                if (radius < Byte.MIN_VALUE || radius > Byte.MAX_VALUE) yield null;
+                var event = playerNaturallySpawnCreatures(host.manager, player, (byte) radius);
+                yield event == null ? "allow" : event.isCancelled() ? "cancel" : "value " + event.getSpawnRadius();
+            }
+            case 11 -> {
+                int size = Short.toUnsignedInt(input.getShort());
+                if (size == 0 || size >= input.remaining()) yield null;
+                var key = NamespacedKey.fromString(readText(input, size));
+                if (key == null) yield null;
+                var advancement = host.advancements.get(key);
+                var criterion = readText(input, input.remaining());
+                if (advancement == null || !advancement.getCriteria().contains(criterion)) yield null;
+                var event = playerAdvancementCriterionRevoke(host.manager, player, advancement, criterion);
+                yield event == null ? "allow" : decision(event);
+            }
+            case 12 -> {
+                var view = player.getOpenInventory();
+                if (view == null || !(view.getTopInventory() instanceof LoomInventory loom)) yield null;
+                var key = NamespacedKey.fromString(readText(input, input.remaining()));
+                if (key == null) yield null;
+                var pattern = org.bukkit.Registry.BANNER_PATTERN.get(key);
+                if (pattern == null) yield null;
+                var event = playerLoomPatternSelect(host.manager, player, loom, pattern);
+                if (event == null) yield "allow";
+                var replacement = event.getPatternType();
+                yield event.isCancelled() || replacement == null ? "cancel" : "pattern " + replacement.getKey();
+            }
+            default -> null;
+        };
+    }
+
+    private static String readText(ByteBuffer input, int size) {
+        byte[] bytes = new byte[size];
+        input.get(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static String dispatchFailMove(LiveHost host, RustWorld level, int id, ByteBuffer input) {

@@ -7,6 +7,10 @@ pub type ConductEvents = Arc<dyn Fn(i32, Option<String>) -> Option<String> + Sen
 pub type DragonFlameEvents = Arc<dyn Fn(DragonFlame) -> bool + Send + Sync>;
 pub type LootGenerateEvents =
     Arc<dyn Fn(LootGenerate<'_>, Vec<Item>) -> Option<Vec<Item>> + Send + Sync>;
+pub type LungeEvents = Arc<dyn Fn(GameplayActor, i32) -> Option<i32> + Send + Sync>;
+pub type NaturalSpawnEvents = Arc<dyn Fn(GameplayActor, i32) -> Option<i32> + Send + Sync>;
+pub type CriterionRevokeEvents = Arc<dyn Fn(i32, &str, &str) -> bool + Send + Sync>;
+pub type LoomSelectEvents = Arc<dyn Fn(GameplayActor, &str) -> Option<String> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct PaperEvents {
@@ -14,6 +18,10 @@ pub struct PaperEvents {
     pub conduct: Option<ConductEvents>,
     pub dragon_flame: Option<DragonFlameEvents>,
     pub loot_generate: Option<LootGenerateEvents>,
+    pub lunge: Option<LungeEvents>,
+    pub natural_spawn: Option<NaturalSpawnEvents>,
+    pub criterion_revoke: Option<CriterionRevokeEvents>,
+    pub loom_select: Option<LoomSelectEvents>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

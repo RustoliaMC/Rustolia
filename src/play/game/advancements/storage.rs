@@ -31,6 +31,7 @@ impl Progress {
                 tree: tree.clone(),
                 state: Mutex::new(state),
                 events: settings.advancement_events.clone(),
+                revoke_events: settings.paper_events.criterion_revoke.clone(),
             }),
             tree,
             selected: None,

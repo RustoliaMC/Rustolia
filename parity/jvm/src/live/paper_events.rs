@@ -1,6 +1,8 @@
 use super::{Frame, ScopedFrame, live_access};
-use crate::commands::{Dispatch, exchange_bytes, menu_exchange};
-use rustolia::play::{DragonFlame, FailMove, FailMoveDecision, LootGenerate, PaperEvents};
+use crate::commands::{CRITERION_REVOKE_SUBTYPE, Dispatch, exchange_bytes, menu_exchange};
+use rustolia::play::{
+    DragonFlame, FailMove, FailMoveDecision, GameplayActor, LootGenerate, PaperEvents,
+};
 use rustolia::player_data::Item;
 use std::sync::Arc;
 
@@ -19,6 +21,53 @@ pub(super) fn provider(callback: Dispatch) -> PaperEvents {
                 None => Some(items),
             }
         })),
+        lunge: Some(Arc::new(move |actor, power| {
+            scalar_edit(callback, actor, 9, power)
+        })),
+        natural_spawn: Some(Arc::new(move |actor, radius| {
+            scalar_edit(callback, actor, 10, radius)
+        })),
+        criterion_revoke: Some(Arc::new(move |id, key, criterion| {
+            let Some(world) = live_access().and_then(|live| live.players.dimension(id)) else {
+                return false;
+            };
+            let Ok(size) = u16::try_from(key.len()) else {
+                return false;
+            };
+            let mut fields = size.to_be_bytes().to_vec();
+            fields.extend(key.as_bytes());
+            fields.extend(criterion.as_bytes());
+            player_reply(callback, GameplayActor { world, id }, CRITERION_REVOKE_SUBTYPE, &fields).as_deref()
+                == Some("allow")
+        })),
+        loom_select: Some(Arc::new(move |actor, pattern| {
+            match player_reply(callback, actor, 12, pattern.as_bytes()).as_deref() {
+                Some("allow") => Some(pattern.to_owned()),
+                Some(reply) => reply.strip_prefix("pattern ").map(str::to_owned),
+                None => None,
+            }
+        })),
+    }
+}
+
+fn player_reply(callback: Dispatch, actor: GameplayActor, sub: u8, data: &[u8]) -> Option<String> {
+    let mut input = vec![sub, super::dimensions::code(actor.world)];
+    input.extend(data);
+    let mut lines = exchange_bytes(callback, actor.id, SUPPLEMENTAL, input)?;
+    let decision = lines.pop();
+    if !lines.is_empty()
+        && let Some(live) = live_access()
+    {
+        live.players.plugin_messages(actor.id, lines);
+    }
+    decision
+}
+
+fn scalar_edit(callback: Dispatch, actor: GameplayActor, sub: u8, original: i32) -> Option<i32> {
+    match player_reply(callback, actor, sub, &original.to_be_bytes()).as_deref() {
+        Some("allow") => Some(original),
+        Some(reply) => reply.strip_prefix("value ")?.parse().ok(),
+        None => None,
     }
 }
 

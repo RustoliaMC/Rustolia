@@ -99,7 +99,7 @@ impl Simulation {
         chunks: &mut Chunks,
         live: &TickWorld,
         players: &[Target],
-        caps: &[Cap],
+        spawn_map: &NatureSpawnChunkMap,
     ) -> io::Result<()> {
         let mut attempts = Vec::new();
         for &key in chunks.entity_ticking_keys().iter() {
@@ -109,9 +109,7 @@ impl Simulation {
             if !loaded.editable
                 || loaded.copied
                 || loaded.writing.strong_count() != 0
-                || !caps
-                    .iter()
-                    .any(|p| p.spawning_chunk(key, self.mob_spawn_range))
+                || !spawn_map.contains(key)
             {
                 continue;
             }

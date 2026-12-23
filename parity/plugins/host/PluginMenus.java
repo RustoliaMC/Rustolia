@@ -170,7 +170,7 @@ final class PluginMenus {
         }
     }
 
-    private final class NativeTop extends CraftInventoryCustom {
+    private class NativeTop extends CraftInventoryCustom {
         final InventoryType type;
         NativeView view;
 
@@ -183,6 +183,12 @@ final class PluginMenus {
         @Override public int close() { return closeView(view, Reason.PLUGIN) ? 1 : 0; }
         @Override public java.util.List<org.bukkit.entity.HumanEntity> getViewers() {
             return current(view.player) == view ? java.util.List.of(view.player) : java.util.List.of();
+        }
+    }
+
+    private final class NativeLoomTop extends NativeTop implements org.bukkit.inventory.LoomInventory {
+        NativeLoomTop(Player player, int size) {
+            super(player, InventoryType.LOOM, size);
         }
     }
 
@@ -261,8 +267,10 @@ final class PluginMenus {
         return external.compute(id, (key, view) -> {
             if (view == null || view.token != state.token) {
                 var type = InventoryType.valueOf(state.kind);
+                var top = type == InventoryType.LOOM ? new NativeLoomTop(player, state.slots.length)
+                    : new NativeTop(player, type, state.slots.length);
                 view = new NativeView(player, state.token, state.window,
-                    new NativeTop(player, type, state.slots.length), Component.text(state.title));
+                    top, Component.text(state.title));
             }
             view.refresh(state);
             return view;

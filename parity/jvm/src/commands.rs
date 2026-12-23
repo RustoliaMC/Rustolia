@@ -49,6 +49,7 @@ const COMMAND_BYTES: usize =
     3 * rustolia::protocol_game::ServerboundCommandSuggestionPacket::COMMAND_LIMIT + 1;
 
 const COMMAND_TREE_ACTION: i32 = 273;
+pub(super) const CRITERION_REVOKE_SUBTYPE: u8 = 11;
 
 pub(super) fn provider(dispatch: Dispatch) -> PluginCommands {
     Arc::new(move |id, action| {
@@ -710,7 +711,10 @@ pub(super) fn exchange_bytes(
         18 | 23 | 25 | 26 | 36 | 44 | 45 | 61 | 158 => 8192,
         _ => 1024,
     };
-    if (kind != 253 && FRAME.with_borrow(Option::is_some)) || input.len() > limit {
+    // A plugin can revoke an advancement from another synchronous event.
+    // Preserve the outer exchange while it receives the criterion veto.
+    let can_nest = kind == 253 || (kind == 265 && input.first() == Some(&CRITERION_REVOKE_SUBTYPE));
+    if (!can_nest && FRAME.with_borrow(Option::is_some)) || input.len() > limit {
         return None;
     }
     let length = input.len() as i32;
@@ -2363,6 +2367,23 @@ mod gameplay_tests {
             (id, action, [&[sub, dim][..], body].concat())
         );
     }
+
+    #[test]
+    fn criterion_revoke_can_dispatch_inside_a_plugin_event() {
+        FRAME.set(Some(Exchange {
+            input: vec![42],
+            output: vec!["outer reply".into()],
+            ..Default::default()
+        }));
+        REPLY.set("cancel");
+        let reply = exchange_bytes(dispatch, 42, 265, vec![CRITERION_REVOKE_SUBTYPE, 0]);
+        let outer = FRAME.take().unwrap();
+        assert_eq!(reply, Some(vec!["cancel".into()]));
+        expect(42, 265, CRITERION_REVOKE_SUBTYPE, &[]);
+        assert_eq!(outer.input, [42]);
+        assert_eq!(outer.output, ["outer reply"]);
+    }
+
     fn be(fields: &[i32]) -> Vec<u8> {
         fields.iter().flat_map(|v| v.to_be_bytes()).collect()
     }

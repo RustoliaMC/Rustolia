@@ -1486,18 +1486,38 @@ impl Player {
             return self.lectern_button(session, button);
         }
         if self.menus.active.is_loom() {
-            if button as usize >= self.menus.active.loom_options().len() {
+            let Some(pattern) = self.menus.active.loom_options().get(button as usize) else {
                 return Ok(());
-            }
-            // Paper sends the current slots and data before applying a
-            // pattern selection, including a repeated valid button.
+            };
+            let selection = if let Some(handler) = session.world.paper_events.loom_select.clone() {
+                let pattern = pattern.clone();
+                session.publish(self);
+                let actor = session.slot.actor();
+                let replacement = session
+                    .slot
+                    .on_owner(&session.world.live, move || handler(actor, &pattern))?;
+                replacement.and_then(|pattern| {
+                    self.menus
+                        .active
+                        .loom_options()
+                        .iter()
+                        .position(|option| *option == pattern)
+                        .map(|index| index as u32)
+                })
+            } else {
+                Some(button)
+            };
+            // Restore the client's preview before sending any accepted result.
             self.sync_contents(session)?;
             session
                 .conn
                 .send(menu::SET_DATA, &self.menus.active.loom_data_packet()?)?;
+            let Some(selection) = selection else {
+                return Ok(());
+            };
             let old_selection = self.menus.active.loom_selection();
             let old_result = self.menus.active.container()[3].clone();
-            self.menus.active.select_loom(button)?;
+            self.menus.active.select_loom(selection)?;
             session.prepare_station(&mut self.menus.active, self.menus.station.unwrap_or_default())?;
             if self.menus.active.container()[3] != old_result {
                 let packet = self
@@ -3186,6 +3206,70 @@ fn with_menu_fixture(
     test(&mut player, &mut session)?;
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[test]
+fn loom_button_resyncs_vetoes_and_applies_only_selectable_replacements() -> io::Result<()> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let replacement = Arc::new(std::sync::OnceLock::<String>::new());
+    let settings = PlaySettings {
+        paper_events: crate::play::PaperEvents {
+            loom_select: Some(Arc::new({
+                let replacement = replacement.clone();
+                let calls = Mutex::new(0);
+                move |_, proposed| {
+                    send.send(proposed.to_owned()).unwrap();
+                    let mut calls = calls.lock().unwrap();
+                    *calls += 1;
+                    match *calls {
+                        1 => None,
+                        2 => Some("minecraft:flower".into()),
+                        _ => replacement.get().cloned(),
+                    }
+                }
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    with_menu_session(&settings, |player, session| {
+        let patterns = Arc::new(crate::loom::Patterns::load(session.registry)?);
+        let mut loom = Menu::loom(7, patterns)?;
+        player.inventory[9] = Some(Item::new("white_banner", 1)?);
+        player.inventory[10] = Some(Item::new("red_dye", 1)?);
+        for slot in 4..=5 {
+            let click = Click::new(
+                7,
+                loom.state_id().into(),
+                slot,
+                0,
+                menu::ContainerInput::QuickMove,
+            );
+            loom.click(&mut player.inventory, &click, false, session.registry)?;
+        }
+        let original = loom.loom_options()[0].clone();
+        replacement.set(loom.loom_options()[1].clone()).unwrap();
+        assert!(!loom.loom_options().iter().any(|key| key == "minecraft:flower"));
+        assert!(loom.select_loom(0)?);
+        let selection = loom.loom_selection();
+        let result = loom.container()[3].clone();
+        player.menus.active = loom;
+        player.handle_button(session, &[7, 127])?;
+        assert!(receive.try_recv().is_err());
+        for _ in 0..2 {
+            let state = player.menus.active.state_id();
+            player.handle_button(session, &[7, 0])?;
+            assert_eq!(player.menus.active.loom_selection(), selection);
+            assert_eq!(player.menus.active.container()[3], result);
+            assert_ne!(player.menus.active.state_id(), state);
+        }
+        player.handle_button(session, &[7, 0])?;
+        assert_eq!(player.menus.active.loom_selection(), Some(1));
+        let layers = player.menus.active.container()[3].as_ref().unwrap().banner_patterns()?;
+        assert_eq!(&layers[0].pattern, replacement.get().unwrap());
+        assert_eq!(receive.try_iter().collect::<Vec<_>>(), vec![original; 3]);
+        Ok(())
+    })
 }
 
 #[test]

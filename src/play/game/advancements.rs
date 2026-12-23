@@ -2,6 +2,7 @@
 use super::*;
 use crate::advancements::{Advancements, Definition, Target};
 use crate::nbt::Tag;
+use crate::play::paper_events::CriterionRevokeEvents;
 use crate::triggers::{TriggerContext, TriggerEvent, TriggerId};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -26,6 +27,7 @@ pub(in crate::play) struct LiveProgress {
     tree: Arc<Advancements>,
     state: Mutex<State>,
     events: Option<AdvancementEvents>,
+    revoke_events: Option<CriterionRevokeEvents>,
 }
 
 #[derive(Default)]
@@ -37,7 +39,7 @@ struct State {
     layout_changed: bool,
     first: bool,
     reset_client: bool,
-    granting: HashMap<Target, i64>,
+    tentative: HashMap<Target, Option<i64>>,
     rewards: VecDeque<(usize, AdvancementDecision)>,
     original: Value,
     source: Option<[u8; 32]>,
@@ -98,6 +100,7 @@ impl Progress {
             tree: tree.clone(),
             state: Mutex::new(state),
             events: self.live.events.clone(),
+            revoke_events: self.live.revoke_events.clone(),
         });
         self.tree = tree;
         true
@@ -155,8 +158,8 @@ impl LiveProgress {
             .cloned()
             .unwrap_or_else(|| vec![None; self.tree.nodes[index].criteria.len()]);
         for (at, time) in times.iter_mut().enumerate() {
-            if let Some(granting) = state.granting.get(&(index, at)) {
-                *time = Some(*granting);
+            if let Some(&tentative) = state.tentative.get(&(index, at)) {
+                *time = tentative;
             }
         }
         Some((self.tree.nodes[index].complete(&times), times))
@@ -193,12 +196,12 @@ impl LiveProgress {
     }
 
     // All edits run on the entity owner. A listener may inspect progress or
-    // change another criterion while a grant is being decided.
+    // change another criterion while a proposal is being decided.
     fn change(&self, id: i32, target: Target, grant: bool) -> Option<Option<AdvancementDecision>> {
         let node = &self.tree.nodes[target.0];
         self.tree.get(&node.id)?;
         let mut state = self.state.lock().unwrap();
-        if state.granted(target) == grant || state.granting.contains_key(&target) {
+        if state.granted(target) == grant || state.tentative.contains_key(&target) {
             return None;
         }
         let awarded = grant.then(|| {
@@ -207,22 +210,35 @@ impl LiveProgress {
                 .unwrap_or_default()
                 .as_millis() as i64
         });
-        if let Some(time) = awarded
-            && self.events.is_some()
-        {
-            state.granting.insert(target, time);
+        if self.listens_to_change(grant) {
+            state.tentative.insert(target, awarded);
             drop(state);
-            let reservation = GrantReservation(self, target);
-            let decision = self.event(id, &node.id, Some(&node.criteria[target.1]));
-            drop(reservation);
-            if matches!(decision, AdvancementDecision::Cancel) {
+            let reservation = CriterionReservation(self, Some(target));
+            let criterion = &node.criteria[target.1];
+            let allowed = if grant {
+                !matches!(
+                    self.event(id, &node.id, Some(criterion)),
+                    AdvancementDecision::Cancel
+                )
+            } else {
+                self.revoke_events.as_ref().unwrap()(id, &node.id, criterion)
+            };
+            if !allowed {
                 return None;
             }
-            state = self.state.lock().unwrap();
+            state = reservation.finish();
         }
         let done = state.record(node, target, awarded);
         drop(state);
         Some(done.then(|| self.event(id, &node.id, None)))
+    }
+
+    fn listens_to_change(&self, grant: bool) -> bool {
+        if grant {
+            self.events.is_some()
+        } else {
+            self.revoke_events.is_some()
+        }
     }
 
     fn event(&self, id: i32, key: &str, criterion: Option<&str>) -> AdvancementDecision {
@@ -234,11 +250,21 @@ impl LiveProgress {
     }
 }
 
-struct GrantReservation<'a>(&'a LiveProgress, Target);
+struct CriterionReservation<'a>(&'a LiveProgress, Option<Target>);
 
-impl Drop for GrantReservation<'_> {
+impl<'a> CriterionReservation<'a> {
+    fn finish(mut self) -> std::sync::MutexGuard<'a, State> {
+        let mut state = self.0.state.lock().unwrap();
+        state.tentative.remove(&self.1.take().unwrap());
+        state
+    }
+}
+
+impl Drop for CriterionReservation<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().granting.remove(&self.1);
+        if let Some(target) = self.1 {
+            self.0.state.lock().unwrap().tentative.remove(&target);
+        }
     }
 }
 
@@ -321,13 +347,13 @@ impl Player {
         }
         let live = progress.live.clone();
         let id = session.slot.id;
-        let edit = if grant && live.events.is_some() {
+        let edit = if live.listens_to_change(grant) {
             if session.player_details {
                 session.slot.refresh_details(self.details());
             }
             session
                 .slot
-                .on_owner(&session.world.live, move || live.change(id, target, true))?
+                .on_owner(&session.world.live, move || live.change(id, target, grant))?
         } else {
             live.change(id, target, grant)
         };
@@ -562,6 +588,7 @@ fn cancelled_advancement_grant_discards_tentative_progress() {
             assert_eq!(criterion, Some("criterion"));
             AdvancementDecision::Cancel
         })),
+        revoke_events: None,
     });
     observed.set(Arc::downgrade(&live)).unwrap();
     assert!(!live.plugin_change(1, "test:advancement", "criterion", true));
@@ -570,6 +597,78 @@ fn cancelled_advancement_grant_discards_tentative_progress() {
     assert!(state.pending.is_empty());
     assert!(state.rewards.is_empty());
     assert!(!state.dirty);
+}
+
+#[test]
+fn criterion_revoke_veto_restores_progress_for_command_and_plugin_paths() -> io::Result<()> {
+    use std::sync::{OnceLock, Weak};
+
+    let observed: Arc<OnceLock<Weak<LiveProgress>>> = Arc::default();
+    let listener = observed.clone();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let revoke_events: CriterionRevokeEvents = Arc::new(move |id, key, criterion| {
+        assert!(crate::scheduler::TickWorld::is_worker());
+        assert_eq!(criterion, "criterion");
+        let live = listener.get().unwrap().upgrade().unwrap();
+        assert_eq!(live.snapshot(key), Some((false, vec![None])));
+        assert!(!live.plugin_change(id, key, criterion, true));
+        assert!(!live.plugin_change(id, key, criterion, false));
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 2
+    });
+    let settings = PlaySettings {
+        advancements: Some(Arc::new(Advancements::single_test_definition())),
+        paper_events: crate::play::PaperEvents {
+            criterion_revoke: Some(revoke_events),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    containers::with_menu_session(&settings, |player, session| {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("rustolia.copy"), crate::level::COPY_MARKER)?;
+        let profile = Profile {
+            name: "Progress".into(),
+            id: [1; 16],
+            properties: Vec::new(),
+        };
+        let store = crate::player_data::PlayerStore::open_disposable(root.path())?;
+        let data = crate::player_data::PlayerData::new_creative(
+            &profile.name,
+            profile.id,
+            Default::default(),
+        )?;
+        let progress = Progress::load(&store, &profile, &data, &settings).unwrap();
+        let key = "test:advancement";
+        let live = progress.live.clone();
+        observed.set(Arc::downgrade(&live)).unwrap();
+        {
+            let mut state = live.state.lock().unwrap();
+            state.record(&progress.tree.nodes[0], (0, 0), Some(1234));
+            state.dirty = false;
+            state.layout_changed = false;
+            state.pending.clear();
+        }
+        player.advancements = Some(progress);
+        assert!(!player.change_advancement(session, key, None, false)?);
+        assert_eq!(live.snapshot(key), Some((true, vec![Some(1234)])));
+        let id = session.slot.id;
+        let plugin = live.clone();
+        assert!(!session.slot.on_owner(&session.world.live, move || {
+            plugin.plugin_change(id, key, "criterion", false)
+        })?);
+        assert_eq!(live.snapshot(key), Some((true, vec![Some(1234)])));
+        {
+            let state = live.state.lock().unwrap();
+            assert!(state.tentative.is_empty() && state.pending.is_empty() && state.rewards.is_empty());
+            assert!(!state.dirty && !state.layout_changed);
+        }
+        assert!(player.change_advancement(session, key, Some("criterion"), false)?);
+        assert_eq!(live.snapshot(key), Some((false, vec![None])));
+        let state = live.state.lock().unwrap();
+        assert!(state.tentative.is_empty() && state.pending.contains(&0));
+        assert!(state.dirty && state.layout_changed);
+        Ok(())
+    })
 }
 
 #[test]
@@ -582,6 +681,7 @@ fn datapack_advancements_progress_survives_a_reindexed_reload() {
             tree: tree.clone(),
             state: Mutex::new(state),
             events: None,
+            revoke_events: None,
         }),
         tree: tree.clone(),
         selected: Some(0),
@@ -655,6 +755,7 @@ fn live_inventory_trigger_checks_player_location_and_stack() -> io::Result<()> {
             tree: tree.clone(),
             state: Default::default(),
             events: None,
+            revoke_events: None,
         });
         player.advancements = Some(Progress {
             tree,

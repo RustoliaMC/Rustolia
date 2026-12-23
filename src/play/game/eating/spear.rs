@@ -94,14 +94,16 @@ impl world::Hit {
     }
 }
 
-fn lunge(level: u8, food: i32, blocked: bool, rotation: [f32; 2]) -> Option<([f64; 3], f32)> {
-    if blocked || level == 0 || food <= 6 {
-        return None;
-    }
-    let level = level.min(3);
+fn lunge_effects(power: i32, rotation: [f32; 2]) -> ([f64; 3], f32, i32) {
     let [x, _, z] = crate::targeting::view_vector(rotation);
-    let power = 0.458 * f64::from(level);
-    Some(([x * power, 0., z * power], 4. * f32::from(level)))
+    let additional_levels = power.wrapping_sub(1);
+    let impulse = f64::from(0.458_f32 + 0.458_f32 * additional_levels as f32);
+    let exhaustion = 4. + 4. * additional_levels as f32;
+    (
+        [x * impulse, 0., z * impulse],
+        exhaustion,
+        additional_levels.clamp(0, 2) + 1,
+    )
 }
 
 impl Player {
@@ -120,23 +122,33 @@ impl Player {
         } else {
             self.life.state.food
         };
-        let Some((impulse, exhaustion)) = lunge(level, food, blocked, self.pose.rotation) else {
-            return Ok(());
-        };
-        if hazards::Contact::at(session, self, false)?.water {
+        if blocked || level == 0 || food <= 6 || hazards::Contact::at(session, self, false)?.water {
             return Ok(());
         }
         let Some(item) = self.inventory[self.selected].as_ref() else {
             return Ok(());
         };
+        let mut power = i32::from(level);
+        if let Some(handler) = session.world.paper_events.lunge.clone() {
+            session.publish(self);
+            let actor = session.slot.actor();
+            let Some(replacement) = session
+                .slot
+                .on_owner(&session.world.live, move || handler(actor, power))?
+            else {
+                return Ok(());
+            };
+            power = replacement;
+        }
+        let (impulse, exhaustion, sound_level) = lunge_effects(power, self.pose.rotation);
         let limit = crate::menu::metadata(session.registry, item)?.max_damage;
         let movement = self.attack.known_movement();
         self.wear_equipment(session, self.selected, 1, limit)?;
         if self.vulnerable() {
-            self.exhaust(session, "ATTACK", exhaustion)?;
+            self.exhaust(session, "ENCHANTMENT_EFFECT", exhaustion)?;
         }
         session.tracked_motion(std::array::from_fn(|i| movement[i] + impulse[i]), true)?;
-        let key = format!("minecraft:item.spear.lunge_{}", level.min(3));
+        let key = format!("minecraft:item.spear.lunge_{sound_level}");
         if let Some(sound) = session.registry.id("minecraft:sound_event", &key) {
             session.world.effects.sound_at(
                 self.pose.pos,
@@ -498,12 +510,40 @@ mod tests {
     }
 
     #[test]
-    fn lunge_requires_food_and_clear_stance() {
-        assert!(lunge(1, 6, false, [0.; 2]).is_none());
-        assert!(lunge(1, 7, true, [0.; 2]).is_none());
-        assert!(lunge(0, 7, false, [0.; 2]).is_none());
-        let ([_, y, z], cost) = lunge(3, 7, false, [0.; 2]).unwrap();
-        assert_eq!((y, cost), (0., 12.));
-        assert!((z - 1.374).abs() < 1e-5);
+    fn spear_lunge_veto_and_replacement_apply_before_costs() -> io::Result<()> {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let settings = PlaySettings {
+            paper_events: crate::play::PaperEvents {
+                lunge: Some(Arc::new({
+                    let calls = calls.clone();
+                    move |_, power| {
+                        let mut calls = calls.lock().unwrap();
+                        calls.push(power);
+                        (calls.len() == 2).then_some(5)
+                    }
+                })),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        containers::with_menu_session(&settings, |player, session| {
+            player.abilities = PlayerAbilities::new(GameMode::Survival);
+            player.inventory[0] = Some(Item::new("diamond_spear", 1)?);
+            player.life.state.food = 6;
+            player.spear_lunge(session, 2)?;
+            assert!(calls.lock().unwrap().is_empty());
+            player.life.state.food = 7;
+            player.spear_lunge(session, 2)?;
+            assert_eq!(player.inventory[0].as_ref().unwrap().damage(), 0);
+            assert_eq!(player.life.state.exhaustion, 0.);
+            player.spear_lunge(session, 2)?;
+            assert_eq!(player.inventory[0].as_ref().unwrap().damage(), 1);
+            assert_eq!(player.life.state.exhaustion, 20.);
+            assert_eq!(*calls.lock().unwrap(), [2, 2]);
+            let ([_, y, z], cost, sound) = lunge_effects(5, [0.; 2]);
+            assert_eq!((y, cost, sound), (0., 20., 3));
+            assert!((z - 2.29).abs() < 1e-5);
+            Ok(())
+        })
     }
 }

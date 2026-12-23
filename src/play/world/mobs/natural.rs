@@ -301,7 +301,6 @@ fn natural_and_generated_residents_debit_their_own_categories() -> io::Result<()
     use crate::mobs::SpawnOrigin::{ChunkGen, Natural, SpawnerEgg};
     let mut cap = Cap {
         center: ChunkPos::new(0, 0),
-        view_radius: 32,
         tick_radius: 3,
         remaining: [2; CATEGORIES.len()],
     };
@@ -382,7 +381,6 @@ const CAP_RADIUS: i32 = 8;
 
 struct Cap {
     center: ChunkPos,
-    view_radius: u8,
     tick_radius: u8,
     remaining: [usize; CATEGORIES.len()],
 }
@@ -409,14 +407,55 @@ impl Cap {
             .max(self.center.z.abs_diff(cell.z))
             <= u32::from(self.tick_radius)
     }
+}
 
-    fn spawning_chunk(&self, cell: ChunkPos, range: i8) -> bool {
-        NatureSpawnChunkMap::in_range(
-            self.center,
-            cell,
-            default_spawn_radius(range, self.view_radius),
-        )
+fn natural_spawn_map(
+    players: impl Iterator<Item = (i32, ChunkPos, u8)>,
+    range: i8,
+    mut decide: impl FnMut(i32, i32) -> Option<i32>,
+) -> NatureSpawnChunkMap {
+    let mut map = NatureSpawnChunkMap::default();
+    for (id, center, view) in players {
+        if let Some(radius) = decide(id, default_spawn_radius(range, view)) {
+            map.add_player(
+                center,
+                false,
+                Some(SpawnRadiusEvent { radius, cancelled: false }),
+            );
+        }
     }
+    map.build();
+    map
+}
+
+#[test]
+fn natural_spawn_map_uses_each_players_cancellation_and_edited_radius() {
+    let mut seen = Vec::new();
+    let cancelled = ChunkPos::new(-20, 0);
+    let shrunk = ChunkPos::new(0, 0);
+    let expanded = ChunkPos::new(20, 0);
+    let negative = ChunkPos::new(40, 0);
+    let map = natural_spawn_map(
+        [(1, cancelled, 4), (2, shrunk, 6), (3, expanded, 2), (4, negative, 10)]
+            .into_iter(),
+        7,
+        |id, radius| {
+            seen.push((id, radius));
+            match id {
+                1 => None,
+                2 => Some(1),
+                3 => Some(12),
+                _ => Some(-1),
+            }
+        },
+    );
+    assert_eq!(seen, [(1, 4), (2, 6), (3, 2), (4, 7)]);
+    assert!(!map.contains(cancelled));
+    assert!(!map.contains(negative));
+    assert!(map.contains(ChunkPos::new(1, 0)));
+    assert!(!map.contains(ChunkPos::new(1, 1)));
+    assert!(map.contains(ChunkPos::new(28, 0)));
+    assert!(!map.contains(ChunkPos::new(29, 0)));
 }
 
 fn count_column(caps: &[Cap], key: ChunkPos, accessible: impl FnOnce() -> bool) -> bool {
@@ -428,13 +467,11 @@ fn caps_count_the_same_residents_across_an_owner_seam() {
     let mut caps = [
         Cap {
             center: ChunkPos::new(7, 0),
-            view_radius: 8,
             tick_radius: 8,
             remaining: [3; CATEGORIES.len()],
         },
         Cap {
             center: ChunkPos::new(8, 0),
-            view_radius: 8,
             tick_radius: 8,
             remaining: [3; CATEGORIES.len()],
         },
@@ -520,34 +557,68 @@ impl Simulation {
         random: &mut Option<farming::FastRandom>,
     ) -> io::Result<()> {
         let rules = self.clock.rules();
+        if !self.natural_spawning || !rules.spawn_mobs {
+            return Ok(());
+        }
+        let world = self.gateway_world.get().and_then(Weak::upgrade);
+        if world.as_ref().is_some_and(|world| {
+            let settings = world.runtime_settings.read().unwrap();
+            !settings.animals
+                && (!settings.monsters
+                    || !rules.spawn_monsters
+                    || self.difficulty() == Difficulty::Peaceful)
+        }) {
+            return Ok(());
+        }
         let limits = self.natural_spawn_limits(&rules, redstone_time);
-        let thunder = rules.spawn_mobs && self.thundering();
+        let thunder = self.thundering();
         let spawning = limits.iter().any(|&n| n != 0);
-        if !spawning && !thunder {
+        let handler = world
+            .as_ref()
+            .and_then(|world| world.paper_events.natural_spawn.as_ref());
+        if !spawning && !thunder && handler.is_none() {
             return Ok(());
         }
         let (players, radii) = self.players.spawn_targets();
+        if players.is_empty() {
+            return Ok(());
+        }
         let mut caps: Vec<_> = players
             .iter()
-            .zip(radii)
-            .map(|(p, [view_radius, _, tick_radius, _])| {
+            .zip(&radii)
+            .map(|(p, &[_, _, tick_radius, _])| {
                 let [x, _, z] = p.pos.map(|n| n.floor() as i32);
                 let center = ChunkPos::new(x >> 4, z >> 4);
                 Cap {
                     center,
-                    view_radius,
                     tick_radius,
                     remaining: limits,
                 }
             })
             .collect();
-        if caps.is_empty() {
-            return Ok(());
-        }
+        // Only this region's players contribute to its spawning chunk map.
+        // Neighboring players still contribute to distance checks and mob caps.
+        let spawn_map = natural_spawn_map(
+            players
+                .iter()
+                .zip(&caps)
+                .zip(radii)
+                .filter_map(|((player, cap), [view, ..])| {
+                    self.players.owns_entity(player.id).then_some((player.id, cap.center, view))
+                }),
+            self.mob_spawn_range,
+            |id, radius| match handler {
+                Some(event) => event(
+                    crate::play::GameplayActor { world: self.dimension, id },
+                    radius,
+                ),
+                None => Some(radius),
+            },
+        );
         // ServerChunkCache.tickSpawningChunk runs thunder before the
         // monster cap and border checks, in Peaceful difficulty as well.
         if thunder {
-            self.tick_thunder(chunks, live, &players, &caps)?;
+            self.tick_thunder(chunks, live, &players, &spawn_map)?;
         }
         if !spawning {
             return Ok(());
@@ -564,18 +635,6 @@ impl Simulation {
             let min = f64::from(n << 4);
             min >= center - half && min + 15. < center + half
         };
-        let mut spawn_map = NatureSpawnChunkMap::default();
-        for cap in &caps {
-            spawn_map.add_player(
-                cap.center,
-                false, // spawn_targets has already excluded spectators.
-                Some(SpawnRadiusEvent {
-                    radius: default_spawn_radius(self.mob_spawn_range, cap.view_radius),
-                    cancelled: false,
-                }),
-            );
-        }
-        spawn_map.build();
         let mut ticking: Vec<_> = chunks
             .entity_ticking_keys()
             .iter()

@@ -82,7 +82,8 @@ impl NatureSpawnChunkMap {
         out.extend(chunks.into_iter().filter(|chunk| self.contains(pos(chunk))));
     }
 
-    pub(crate) fn in_range(center: ChunkPos, pos: ChunkPos, radius: i32) -> bool {
+    #[cfg(test)]
+    fn in_range(center: ChunkPos, pos: ChunkPos, radius: i32) -> bool {
         let x = pos.x.wrapping_sub(center.x);
         let z = pos.z.wrapping_sub(center.z);
         (-radius..=radius).contains(&x)
