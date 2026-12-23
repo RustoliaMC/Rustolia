@@ -66,6 +66,9 @@ final class GrowthProbe implements Listener {
             changes.remove(1);
             changes.getFirst().setBlockData(Blocks.SPRUCE_LOG.defaultBlockState().asBlockData());
         }
+        if (species == TreeType.ACACIA && actor != null) {
+            changes.add(RustWorld.anchoredSnapshot(block(17, 66), Blocks.STONE.defaultBlockState(), true));
+        }
         event.setCancelled(species == TreeType.BIG_TREE || species == TreeType.BIRCH || species == TreeType.REDWOOD);
         events.append('G');
     }
@@ -86,6 +89,12 @@ final class GrowthProbe implements Listener {
             blocks.getLast().setBlockData(Blocks.SPRUCE_LEAVES.defaultBlockState().asBlockData());
             Collections.reverse(blocks);
             event.setCancelled(false);
+        } else if (species == TreeType.ACACIA) {
+            if (blocks.size() != 4 || blocks.getLast().getType() != Material.STONE)
+                throw new AssertionError("Missing added snapshot");
+            blocks.remove(1);
+            blocks.set(0, RustWorld.anchoredSnapshot(sapling, Blocks.DIRT.defaultBlockState(), true));
+            Collections.reverse(blocks);
         } else if (species == TreeType.MEGA_REDWOOD) {
             event.setCancelled(true);
         }
@@ -129,7 +138,10 @@ final class GrowthProbe implements Listener {
         probe.check(player, 5, TreeType.MEGA_REDWOOD, "GF", "cancel");
         probe.check(player, 6, TreeType.MEGA_PINE, "GF", "allow");
         probe.check(null, 7, TreeType.ACACIA, "G", "allow");
-        probe.check(player, 7, TreeType.ACACIA, "GF", "allow");
+        probe.check(player, 7, TreeType.ACACIA, "GF",
+            "blocks 00000011004200000002%08x00000010004100000002%08x0000000f004000000002%08x".formatted(
+                Block.getId(Blocks.STONE.defaultBlockState()), Block.getId(Blocks.OAK_LEAVES.defaultBlockState()),
+                Block.getId(Blocks.DIRT.defaultBlockState())));
         probe.check(null, 8, TreeType.DARK_OAK, "G", "allow");
         probe.check(player, 8, TreeType.DARK_OAK, "GF", "allow");
         probe.check(null, 9, TreeType.PALE_OAK, "G", "allow");

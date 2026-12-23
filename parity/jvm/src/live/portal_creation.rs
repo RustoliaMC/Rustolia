@@ -3,19 +3,19 @@
 use super::{Frame, live_access};
 use crate::commands::Dispatch;
 use rustolia::chunk_wire::ChunkIds;
-use rustolia::play::{PortalCreateEvent, PortalCreateEvents, PortalCreateReason};
+use rustolia::play::{GrowthChange, PortalCreateEvent, PortalCreateEvents, PortalCreateReason};
 use std::collections::HashSet;
 use std::sync::Arc;
 
 // A 21x21 interior plus the four rim strips (no corners).
-const MAX_BLOCKS: usize = 21 * 21 + 4 * 21;
+pub(crate) const MAX_BLOCKS: usize = 21 * 21 + 4 * 21;
 pub(crate) const MAX_INPUT: usize = 8 + 16 * MAX_BLOCKS;
 
 pub(super) fn provider(callback: Dispatch) -> PortalCreateEvents {
-    Arc::new(move |event| dispatch(event, callback) == Some(true))
+    Arc::new(move |event| dispatch(event, callback))
 }
 
-fn dispatch(event: PortalCreateEvent, callback: Dispatch) -> Option<bool> {
+fn dispatch(event: PortalCreateEvent, callback: Dispatch) -> Option<Vec<GrowthChange>> {
     use PortalCreateReason::{Fire, NetherPair};
     let count = event.blocks.len();
     if !(16..=MAX_BLOCKS).contains(&count) {
@@ -23,7 +23,7 @@ fn dispatch(event: PortalCreateEvent, callback: Dispatch) -> Option<bool> {
     }
     let live = live_access()?;
     let dimension = i32::from(super::dimensions::code(event.dimension));
-    let frame = Frame::in_world(&live, dimension, &event.owner, event.chunks)?;
+    let frame = Frame::in_world(&live, dimension, &event.owner, event.chunks.clone())?;
     let (reason, sender) = match (event.reason, event.player) {
         (Fire, Some(uuid)) => {
             let player = live.players.get(uuid)?;
@@ -44,14 +44,23 @@ fn dispatch(event: PortalCreateEvent, callback: Dispatch) -> Option<bool> {
     data.extend(((dimension << 8) | reason).to_be_bytes());
     data.extend((count as i32).to_be_bytes());
     let mut positions = HashSet::with_capacity(count);
-    for (pos, state) in event.blocks {
+    for &(pos, ref state) in &event.blocks {
         if !frame.captures(pos) || !positions.insert(pos) {
             return None;
         }
         for coordinate in pos {
             data.extend(coordinate.to_be_bytes());
         }
-        data.extend(live.registry.block_id(&state)?.to_be_bytes());
+        data.extend(live.registry.block_id(state)?.to_be_bytes());
     }
-    Some(frame.event_reply(&live.players, callback, sender, 78, data)? == "allow")
+    let reply = frame.event_reply(&live.players, callback, sender, 78, data)?;
+    match event.reason {
+        Fire => (reply == "allow").then_some(event.blocks),
+        NetherPair => {
+            super::growth::resolve_blocks(event.blocks, &reply, MAX_BLOCKS, |pos, id, original| {
+                super::growth::captures_block(&event.chunks, pos).then_some(())?;
+                super::growth::edit_state(&live, id, original)
+            })
+        }
+    }
 }

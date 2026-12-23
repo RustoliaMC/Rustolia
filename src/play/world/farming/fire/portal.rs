@@ -93,7 +93,8 @@ pub(super) fn offer(
         blocks,
         chunks: snapshots,
         owner,
-    }))
+    })
+    .is_some())
 }
 
 pub(super) fn create(

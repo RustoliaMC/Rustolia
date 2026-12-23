@@ -3,6 +3,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
@@ -42,6 +43,26 @@ final class GrowthEvents {
                 for (int value : retained) packed.append(hex.toHexDigits(value, 7));
                 return packed.toString();
             }
+        }
+        return reply.toString();
+    }
+
+    static String blockList(LiveHost host, org.bukkit.World world, List<BlockState> blocks, int limit) {
+        if (blocks.size() > limit) return "cancel";
+        var hex = HexFormat.of();
+        var reply = new StringBuilder("blocks ");
+        for (var snapshot : blocks) {
+            if (snapshot == null || !snapshot.isPlaced() || snapshot.getWorld() != world
+                || !(snapshot.getBlockData() instanceof CraftBlockData data)) return "cancel";
+            int x = snapshot.getX(), y = snapshot.getY(), z = snapshot.getZ();
+            if (y < world.getMinHeight() || y >= world.getMaxHeight()
+                || y < Short.MIN_VALUE || y > Short.MAX_VALUE
+                || !host.owns(world, x >> 4, z >> 4)) return "cancel";
+            var state = data.getState();
+            int id = Block.getId(state);
+            if (id < 0 || Block.stateById(id) != state) return "cancel";
+            reply.append(hex.toHexDigits(x)).append(hex.toHexDigits((short) y))
+                .append(hex.toHexDigits(z)).append(hex.toHexDigits(id));
         }
         return reply.toString();
     }
@@ -123,14 +144,15 @@ final class GrowthEvents {
                 host.manager.callEvent(event);
                 cancelled = event.isCancelled();
             }
-            if (cancelled || changes.size() > count) return "cancel";
+            if (cancelled || changes.size() > MAX_CHANGES) return "cancel";
+            if (changes.size() > count || changes.stream().anyMatch(snapshot -> !originals.containsKey(snapshot)))
+                return blockList(host, world, changes, MAX_CHANGES);
             boolean edited = changes.size() != count;
             int[] retained = new int[changes.size()];
             for (int i = 0; i < changes.size(); i++) {
                 var snapshot = changes.get(i);
-                // Identity removal rejects both foreign and repeated snapshots.
                 var original = originals.remove(snapshot);
-                if (original == null) return "cancel";
+                if (original == null) return blockList(host, world, changes, MAX_CHANGES);
                 var state = ((CraftBlockData) snapshot.getBlockData()).getState();
                 int id = Block.getId(state);
                 if (id < 0 || id > 0xffff || Block.stateById(id) != state) return "cancel";

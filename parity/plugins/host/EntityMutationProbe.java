@@ -185,6 +185,41 @@ final class EntityMutationProbe {
             check("target 34".equals(TargetEvents.dispatch(host, bytes.array(), bytes.writerIndex())));
             doReturn(false).when(level).ownsLiving(third);
             check("cancel".equals(TargetEvents.dispatch(host, bytes.array(), bytes.writerIndex())));
+            bytes.clear();
+            var itemId = UUID.randomUUID();
+            var redirection = mock(org.bukkit.entity.Item.class);
+            doReturn(36).when(redirection).getEntityId();
+            doReturn(UUID.randomUUID()).when(redirection).getUniqueId();
+            doReturn(world).when(redirection).getWorld();
+            doReturn(true).when(redirection).isValid();
+            doReturn(redirection).when(level).liveEntity(36);
+            doReturn(true).when(host).owns(world, 0, 0);
+            var selection = new java.util.concurrent.atomic.AtomicInteger();
+            doAnswer(call -> {
+                var event = call.<org.bukkit.event.entity.EntityTargetEvent>getArgument(0);
+                check(event.getClass() == org.bukkit.event.entity.EntityTargetEvent.class);
+                check(event.getEntity() instanceof org.bukkit.entity.Allay);
+                check(event.getReason() == org.bukkit.event.entity.EntityTargetEvent.TargetReason.CLOSEST_ENTITY);
+                check(event.getTarget() instanceof org.bukkit.entity.Item drop && drop.getUniqueId().equals(itemId));
+                switch (selection.incrementAndGet()) {
+                    case 1 -> event.setCancelled(true);
+                    case 2 -> event.setTarget(redirection);
+                    case 3 -> event.setTarget(player);
+                }
+                return null;
+            }).when(host.manager).callEvent(any(org.bukkit.event.entity.EntityTargetEvent.class));
+            bytes.writeByte(1).writeByte(0).writeByte(3).writeInt(35);
+            bytes.writeUUID(itemId);
+            bytes.writeDouble(0).writeDouble(65).writeDouble(0).writeZero(24);
+            bytes.writeShort(0).writeByte(0).writeBoolean(false);
+            net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.encode(bytes,
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE));
+            bytes.writeByte(0).writeInt(33).writeUUID(UUID.randomUUID());
+            bytes.writeInt(types.getId(net.minecraft.world.entity.EntityTypes.ALLAY));
+            bytes.writeDouble(0).writeDouble(65).writeDouble(0).writeZero(32).writeFloat(20);
+            for (String expected : new String[] {"cancel", "target 36", "clear", "target 35"}) {
+                check(expected.equals(TargetEvents.dispatch(host, bytes.array(), bytes.writerIndex())));
+            }
         } finally {
             bytes.release();
         }

@@ -204,7 +204,7 @@ impl Player {
                 _ => {}
             }
         }
-        if placed.is_some() {
+        let release = if placed.is_some() {
             let shot = crate::thrown::Thrown::firework(
                 id,
                 rocket.uuid,
@@ -220,10 +220,22 @@ impl Player {
                 self.force_held_slot(session, slot)?;
                 return Ok(false);
             }
+            Ok(())
         } else {
             self.life.rockets.push(rocket);
             session.slot.publish_rockets(&self.life.rockets);
-        }
+            self.stats
+                .increment(session, statistics::USED, &original.id, 1);
+            let body = self.geometry().body(self.pose.pos);
+            let center = std::array::from_fn(|i| (body.min[i] + body.max[i]) * 0.5);
+            session.world.release_boost_leads(
+                &session.view,
+                session.slot,
+                self.pose.pos,
+                center,
+                slot == 40,
+            )
+        };
         if consume {
             let stack = self.inventory[slot].as_mut().unwrap();
             stack.count -= 1;
@@ -232,8 +244,6 @@ impl Player {
             }
         }
         if placed.is_none() {
-            self.stats
-                .increment(session, statistics::USED, &original.id, 1);
             self.complete_item_action(session, slot, &original, None)?;
         } else {
             self.complete_block_action(session, slot, &original)?;
@@ -245,6 +255,7 @@ impl Player {
         }
         self.swing_interaction(session, slot == 40, true)?;
         session.refresh(self)?;
+        release?;
         Ok(true)
     }
 

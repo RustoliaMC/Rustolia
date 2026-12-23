@@ -6,7 +6,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import org.bukkit.block.BlockState;
-import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.event.world.PortalCreateEvent;
 
@@ -52,24 +51,13 @@ final class PortalCreation {
             blocks.add(level.snapshot(world.getBlockAt(x, y, z), state, true));
         }
         var cause = reason == 0 ? PortalCreateEvent.CreateReason.FIRE : PortalCreateEvent.CreateReason.NETHER_PAIR;
-        var originals = reason == 1 ? blocks.toArray(BlockState[]::new) : null;
         scope.set(new Capture(world, positions));
         try {
             var event = new PortalCreateEvent(blocks, world, player, cause);
             host.manager.callEvent(event);
             if (event.isCancelled()) return "cancel";
-            // PortalShape rewrites its rectangle independently of the event
-            // list. PortalForcer applies that list. Refuse unsupported edits
-            // to a destination rather than installing the wrong structure.
-            if (originals != null) {
-                if (blocks.size() != count) return "cancel";
-                for (int i = 0; i < count; ++i) {
-                    if (blocks.get(i) != originals[i]) return "cancel";
-                    var state = ((CraftBlockData) originals[i].getBlockData()).getState();
-                    if (Block.getId(state) != input.getInt(8 + 16 * i + 12)) return "cancel";
-                }
-            }
-            return "allow";
+            // PortalShape rewrites its own rectangle. PortalForcer places the event list.
+            return reason == 0 ? "allow" : GrowthEvents.blockList(host, world, event.getBlocks(), 525);
         } finally {
             scope.remove();
         }

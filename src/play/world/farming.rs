@@ -310,7 +310,7 @@ struct Batch {
     block_spawns: Vec<crate::mobs::Mob>,
     burnt_hives: Vec<(Pos, BlockState, crate::chunk::Hive)>,
     portal_ignition: Option<Pos>,
-    portal_interior: Option<usize>,
+    portal_known_shape: Vec<usize>,
     nests: Vec<Pos>,
     harvest: Option<hive::Harvest>,
     restored_shapes: Vec<Pos>,
@@ -377,12 +377,11 @@ impl Batch {
                 .timers
                 .defer_ice(pos);
         }
-        // PortalForcer appends UPDATE_KNOWN_SHAPE interiors after the
-        // regular base and rim blocks. Keep that same order for viewers.
-        let (regular, interior) = self
-            .edits
-            .split_at(self.portal_interior.unwrap_or(self.edits.len()));
-        let mut publication = watchers::Publication::new(regular.len());
+        // Keep captured update flags even when a listener interleaves rim,
+        // interior and added snapshots. Publish each run in list order.
+        let mut known_shape = self.portal_known_shape.iter().copied().peekable();
+        let mut publication = watchers::Publication::new(self.edits.len());
+        let mut publishing_known_shape = false;
         let circuit = (!self.notify_neighbors.is_empty()
             || !self.plant_ticks.is_empty()
             || !self.tilt.is_empty()
@@ -391,8 +390,24 @@ impl Batch {
         .then(|| sim.circuit.upgrade())
         .flatten();
         let receiver = scheduled.or_else(|| circuit.as_ref().and_then(|c| c.get()));
-        for (i, edit) in regular.iter().enumerate() {
+        for (i, edit) in self.edits.iter().enumerate() {
+            let known = known_shape.next_if_eq(&i).is_some();
+            if known != publishing_known_shape {
+                publication.finish();
+                let remaining = self.edits.len() - i;
+                publication = if known {
+                    watchers::Publication::known_shape(remaining)
+                } else {
+                    watchers::Publication::new(remaining)
+                };
+                publishing_known_shape = known;
+            }
             let loaded = chunks.get_mut(&cell(edit.pos)).unwrap();
+            if known {
+                loaded.farm.leaves.known_portal();
+                publication.push(loaded, edit.pos, &edit.old, &edit.new, false, edit.revision);
+                continue;
+            }
             if !loaded.lids.is_empty()
                 && edit.old.name() != edit.new.name()
                 && crate::chunk::ChestPair::material(&edit.old)
@@ -417,15 +432,6 @@ impl Batch {
             }
         }
         publication.finish();
-        if !interior.is_empty() {
-            let mut portal = watchers::Publication::known_shape(interior.len());
-            for edit in interior {
-                let loaded = chunks.get_mut(&cell(edit.pos)).unwrap();
-                loaded.farm.leaves.known_portal();
-                portal.push(loaded, edit.pos, &edit.old, &edit.new, false, edit.revision);
-            }
-            portal.finish();
-        }
         // A reset can wake nearby observers without a write or revision.
         // Publish the ordered capture once, anchored in its first column.
         if let Some(&pos) = self.restored_shapes.first() {
@@ -547,9 +553,10 @@ impl Batch {
         // Natural decay, melting and plant support checks publish here
         // outside the scheduled block phase as well. Keep observer routing
         // separate so an ordinary random tick never replays captured shapes.
-        for edit in &self.edits {
+        for (index, edit) in self.edits.iter().enumerate() {
             let new = edit.new.name();
-            if edit.old.name() != new
+            if self.portal_known_shape.binary_search(&index).is_err()
+                && edit.old.name() != new
                 && (*new == "minecraft:air"
                     || *new == "minecraft:end_portal"
                     || *new == "minecraft:fire"
@@ -562,8 +569,10 @@ impl Batch {
             }
         }
         if let Some(flow) = flow {
-            for edit in regular {
-                if edit.old.name() != edit.new.name() {
+            for (index, edit) in self.edits.iter().enumerate() {
+                if self.portal_known_shape.binary_search(&index).is_err()
+                    && edit.old.name() != edit.new.name()
+                {
                     flow.notify(chunks, ground, edit.pos)?;
                 }
             }

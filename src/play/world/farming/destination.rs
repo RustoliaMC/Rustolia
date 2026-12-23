@@ -46,6 +46,7 @@ impl World {
             return Ok(false);
         }
         let mut positions = HashSet::new();
+        let mut known_shape = HashSet::new();
         let mut blocks = Vec::with_capacity(edits.len());
         for edit in edits {
             let name = edit.state.name();
@@ -61,6 +62,9 @@ impl World {
                 || ready.block(edit.pos).is_none()
             {
                 return Ok(false);
+            }
+            if edit.flags == 18 {
+                known_shape.insert(edit.pos);
             }
             blocks.push((edit.pos, edit.state.clone()));
         }
@@ -138,17 +142,41 @@ impl World {
                 }
                 // Entity.findOrCreatePortalAsync passes null to PortalForcer,
                 // even when the entity using the original portal is a player.
-                if let Some(handler) = handler
-                    && !handler(PortalCreateEvent {
+                if let Some(handler) = handler {
+                    for &(key, _) in area.iter() {
+                        if visible(center, key)
+                            && let Some(loaded) = chunks.get(&key)
+                            && loaded.editable
+                            && loaded.copied == copied
+                            && loaded.writing.strong_count() == 0
+                        {
+                            snapshots
+                                .entry(key)
+                                .or_insert_with(|| loaded.chunk.read().unwrap().clone());
+                        }
+                    }
+                    let approved = handler(PortalCreateEvent {
                         player: None,
                         reason: PortalCreateReason::NetherPair,
                         dimension,
                         owner,
-                        blocks: blocks.clone(),
-                        chunks: snapshots,
-                    })
-                {
-                    return None;
+                        blocks,
+                        chunks: snapshots.clone(),
+                    })?;
+                    for &(pos @ [x, y, z], ref state) in &approved {
+                        let current = snapshots.get(&cell(pos))?;
+                        let old = current.block(x, y, z)?;
+                        let meta = registry.chunk_metadata(old)?;
+                        if !dimension.build_range().contains(&y)
+                            || !current.bed_space(pos)
+                            || meta.has_block_entity
+                            || registry.chunk_metadata(state)?.has_block_entity
+                            || (copied && state != old && !copied::can_replace(meta, false))
+                        {
+                            return None;
+                        }
+                    }
+                    return Some(approved);
                 }
             }
             Some(blocks)
@@ -177,14 +205,15 @@ impl World {
                     }
                     if is_end {
                         end::destroy(patch, pos, &old)?;
-                    } else if *state.name() == "minecraft:nether_portal" {
-                        patch
-                            .batch
-                            .portal_interior
-                            .get_or_insert(patch.batch.edits.len());
                     }
                     if !patch.set(pos, state)? {
                         return deny();
+                    }
+                    if known_shape.contains(&pos) {
+                        patch
+                            .batch
+                            .portal_known_shape
+                            .push(patch.batch.edits.len() - 1);
                     }
                 }
                 Ok(Decision::Publish(true))

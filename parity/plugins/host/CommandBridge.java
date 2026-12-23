@@ -984,7 +984,7 @@ final class CommandBridge {
                 return 1;
             }
             if (action == 193) {
-                if (id != -1 || length < 8 + MobSnapshot.LENGTH || length > 15 + 3 * (MobSnapshot.LENGTH + 13))
+                if (id != -1 || length < 8 + MobSnapshot.LENGTH || length > HopperEvents.MAX_BYTES)
                     return 0;
                 line(host.environment(action, rawInput(length), length));
                 return 1;

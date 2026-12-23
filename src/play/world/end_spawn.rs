@@ -122,7 +122,7 @@ fn end_platform_repairs_both_chunks_and_drops_only_changed_cells() -> io::Result
         &settings,
         true,
     )?;
-    world.portal_create_events = Some(Arc::new(|_| false));
+    world.portal_create_events = Some(Arc::new(|_| None));
     let center = ChunkPos::new(6, 0);
     let first = world.prepare_end_spawn()?.expect("End platform");
     let (view, _) = world.watch(center)?;

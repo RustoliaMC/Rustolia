@@ -499,15 +499,78 @@ impl Simulation {
         Ok((edits, drops))
     }
 
+    fn held_lead_releases(
+        &self,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        holder: (i32, [u8; 16]),
+        at: Point,
+        offhand: bool,
+    ) -> io::Result<Vec<(Candidate, Vec<GroundItem>)>> {
+        let Some(owner) = self.owner.upgrade() else {
+            return Ok(Vec::new());
+        };
+        let (player, uuid) = holder;
+        let center = ChunkPos::new((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
+        let mut releases = Vec::new();
+        for candidate in self.tied_animals(chunks, center, player, at) {
+            if !owner.owns(candidate.key)
+                || !ground.writable_entities(candidate.key)
+                || !candidate
+                    .mob
+                    .leash
+                    .is_some_and(|link| link.uuid == uuid && link.post.is_none())
+            {
+                continue;
+            }
+            let change = Change::Hand {
+                player,
+                offhand,
+                attach: false,
+            };
+            if let Some(drop) = self.lead_event(chunks, &candidate.mob, change, true) {
+                let drops = if drop {
+                    lead_drop(chunks, ground, &candidate.mob)?
+                } else {
+                    Vec::new()
+                };
+                releases.push((candidate, drops));
+            }
+        }
+        Ok(releases)
+    }
+
+    fn commit_held_lead_releases(
+        &self,
+        releases: Vec<(Candidate, Vec<GroundItem>)>,
+    ) -> (bool, Vec<GroundItem>) {
+        let mut changed = false;
+        let mut drops = Vec::new();
+        for (candidate, rewards) in releases {
+            if self.commit_links(vec![(candidate, None)]) {
+                changed = true;
+                drops.extend(rewards);
+            }
+        }
+        (changed, drops)
+    }
+
     pub(super) fn commit_links(&self, edits: Edits) -> bool {
         // A mixed row of animals and boats is one edit. Never block
         // another region acquiring these two maps in the opposite order.
-        let mut state = self.state.lock().unwrap();
+        let mut state = edits
+            .iter()
+            .any(|(c, _)| !c.mob.boat)
+            .then(|| self.state.lock().unwrap());
         let mut boats = if edits.iter().any(|(c, _)| c.mob.boat) {
-            let Ok(boats) = self.boats.try_lock() else {
-                return false;
-            };
-            Some(boats)
+            Some(if state.is_some() {
+                let Ok(boats) = self.boats.try_lock() else {
+                    return false;
+                };
+                boats
+            } else {
+                self.boats.lock().unwrap()
+            })
         } else {
             None
         };
@@ -520,8 +583,8 @@ impl Simulation {
                     .is_some_and(|b| !b.is_cart() && c.mob.matches(b.id, b.uuid, b.leash))
             } else {
                 state
-                    .by_chunk
-                    .get(&c.key)
+                    .as_ref()
+                    .and_then(|s| s.by_chunk.get(&c.key))
                     .and_then(|g| g.get(c.index))
                     .is_some_and(|m| m.health > 0. && c.mob.matches(m.id, m.uuid, m.leash))
             }
@@ -532,10 +595,53 @@ impl Simulation {
             if c.mob.boat {
                 boats.as_mut().unwrap().get_mut(&c.key).unwrap()[c.index].leash = link;
             } else {
-                Arc::make_mut(state.by_chunk.get_mut(&c.key).unwrap())[c.index].leash = link;
+                let group = state.as_mut().unwrap().by_chunk.get_mut(&c.key).unwrap();
+                Arc::make_mut(group)[c.index].leash = link;
             }
         }
         true
+    }
+}
+
+impl World {
+    pub(in crate::play) fn release_boost_leads(
+        &self,
+        view: &View,
+        actor: &roster::Slot,
+        origin: Point,
+        center: Point,
+        offhand: bool,
+    ) -> io::Result<()> {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
+            return Ok(());
+        }
+        let simulation = self.mobs.clone();
+        let circuit = self.circuit.clone();
+        let holder = (actor.id, actor.profile_id);
+        self.ground_call(view, Some(actor), move |ground, chunks, claim| {
+            let sim = simulation.get().unwrap();
+            let releases = sim.held_lead_releases(chunks, ground, holder, center, offhand)?;
+            let checkpoint = sim.rewards.read().unwrap();
+            let (mut changed, mut drops) = (false, Vec::new());
+            claim.commit(|| {
+                (changed, drops) = sim.commit_held_lead_releases(releases);
+                Ok(())
+            })?;
+            if changed {
+                ground.publish(drops);
+            }
+            drop(checkpoint);
+            if changed {
+                if let Some(power) = circuit.get() {
+                    power.game_event(chunks, origin, "minecraft:shear", Some(holder.0));
+                }
+                sim.lead_sound("minecraft:item.lead.break", origin, 6);
+            }
+            Ok(())
+        })
     }
 }
 
@@ -681,6 +787,80 @@ fn dispenser_shears_skip_vetoed_entities_cut_leashes_and_retain_tool_on_failure(
     assert_eq!(count("minecraft:emerald"), 1);
     assert_eq!(count("minecraft:lead"), 2);
     assert_eq!(count("minecraft:shears"), 0);
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn boost_releases_held_mob_and_boat_leads_with_per_link_decisions() -> io::Result<()> {
+    use crate::play::world::farming::dispense::tests::world;
+
+    let dir = tempfile::tempdir()?;
+    let holder = (42, [7; 16]);
+    let (world, executor, _, _) = world(
+        dir.path(),
+        PlaySettings {
+            leash_events: Some(Arc::new(move |event| {
+                assert_eq!(
+                    (event.player, event.holder, event.hand, event.cause),
+                    (42, 42, 1, 1)
+                );
+                assert!(event.drop_lead);
+                match event.mob.kind {
+                    "minecraft:cow" => Some(true),
+                    "minecraft:oak_boat" => Some(false),
+                    "minecraft:sheep" => None,
+                    other => panic!("unexpected release for {other}"),
+                }
+            })),
+            ..Default::default()
+        },
+    )?;
+    let (view, _) = world.watch(CENTER)?;
+    let (mobs, ground) = (world.mobs.clone(), world.ground.clone());
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let ground = ground.get().unwrap();
+        let pose = EntityPose {
+            pos: [40., 67., 40.],
+            ..Default::default()
+        };
+        let link = Leash::new(holder.1, Some(holder.0));
+        let mut state = sim.state.lock().unwrap();
+        for (kind, lead) in [
+            (Kind::Cow, link),
+            (Kind::Sheep, link),
+            (Kind::Pig, Leash::new([8; 16], Some(holder.0))),
+        ] {
+            let mut mob = Mob::new(sim.allocate()?, kind, pose, false)?;
+            mob.leash = Some(lead);
+            state.insert(mob);
+        }
+        drop(state);
+        let mut boat = Boat::new(sim.allocate()?, [6; 16], "minecraft:oak_boat", pose);
+        boat.leash = Some(link);
+        sim.boats
+            .lock()
+            .unwrap()
+            .entry(CENTER)
+            .or_default()
+            .push(boat);
+
+        let releases = sim.held_lead_releases(chunks, ground, holder, pose.pos, true)?;
+        let (changed, drops) = sim.commit_held_lead_releases(releases);
+        assert!(changed);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].item().unwrap().id, "minecraft:lead");
+        assert!(sim.boats.lock().unwrap()[&CENTER][0].leash.is_none());
+        for mob in sim.state.lock().unwrap().by_chunk[&CENTER].iter() {
+            assert_eq!(mob.leash.is_none(), mob.kind == Kind::Cow);
+        }
+        let releases = sim.held_lead_releases(chunks, ground, holder, pose.pos, true)?;
+        let (changed, drops) = sim.commit_held_lead_releases(releases);
+        assert!(!changed && drops.is_empty());
+        Ok(())
+    })??;
     drop(view);
     executor.shutdown().unwrap();
     Ok(())

@@ -153,11 +153,12 @@ impl<'a> Couriers<'a> {
         mob.allay.scan = mob.allay.scan.saturating_sub(1);
         if mob.allay.scan == 0 {
             mob.allay.scan = 20;
-            mob.allay.wanted = None;
+            let mut proposed = None;
             let mut best = 32. * 32.;
             for item in nearby(items, at, 2) {
                 let d = distance(mob.pose.pos, item.pos());
                 if d >= best
+                    || !self.live.owns(item.chunk())
                     || !touches(mob, item, [32., 16., 32.])
                     || item.item().and_then(|s| room(self.sim, mob, s)).is_none()
                 {
@@ -170,11 +171,45 @@ impl<'a> Couriers<'a> {
                 }) == Some(true)
                 {
                     best = d;
-                    mob.allay.wanted = Some(item.id());
+                    proposed = Some(item);
                 }
             }
+            mob.allay.wanted = if let Some(item) = proposed {
+                if let Some(handler) = &self.sim.target_events {
+                    let chunk = chunks.get(&at)?.chunk.read().unwrap().clone();
+                    let Some(selected) = handler(events::TargetEvent {
+                        creaking: [None; 3],
+                        source: events::HitMob {
+                            kind: mob.kind.id(),
+                            pose: mob.pose,
+                            uuid: mob.uuid,
+                            health: mob.health,
+                        },
+                        source_id: mob.id,
+                        previous: None,
+                        previous_mob: None,
+                        proposed: Some(item.id()),
+                        target_mob: None,
+                        target_item: Some(Box::new(item.clone())),
+                        reason: crate::mobs::TargetReason::ClosestEntity,
+                        chunk,
+                        owner: self.sim.owner.upgrade()?,
+                    }) else {
+                        mob.allay.scan = 0;
+                        return None;
+                    };
+                    selected.filter(|&id| self.ground.plugin_position(id, self.live).is_some())
+                } else {
+                    Some(item.id())
+                }
+            } else {
+                None
+            };
         }
         let id = mob.allay.wanted?;
+        if self.sim.target_events.is_some() {
+            return self.ground.plugin_position(id, self.live);
+        }
         let item = nearby(items, at, 2).find(|item| item.id() == id)?;
         room(self.sim, mob, item.item()?)?;
         (distance(mob.pose.pos, item.pos()) < 32. * 32.).then(|| item.pos())
@@ -466,4 +501,97 @@ impl<'a> Couriers<'a> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn allay_item_target_veto_and_replacement_control_pursuit() -> io::Result<()> {
+    use crate::play::world::farming::dispense::tests::world;
+    use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+
+    let dir = tempfile::tempdir()?;
+    let decision = Arc::new(AtomicI32::new(-1));
+    let (world, executor, _, _) = world(
+        dir.path(),
+        PlaySettings {
+            target_events: Some(Arc::new({
+                let decision = decision.clone();
+                move |event| {
+                    assert_eq!(event.source.kind, "minecraft:allay");
+                    assert!(matches!(
+                        event.reason,
+                        crate::mobs::TargetReason::ClosestEntity
+                    ));
+                    let item = event.target_item.unwrap();
+                    assert_eq!(event.proposed, Some(item.id()));
+                    assert_eq!(item.item().unwrap().id, "minecraft:stone");
+                    match decision.load(Relaxed) {
+                        -1 => None,
+                        0 => Some(None),
+                        id => Some(Some(id)),
+                    }
+                }
+            })),
+            ..Default::default()
+        },
+    )?;
+    let (view, _) = world.watch(CENTER)?;
+    let (mobs, ground, live) = (world.mobs.clone(), world.ground.clone(), world.live.clone());
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let ground = ground.get().unwrap();
+        let mut drops = ground.prepare(
+            chunks,
+            ground::Source::Mob([42., 68., 40.]),
+            vec![Item::new("stone", 1)?],
+        )?;
+        let primary = drops[0].id();
+        let primary_pos = drops[0].pos();
+        drops.extend(ground.prepare(
+            chunks,
+            ground::Source::Mob([43., 68., 40.]),
+            vec![Item::new("emerald", 1)?],
+        )?);
+        let replacement = drops[1].id();
+        let replacement_pos = drops[1].pos();
+        let sensed = Arc::new(drops.clone());
+        ground.publish(drops);
+        let mut mob = Mob::new(
+            sim.allocate()?,
+            Kind::Allay,
+            EntityPose {
+                pos: primary_pos,
+                ..Default::default()
+            },
+            false,
+        )?;
+        // The synthetic registry uses unit collision boxes for its palette.
+        // Put the sensed item's eye at the allay's eye for a clear test ray.
+        mob.pose.pos[1] += primary_pos[1] + 0.2125 - mob.eyes()[1];
+        mob.allay.held = Some(Box::new(Item::new("stone", 1)?));
+        let air = sim.registry.default_block_state("minecraft:air").unwrap();
+        let block = |_, _, _| Some(air);
+        let mut couriers = Couriers::new(sim, &live, ground, &[], &block);
+        couriers.items = Some(HashMap::from([(CENTER, sensed)]));
+        assert_eq!(couriers.wanted(chunks, &mut mob), None);
+        assert_eq!(mob.allay.wanted, None);
+        assert_eq!(mob.allay.scan, 0);
+
+        decision.store(replacement, Relaxed);
+        assert_eq!(couriers.wanted(chunks, &mut mob), Some(replacement_pos));
+        assert_eq!(mob.allay.wanted, Some(replacement));
+
+        decision.store(primary, Relaxed);
+        mob.allay.scan = 0;
+        assert!(couriers.wanted(chunks, &mut mob).is_some());
+        assert_eq!(mob.allay.wanted, Some(primary));
+
+        decision.store(0, Relaxed);
+        mob.allay.scan = 0;
+        assert_eq!(couriers.wanted(chunks, &mut mob), None);
+        assert_eq!(mob.allay.wanted, None);
+        Ok(())
+    })??;
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
 }

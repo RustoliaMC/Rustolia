@@ -32,6 +32,7 @@ struct Exchange {
     chat_output: bool,
     command_output: bool,
     packed_limit: usize,
+    block_list_limit: usize,
     explosion_reply_limit: usize,
     menu_reply_limit: usize,
     menu_reply: Option<Vec<u8>>,
@@ -681,7 +682,7 @@ pub(super) fn exchange_bytes(
         | 182..=187
         | 189..=190
         | 192
-        | 194..=195
+        | 193..=195
         | 197..=199
         | 202
         | 205..=207
@@ -721,6 +722,13 @@ pub(super) fn exchange_bytes(
         } else {
             0
         },
+        block_list_limit: crate::live::growth::BLOCK_LIST.len()
+            + crate::live::growth::BLOCK_ENTRY
+                * match kind {
+                    34 => crate::live::growth::MAX_CHANGES,
+                    78 => crate::live::portal_creation::MAX_BLOCKS,
+                    _ => 0,
+                },
         menu_reply_limit: if matches!(kind, 12 | 19 | 39 | 139 | 212) {
             4 * crate::api_bridge::menus::LIMIT + 32 // Two hex-encoded stacks and decision tokens.
         } else if matches!(kind, 93 | 154 | 187) {
@@ -1861,14 +1869,18 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
                     65536.max(frame.explosion_reply_limit).max(frame.menu_reply_limit + 8192),
                 )
             };
-            // A packed growth decision may exceed the line limit if it is last.
+            // Block-list decisions may exceed the line limit if they are last.
             let size = frame.partial.len() + count;
             if count > 8
                 || (size > line_limit
-                    && (size > frame.packed_limit
-                        || !frame
+                    && !(size <= frame.packed_limit
+                        && frame
                             .partial
-                            .starts_with(crate::live::growth::PACKED.as_bytes())))
+                            .starts_with(crate::live::growth::PACKED.as_bytes()))
+                    && !(size <= frame.block_list_limit
+                        && frame
+                            .partial
+                            .starts_with(crate::live::growth::BLOCK_LIST.as_bytes())))
                 || frame
                     .output
                     .last()

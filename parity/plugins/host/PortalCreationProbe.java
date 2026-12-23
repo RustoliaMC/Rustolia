@@ -42,6 +42,15 @@ final class PortalCreationProbe {
                 switch (events.incrementAndGet()) {
                     case 1 -> event.setCancelled(true);
                     case 2, 3 -> event.getBlocks().clear();
+                    case 4 -> {
+                        var first = event.getBlocks().removeFirst();
+                        var last = event.getBlocks().removeLast();
+                        event.getBlocks().clear();
+                        var replacement = RustWorld.anchoredSnapshot(first.getBlock(), Blocks.STONE.defaultBlockState(), true);
+                        last.setType(Material.DIRT);
+                        event.getBlocks().add(last);
+                        event.getBlocks().add(replacement);
+                    }
                 }
             }, host.manager.getPlugin("Foundation"));
         for (int i = 0; i < 4; i++) {
@@ -55,7 +64,9 @@ final class PortalCreationProbe {
                     when(block.getX()).thenReturn(x);
                     when(block.getY()).thenReturn(y);
                     when(block.getZ()).thenReturn(5);
-                    when((i == 3 ? nether : world).getBlockAt(x, y, 5)).thenReturn(block);
+                    var blockWorld = i == 3 ? nether : world;
+                    when(block.getWorld()).thenReturn(blockWorld);
+                    when(blockWorld.getBlockAt(x, y, 5)).thenReturn(block);
                     var state = (interior == 0 ? Blocks.OBSIDIAN : Blocks.NETHER_PORTAL).defaultBlockState();
                     data.putInt(x).putInt(y).putInt(5).putInt(Block.getId(state));
                 }
@@ -69,7 +80,14 @@ final class PortalCreationProbe {
             }
             String result = fire ? PortalCreation.dispatch(host, player, data.array(), data.position())
                 : host.environment(78, data.array(), data.position());
-            if (events.get() != i + 1 || !(i % 2 == 0 ? "cancel" : "allow").equals(result) || PortalCreation.active())
+            String expected = switch (i) {
+                case 0 -> "cancel";
+                case 1 -> "allow";
+                case 2 -> "blocks ";
+                default -> "blocks 00000010004200000005%08x0000000e003f00000005%08x".formatted(
+                    Block.getId(Blocks.DIRT.defaultBlockState()), Block.getId(Blocks.STONE.defaultBlockState()));
+            };
+            if (events.get() != i + 1 || !expected.equals(result) || PortalCreation.active())
                 throw new AssertionError("Portal creation " + i + " " + result);
         }
         when(host.owns(1, 0)).thenReturn(previous);

@@ -41,6 +41,21 @@ impl Patch<'_> {
                 slot.insert(before(key)?);
             }
         }
+        let root = cell(pos);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let key = ChunkPos::new(root.x + dx, root.z + dz);
+                if owner.owns(key)
+                    && !self.writing.contains(&key)
+                    && self.terrain.contains_key(&key)
+                    && let std::collections::hash_map::Entry::Vacant(slot) = chunks.entry(key)
+                    && let Some(data) = before(key)
+                {
+                    slot.insert(data);
+                }
+            }
+        }
+        let editable: HashSet<_> = chunks.keys().copied().collect();
         let approved = handler(GrowthEvent {
             pos,
             player,
@@ -52,10 +67,30 @@ impl Patch<'_> {
         })?;
         // Check the entire list before applying its first edit. The only
         // supported new block entity is a nest at its original decorator site.
-        for (at, state) in &approved {
-            let nest = captured.remove(at)?;
+        let mut states = HashMap::with_capacity(approved.len());
+        for (at @ [x, y, z], state) in &approved {
+            let key = cell(*at);
+            if !editable.contains(&key) || !self.sim.dimension.build_range().contains(y) {
+                return None;
+            }
+            let nest = if let Some(&nest) = captured.get(at) {
+                nest
+            } else {
+                let old = before(key)?.block(*x, *y, *z)?.clone();
+                if self.registry.chunk_metadata(&old)?.has_block_entity {
+                    return None;
+                }
+                false
+            };
             let meta = self.registry.chunk_metadata(state)?;
             if meta.has_block_entity && !(nest && *state.name() == "minecraft:bee_nest") {
+                return None;
+            }
+            // Multiple writes of simple states are applied in order. A nest
+            // has one generated block entity tied to the original capture.
+            if let Some(previous_entity) = states.insert(*at, meta.has_block_entity)
+                && (previous_entity || meta.has_block_entity)
+            {
                 return None;
             }
         }
@@ -227,4 +262,62 @@ impl Patch<'_> {
         self.place_capture(approved, Some(pos[1]))?;
         Ok(true)
     }
+}
+
+#[test]
+fn captured_growth_places_additions_and_replacements_in_listener_order() -> io::Result<()> {
+    use super::dispense::tests::world;
+    const ROOT: Pos = [40, 67, 40];
+    const REMOVED: Pos = [40, 68, 40];
+    const ADDED: Pos = [41, 67, 40];
+
+    let dir = tempfile::tempdir()?;
+    let (world, executor, _, _) = world(
+        dir.path(),
+        PlaySettings {
+            growth_events: Some(Arc::new(|mut event| {
+                assert_eq!(event.changes.len(), 2);
+                event.changes.remove(1);
+                event.changes[0] = (ROOT, BlockState::new("minecraft:dirt"));
+                event
+                    .changes
+                    .insert(0, (ADDED, BlockState::new("minecraft:obsidian")));
+                event
+                    .changes
+                    .push((ADDED, BlockState::new("minecraft:stone")));
+                Some(event.changes)
+            })),
+            ..Default::default()
+        },
+    )?;
+    let (view, _) = world.watch(CENTER)?;
+    let (mobs, ground) = (world.mobs.clone(), world.ground.clone());
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let mut patch = Patch::new(mobs.get().unwrap(), chunks, ground.get().unwrap());
+        let old_removed = patch.block(REMOVED).unwrap();
+        assert!(patch.grow_tree(
+            ROOT,
+            "minecraft:oak",
+            vec![
+                (ROOT, BlockState::new("minecraft:stone")),
+                (REMOVED, BlockState::new("minecraft:stone")),
+            ],
+            false
+        )?);
+        assert_eq!(patch.block(ROOT), Some(BlockState::new("minecraft:dirt")));
+        assert_eq!(patch.block(ADDED), Some(BlockState::new("minecraft:stone")));
+        assert_eq!(patch.block(REMOVED), Some(old_removed));
+        assert!(
+            patch
+                .batch
+                .edits
+                .iter()
+                .map(|e| e.pos)
+                .eq([ADDED, ROOT, ADDED])
+        );
+        Ok(())
+    })??;
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
 }

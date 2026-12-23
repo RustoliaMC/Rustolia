@@ -312,6 +312,7 @@ impl<'a> Decisions<'a> {
             previous_mob: previous_mob.map(snapshot),
             proposed: id,
             target_mob: target_mob.map(snapshot),
+            target_item: None,
             reason,
             chunk: self.terrain.get(&chunk)?.clone(),
             owner: self.sim.owner.upgrade()?,

@@ -2,14 +2,17 @@
 //! detached states. World reads during either event see the pre-edit chunks.
 use super::{Frame, live_access};
 use crate::commands::Dispatch;
-use rustolia::chunk::BlockState;
+use rustolia::chunk::{BlockState, ChunkData};
 use rustolia::chunk_wire::ChunkIds;
 use rustolia::play::{GrowthEvent, GrowthEvents};
-use std::collections::HashSet;
+use rustolia::region::ChunkPos;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 type Change = ([i32; 3], BlockState);
-const MAX_CHANGES: usize = 2048;
+pub(crate) const MAX_CHANGES: usize = 2048;
+pub(crate) const BLOCK_LIST: &str = "blocks ";
+pub(crate) const BLOCK_ENTRY: usize = 28;
 pub(crate) const MAX_INPUT: usize = 20 + MAX_CHANGES * 16;
 pub(crate) const PACKED: &str = "packed ";
 
@@ -57,7 +60,7 @@ fn dispatch(event: GrowthEvent, callback: Dispatch) -> Option<Vec<Change>> {
         &live,
         live.world_index(&event.owner)?,
         &event.owner,
-        event.chunks,
+        event.chunks.clone(),
     )?;
     if !(1..=MAX_CHANGES).contains(&len) || !frame.captures(event.pos) {
         return None;
@@ -91,10 +94,67 @@ fn dispatch(event: GrowthEvent, callback: Dispatch) -> Option<Vec<Change>> {
     }
 
     let reply = frame.event_reply(&live.players, callback, sender, 34, input)?;
+    if reply.starts_with(BLOCK_LIST) {
+        return resolve_blocks(event.changes, &reply, MAX_CHANGES, |pos, id, original| {
+            captures_block(&event.chunks, pos).then_some(())?;
+            edit_state(&live, id, original)
+        });
+    }
     resolve(event.changes, &reply, |(pos, original), state| {
         let proposed = live.registry.block_id(&original)?;
         Some((pos, live.state_edit(state, proposed, original)?))
     })
+}
+
+pub(super) fn captures_block(
+    chunks: &HashMap<ChunkPos, Arc<ChunkData>>,
+    [x, y, z]: [i32; 3],
+) -> bool {
+    (-64..320).contains(&y)
+        && chunks
+            .get(&ChunkPos::new(x >> 4, z >> 4))
+            .and_then(|chunk| chunk.block(x, y, z))
+            .is_some()
+}
+
+pub(super) fn edit_state(
+    live: &super::LiveAccess,
+    id: u32,
+    original: Option<BlockState>,
+) -> Option<BlockState> {
+    let original = original.unwrap_or_else(|| BlockState::new("minecraft:air"));
+    let proposed = live.registry.block_id(&original)?;
+    live.state_edit(id, proposed, original)
+}
+
+pub(super) fn resolve_blocks<T: Clone>(
+    original: Vec<([i32; 3], T)>,
+    reply: &str,
+    limit: usize,
+    edit: impl Fn([i32; 3], u32, Option<T>) -> Option<T>,
+) -> Option<Vec<([i32; 3], T)>> {
+    let hex = reply.strip_prefix(BLOCK_LIST)?;
+    let (entries, remainder) = hex.as_bytes().as_chunks::<BLOCK_ENTRY>();
+    if entries.len() > limit || !remainder.is_empty() {
+        return None;
+    }
+    let originals: HashMap<_, _> = original.into_iter().collect();
+    let read = |digits: &[u8]| {
+        digits.iter().all(u8::is_ascii_hexdigit).then_some(())?;
+        u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    };
+    entries
+        .iter()
+        .map(|entry| {
+            let pos = [
+                read(&entry[..8])? as i32,
+                i32::from(read(&entry[8..12])? as i16),
+                read(&entry[12..20])? as i32,
+            ];
+            let state = edit(pos, read(&entry[20..])?, originals.get(&pos).cloned())?;
+            Some((pos, state))
+        })
+        .collect()
 }
 
 fn decimal(text: &str) -> Option<u32> {
@@ -199,4 +259,46 @@ mod tests {
             assert!(decode(bad).is_none(), "{bad}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn coordinate_block_replies_preserve_order_and_validate_additions_and_replacements() {
+    fn entry([x, y, z]: [i32; 3], state: u32) -> String {
+        format!(
+            "{:08x}{:04x}{:08x}{state:08x}",
+            x as u32, y as u16, z as u32
+        )
+    }
+
+    let original = [8, 64, 3];
+    let removed = [10, 65, 3];
+    let added = [-17, -32, -1];
+    let decode = |reply: &str| {
+        resolve_blocks(
+            vec![(original, 4), (removed, 5)],
+            reply,
+            3,
+            |pos, id, old| match (pos, old, id) {
+                (pos, None, 6) if pos == added => Some(id),
+                (pos, Some(4), 7) if pos == original => Some(id),
+                _ => None,
+            },
+        )
+    };
+    let add = entry(added, 6);
+    let edit = entry(original, 7);
+    assert_eq!(
+        decode(&format!("blocks {add}{edit}")),
+        Some(vec![(added, 6), (original, 7)])
+    );
+    assert_eq!(decode("blocks "), Some(Vec::new()));
+    assert_eq!(decode("cancel"), None);
+    assert_eq!(
+        decode(&format!("blocks {edit}{edit}")),
+        Some(vec![(original, 7), (original, 7)])
+    );
+    assert_eq!(decode(&format!("blocks {edit}0")), None);
+    assert_eq!(decode(&format!("blocks {}", entry([11, 64, 3], 6))), None);
+    assert_eq!(decode(&format!("blocks {}", entry(added, u32::MAX))), None);
 }

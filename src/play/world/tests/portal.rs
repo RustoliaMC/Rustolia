@@ -88,20 +88,23 @@ fn portal_destination_checks_stale_blocks_and_veto_before_grouped_save() -> io::
     )?;
     let calls = Arc::new(AtomicUsize::new(0));
     let invoke = calls.clone();
-    world.portal_create_events = Some(Arc::new(move |event| {
-        assert_eq!(event.reason, PortalCreateReason::NetherPair);
-        assert_eq!(event.dimension, Overworld);
-        assert_eq!(event.player, None);
-        assert_eq!(event.blocks.len(), 20);
-        assert_eq!(event.chunks.len(), 2);
-        assert!(event.chunks.keys().all(|&key| event.owner.owns(key)));
-        assert!(
-            event.blocks[14..]
-                .iter()
-                .all(|(_, state)| *state.name() == "minecraft:nether_portal")
-        );
-        invoke.fetch_add(1, Ordering::Relaxed) > 0
-    }));
+    world.portal_create_events =
+        Some(Arc::new(move |event| {
+            assert_eq!(event.reason, PortalCreateReason::NetherPair);
+            assert_eq!(event.dimension, Overworld);
+            assert_eq!(event.player, None);
+            assert_eq!(event.blocks.len(), 20);
+            assert!(event.blocks.iter().all(|([x, _, z], _)| {
+                event.chunks.contains_key(&ChunkPos::new(x >> 4, z >> 4))
+            }));
+            assert!(event.chunks.keys().all(|&key| event.owner.owns(key)));
+            assert!(
+                event.blocks[14..]
+                    .iter()
+                    .all(|(_, state)| *state.name() == "minecraft:nether_portal")
+            );
+            (invoke.fetch_add(1, Ordering::Relaxed) > 0).then_some(event.blocks)
+        }));
     let (view, _) = world.watch(CENTER)?;
     let search = Search::new(
         Nether,
@@ -138,6 +141,55 @@ fn portal_destination_checks_stale_blocks_and_veto_before_grouped_save() -> io::
         world.portal_snapshot(&search)?.find(&search),
         Ok(Some(plan.frame))
     );
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn destination_portal_publishes_listener_additions_removals_and_state_edits() -> io::Result<()> {
+    use crate::play::world::farming::dispense::tests::world;
+
+    let dir = tempfile::tempdir()?;
+    let (mut world, executor, _, _) = world(dir.path(), PlaySettings::default())?;
+    let anchor = [40, 69, 40];
+    let removed = [41, 69, 40];
+    let added = [42, 69, 40];
+    let search = Search::new(
+        Nether,
+        Overworld,
+        [5., 69., 5.],
+        world.border_at(0),
+        29_999_984,
+    );
+    world.portal_create_events = Some(Arc::new(move |mut event| {
+        assert_eq!(event.reason, PortalCreateReason::NetherPair);
+        assert_eq!(event.blocks[1].0, removed);
+        event.blocks.remove(1);
+        event.blocks[0].1 = BlockState::new("minecraft:dirt");
+        event
+            .blocks
+            .insert(0, (added, BlockState::new("minecraft:stone")));
+        event
+            .blocks
+            .push((added, BlockState::new("minecraft:obsidian")));
+        Some(event.blocks)
+    }));
+    let (view, _) = world.watch(CENTER)?;
+    let ready = world.portal_creation_snapshot(&search)?;
+    let before = ready.block(removed);
+    let edits = [anchor, removed].map(|pos| crate::portal::Edit {
+        pos,
+        state: BlockState::new("minecraft:obsidian"),
+        flags: 3,
+    });
+    assert!(world.publish_destination(&ready, anchor, &edits)?);
+    assert_eq!(view.block(anchor), Some(BlockState::new("minecraft:dirt")));
+    assert_eq!(view.block(removed), before);
+    assert_eq!(
+        view.block(added),
+        Some(BlockState::new("minecraft:obsidian"))
+    );
+    drop((ready, view));
     executor.shutdown().unwrap();
     Ok(())
 }

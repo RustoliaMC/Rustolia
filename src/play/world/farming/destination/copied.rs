@@ -52,12 +52,12 @@ pub(in crate::play::world::farming) fn apply<T: Send + 'static>(
             else {
                 return Ok(None);
             };
-            let mut updates = HashMap::new();
+            let mut updates: HashMap<_, Arc<ChunkData>> = HashMap::new();
             let mut changes = Vec::new();
             for (pos @ [x, y, z], state) in blocks {
                 let key = cell(pos);
                 let current = chunks[&key].chunk.read().unwrap();
-                if current.block(x, y, z) == Some(&state) {
+                if updates.get(&key).unwrap_or(&current).block(x, y, z) == Some(&state) {
                     continue;
                 }
                 let data = Arc::make_mut(updates.entry(key).or_insert_with(|| current.clone()));

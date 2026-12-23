@@ -1,5 +1,9 @@
 import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.entity.Item;
+import org.bukkit.event.entity.EntityTargetEvent;
 import org.bukkit.World;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
@@ -67,6 +71,10 @@ final class TargetEvents {
             };
             var previous = read(host, world, input, input.readUnsignedByte());
             int tag = input.readUnsignedByte();
+            if (tag == 3) {
+                return previous == null && reason == TargetReason.CLOSEST_ENTITY
+                    ? item(host, world, input) : "cancel";
+            }
             var proposed = read(host, world, input, tag);
             if (tag != 0 && proposed == null) return "cancel";
             var source = actor(host, world, input, previous);
@@ -86,7 +94,8 @@ final class TargetEvents {
                 return "cancel";
             }
             return "target " + chosen.getEntityId();
-        } catch (IllegalArgumentException | IndexOutOfBoundsException invalid) {
+        } catch (IllegalArgumentException | IndexOutOfBoundsException | IllegalStateException
+                 | io.netty.handler.codec.DecoderException invalid) {
             return "cancel";
         } finally {
             MobSnapshot.current.remove();
@@ -95,4 +104,25 @@ final class TargetEvents {
             input.release();
         }
     }
+
+    private static String item(LiveHost host, World world, FriendlyByteBuf input) {
+        var bytes = new RegistryFriendlyByteBuf(input, CraftRegistry.getMinecraftRegistry());
+        var proposed = new GroundItemView(bytes, world, true).view;
+        var at = proposed.getLocation();
+        at.checkFinite();
+        if (!host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) return "cancel";
+        var source = actor(host, world, bytes, null);
+        if (!(source instanceof org.bukkit.entity.Allay) || bytes.isReadable()) return "cancel";
+        MobSnapshot.current.set(source);
+        var event = new EntityTargetEvent(source, proposed, TargetReason.CLOSEST_ENTITY);
+        host.manager.callEvent(event);
+        if (event.isCancelled()) return "cancel";
+        if (!(event.getTarget() instanceof Item chosen)) return "clear";
+        if (chosen == proposed) return "target " + proposed.getEntityId();
+        if (chosen.getWorld() != world || !chosen.isValid()
+            || !(LiveHost.captured(host).liveEntity(chosen.getEntityId()) instanceof Item current)
+            || !current.getUniqueId().equals(chosen.getUniqueId())) return "clear";
+        return "target " + current.getEntityId();
+    }
+
 }

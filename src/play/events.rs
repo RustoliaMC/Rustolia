@@ -2213,9 +2213,10 @@ impl StructuresLocateEvent {
 }
 
 /// PortalShape and PortalForcer capture the final state of each position
-/// in last-write order. The event can veto creation. FIRE listeners see
-/// the temporary, approved flame in the pre-portal chunk snapshots.
-pub type PortalCreateEvents = Arc<dyn Fn(PortalCreateEvent) -> bool + Send + Sync>;
+/// in last-write order. Listeners can replace the destination list or veto creation.
+/// FIRE listeners see the temporary flame and return approval for the fixed rectangle.
+pub type PortalCreateEvents =
+    Arc<dyn Fn(PortalCreateEvent) -> Option<Vec<GrowthChange>> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortalCreateReason {
@@ -3011,6 +3012,7 @@ pub struct TargetEvent {
     pub previous_mob: Option<HitMob>,
     pub proposed: Option<i32>,
     pub target_mob: Option<HitMob>,
+    pub target_item: Option<Box<crate::drops::GroundItem>>,
     pub reason: crate::mobs::TargetReason,
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,

@@ -337,9 +337,10 @@ fn portal_ignition_veto_preserves_fire_then_side_click_commits_both_chunks_in_or
     let (send, recv) = mpsc::channel();
     let veto = AtomicBool::new(true);
     world.portal_create_events = Some(Arc::new(move |event| {
+        let approved = (!veto.swap(false, Ordering::Relaxed)).then(|| event.blocks.clone());
         send.send((event.owner.owns(CENTER) && event.owner.owns(EAST), event))
             .unwrap();
-        !veto.swap(false, Ordering::Relaxed)
+        approved
     }));
     let interior = [
         [47, 64, 40],

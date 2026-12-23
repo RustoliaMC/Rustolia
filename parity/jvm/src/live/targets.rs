@@ -54,6 +54,16 @@ pub(super) fn provider(callback: Dispatch) -> TargetEvents {
             (event.proposed, event.target_mob),
         ];
         for (index, (id, mob)) in targets.into_iter().enumerate() {
+            if index == 1
+                && let Some(item) = &event.target_item
+            {
+                if id != Some(item.id()) || item.is_removed() || !event.owner.owns(item.chunk()) {
+                    return None;
+                }
+                data.push(3);
+                super::drops::encode(&mut data, item, &live.registry)?;
+                continue;
+            }
             match (id, mob) {
                 (
                     Some(id),
@@ -95,6 +105,9 @@ pub(super) fn provider(callback: Dispatch) -> TargetEvents {
             return Some(None);
         }
         let id = reply.strip_prefix("target ")?.parse().ok()?;
+        if event.target_item.is_some() {
+            return (id > 0 && id != event.source_id).then_some(Some(id));
+        }
         (id != event.source_id
             && (mob_ids.contains(&Some(id))
                 || player(&live, dimension, id)
