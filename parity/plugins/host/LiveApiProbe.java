@@ -2506,11 +2506,16 @@ final class LiveApiProbe {
                 case "spawn" -> {
                     var at = player.getLocation();
                     var spawn = world.getChunkAt(at);
-                    var unloaded = world.getChunkAt(1000, 1000);
+                    var unloaded = world.getChunkAt(1000, 1000, false);
+                    expectFailure(IllegalStateException.class, () -> world.getChunkAt(1000, 1000));
                     zombie = (org.bukkit.entity.Zombie) world.spawnEntity(at.clone().add(0, 2, 0), EntityType.ZOMBIE);
                     var entities = Arrays.asList(spawn.getEntities());
                     if (Bukkit.getEntity(zombie.getUniqueId()) != zombie) {
                         throw new AssertionError("Server UUID lookup did not find a live non-player entity");
+                    }
+                    var nearby = player.getNearbyEntities(2, 2, 2);
+                    if (!nearby.contains(zombie) || nearby.contains(player)) {
+                        throw new AssertionError("Player nearby-entity query did not use the live body and exclude itself");
                     }
                     var snapshot = spawn.getChunkSnapshot();
                     var block = spawn.getBlock(0, 64, 0);
@@ -2534,7 +2539,7 @@ final class LiveApiProbe {
                     }
                     expectFailureMessage(IllegalArgumentException.class, "null chunk", () -> world.isChunkLoaded(null));
                     for (var other : Bukkit.getWorlds()) {
-                        if (other != world && world.isChunkLoaded(other.getChunkAt(spawn.getX(), spawn.getZ()))) {
+                        if (other != world && world.isChunkLoaded(other.getChunkAt(spawn.getX(), spawn.getZ(), false))) {
                             throw new AssertionError("World accepted a chunk from another dimension");
                         }
                     }
@@ -2612,7 +2617,7 @@ final class LiveApiProbe {
             var source = world.getChunkAt(from);
             var requested = from.clone().add(1, 0, 0);
             var target = new Location(world, (source.getX() + 1) * 16 + 1.5, from.getY(), from.getZ(), 90, 15);
-            var destination = world.getChunkAt(target);
+            var destination = world.getChunkAt(target.getBlockX() >> 4, target.getBlockZ() >> 4, false);
             if (!destination.isLoaded()) throw new AssertionError("Adjacent teleport chunk is unavailable");
             var cause = org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN;
             expectFailureMessage(UnsupportedOperationException.class, "Use teleportAsync for region-threaded worlds",
@@ -3348,9 +3353,9 @@ final class LiveApiProbe {
                 event.setCancelled(events.incrementAndGet() == 1);
             }, plugin);
             try {
-                var chunk = end.getChunkAt(20, 20);
-                var cleanup = end.getChunkAt(26, 26);
-                var second = end.getChunkAt(32, 32);
+                var chunk = end.getChunkAt(20, 20, false);
+                var cleanup = end.getChunkAt(26, 26, false);
+                var second = end.getChunkAt(32, 32, false);
                 var unloaded = new CompletableFuture<WorldUnloadResult>();
                 var callbacks = new java.util.concurrent.atomic.AtomicInteger();
                 onGlobal(host, plugin, () -> {

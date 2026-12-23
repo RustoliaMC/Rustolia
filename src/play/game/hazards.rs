@@ -83,6 +83,15 @@ pub(super) struct Contact {
 }
 
 impl Contact {
+    fn environment_flags(&self, feet: [i32; 3], rain: bool) -> u8 {
+        u8::from(self.water)
+            | u8::from(self.underwater) << 1
+            | u8::from(self.lava) << 2
+            | u8::from(self.columns.contains(&feet)) << 3
+            | u8::from(self.powder) << 4
+            | u8::from(rain) << 5
+    }
+
     pub fn resets_fall(&self) -> bool {
         self.water || self.web || self.berry || self.climbable
     }
@@ -276,7 +285,9 @@ impl Player {
         let suffocation = self.vulnerable()
             && !self.life.controls.no_physics
             && (!optimize || (self.life.age.is_multiple_of(10) && !self.life.cooldown.blocked(1.)));
-        let mut c = if self.abilities.mode == GameMode::Spectator {
+        let spectator = self.abilities.mode == GameMode::Spectator;
+        let spectator_contact = spectator.then(|| Contact::at(session, self, false)).transpose()?;
+        let mut c = if spectator {
             Contact::default()
         } else {
             Contact::at(session, self, suffocation)?
@@ -299,10 +310,17 @@ impl Player {
         let eyes_in_water = if self.abilities.mode == GameMode::Spectator
             && self.turtle_helmet_effect(session.registry, false).is_some()
         {
-            Contact::at(session, self, false)?.underwater
+            spectator_contact.as_ref().is_some_and(|contact| contact.underwater)
         } else {
             c.underwater
         };
+        let rain = session.world.rain_on_player(
+            &session.view,
+            self.pose.pos,
+            self.geometry().body(self.pose.pos).max[1],
+        );
+        self.life.environment_flags = spectator_contact.as_ref().unwrap_or(&c)
+            .environment_flags(self.pose.pos.map(|axis| axis.floor() as i32), rain);
         self.apply_contacts(session, c)?;
         if self.vulnerable()
             && !self.life.controls.no_physics
@@ -473,7 +491,7 @@ impl Player {
         }
         let dimension = session.world.dimension();
         let y = self.pose.pos[1];
-        let environment = session.world.environment;
+        let (void_damage, void_offset) = session.world.runtime_void();
         if self.vulnerable()
             && session
                 .world
@@ -482,10 +500,8 @@ impl Player {
                 .is_some_and(|limit| y >= f64::from(limit))
         {
             self.hurt(session, "out_of_world", 4.)?;
-        } else if environment.void_damage > 0.
-            && y < f64::from(dimension.build_range().start) + environment.void_offset
-        {
-            self.hurt(session, "out_of_world", environment.void_damage)?;
+        } else if void_damage > 0. && y < f64::from(dimension.build_range().start) + void_offset {
+            self.hurt(session, "out_of_world", void_damage)?;
         }
         if c.wall {
             self.hurt(session, "in_wall", 1.)?;
@@ -974,4 +990,14 @@ fn accepted_ascent_climbing_and_both_berry_ages_interrupt_descent() -> io::Resul
         }
         Ok(())
     })
+}
+
+#[test]
+fn plugin_environment_flags_distinguish_eye_contact_and_weather() {
+    let mut contact = Contact { water: true, ..Contact::default() };
+    assert_eq!(contact.environment_flags([0; 3], false), 1);
+    contact.underwater = true;
+    contact.columns.push([0; 3]);
+    assert_eq!(contact.environment_flags([0; 3], true), 1 | 2 | 8 | 32);
+    assert_eq!(Contact { lava: true, powder: true, ..Contact::default() }.environment_flags([0; 3], false), 4 | 16);
 }

@@ -1903,19 +1903,12 @@ impl HostBridge for NativeBridge {
             .ok_or("invalid or unavailable spawn interval".into())
     }
     fn set_allow_monster_spawning(&self, world: Uuid, enabled: bool) -> Result {
-        self.world(world)?
-            .rules
-            .set(
-                crate::gamerules::Rule::SpawnMonsters,
-                crate::gamerules::Value::Bool(enabled),
-            )
-            .map_err(debug_error)?
-            .then_some(())
-            .ok_or("spawn change rejected".into())
+        let primary = &self.runtime.live.worlds.first().ok_or("no primary world")?.access;
+        self.world(world)?.access.set_plugin_spawn_flags(primary, enabled, None).map_err(debug_error)
     }
     fn set_spawn_flags(&self, world: Uuid, monsters: bool, animals: bool) -> Result {
-        let level = self.world(world)?;
-        spawn_flags(&level.rules, &level.access, monsters, animals)
+        let primary = &self.runtime.live.worlds.first().ok_or("no primary world")?.access;
+        self.world(world)?.access.set_plugin_spawn_flags(primary, monsters, Some(animals)).map_err(debug_error)
     }
     fn is_chunk_in_use(&self, world: Uuid, cx: i32, cz: i32) -> Result<bool> {
         let access = &self.world(world)?.access;

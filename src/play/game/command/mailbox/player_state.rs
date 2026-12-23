@@ -41,6 +41,7 @@ impl Player {
             frozen: self.life.exposure.frozen,
             flags,
             glowing_tag: self.life.glowing_tag,
+            environment_flags: self.life.environment_flags,
         }
     }
 

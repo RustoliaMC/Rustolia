@@ -359,14 +359,34 @@ pub(crate) fn world_chunk_async(
     z: i32,
     flags: i32,
     token: i64,
-    complete: extern "C" fn(i64, i32),
+    complete: Option<extern "C" fn(i64, i32)>,
 ) -> Option<i32> {
+    if (4..=8).contains(&flags) && token == 0 {
+        let pos = ticket_position(x, z)?;
+        let live = crate::plugins::live_access()?;
+        let world = live.dimension(dimension)?;
+        return match world.plugin_chunk_sync(pos, flags - 4) {
+            Ok(true) if flags == 7 => {
+                let dimension = world.dimension();
+                let ids = live.players.nearby_player_ids(dimension, [0.; 3], f64::INFINITY);
+                let mut queued = true;
+                for id in ids {
+                    queued &= live.players.plugin_refresh_chunk(id, dimension, pos);
+                }
+                Some(i32::from(queued))
+            }
+            Ok(success) => Some(i32::from(success)),
+            Err(WrongOwner) => Some(-2),
+            Err(Unavailable) => None,
+        };
+    }
     if !(0..=3).contains(&flags) || token <= 0 {
         return None;
     }
     let pos = ticket_position(x, z)?;
     let live = crate::plugins::live_access()?;
     let world = live.dimension(dimension)?;
+    let complete = complete?;
     world
         .load_chunk_async(pos, flags & 1 != 0, flags & 2 != 0, move |loaded| {
             complete(token, i32::from(loaded));
@@ -853,4 +873,111 @@ pub(crate) fn spawn_initialized(
         Err(WrongOwner) => Some(-2),
         Err(Unavailable) => None,
     }
+}
+
+pub(crate) fn world_operation(
+    dimension: i32,
+    operation: i32,
+    pos: [i32; 3],
+    length: i32,
+    read: super::menus::ReadWord,
+    visit: super::containers::VisitWord,
+) -> Option<i32> {
+    use rustolia::play::StructuresLocateEvent;
+
+    let length = usize::try_from(length).ok()?;
+    if !(4..=super::menus::LIMIT).contains(&length) {
+        return None;
+    }
+    let request = super::menus::read_payload(length, read);
+    let (parameter, payload) = request.split_at_checked(4)?;
+    let parameter = i32::from_be_bytes(parameter.try_into().ok()?);
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    let action = match operation {
+        0 => world.plugin_emit_game_event(
+            pos,
+            std::str::from_utf8(payload).ok()?,
+            (parameter > 0 && live.players.dimension(parameter) == Some(world.dimension())).then_some(parameter),
+            (parameter > 0 && live.players.dimension(parameter).is_none()).then_some(parameter),
+        ),
+        1 => world.plugin_award_block_experience(pos, parameter).map(|()| true),
+        2 => {
+            let (rows, remainder) = payload.as_chunks::<20>();
+            if !remainder.is_empty() {
+                return None;
+            }
+            let edits: Vec<_> = rows.iter().map(|row| {
+                let (words, _) = row.as_chunks::<4>();
+                let values = std::array::from_fn::<_, 5, _>(|i| u32::from_be_bytes(words[i]));
+                ([values[0] as i32, values[1] as i32, values[2] as i32], values[3], values[4])
+            }).collect();
+            world.plugin_place_tree(pos, &edits)
+        }
+        3 => {
+            let horizontal = payload.get(..4)?;
+            let vertical = payload.get(4..8)?;
+            let keys = payload.get(8..)?;
+            let search = [
+                parameter,
+                i32::from_be_bytes(horizontal.try_into().ok()?),
+                i32::from_be_bytes(vertical.try_into().ok()?),
+            ];
+            let registry = "minecraft:worldgen/biome";
+            let mut targets = vec![false; live.registry.entries(registry)?.len()];
+            for name in std::str::from_utf8(keys).ok()?.split_ascii_whitespace() {
+                let id = live.registry.id(registry, name)?;
+                *targets.get_mut(id as usize)? = true;
+            }
+            let Some((id, at)) = world.plugin_locate_biome(pos, search, &targets) else {
+                return Some(0);
+            };
+            return visit_locations([(at, live.registry.name(registry, id)?)], visit);
+        }
+        4 | 5 => {
+            let targets = std::str::from_utf8(payload).ok()?.split_ascii_whitespace()
+                .map(StructuresLocateEvent::structure).collect::<Option<Vec<_>>>()?;
+            let Some((name, at)) = world.plugin_locate_structure(pos, &targets, parameter, operation == 5).ok()? else {
+                return Some(0);
+            };
+            return visit_locations([(at, name)], visit);
+        }
+        6..=8 => {
+            let hits = world.plugin_pois(pos, parameter, operation - 6).ok()?;
+            return visit_locations(hits, visit);
+        }
+        9 => {
+            let value = if payload.is_empty() {
+                None
+            } else {
+                Some(i64::from_be_bytes(payload.try_into().ok()?))
+            };
+            return match world.plugin_world_setting(&live.world, parameter, value) {
+                Ok(value) => super::visit_bytes(&value.to_be_bytes(), visit),
+                Err(WrongOwner) => Some(-2),
+                Err(Unavailable) => None,
+            };
+        }
+        _ => return None,
+    };
+    match action {
+        Ok(value) => Some(i32::from(value)),
+        Err(WrongOwner) => Some(-2),
+        Err(Unavailable) => None,
+    }
+}
+
+fn visit_locations<'a>(
+    locations: impl IntoIterator<Item = ([i32; 3], &'a str)>,
+    visit: super::containers::VisitWord,
+) -> Option<i32> {
+    let mut bytes = Vec::new();
+    for (pos, key) in locations {
+        for coordinate in pos {
+            bytes.extend(coordinate.to_be_bytes());
+        }
+        bytes.extend(u16::try_from(key.len()).ok()?.to_be_bytes());
+        bytes.extend(key.bytes());
+    }
+    super::visit_bytes(&bytes, visit)
 }

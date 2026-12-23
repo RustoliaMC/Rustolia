@@ -86,11 +86,25 @@ impl BiomeSource {
     /// block zoom, chunk loading or world border clipping.
     pub(crate) fn locate(
         &self,
-        [mut x, y, mut z]: [i32; 3],
+        origin: [i32; 3],
         height: Range<i32>,
         targets: &[bool],
         active: impl Fn() -> bool,
     ) -> Option<(u32, [i32; 3])> {
+        self.locate_with_steps(origin, height, targets, [6400, 32, 64], active)
+    }
+
+    pub(crate) fn locate_with_steps(
+        &self,
+        [mut x, y, mut z]: [i32; 3],
+        height: Range<i32>,
+        targets: &[bool],
+        [radius, horizontal_step, vertical_step]: [i32; 3],
+        active: impl Fn() -> bool,
+    ) -> Option<(u32, [i32; 3])> {
+        if radius < 0 || horizontal_step <= 0 || vertical_step <= 0 {
+            return None;
+        }
         let allowed = |id: u32| targets.get(id as usize) == Some(&true);
         if let Some(biome) = self.fixed {
             return allowed(biome).then(|| (biome, [x, y.clamp(height.start + 1, height.end), z]));
@@ -124,7 +138,7 @@ impl BiomeSource {
         let mut search = sampler.searcher();
         let horizontal = matches!(self.preset, BiomePreset::End | BiomePreset::Nether);
         if !horizontal {
-            for delta in (64..height.end - height.start).step_by(64) {
+            for delta in (vertical_step..height.end - height.start).step_by(vertical_step as usize) {
                 ys.extend(
                     [y + delta, y - delta]
                         .into_iter()
@@ -134,13 +148,12 @@ impl BiomeSource {
         }
         // BlockPos.spiralAround starts at the origin. Visit the current
         // position before stepping, including the entire last east leg.
-        const STEP: i32 = 32;
-        const RADIUS: i32 = 6400 / STEP;
-        for leg in 0..=4 * RADIUS {
+        let steps = i64::from(radius / horizontal_step);
+        for leg in 0..=4 * steps {
             if !active() {
                 return None;
             }
-            let (dx, dz) = [(STEP, 0), (0, STEP), (-STEP, 0), (0, -STEP)][(leg % 4) as usize];
+            let (dx, dz) = [(horizontal_step, 0), (0, horizontal_step), (-horizontal_step, 0), (0, -horizontal_step)][(leg % 4) as usize];
             for _ in 0..=leg / 2 {
                 if horizontal {
                     let id = resolver.biome_quart([x >> 2, y >> 2, z >> 2]);
@@ -158,8 +171,8 @@ impl BiomeSource {
                         }
                     }
                 }
-                x += dx;
-                z += dz;
+                x = x.saturating_add(dx);
+                z = z.saturating_add(dz);
             }
         }
         None

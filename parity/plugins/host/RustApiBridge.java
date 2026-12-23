@@ -61,7 +61,7 @@ final class RustApiBridge {
     private final MethodHandle admissionControl, admissionEdit, admissionEntries, receiveAdmission;
 
     private final Linker linker = Linker.nativeLinker();
-    private final MethodHandle preflight, blockState, blockAt, blockSet, spawnInitialized, registry, health;
+    private final MethodHandle preflight, blockState, blockAt, blockSet, worldExchange, registry, health;
     private final MethodHandle advancementDefinition, advancementProgress, advancementChange;
     private final MethodHandle playerRecipe, playerRecipeKeys, playerRespawn, playerSetRespawn;
     private final MethodHandle worldChunkGenerated, worldChunkAsync;
@@ -215,7 +215,7 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
         editEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_edit_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
-        spawnInitialized = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_spawn_initialized"),
+        worldExchange = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_exchange"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_FLOAT,
                 JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         dropItem = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_drop_item"),
@@ -784,6 +784,49 @@ final class RustApiBridge {
         return result == 0 ? new byte[0] : Arrays.copyOf(receiver.bytes.array(), result);
     }
 
+    enum WorldOperation {
+        GAME_EVENT, BLOCK_EXPERIENCE, TREE, BIOME, STRUCTURE, UNEXPLORED_STRUCTURE,
+        POI_ANY, POI_HAS_SPACE, POI_OCCUPIED, SETTINGS
+    }
+
+    record WorldResult(boolean success, ByteBuffer rows) {}
+
+    WorldResult worldOperation(int dimension, WorldOperation operation, int x, int y, int z, int parameter,
+                               byte[] request) {
+        var data = new ContainerBytes();
+        try (var arena = Arena.ofConfined()) {
+            var input = ByteBuffer.allocate(4 + request.length).putInt(parameter).put(request).array();
+            var read = linker.upcallStub(menuWord.bindTo(input), MENU_WORD, arena);
+            var visit = linker.upcallStub(receiveContainer.bindTo(data), CONTAINER_WORD, arena);
+            int status = (int) worldExchange.invokeExact(dimension, (double) x, (double) y, (double) z,
+                0.0F, 0.0F, 16 + operation.ordinal(), input.length, read, visit, MemorySegment.NULL, MemorySegment.NULL);
+            if (status < 0) throw new IllegalStateException(status == -2
+                ? "World operation requires the region owner" : "World operation is unavailable");
+            var rows = data.bytes == null ? ByteBuffer.allocate(0) : data.bytes.limit(status);
+            return new WorldResult(status != 0, rows);
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Rust world operation failed", failure);
+        }
+    }
+
+    enum SyncChunk { GET, LOAD_EXISTING, LOAD_GENERATE, REFRESH, UNPIN }
+
+    boolean worldChunkSync(int dimension, int x, int z, SyncChunk operation) {
+        try {
+            int status = (int) worldChunkAsync.invokeExact(dimension, x, z, 4 + operation.ordinal(),
+                0L, MemorySegment.NULL);
+            if (status < 0) throw new IllegalStateException(status == -2
+                ? "Synchronous chunk operation requires the region owner" : "Synchronous chunk operation failed");
+            return status == 1;
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Rust synchronous chunk operation failed", failure);
+        }
+    }
+
     boolean worldChunkGenerated(int dimension, int x, int z) {
         try {
             return (int) worldChunkGenerated.invokeExact(dimension, x, z) == 1;
@@ -1350,7 +1393,7 @@ final class RustApiBridge {
                 initSignature.toMethodType()).bindTo(exchange), initSignature, arena);
             var edits = linker.upcallStub(lookup.findVirtual(SpawnExchange.class, "edits",
                 MENU_WORD.toMethodType()).bindTo(exchange), MENU_WORD, arena);
-            result = (int) spawnInitialized.invokeExact(dimension, at.getX(), at.getY(), at.getZ(),
+            result = (int) worldExchange.invokeExact(dimension, at.getX(), at.getY(), at.getZ(),
                 at.getYaw(), at.getPitch(), mode, request.length, input, visit, init, edits);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust entity spawn failed", error);
@@ -1621,7 +1664,8 @@ final class RustApiBridge {
         MAIN_NONE(46), MAIN_WHACK(47), MAIN_STAB(48), OFF_NONE(49), OFF_WHACK(50), OFF_STAB(51),
         USE_MAIN(52), USE_OFF(53), SHIELD_MAIN(54), SHIELD_OFF(55), USE_REMAINING(56),
         END_USE(57), USE_HAND(58), USE_ELAPSED(59), BLOCKING(60), SLEEP_IGNORED(61),
-        WAKE(62), SLEEPING(63), BED_X(64), BED_Y(65), BED_Z(66), VEHICLE(67), SLEEP_TICKS(68);
+        WAKE(62), SLEEPING(63), BED_X(64), BED_Y(65), BED_Z(66), VEHICLE(67), SLEEP_TICKS(68),
+        AFFECTS_SPAWNING(69), ENVIRONMENT(70);
 
         private final int field;
         PlayerState(int field) { this.field = field; }

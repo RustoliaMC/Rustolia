@@ -144,10 +144,7 @@ final class RustWorld {
 
     private final Map<Long, Long> inhabitedTimes = new ConcurrentHashMap<>();
     private final WorldMetadata.Settings settings = new WorldMetadata.Settings();
-    private volatile boolean autoSave = true;
-    private volatile boolean voidDamageEnabled = true;
-    private volatile float voidDamageAmount = 4;
-    private volatile double voidDamageOffset = -64;
+    private final LiveGame.PlayPackets packets;
     private final HashMap<UUID, EntityReference> entityHandles = new HashMap<>();
     private final ReferenceQueue<Entity> collectedEntities = new ReferenceQueue<>();
 
@@ -298,6 +295,7 @@ final class RustWorld {
         this.api = api;
         this.dimension = dimension;
         live = api != null;
+        packets = live ? new LiveGame.PlayPackets(symbols) : null;
         raids = new RaidEvents(this, live ? symbols : null, dimension);
         loadedChunks = live ? linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_loaded_chunks"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS)) : null;
@@ -344,17 +342,25 @@ final class RustWorld {
         };
         world = CraftHandles.world((proxy, method, args) -> switch (method.getName()) {
             case "getHandle" -> levelHandle((org.bukkit.craftbukkit.CraftWorld) proxy);
-            case "isHardcore" -> settings.hardcore;
-            case "setHardcore" -> { settings.hardcore = (boolean) args[0]; yield null; }
+            case "isHardcore" -> live ? readSetting(0) == 1 : settings.hardcore;
+            case "setHardcore" -> {
+                if (live) writeSetting(0, (boolean) args[0] ? 1 : 0);
+                else settings.hardcore = (boolean) args[0];
+                yield null;
+            }
             case "getKeepSpawnInMemory" -> settings.keepSpawnInMemory;
             case "setKeepSpawnInMemory" -> { settings.keepSpawnInMemory = (boolean) args[0]; yield null; }
             case "setAllowMonsterSpawning" -> {
-                settings.monsters = (boolean) args[0];
+                if (live) writeSetting(1, (boolean) args[0] ? 1 : 0);
+                else settings.monsters = (boolean) args[0];
                 yield null;
             }
             case "setSpawnFlags" -> {
-                settings.monsters = (boolean) args[0];
-                settings.animals = (boolean) args[1];
+                if (live) writeSetting(2, ((boolean) args[0] ? 1 : 0) | ((boolean) args[1] ? 2 : 0));
+                else {
+                    settings.monsters = (boolean) args[0];
+                    settings.animals = (boolean) args[1];
+                }
                 yield null;
             }
             case "getPersistentDataContainer" -> {
@@ -378,18 +384,26 @@ final class RustWorld {
             case "hasBonusChest", "hasStructureAt" -> false;
             case "getWorldType" -> worldType;
             case "getFeatureFlags" -> Set.of(FeatureFlag.VANILLA);
-            case "getAllowAnimals" -> settings.animals != null ? settings.animals
-                : rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MOBS));
-            case "getAllowMonsters" -> settings.monsters != null ? settings.monsters
-                : rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MONSTERS));
-            case "isAutoSave" -> autoSave;
-            case "setAutoSave" -> { autoSave = (boolean) args[0]; yield null; }
-            case "isVoidDamageEnabled" -> voidDamageEnabled;
-            case "setVoidDamageEnabled" -> { voidDamageEnabled = (boolean) args[0]; yield null; }
-            case "getVoidDamageAmount" -> voidDamageAmount;
-            case "setVoidDamageAmount" -> { voidDamageAmount = (float) args[0]; yield null; }
-            case "getVoidDamageMinBuildHeightOffset" -> voidDamageOffset;
-            case "setVoidDamageMinBuildHeightOffset" -> { voidDamageOffset = (double) args[0]; yield null; }
+            case "getAllowAnimals" -> live ? readSetting(2) == 1 : !Boolean.FALSE.equals(settings.animals);
+            case "getAllowMonsters" -> live ? readSetting(1) == 1 : !Boolean.FALSE.equals(settings.monsters);
+            case "isAutoSave" -> !live || readSetting(3) == 1;
+            case "setAutoSave" -> { writeSetting(3, (boolean) args[0] ? 1 : 0); yield null; }
+            case "isVoidDamageEnabled" -> !live || readSetting(4) == 1;
+            case "setVoidDamageEnabled" -> { writeSetting(4, (boolean) args[0] ? 1 : 0); yield null; }
+            case "getVoidDamageAmount" -> live ? Float.intBitsToFloat((int) readSetting(5)) : 4.0F;
+            case "setVoidDamageAmount" -> {
+                float amount = (float) args[0];
+                Preconditions.checkArgument(Float.isFinite(amount), "Void damage must be finite");
+                writeSetting(5, Integer.toUnsignedLong(Float.floatToRawIntBits(amount)));
+                yield null;
+            }
+            case "getVoidDamageMinBuildHeightOffset" -> live ? Double.longBitsToDouble(readSetting(6)) : -64.0;
+            case "setVoidDamageMinBuildHeightOffset" -> {
+                double offset = (double) args[0];
+                Preconditions.checkArgument(Double.isFinite(offset), "Void damage offset must be finite");
+                writeSetting(6, Double.doubleToLongBits(offset == 0.0 ? 0.0 : offset));
+                yield null;
+            }
             case "getGenerator", "getBiomeProvider", "getEnderDragonBattle" -> null;
             case "getRaid" -> raids.get((int) args[0]);
             case "getRaids" -> raids.list();
@@ -407,7 +421,16 @@ final class RustWorld {
                 }
                 yield null;
             }
-            case "sendGameEvent", "playEffect" -> null;
+            case "sendGameEvent" -> {
+                sendGameEvent((Entity) args[0], (org.bukkit.GameEvent) args[1], (Vector) args[2]);
+                yield null;
+            }
+            case "playEffect" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                playEffect((Location) args[0], (org.bukkit.Effect) args[1], args[2],
+                    method.getParameterTypes()[2] == int.class, (int) args[3]);
+                yield null;
+            }
             case "sendPluginMessage" -> {
                 PlayerChannels.broadcast((World) proxy, (Plugin) args[0], (String) args[1], (byte[]) args[2]);
                 yield null;
@@ -546,10 +569,25 @@ final class RustWorld {
                 var target = (World) proxy;
                 yield y < target.getMinHeight() ? null : new Location(target, at.getBlockX(), y, at.getBlockZ());
             }
-            // There is no owner-scoped native feature-placement operation.
-            case "generateTree" -> false;
-            case "locateNearestBiome", "locateNearestStructure", "locateNearestPoi" -> null;
-            case "locateAllPoiInRange" -> List.of();
+            case "generateTree" -> generateTree(args);
+            case "locateNearestBiome" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                yield locateBiome((Location) args[0], (int) args[1], (int) args[2], (int) args[3], (Biome[]) args[4]);
+            }
+            case "locateNearestStructure" -> locateStructure((Location) args[0], args[1],
+                (int) args[2], (boolean) args[3]);
+            case "locateNearestPoi" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                var target = Objects.requireNonNull((io.papermc.paper.entity.poi.PoiType) args[1], "poiType");
+                var matches = locatePois((Location) args[0], target::equals, (int) args[2],
+                    (io.papermc.paper.entity.poi.PoiType.Occupancy) args[3]);
+                yield matches.isEmpty() ? null : matches.getFirst().location();
+            }
+            case "locateAllPoiInRange" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                yield locatePois((Location) args[0], poiFilter(args[1]), (int) args[2],
+                    (io.papermc.paper.entity.poi.PoiType.Occupancy) args[3]);
+            }
             case "spawnArrow" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 yield spawnArrow((Location) args[0], (Vector) args[1], (float) args[2], (float) args[3],
@@ -772,8 +810,8 @@ final class RustWorld {
                     var at = (Block) args[0];
                     yield chunk(at.getX() >> 4, at.getZ() >> 4);
                 }
-                // Both generate modes return a coordinate view. Only Rust can load terrain.
-                yield chunk((int) args[0], (int) args[1]);
+                int x = (int) args[0], z = (int) args[1];
+                yield args.length == 3 && !(boolean) args[2] ? chunkView(x, z) : chunk(x, z);
             }
             // The Canvas defaults decode block keys with Block's static coordinate methods.
             case "isPositionLoaded", "getBlockAtKey", "getLocationAtKey" -> CraftHandles.WORLD_DEFAULT;
@@ -864,16 +902,21 @@ final class RustWorld {
                 var positions = LiveHost.readWords(loadedChunks, dimension);
                 var chunks = new Chunk[positions.length];
                 for (int i = 0; i < positions.length; ++i) {
-                    chunks[i] = chunk((int) (positions[i] >> 32), (int) positions[i]);
+                    chunks[i] = chunkView((int) (positions[i] >> 32), (int) positions[i]);
                 }
                 yield chunks;
             }
             case "isChunkInUse" -> !playersSeeingChunk((int) args[0], (int) args[1]).isEmpty();
-            case "refreshChunk" -> isChunkLoaded((int) args[0], (int) args[1]);
+            case "refreshChunk" -> live
+                ? api.worldChunkSync(dimension, (int) args[0], (int) args[1], RustApiBridge.SyncChunk.REFRESH)
+                : isChunkLoaded((int) args[0], (int) args[1]);
             case "regenerateChunk" -> false;
             case "unloadChunk", "unloadChunkRequest" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 int x = (int) args[0], z = (int) args[1];
+                if (live && Bukkit.isOwnedByCurrentRegion((World) proxy, x, z)) {
+                    api.worldChunkSync(dimension, x, z, RustApiBridge.SyncChunk.UNPIN);
+                }
                 // Rust owns eviction and saving. A resident column with no
                 // plugin tickets, force-load or viewers is eligible for eviction.
                 yield !isChunkLoaded(x, z) || live && Bukkit.isGlobalTickThread()
@@ -1157,6 +1200,218 @@ final class RustWorld {
         return id;
     }
 
+    private void playEffect(Location at, org.bukkit.Effect effect, Object value, boolean raw, int radius) {
+        Preconditions.checkArgument(effect != null, "Effect cannot be null");
+        Preconditions.checkArgument(at != null && at.getWorld() != null, "Effect needs a world location");
+        if (!live || at.getWorld() != world) return;
+        int data;
+        if (raw) {
+            data = (int) value;
+        } else {
+            Preconditions.checkArgument(value == null ? effect.getData() == null || effect == org.bukkit.Effect.ELECTRIC_SPARK
+                : effect.getData() != null && effect.isApplicable(value), "Invalid data for %s", effect);
+            data = org.bukkit.craftbukkit.CraftEffect.getDataValue(effect, value,
+                CraftRegistry.getMinecraftRegistry());
+        }
+        sendLevelEffect(at,
+            new BlockPos(at.getBlockX(), at.getBlockY(), at.getBlockZ()), effect.getId(), data, radius);
+    }
+
+    private void sendLevelEffect(Location at, BlockPos pos,
+                                 int effect, int data, int radius) {
+        var packet = new net.minecraft.network.protocol.game.ClientboundLevelEventPacket(effect, pos, data, false);
+        double limit = (double) radius * radius;
+        for (var viewer : world.getPlayers()) {
+            if (viewerDistanceSquared(world, viewer, at.getX(), at.getY(), at.getZ()) < limit + 1.0) {
+                packets.send(viewer.getEntityId(), packet);
+            }
+        }
+    }
+
+    private void sendGameEvent(Entity source, org.bukkit.GameEvent event, Vector position) {
+        Objects.requireNonNull(event, "gameEvent");
+        Objects.requireNonNull(position, "position").checkFinite();
+        if (source != null && (source.getWorld() != world || !Bukkit.isOwnedByCurrentRegion(source))) {
+            throw new IllegalStateException("Game event source requires the region owner");
+        }
+        var at = BlockPos.containing(position.getX(), position.getY(), position.getZ());
+        worldOperation(RustApiBridge.WorldOperation.GAME_EVENT, at,
+            source == null ? 0 : source.getEntityId(), utf8(event.getKey().toString()));
+    }
+
+    private RustApiBridge.WorldResult worldOperation(RustApiBridge.WorldOperation operation, BlockPos at,
+                                                      int parameter, byte[] request) {
+        requireLive();
+        return api.worldOperation(dimension, operation, at.getX(), at.getY(), at.getZ(), parameter, request);
+    }
+
+    private static byte[] utf8(String text) {
+        return text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private record Located(Location position, org.bukkit.NamespacedKey key) {}
+
+    private Located readLocated(ByteBuffer rows) {
+        var at = new Location(world, rows.getInt(), rows.getInt(), rows.getInt());
+        var key = new byte[Short.toUnsignedInt(rows.getShort())];
+        rows.get(key);
+        return new Located(at, org.bukkit.NamespacedKey.fromString(new String(key, java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    private org.bukkit.util.BiomeSearchResult locateBiome(Location origin, int radius, int horizontal,
+                                                          int vertical, Biome[] biomes) {
+        var at = worldLocation(origin);
+        Preconditions.checkArgument(radius >= 0 && horizontal > 0 && vertical > 0, "Invalid biome search intervals or radius");
+        byte[] names = utf8(Arrays.stream(biomes).map(biome -> biome.getKey().toString())
+            .collect(java.util.stream.Collectors.joining(" ")));
+        var request = ByteBuffer.allocate(8 + names.length).putInt(horizontal).putInt(vertical).put(names);
+        var reply = worldOperation(RustApiBridge.WorldOperation.BIOME,
+            new BlockPos(at.getBlockX(), at.getBlockY(), at.getBlockZ()), radius, request.array());
+        if (!reply.success()) return null;
+        var found = readLocated(reply.rows());
+        return new org.bukkit.craftbukkit.util.CraftBiomeSearchResult(org.bukkit.Registry.BIOME.getOrThrow(found.key()),
+            found.position());
+    }
+
+    private Object locateStructure(Location origin, Object target, int radius, boolean unexplored) {
+        var at = worldLocation(origin);
+        Preconditions.checkArgument(radius >= 0, "Structure search radius cannot be negative");
+        Objects.requireNonNull(target, "structure");
+        var registry = io.papermc.paper.registry.RegistryAccess.registryAccess()
+            .getRegistry(io.papermc.paper.registry.RegistryKey.STRUCTURE);
+        var names = new ArrayList<String>();
+        if (target instanceof org.bukkit.generator.structure.Structure structure) {
+            names.add(registry.getKeyOrThrow(structure).toString());
+        } else {
+            var key = target instanceof org.bukkit.Keyed keyed ? keyed.getKey() : null;
+            String legacy = key == null ? "" : key.getKey();
+            String type = switch (legacy) {
+                case "nether_fortress" -> "fortress";
+                case "jungle_pyramid" -> "jungle_temple";
+                default -> legacy;
+            };
+            for (var structure : registry) {
+                String name = registry.getKeyOrThrow(structure).getKey();
+                if (structure.getStructureType() == target || target instanceof org.bukkit.StructureType
+                    && (name.equals(type) || name.startsWith(type + "_"))) {
+                    names.add(registry.getKeyOrThrow(structure).toString());
+                }
+            }
+        }
+        if (names.isEmpty()) return null;
+        var operation = unexplored ? RustApiBridge.WorldOperation.UNEXPLORED_STRUCTURE
+            : RustApiBridge.WorldOperation.STRUCTURE;
+        var reply = worldOperation(operation, new BlockPos(at.getBlockX(), at.getBlockY(), at.getBlockZ()),
+            radius, utf8(String.join(" ", names)));
+        if (!reply.success()) return null;
+        var found = readLocated(reply.rows());
+        return target instanceof org.bukkit.StructureType ? found.position()
+            : new org.bukkit.craftbukkit.util.CraftStructureSearchResult(registry.getOrThrow(found.key()), found.position());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Predicate<io.papermc.paper.entity.poi.PoiType> poiFilter(Object value) {
+        return (Predicate<io.papermc.paper.entity.poi.PoiType>) value;
+    }
+
+    private List<io.papermc.paper.entity.poi.PoiSearchResult> locatePois(Location origin,
+            Predicate<io.papermc.paper.entity.poi.PoiType> filter, int radius,
+            io.papermc.paper.entity.poi.PoiType.Occupancy occupancy) {
+        var at = worldLocation(origin);
+        Objects.requireNonNull(filter, "poi predicate");
+        Objects.requireNonNull(occupancy, "occupancy");
+        Preconditions.checkArgument(radius > 0, "POI radius must be positive");
+        var operation = occupancy.equals(io.papermc.paper.entity.poi.PoiType.Occupancy.HAS_SPACE)
+            ? RustApiBridge.WorldOperation.POI_HAS_SPACE
+            : occupancy.equals(io.papermc.paper.entity.poi.PoiType.Occupancy.IS_OCCUPIED)
+                ? RustApiBridge.WorldOperation.POI_OCCUPIED : RustApiBridge.WorldOperation.POI_ANY;
+        var reply = worldOperation(operation, new BlockPos(at.getBlockX(), at.getBlockY(), at.getBlockZ()),
+            radius, new byte[0]);
+        var registry = io.papermc.paper.registry.RegistryAccess.registryAccess()
+            .getRegistry(io.papermc.paper.registry.RegistryKey.POINT_OF_INTEREST_TYPE);
+        var result = new ArrayList<io.papermc.paper.entity.poi.PoiSearchResult>();
+        while (reply.rows().hasRemaining()) {
+            var found = readLocated(reply.rows());
+            var type = registry.get(found.key());
+            if (type != null && filter.test(type)) {
+                result.add(new io.papermc.paper.entity.poi.PaperPoiSearchResult(type, found.position()));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private boolean generateTree(Object[] args) {
+        requireLive();
+        var at = worldLocation((Location) args[0]);
+        var origin = new BlockPos(at.getBlockX(), at.getBlockY(), at.getBlockZ());
+        if (!Bukkit.isOwnedByCurrentRegion(world, origin.getX() >> 4, origin.getZ() >> 4)) {
+            throw new IllegalStateException("Tree generation requires the region owner");
+        }
+        boolean hasRandom = args.length >= 3 && args[2] instanceof org.bukkit.TreeType;
+        var random = hasRandom
+            ? new org.bukkit.craftbukkit.util.RandomSourceWrapper(Objects.requireNonNull((java.util.Random) args[1], "random"))
+            : net.minecraft.util.RandomSource.create();
+        var tree = Objects.requireNonNull((org.bukkit.TreeType) args[hasRandom ? 2 : 1], "tree");
+        var level = ((org.bukkit.craftbukkit.CraftWorld) world).getHandle();
+        var capture = new org.bukkit.craftbukkit.util.BlockStateListPopulator(level) {
+            @Override public net.minecraft.server.level.ServerLevel getMinecraftWorld() {
+                return level;
+            }
+        };
+        if (tree == org.bukkit.TreeType.CHORUS_PLANT) {
+            net.minecraft.world.level.block.ChorusFlowerBlock.generatePlant(capture, origin, random, 8);
+        } else {
+            var feature = org.bukkit.craftbukkit.CraftTreeType.toFeature(tree, true);
+            var registries = level.registryAccess();
+            var stemKey = switch (dimension) {
+                case 1 -> net.minecraft.world.level.dimension.LevelStem.NETHER;
+                case 2 -> net.minecraft.world.level.dimension.LevelStem.END;
+                default -> net.minecraft.world.level.dimension.LevelStem.OVERWORLD;
+            };
+            var generator = registries.lookup(Registries.LEVEL_STEM).flatMap(stems -> stems.get(stemKey))
+                .map(stem -> stem.value().generator()).orElseGet(() ->
+                    net.minecraft.world.level.levelgen.presets.WorldPresets.createNormalWorldDimensions(registries)
+                        .get(stemKey).orElseThrow().generator());
+            var holder = registries.lookupOrThrow(Registries.FEATURE).get(feature).orElse(null);
+            if (holder == null || !holder.value().place(capture, generator, random, origin)) return false;
+        }
+        var snapshots = capture.getSnapshotBlocks();
+        var expected = new int[snapshots.size()];
+        for (int i = 0; i < snapshots.size(); i++) {
+            var pos = snapshots.get(i).getPosition();
+            expected[i] = rawStateIdAt(pos.getX(), pos.getY(), pos.getZ());
+            if (expected[i] < 0) return false;
+        }
+        Object callback = args.length > (hasRandom ? 3 : 2) ? args[args.length - 1] : null;
+        if (callback instanceof org.bukkit.BlockChangeDelegate delegate) {
+            for (var state : snapshots) {
+                delegate.setBlockData(state.getX(), state.getY(), state.getZ(), state.getBlockData());
+            }
+            return true;
+        }
+        var edits = ByteBuffer.allocate(snapshots.size() * 20);
+        for (int i = 0; i < snapshots.size(); i++) {
+            var state = snapshots.get(i);
+            if (approveTreeBlock(callback, state)) {
+                edits.putInt(state.getX()).putInt(state.getY()).putInt(state.getZ()).putInt(expected[i])
+                    .putInt(net.minecraft.world.level.block.Block.getId(state.getHandle()));
+            }
+        }
+        return worldOperation(RustApiBridge.WorldOperation.TREE, origin, 0,
+            Arrays.copyOf(edits.array(), edits.position())).success();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean approveTreeBlock(Object callback, org.bukkit.block.BlockState state) {
+        if (callback instanceof Predicate<?> predicate) {
+            return ((Predicate<org.bukkit.block.BlockState>) predicate).test(state);
+        }
+        if (callback instanceof java.util.function.Consumer<?> consumer) {
+            ((java.util.function.Consumer<org.bukkit.block.BlockState>) consumer).accept(state);
+        }
+        return true;
+    }
+
     private Location worldLocation(Location location) {
         if (location == null || location.getWorld() != world) {
             throw new IllegalArgumentException("Location must be in this world");
@@ -1303,10 +1558,10 @@ final class RustWorld {
 
     private RayTraceResult rayTraceEntities(Position start, Vector direction, double distance,
                                             double raySize, Predicate<? super Entity> filter) {
-        if (distance < 0) return null;
+        if (!Double.isFinite(distance) || distance < 0 || !Double.isFinite(raySize)) return null;
         var origin = start.toVector();
         var delta = direction.clone().normalize().multiply(distance);
-        var search = BoundingBox.of(origin, origin).expandDirectional(delta).expand(raySize);
+        var search = BoundingBox.of(origin, origin).expandDirectional(delta).expand(Math.max(0, raySize) + 1.0e-7);
         double nearest = Double.MAX_VALUE;
         RayTraceResult result = null;
         for (var entity : nearbyEntities(search, filter)) {
@@ -2507,8 +2762,22 @@ final class RustWorld {
         api.chunkForce(dimension, x, z, forced ? RustApiBridge.ChunkForceOperation.SET : RustApiBridge.ChunkForceOperation.CLEAR);
     }
 
+    private long readSetting(int field) {
+        return worldOperation(RustApiBridge.WorldOperation.SETTINGS, BlockPos.ZERO, field, new byte[0]).rows().getLong();
+    }
+
+    private void writeSetting(int field, long value) {
+        requireLive();
+        MountedWorlds.requireGlobal("Cannot modify world settings off the global region");
+        worldOperation(RustApiBridge.WorldOperation.SETTINGS, BlockPos.ZERO, field,
+            ByteBuffer.allocate(Long.BYTES).putLong(value).array());
+    }
+
     private Chunk chunk(int x, int z) throws Throwable {
         if (!live) checked((int) chunkAt.invokeExact(x, z));
+        else if (!api.worldChunkSync(dimension, x, z, RustApiBridge.SyncChunk.GET)) {
+            throw new IllegalStateException("Chunk could not be generated");
+        }
         return chunkView(x, z);
     }
 
@@ -2523,9 +2792,9 @@ final class RustWorld {
     }
 
     private boolean loadChunk(int x, int z, boolean generate) {
-        if (world.isChunkLoaded(x, z)) return true;
-        if (mounted != null) mounted.chunkAsync(dimension, x, z, generate, false, ignored -> {});
-        return world.isChunkLoaded(x, z);
+        if (!live) return world.isChunkLoaded(x, z);
+        return api.worldChunkSync(dimension, x, z,
+            generate ? RustApiBridge.SyncChunk.LOAD_GENERATE : RustApiBridge.SyncChunk.LOAD_EXISTING);
     }
 
     private void requestChunk(int x, int z, boolean generate, boolean urgent,
@@ -3167,7 +3436,11 @@ final class RustWorld {
         }
     }
 
-    private boolean breakNaturally(BlockPos pos, Object[] args) {
+    private static boolean breakOption(Object[] args, int index) {
+        return args != null && index < args.length && Boolean.TRUE.equals(args[index]);
+    }
+
+    private boolean breakNaturally(BlockPos pos, Object[] args) throws Throwable {
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
         if (!live || !Bukkit.isOwnedByCurrentRegion(world, x >> 4, z >> 4)) return false;
         int old = rawStateIdAt(x, y, z);
@@ -3175,8 +3448,12 @@ final class RustWorld {
         var state = net.minecraft.world.level.block.Block.stateById(old);
         if (state.isAir()) return false;
         var tool = args != null && args[0] instanceof ItemStack item ? item : null;
+        int options = args != null && args.length > 0 && args[0] instanceof Boolean ? 0 : 1;
+        boolean effect = breakOption(args, options);
+        boolean experience = breakOption(args, options + 1);
+        boolean forceEffect = breakOption(args, options + 2);
         var nmsTool = CraftItemStack.asNMSCopy(tool);
-        boolean harvest = tool == null || CraftBlockData.isPreferredTool(state, nmsTool);
+        boolean harvest = tool == null || !state.requiresCorrectToolForDrops() || nmsTool.isCorrectToolForDrops(state);
         boolean dropItems = rules == null || Boolean.TRUE.equals(world.getGameRuleValue(org.bukkit.GameRules.BLOCK_DROPS));
         var items = new ArrayList<ItemStack>();
         if (dropItems) {
@@ -3195,9 +3472,21 @@ final class RustWorld {
             }
         }
         var payloads = items.stream().map(CraftItemStack::asNMSCopy).map(PlayerInventoryView::stackPayload).toList();
-        int air = net.minecraft.world.level.block.Block.getId(Blocks.AIR.defaultBlockState());
-        if (api.blockSet(dimension, x, y, z, air) != 1) return false;
+        int replacement = net.minecraft.world.level.block.Block.getId(state.getFluidState().createLegacyBlock());
+        int experiencePoints = harvest && dropItems && experience
+            ? state.getBlock().getExpDrop(state, ((org.bukkit.craftbukkit.CraftWorld) world).getHandle(), pos, nmsTool, true)
+            : 0;
+        if ((int) set.invokeExact(x, y, z, replacement, 1) != 1) return false;
         tileStates.invalidate(pos);
+        if (forceEffect || harvest && effect) {
+            boolean fire = state.getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock;
+            sendLevelEffect(new Location(world, x, y, z), pos, fire
+                ? net.minecraft.world.level.block.LevelEvent.SOUND_EXTINGUISH_FIRE
+                : net.minecraft.world.level.block.LevelEvent.PARTICLES_DESTROY_BLOCK, fire ? 0 : old, 64);
+        }
+        if (experiencePoints > 0) {
+            worldOperation(RustApiBridge.WorldOperation.BLOCK_EXPERIENCE, pos, experiencePoints, new byte[0]);
+        }
         for (var payload : payloads) {
             api.dropItem(dimension, x + 0.5, y + 0.5, z + 0.5, true, payload);
         }

@@ -490,15 +490,19 @@ impl Simulation {
         if !self.natural_spawning || !rules.spawn_mobs {
             return [0; CATEGORIES.len()];
         }
+        let world = self.gateway_world.get().and_then(Weak::upgrade);
+        let settings = world.as_ref().map(|world| world.runtime_settings.read().unwrap());
+        let monsters = settings.as_ref().is_none_or(|state| state.monsters);
+        let animals = settings.as_ref().is_none_or(|state| state.animals);
         let mut limits = [0; CATEGORIES.len()];
         // ServerChunkCache uses the owner redstone clock independently of daylight.
         for category in CATEGORIES {
             let active = match category {
                 Category::Monster => {
-                    rules.spawn_monsters && self.difficulty() != Difficulty::Peaceful
+                    monsters && rules.spawn_monsters && self.difficulty() != Difficulty::Peaceful
                 }
-                Category::Creature => self.dimension != BuiltinDimension::End,
-                _ => self.dimension == BuiltinDimension::Overworld,
+                Category::Creature => animals && self.dimension != BuiltinDimension::End,
+                _ => animals && self.dimension == BuiltinDimension::Overworld,
             };
             if active {
                 let i = category as usize;

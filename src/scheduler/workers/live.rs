@@ -163,6 +163,11 @@ impl TickWorld {
         self.edit(|world| Ok(world.add_ticket(chunk, id, level, timeout)))
     }
 
+    /// Mark a synchronously installed column ready while its region is claimed.
+    pub(crate) fn install_full(&self, pos: ChunkPos) -> bool {
+        self.edit(|world| Ok(world.owns(pos) && world.holders.install_full(pos))).unwrap_or(false)
+    }
+
     pub fn remove_ticket(&self, chunk: ChunkPos, id: u32, level: u8) -> Result<bool, RegionError> {
         self.edit(|world| Ok(world.remove_ticket(chunk, id, level)))
     }

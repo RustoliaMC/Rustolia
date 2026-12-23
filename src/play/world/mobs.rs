@@ -907,6 +907,11 @@ impl Simulation {
         bodies
     }
 
+    pub(super) fn plugin_poi_tickets(&self) -> HashMap<[i32; 3], i32> {
+        let state = self.state.lock().unwrap();
+        village::memory_tickets(state.by_chunk.values().flat_map(|group| group.iter()))
+    }
+
     /// Retain immutable groups without copying every mob's navigation path
     /// or building a player-specific index under the region publication lock.
     pub(super) fn mob_snapshot(&self, center: ChunkPos) -> Vec<Arc<Vec<Mob>>> {
@@ -1757,6 +1762,8 @@ impl Simulation {
         let mut next = HashMap::<ChunkPos, Vec<Mob>>::with_capacity(groups.len());
         let mut horsemen = Vec::new();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
+        let (void_damage, void_offset) = self.gateway_world.get().and_then(Weak::upgrade)
+            .map_or((self.environment.void_damage, self.environment.void_offset), |world| world.runtime_void());
         let cats = std::cell::OnceCell::new();
         let mut mates = breeding::Mates::collect(&groups, live);
         let mut eggs = sniffer::Eggs::default();
@@ -2878,10 +2885,9 @@ impl Simulation {
                         if self.above_ceiling(y) {
                             mob.hurt_void(&self.registry);
                         } else if y < f64::from(self.dimension.build_range().start)
-                            + self.environment.void_offset
-                            && self.environment.void_damage > 0.
+                            + void_offset && void_damage > 0.
                         {
-                            mob.hurt_void_with_amount(&self.registry, self.environment.void_damage);
+                            mob.hurt_void_with_amount(&self.registry, void_damage);
                         }
                         self.hurt_effects(chunks, &mut mob, sequence, &mut silverfish)?;
                         if mob.health <= 0. {

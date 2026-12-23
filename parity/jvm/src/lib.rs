@@ -929,12 +929,13 @@ pub extern "C" fn rustolia_plugin_api_world_chunk_async(
     token: i64,
     complete: Option<extern "C" fn(i64, i32)>,
 ) -> i32 {
-    plugins::ffi(|| api_bridge::world::world_chunk_async(dimension, x, z, flags, token, complete?))
+    plugins::ffi(|| api_bridge::world::world_chunk_async(dimension, x, z, flags, token, complete))
 }
 
-/// Spawn through a synchronous initializer and event callback before publication.
+/// Exchange a world request on the calling thread. Entity initialization
+/// uses the optional callback pair before publication.
 #[unsafe(no_mangle)]
-pub extern "C" fn rustolia_plugin_api_spawn_initialized(
+pub extern "C" fn rustolia_plugin_api_world_exchange(
     dimension: i32,
     x: f64,
     y: f64,
@@ -949,6 +950,14 @@ pub extern "C" fn rustolia_plugin_api_spawn_initialized(
     edits: Option<api_bridge::menus::ReadWord>,
 ) -> i32 {
     plugins::ffi(|| {
+        if mode >= 16 {
+            if ![x, y, z].into_iter().all(|n| n == f64::from(n as i32)) {
+                return None;
+            }
+            return api_bridge::world::world_operation(
+                dimension, mode - 16, [x as i32, y as i32, z as i32], length, read?, visit?,
+            );
+        }
         api_bridge::world::spawn_initialized(
             dimension,
             rustolia::auxiliary::EntityPose {

@@ -239,6 +239,51 @@ impl Source {
     }
 }
 
+impl WorldAccess {
+    pub fn plugin_emit_game_event(
+        &self,
+        pos: [i32; 3],
+        key: &str,
+        player: Option<i32>,
+        entity: Option<i32>,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+        let name = EVENTS.iter().find(|(name, _)| *name == key).map(|(name, _)| *name)
+            .or_else(|| ["minecraft:item_interact_start", "minecraft:shriek", "minecraft:jukebox_play",
+                "minecraft:jukebox_stop_play", "minecraft:sculk_sensor_tendrils_clicking"]
+                .into_iter().find(|name| *name == key))
+            .ok_or(Unavailable)?;
+        let pose = EntityPose { pos: pos.map(|value| f64::from(value) + 0.5), ..Default::default() };
+        let store = self.plugin_spawn_store(pose)?;
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let circuit = self.circuit.upgrade().ok_or(Unavailable)?;
+        let circuit = circuit.get().ok_or(Unavailable)?;
+        let source = if let Some(id) = player {
+            Source::player(sim, &self.live, id).ok_or(WrongOwner)?
+        } else if let Some(id) = entity {
+            let entity = self.plugin_entities(id).into_iter().next().ok_or(Unavailable)?;
+            if !self.live.owns(entity.pose.chunk()) {
+                return Err(WrongOwner);
+            }
+            Source {
+                id: Some(entity.uuid),
+                entity: Some(PlateEntity::Mob(id, crate::play::HitMob {
+                    uuid: entity.uuid, pose: entity.pose, kind: entity.kind,
+                    health: entity.health.unwrap_or(0.),
+                })),
+                ..Source::default()
+            }
+        } else {
+            Source::default()
+        };
+        let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
+        Self::validate_plugin_spawn_column(&chunks, pose.chunk())?;
+        circuit.emit(&mut chunks, sim, pose.pos, name, source);
+        Ok(true)
+    }
+}
+
 impl Simulation {
     fn sensor_writable(&self, loaded: &Loaded) -> bool {
         self.allows_chunk(loaded) && loaded.editable && loaded.writing.strong_count() == 0

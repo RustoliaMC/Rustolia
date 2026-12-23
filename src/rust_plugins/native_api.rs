@@ -579,32 +579,6 @@ pub(super) fn lightning_target(access: &WorldAccess, origin: BlockPos) -> Result
     Ok(Some(pos))
 }
 
-pub(super) fn spawn_flags(
-    rules: &GameRuleAccess,
-    access: &WorldAccess,
-    monsters: bool,
-    animals: bool,
-) -> Result {
-    use crate::gamerules::{Rule, Value};
-    for (rule, value) in [
-        (Rule::SpawnMonsters, monsters),
-        (Rule::SpawnMobs, monsters || animals),
-    ] {
-        if !rules.set(rule, Value::Bool(value)).map_err(debug_error)? {
-            return Err("spawn change rejected".into());
-        }
-    }
-    let category = SpawnCategory::Animal.name();
-    let current = access
-        .spawn_limit(category)
-        .ok_or("animal spawn limit unavailable")?;
-    if (current == 0) == animals && !access.set_spawn_limit(category, if animals { -1 } else { 0 })
-    {
-        return Err("animal spawn change rejected".into());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod native_api_tests {
     use super::*;

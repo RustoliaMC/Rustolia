@@ -26,7 +26,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.SequencedCollection;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -236,7 +235,6 @@ final class LiveGame extends LiveHost {
     }
 
     static void attachPlayerMethods(LiveHost host, Player player) {
-        var affectsSpawning = new AtomicBoolean(true);
         var packets = new PlayPackets(host.symbols);
         attachPlayerState(host, player);
         attachLivingMethods(host, player, packets);
@@ -276,8 +274,13 @@ final class LiveGame extends LiveHost {
             var blocks = EntityAdapterDefaults.lineOfSight(player, call.getArgument(0), call.getArgument(1));
             return blocks.isEmpty() ? null : blocks.getLast();
         }).when(player).getTargetBlock(nullable(java.util.Set.class), anyInt());
-        doAnswer(call -> affectsSpawning.get()).when(player).getAffectsSpawning();
-        doAnswer(call -> { affectsSpawning.set(call.getArgument(0)); return null; }).when(player).setAffectsSpawning(anyBoolean());
+        doAnswer(call -> host.api.playerState(player.getEntityId(), RustApiBridge.PlayerState.AFFECTS_SPAWNING) == 1)
+            .when(player).getAffectsSpawning();
+        doAnswer(call -> host.api.editPlayerState(player.getEntityId(), RustApiBridge.PlayerState.AFFECTS_SPAWNING,
+            call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setAffectsSpawning(anyBoolean());
+        doAnswer(call -> new java.util.ArrayList<>(player.getWorld().getNearbyEntities(player.getBoundingBox()
+            .expand(call.<Double>getArgument(0), call.<Double>getArgument(1), call.<Double>getArgument(2)),
+            entity -> entity != player))).when(player).getNearbyEntities(anyDouble(), anyDouble(), anyDouble());
         doAnswer(call -> (float) (20.0 / attackSpeed(player))).when(player).getCooldownPeriod();
         doAnswer(call -> Bukkit.getWorlds().stream()
             .flatMap(world -> world.getEntities().stream()).filter(EnderPearl.class::isInstance).map(EnderPearl.class::cast)
@@ -347,8 +350,18 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.STARVATION, call.getArgument(0)))
             .when(player).setStarvationRate(anyInt());
         bindPhysics(host.api, player, id);
+        doAnswer(call -> environment(host, id, 1)).when(player).isInWater();
+        doAnswer(call -> environment(host, id, 2)).when(player).isUnderWater();
+        doAnswer(call -> environment(host, id, 4)).when(player).isInLava();
+        doAnswer(call -> environment(host, id, 8)).when(player).isInBubbleColumn();
+        doAnswer(call -> environment(host, id, 16)).when(player).isInPowderedSnow();
+        doAnswer(call -> environment(host, id, 32)).when(player).isInRain();
         doAnswer(call -> breakBlock(host, player, call.getArgument(0))).when(player).breakBlock(nullable(org.bukkit.block.Block.class));
         doCallRealMethod().when(player).boostElytra(nullable(org.bukkit.inventory.ItemStack.class));
+    }
+
+    private static boolean environment(LiveHost host, int id, int mask) {
+        return (host.api.playerState(id, RustApiBridge.PlayerState.ENVIRONMENT) & mask) != 0;
     }
 
     static void attachProfile(LiveHost host, Player player) {
@@ -998,6 +1011,12 @@ final class LiveGame extends LiveHost {
         doCallRealMethod().when(player).getTargetEntity(anyInt());
         doAnswer(shared).when(player).getTargetEntityInfo(anyInt(), anyBoolean());
         doCallRealMethod().when(player).getTargetEntityInfo(anyInt());
+        doAnswer(shared).when(player).rayTraceEntities(anyInt(), anyBoolean());
+        doCallRealMethod().when(player).rayTraceEntities(anyInt());
+        doAnswer(shared).when(player).rayTraceBlocks(anyDouble(), nullable(org.bukkit.FluidCollisionMode.class));
+        doCallRealMethod().when(player).rayTraceBlocks(anyDouble());
+        doAnswer(shared).when(player).getTargetBlockExact(anyInt(), nullable(org.bukkit.FluidCollisionMode.class));
+        doCallRealMethod().when(player).getTargetBlockExact(anyInt());
         doAnswer(shared).when(player).getTargetBlockInfo(anyInt(),
             nullable(com.destroystokyo.paper.block.TargetBlockInfo.FluidMode.class));
         doCallRealMethod().when(player).getTargetBlockInfo(anyInt());

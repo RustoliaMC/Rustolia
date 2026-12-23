@@ -82,6 +82,17 @@ impl MapStore {
         self.state.lock().unwrap().discovered.clone()
     }
 
+    pub(crate) fn claim_structure(&self, name: &'static str, pos: ChunkPos) -> Option<bool> {
+        let mut state = self.state.lock().unwrap();
+        let starts = state.discovered.as_mut()?;
+        if starts.get(name).is_some_and(|keys| keys.contains(&pos.packed())) {
+            return Some(false);
+        }
+        Arc::make_mut(starts).entry(name).or_default().insert(pos.packed());
+        state.index_dirty = true;
+        Some(true)
+    }
+
     /// Publish the preview task with the new map under one lock. Two owners
     /// racing for the same unexplored destination cannot both acquire it.
     pub(crate) fn exploration(
@@ -134,4 +145,19 @@ impl MapStore {
             }
         }
     }
+}
+
+#[test]
+fn a_plugin_structure_claim_survives_saving_without_allocating_a_map() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("rustolia.terrain"), crate::generation::MARKER)?;
+    let maps = MapStore::open(root.path())?;
+    let name = "minecraft:village_plains";
+    let pos = ChunkPos::new(-4, 12);
+    assert_eq!(maps.claim_structure(name, pos), Some(true));
+    assert_eq!(maps.claim_structure(name, pos), Some(false));
+    maps.save()?;
+    let reopened = MapStore::open(root.path())?;
+    assert_eq!(reopened.claim_structure(name, pos), Some(false));
+    Ok(())
 }

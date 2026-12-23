@@ -2272,8 +2272,9 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
                 return encode(&LiveServer::world_id(&level.access));
             }
             SpawnFlags(w, m, a) => {
-                let level = world(w)?;
-                native::spawn_flags(&level.rules, &level.access, m, a)?;
+                let primary = &self.live.worlds.first().ok_or("no primary world")?.access;
+                world(w)?.access.set_plugin_spawn_flags(primary, m, Some(a))
+                    .map_err(|error| format!("{error:?}"))?;
             }
             SpawnLimit(w, c, None) => {
                 return encode(
@@ -2311,15 +2312,9 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
                 }
             }
             SpawnMonsters(w, v) => {
-                world(w)?
-                    .rules
-                    .set(
-                        crate::gamerules::Rule::SpawnMonsters,
-                        crate::gamerules::Value::Bool(v),
-                    )
-                    .map_err(|e| e.to_string())?
-                    .then_some(())
-                    .ok_or("spawn change rejected")?;
+                let primary = &self.live.worlds.first().ok_or("no primary world")?.access;
+                world(w)?.access.set_plugin_spawn_flags(primary, v, None)
+                    .map_err(|error| format!("{error:?}"))?;
             }
             SpawnRadius(v) => {
                 let rules = &self.live.worlds.first().ok_or("no primary world")?.rules;

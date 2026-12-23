@@ -486,8 +486,8 @@ impl MapStore {
         }
         if let Some((last, original, raw, location, discovered)) = index {
             let mut root = data::index(last, original.as_deref());
-            if let Some(discovered) = discovered {
-                explorer::write(&mut root, &discovered);
+            if let Some(discovered) = &discovered {
+                explorer::write(&mut root, discovered);
             }
             let previous = if location == Some(Location::Outer) {
                 raw.as_deref().or(original.as_deref())
@@ -499,7 +499,12 @@ impl MapStore {
             state.index = Some(Arc::new(root));
             state.raw_index = None;
             state.index_location = Some(Location::Outer);
-            state.index_dirty = state.last != last;
+            state.index_dirty = state.last != last
+                || match (&state.discovered, &discovered) {
+                    (Some(current), Some(saved)) => !Arc::ptr_eq(current, saved),
+                    (None, None) => false,
+                    _ => true,
+                };
         }
         Ok(())
     }

@@ -2,6 +2,102 @@
 use super::*;
 
 impl WorldAccess {
+    pub fn plugin_locate_biome(
+        &self,
+        origin: [i32; 3],
+        search: [i32; 3],
+        targets: &[bool],
+    ) -> Option<(u32, [i32; 3])> {
+        let world = self.world.upgrade()?;
+        if !targets.contains(&true) {
+            return None;
+        }
+        let height = self.dimension.build_range();
+        if let Some(source) = world.biome_source() {
+            return source.locate_with_steps(origin, height, targets, search, || world.mount.is_active());
+        }
+        if world.flat() {
+            let id = world.registry.as_ref()?.id("minecraft:worldgen/biome", "minecraft:plains")?;
+            let [x, y, z] = origin;
+            return targets.get(id as usize).copied().unwrap_or(false)
+                .then_some((id, [x, y.clamp(height.start + 1, height.end), z]));
+        }
+        let [radius, horizontal, vertical] = search;
+        if radius < 0 || horizontal <= 0 || vertical <= 0 {
+            return None;
+        }
+        let registry = world.registry.as_ref()?;
+        let [mut x, y, mut z] = origin;
+        let y = y.clamp(height.start, height.end - 1);
+        let mut heights = vec![y];
+        for offset in (vertical..height.end - height.start).step_by(vertical as usize) {
+            heights.extend([y + offset, y - offset].into_iter().filter(|y| height.contains(y)));
+        }
+        let mut columns = HashMap::new();
+        for leg in 0..=i64::from(radius / horizontal) * 4 {
+            if !world.mount.is_active() {
+                return None;
+            }
+            let (dx, dz) = [(horizontal, 0), (0, horizontal), (-horizontal, 0), (0, -horizontal)][(leg % 4) as usize];
+            for _ in 0..=leg / 2 {
+                let key = ChunkPos::new(x >> 4, z >> 4);
+                let chunk = columns.entry(key).or_insert_with(|| world.structure_snapshot(key).ok().flatten());
+                if let Some(chunk) = chunk {
+                    for &y in &heights {
+                        let id = chunk.biome(x, y, z)
+                            .and_then(|biome| registry.id("minecraft:worldgen/biome", &biome.to_string_lossy()));
+                        if let Some(id) = id.filter(|&id| targets.get(id as usize) == Some(&true)) {
+                            return Some((id, [x, y, z]));
+                        }
+                    }
+                }
+                x = x.saturating_add(dx);
+                z = z.saturating_add(dz);
+            }
+        }
+        None
+    }
+
+    pub fn plugin_locate_structure(
+        &self,
+        origin: [i32; 3],
+        targets: &[&'static str],
+        radius: i32,
+        unexplored: bool,
+    ) -> io::Result<Option<(&'static str, [i32; 3])>> {
+        let world = self.world.upgrade().ok_or_else(|| invalid("world is unavailable"))?;
+        let time = world.time.as_ref().map_or(0, |clock| clock.game_time());
+        if world.save.generator().is_some_and(|generator| generator.has_structures()) {
+            return world.find_structure_options(targets, origin, time, radius, unexplored);
+        }
+        let [x, _, z] = origin;
+        let range = |coordinate: i32| {
+            ((coordinate >> 4).saturating_sub(radius).max(-1_875_000))
+                ..=((coordinate >> 4).saturating_add(radius).min(1_874_999))
+        };
+        let mut closest = None;
+        for cx in range(x) {
+            for cz in range(z) {
+                let Some(chunk) = world.structure_snapshot(ChunkPos::new(cx, cz))? else { continue };
+                for &name in targets {
+                    let Some(bounds) = chunk.structure_start_boxes(name).and_then(|boxes| boxes.first().copied()) else {
+                        continue;
+                    };
+                    if unexplored && start_referenced(&chunk, name) {
+                        continue;
+                    }
+                    let at = [cx * 16 + 8, bounds[1], cz * 16 + 8];
+                    let distance = at.into_iter().zip(origin)
+                        .map(|(a, b)| (i128::from(a) - i128::from(b)).pow(2)).sum::<i128>();
+                    if closest.is_none_or(|old| (distance, at, name) < old) {
+                        closest = Some((distance, at, name));
+                    }
+                }
+            }
+        }
+        Ok(closest.map(|(_, at, name)| (name, at)))
+    }
+
     /// Install the live plugin callback after the world has been mounted.
     pub fn set_structure_spawn_events(
         &self,
@@ -164,7 +260,7 @@ impl World {
         })))
     }
 
-    fn structure_snapshot(&self, pos: ChunkPos) -> io::Result<Option<Arc<ChunkData>>> {
+    pub(super) fn structure_snapshot(&self, pos: ChunkPos) -> io::Result<Option<Arc<ChunkData>>> {
         let loaded = self.index.lock().unwrap().get(&pos).and_then(Weak::upgrade);
         if let Some(chunk) = loaded.or_else(|| self.dirty.pending(pos)) {
             return Ok(Some(chunk.read().unwrap().clone()));
@@ -238,6 +334,17 @@ impl World {
         time: i64,
         limit: i32,
     ) -> io::Result<Option<(&'static str, [i32; 3])>> {
+        self.find_structure_options(targets, origin, time, limit, false)
+    }
+
+    fn find_structure_options(
+        &self,
+        targets: &[&'static str],
+        origin: [i32; 3],
+        time: i64,
+        limit: i32,
+        unexplored: bool,
+    ) -> io::Result<Option<(&'static str, [i32; 3])>> {
         let Some(generator) = self.save.generator().filter(|g| g.has_structures()) else {
             return Ok(None);
         };
@@ -245,15 +352,31 @@ impl World {
             return Ok(None);
         }
         let search = |keys: &[&'static str], radius| {
-            self.locate_starts(
+            let known = if unexplored {
+                self.maps.as_ref().and_then(|maps| maps.claimed_starts())
+            } else {
+                None
+            };
+            let result = self.locate_starts(
                 generator,
                 keys,
                 origin,
                 self.border_at(time),
                 self.optimize_treasure_map_locating,
                 radius,
-                |_, _, _| true,
-            )
+                |name, pos, _| {
+                    !unexplored || (!known.as_ref().and_then(|starts| starts.get(name))
+                        .is_some_and(|positions| positions.contains(&pos.packed()))
+                        && !self.structure_snapshot(pos).ok().flatten()
+                            .is_some_and(|chunk| start_referenced(&chunk, name)))
+                },
+            )?;
+            if unexplored && let (Some(maps), Some((name, [x, _, z]))) = (&self.maps, result)
+                && maps.claim_structure(name, ChunkPos::new(x >> 4, z >> 4)) == Some(false)
+            {
+                return Ok(None);
+            }
+            Ok(result)
         };
         let Some(hook) = self.structures_locate_events.clone() else {
             return search(targets, limit);
@@ -267,14 +390,20 @@ impl World {
                 origin,
                 structures: structures.clone(),
                 radius: limit,
-                find_unexplored: false,
+                find_unexplored: unexplored,
                 owner: owner.clone(),
                 chunk,
             })
         };
         // Do not acquire a generation ticket to notify listeners. A console
         // lookup may have no active region at its origin.
-        let reply = if self
+        let reply = if self.live.owns(center) {
+            notify(self.access().owned_chunk(center))
+        } else if self.live.owns_global() {
+            notify(None)
+        } else if TickWorld::is_worker() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        } else if self
             .live
             .chunk_state(center)
             .is_some_and(|c| c.status == FullChunkStatus::EntityTicking)
@@ -309,6 +438,14 @@ impl World {
             _ => Ok(None),
         }
     }
+}
+
+fn start_referenced(chunk: &ChunkData, name: &str) -> bool {
+    let nbt = chunk.to_nbt();
+    let Some(Tag::Compound(structures)) = nbt.get("structures") else { return false };
+    let Some(Tag::Compound(starts)) = structures.get("starts") else { return false };
+    let Some(Tag::Compound(start)) = starts.get(name) else { return false };
+    matches!(start.get("references"), Some(Tag::Int(count)) if *count > 0)
 }
 
 #[test]

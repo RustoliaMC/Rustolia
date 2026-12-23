@@ -172,6 +172,92 @@ impl Save {
     }
 }
 
+impl WorldAccess {
+    /// Query the published block state first. Saved POI records supply
+    /// reservations belonging to villagers which are currently offline.
+    pub fn plugin_pois(
+        &self,
+        origin: [i32; 3],
+        radius: i32,
+        occupancy: i32,
+    ) -> io::Result<Vec<([i32; 3], &'static str)>> {
+        let world = self.world.upgrade().ok_or_else(|| invalid("world is unavailable"))?;
+        if radius <= 0 || !(0..=2).contains(&occupancy) {
+            return Err(invalid("invalid POI query"));
+        }
+        let [x, _, z] = origin;
+        let columns = |axis: i32| {
+            ((axis.saturating_sub(radius) >> 4).max(-1_875_000))
+                ..=((axis.saturating_add(radius) >> 4).min(1_874_999))
+        };
+        let max_distance = i128::from(radius).pow(2);
+        let tickets = world.mobs.get().map(|sim| sim.plugin_poi_tickets()).unwrap_or_default();
+        let mut saved = if let Some(mount) = &world.save.java {
+            Some(Auxiliary::inspect(&mount.layout(mount.id)?)?)
+        } else if world.save.indexes_poi() {
+            Some(Auxiliary::terrain_poi(
+                world.save.root(),
+                world.save.lock.as_deref().ok_or_else(|| invalid("terrain lock is unavailable"))?,
+                world.save.generator().ok_or_else(|| invalid("terrain generator is unavailable"))?.preview_metadata(),
+                world.dimension(),
+            )?)
+        } else {
+            None
+        };
+        let mut results = Vec::new();
+        for cx in columns(x) {
+            for cz in columns(z) {
+                let key = ChunkPos::new(cx, cz);
+                let Some(chunk) = world.structure_snapshot(key)? else { continue };
+                let file = if occupancy == 0 {
+                    None
+                } else {
+                    saved.as_mut().map(|store| store.poi(key)).transpose()?.flatten()
+                };
+                PoiType::visit(&chunk, false, |pos, kind, _| {
+                    let distance = pos.into_iter().zip(origin)
+                        .map(|(a, b)| (i128::from(a) - i128::from(b)).pow(2)).sum::<i128>();
+                    if distance <= max_distance {
+                        let durable = file.as_ref().and_then(|file| file.record(pos))
+                            .filter(|record| record.kind() == Some(kind))
+                            .map_or(0, |record| kind.max_tickets - record.free_tickets);
+                        let used = durable.max(tickets.get(&pos).copied().unwrap_or(0));
+                        if occupancy == 0 || occupancy == 1 && used < kind.max_tickets
+                            || occupancy == 2 && used > 0
+                        {
+                            results.push((distance, pos, kind.id));
+                        }
+                    }
+                });
+            }
+        }
+        results.sort_unstable();
+        Ok(results.into_iter().map(|(_, pos, kind)| (pos, kind)).collect())
+    }
+}
+
+#[test]
+fn plugin_pois_use_saved_terrain_and_capacity() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (world, executor) = World::open(root.path(), TickRate::default())?;
+    let world = Arc::new(world);
+    world.weak.set(Arc::downgrade(&world)).unwrap();
+    let key = ChunkPos::new(-1, 0);
+    let mut chunk = storage::flat_chunk(key);
+    chunk.set_block(-10, 64, 4, BlockState::new("minecraft:barrel")).map_err(io::Error::other)?;
+    chunk.set_block(-12, 64, 4, BlockState::new("minecraft:lodestone")).map_err(io::Error::other)?;
+    world.save.write(&chunk)?;
+    let access = world.access();
+    let origin = [-10, 64, 4];
+    assert_eq!(access.plugin_pois(origin, 4, 0)?,
+        [([-10, 64, 4], "minecraft:fisherman"), ([-12, 64, 4], "minecraft:lodestone")]);
+    assert_eq!(access.plugin_pois(origin, 4, 1)?, [([-10, 64, 4], "minecraft:fisherman")]);
+    assert!(access.plugin_pois(origin, 4, 2)?.is_empty());
+    assert!(!access.is_chunk_loaded(key.x, key.z));
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn mounted_poi_checkpoint_reconciles_each_dimension_and_retries_failed_publication()

@@ -262,6 +262,46 @@ impl LeafWorld for Capture<'_, '_> {
 }
 
 impl WorldAccess {
+    /// Publish a Bukkit tree capture only if each selected block still
+    /// matches the terrain used by the capture and belongs to this owner.
+    pub fn plugin_place_tree(
+        &self,
+        pos: Pos,
+        edits: &[(Pos, u32, u32)],
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+        let pose = crate::auxiliary::EntityPose { pos: pos.map(f64::from), ..Default::default() };
+        let store = self.plugin_spawn_store(pose)?;
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let ground = self.ground.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let ground = ground.get().ok_or(Unavailable)?;
+        let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
+        let mut patch = Patch::new(sim, &chunks, ground);
+        for &(pos, expected, next) in edits {
+            let key = cell(pos);
+            if !self.live.owns_full_columns(std::iter::once(key)) {
+                return Err(WrongOwner);
+            }
+            Self::validate_plugin_spawn_column(&chunks, key)?;
+            let old = patch.block(pos).ok_or(Unavailable)?;
+            if patch.registry.block_id(&old) != Some(expected) {
+                return Ok(false);
+            }
+            let state = patch.registry.block_state(next).ok_or(Unavailable)?;
+            let new = state.pairs().fold(BlockState::new(state.name.as_str()), |block, (key, value)| {
+                block.with_property(key, value)
+            });
+            patch.set(pos, new).map_err(|_| Unavailable)?;
+        }
+        let batch = patch.finish(&chunks).map_err(|_| Unavailable)?;
+        let flow = self.liquid.upgrade();
+        let circuit = self.circuit.upgrade();
+        batch.publish(sim, &mut chunks, ground, flow.as_ref().and_then(|v| v.get()),
+            circuit.as_ref().and_then(|v| v.get())).map_err(|_| Unavailable)?;
+        Ok(true)
+    }
+
     pub(crate) fn plugin_generate_tree(
         &self,
         pos: Pos,

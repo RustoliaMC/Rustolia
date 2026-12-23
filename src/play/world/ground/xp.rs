@@ -305,6 +305,22 @@ impl Ground {
     }
 }
 
+impl WorldAccess {
+    pub fn plugin_award_block_experience(&self, pos: [i32; 3], amount: i32) -> Result<(), PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        if amount <= 0 {
+            return Ok(());
+        }
+        let pose = EntityPose { pos: pos.map(|value| f64::from(value) + 0.5), ..Default::default() };
+        let store = self.plugin_spawn_store(pose)?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        Self::validate_plugin_spawn_column(&chunks, pose.chunk())?;
+        let ground = self.ground.upgrade().ok_or(Unavailable)?;
+        ground.get().ok_or(Unavailable)?
+            .award(&chunks, pose.pos, &[amount], OrbOrigin::BlockBreak(None)).map_err(|_| Unavailable)
+    }
+}
+
 impl World {
     pub(in crate::play) fn award_experience(
         &self,

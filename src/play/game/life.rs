@@ -186,6 +186,7 @@ impl PlayerCooldown {
 #[derive(Default)]
 pub(super) struct Life {
     pub state: Vitals,
+    pub(super) environment_flags: u8,
     pub controls: crate::play::roster::player_state::Controls,
     pub(super) food_saturation: std::cell::Cell<Option<f32>>,
     pub(super) death_component: std::cell::RefCell<Option<(crate::nbt::Tag, bool)>>,

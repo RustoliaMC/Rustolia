@@ -70,6 +70,7 @@ pub(in crate::play) struct State {
     pub frozen: i32,
     pub flags: u8,
     pub glowing_tag: bool,
+    pub environment_flags: u8,
 }
 
 pub(in crate::play) struct Snapshot {
@@ -500,6 +501,7 @@ impl PlayerEntities {
             64..=66 => state.bed?[(field - 64) as usize],
             67 => state.vehicle.unwrap_or(0),
             68 => state.sleep_ticks,
+            70 => i32::from(state.environment_flags),
             _ => return None,
         })
     }

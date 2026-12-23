@@ -101,6 +101,7 @@ mod simulation;
 mod tiles;
 pub(super) use signs::{SignAction, SignEditor};
 mod plugin_chunks;
+mod plugin_settings;
 mod sleep;
 pub(in crate::play) mod streaming;
 pub(in crate::play) use streaming::TrackingView;
@@ -1992,6 +1993,7 @@ enum Activation {
         generate: bool,
         fresh: bool,
         priority: crate::queue::Priority,
+        synchronous: bool,
     },
     Tile {
         generate: bool,
@@ -2506,6 +2508,8 @@ pub(super) struct World {
     cooking: Arc<std::sync::OnceLock<cooking::Cooking>>,
     brewing: Arc<std::sync::OnceLock<brewing::Brewers>>,
     dirty: Arc<Dirty>,
+    plugin_loads: Mutex<HashMap<ChunkPos, plugin_chunks::ChunkTicket>>,
+    runtime_settings: std::sync::RwLock<plugin_settings::RuntimeSettings>,
     autosave_running: AtomicBool,
     sign_seams: Arc<signs::Seams>,
     next_tick_order: Arc<std::sync::atomic::AtomicI64>,
@@ -3249,6 +3253,8 @@ impl World {
                 cooking,
                 brewing,
                 dirty: dirty.clone(),
+                plugin_loads: Mutex::default(),
+                runtime_settings: std::sync::RwLock::new(plugin_settings::RuntimeSettings::new(gameplay.environment)),
                 autosave_running: AtomicBool::new(false),
                 sign_seams,
                 next_tick_order: Default::default(),
@@ -3844,7 +3850,7 @@ impl World {
     }
 
     pub(super) fn trigger_background_autosave(&self) {
-        if !self.dirty.has_pending()
+        if !self.runtime_autosave() || !self.dirty.has_pending()
             || self
                 .autosave_running
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -4273,7 +4279,10 @@ impl World {
         };
         let active_tiles = self.active_tiles.clone();
         let events = self.region_events.clone();
-        self.dispatch(center, mode, move |chunks| {
+        let owner = matches!(activation, Activation::Plugin { synchronous: true, .. })
+            .then(|| self.live.clone());
+        let synchronous = owner.is_some();
+        let install = move |chunks: &mut Chunks| {
             if let Some(sim) = residents.get() {
                 sim.activate(chunks, population, &prepared)?;
                 sim.activate_frames(frames, chunks);
@@ -4350,6 +4359,9 @@ impl World {
                 }
             }
             drop(index);
+            if let Some(owner) = owner && !owner.install_full(center) {
+                return Err(invalid("synchronous chunk promotion failed"));
+            }
             if let Some(events) = &events {
                 for (pos, generated) in activated {
                     events.chunk(pos, true, generated);
@@ -4365,7 +4377,17 @@ impl World {
                 tile.track_active(active_tiles);
             }
             Ok::<_, io::Error>(visible)
-        })?
+        };
+        if synchronous {
+            let owner = self.live.local_data_owner().ok_or_else(|| invalid("chunk owner is unavailable"))?;
+            let store = self.chunk_stores.lock().unwrap().get(&owner).and_then(Weak::upgrade)
+                .ok_or_else(|| invalid("chunk store is unavailable"))?;
+            let mut chunks = store.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+            let _residents = ResidentContext::enter(&self.mobs);
+            install(&mut chunks)
+        } else {
+            self.dispatch(center, mode, install)?
+        }
     }
 
     /// The file lock serializes read/modify/save across overlapping players.

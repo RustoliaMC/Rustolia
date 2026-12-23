@@ -215,12 +215,12 @@ final class WorldLifecycleEvents {
         var input = ByteBuffer.wrap(data, 0, length);
         switch (data[0]) {
             case 0 -> {
-                var chunk = world.getChunkAt(input.getInt(2), input.getInt(6));
+                var chunk = world.getChunkAt(input.getInt(2), input.getInt(6), false);
                 manager.callEvent(new ChunkLoadEvent(chunk, data[10] != 0));
                 manager.callEvent(new EntitiesLoadEvent(chunk, List.of(chunk.getEntities())));
             }
             case 1 -> {
-                var chunk = world.getChunkAt(input.getInt(2), input.getInt(6));
+                var chunk = world.getChunkAt(input.getInt(2), input.getInt(6), false);
                 manager.callEvent(new EntitiesUnloadEvent(chunk, List.of(chunk.getEntities())));
                 // Canvas starts with saving allowed. A listener can suppress a pending
                 // write, but cannot force a clean or read-only chunk to be saved.
@@ -228,7 +228,7 @@ final class WorldLifecycleEvents {
                 manager.callEvent(event);
                 return event.isSaveChunk() ? "allow" : "discard";
             }
-            case 2 -> manager.callEvent(new ChunkPopulateEvent(world.getChunkAt(input.getInt(2), input.getInt(6))));
+            case 2 -> manager.callEvent(new ChunkPopulateEvent(world.getChunkAt(input.getInt(2), input.getInt(6), false)));
             case 3 -> manager.callEvent(new WorldSaveEvent(world));
             case 4 -> {
                 if (length >= 23) {
@@ -244,8 +244,8 @@ final class WorldLifecycleEvents {
     static String dispatchPlayer(PluginManager manager, World world, Player player, byte[] data) {
         var input = ByteBuffer.wrap(data);
         switch (data[0]) {
-            case 0 -> manager.callEvent(new PlayerChunkLoadEvent(world.getChunkAt(input.getInt(2), input.getInt(6)), player));
-            case 1 -> manager.callEvent(new PlayerChunkUnloadEvent(world.getChunkAt(input.getInt(2), input.getInt(6)), player));
+            case 0 -> manager.callEvent(new PlayerChunkLoadEvent(world.getChunkAt(input.getInt(2), input.getInt(6), false), player));
+            case 1 -> manager.callEvent(new PlayerChunkUnloadEvent(world.getChunkAt(input.getInt(2), input.getInt(6), false), player));
             default -> {}
         }
         return "allow";

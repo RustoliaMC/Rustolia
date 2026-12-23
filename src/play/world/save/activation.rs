@@ -57,7 +57,8 @@ impl World {
         permit: Option<&streaming::Permit<'_>>,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<Option<Reserved<'_>>> {
-        if TickWorld::is_worker() {
+        let synchronous = matches!(activation, Activation::Plugin { synchronous: true, .. });
+        if TickWorld::is_worker() && (!synchronous || !self.live.owns(center)) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let mut stripes: Vec<_> = grid(center).map(stripe).collect();
@@ -88,7 +89,7 @@ impl World {
         // Tile workers yield to checkpoints both on entry and after generation.
         // Collect drops any partial set on contention. Synchronous view, plugin
         // and forced activations retain their blocking contract.
-        let background = permit.is_some() || matches!(activation, Activation::Tile { .. });
+        let background = synchronous || permit.is_some() || matches!(activation, Activation::Tile { .. });
         let lock = || {
             stripes
                 .iter()

@@ -42,13 +42,13 @@ impl LocalServer {
         // Inventory transfers must not be committed on just the world side.
         // With no active players we can still save the ground and chunks.
         for level in self.worlds.active_levels() {
-            if save_levels
+            if save_levels && level.world.runtime_autosave()
                 && level.world.dimension() != crate::level::BuiltinDimension::Overworld
                 && let Some(local) = &level.world.time
             {
                 result = result.and(local.save_selected(Some(options)));
             }
-            if save_levels && pause.save_ground_and_chunks {
+            if save_levels && level.world.runtime_autosave() && pause.save_ground_and_chunks {
                 result = result.and(
                     level
                         .world

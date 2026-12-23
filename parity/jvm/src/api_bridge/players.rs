@@ -70,6 +70,9 @@ pub(super) fn exposure(field: i32, value: i32) -> i32 {
 
 pub fn state(id: i32, field: i32) -> Option<i32> {
     let live = crate::plugins::live_access()?;
+    if field == 69 {
+        return live.players.affects_spawning(id).map(i32::from);
+    }
     if field == 12 {
         // The legacy packed control snapshot cannot encode full-range air
         // and freeze ticks. Expose its control fields independently.
@@ -87,6 +90,12 @@ pub fn state(id: i32, field: i32) -> Option<i32> {
 }
 
 pub fn edit_state(id: i32, field: i32, value: i32) -> Option<i32> {
+    if field == 69 {
+        return match value {
+            0 | 1 => owner_action(|players| players.set_affects_spawning(id, value == 1)),
+            _ => None,
+        };
+    }
     let live = crate::plugins::live_access()?;
     match live
         .players

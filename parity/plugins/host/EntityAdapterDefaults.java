@@ -1117,6 +1117,7 @@ final class EntityAdapterDefaults {
                     default -> hit;
                 };
             }
+            case "rayTraceBlocks" -> targetHit(entity, args);
             case "getTargetBlockFace", "getTargetBlockInfo" -> {
                 var hit = targetHit(entity, args);
                 yield hit == null ? null : name.equals("getTargetBlockFace") ? hit.getHitBlockFace()
@@ -1431,9 +1432,11 @@ final class EntityAdapterDefaults {
         var direction = from.getDirection();
         java.util.function.Predicate<Entity> filter = candidate -> candidate != entity
             && (!(candidate instanceof Player player) || player.getGameMode() != org.bukkit.GameMode.SPECTATOR);
-        if (ignoreBlocks) return world.rayTraceEntities(from, direction, distance, 0, filter);
-        var hit = world.rayTrace(from, direction, distance, FluidCollisionMode.NEVER, true, 0, filter);
-        return hit == null || hit.getHitEntity() == null ? null : hit;
+        var hit = world.rayTraceEntities(from, direction, distance, 0, filter);
+        if (ignoreBlocks || hit == null) return hit;
+        var block = world.rayTraceBlocks(from, direction, distance, FluidCollisionMode.NEVER, false);
+        return block == null || from.toVector().distanceSquared(hit.getHitPosition())
+            < from.toVector().distanceSquared(block.getHitPosition()) ? hit : null;
     }
 
     private static EntityCategory category(Entity entity) {

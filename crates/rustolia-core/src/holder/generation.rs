@@ -219,6 +219,31 @@ impl HolderManager {
         tasks
     }
 
+    /// Install terrain which the world has already loaded or generated
+    /// through its synchronous storage path. Late scheduler work must not
+    /// overwrite the completed holder or keep its waiters blocked.
+    pub fn install_full(&mut self, chunk: ChunkPos) -> bool {
+        let Some(holder) = self.holders.get_mut(&chunk) else {
+            return false;
+        };
+        if generation_status(holder.level).map(ChunkStatus::from) < Some(ChunkStatus::Full)
+            || holder.unloading.is_some()
+        {
+            return false;
+        }
+        if holder.generated != Some(ChunkStatus::Full) {
+            self.work.remove(&(holder.next(), chunk));
+            for neighbour in std::mem::take(&mut holder.blockers) {
+                self.holders.get_mut(&neighbour).unwrap().waiters.remove(&chunk);
+            }
+            let task = GenerationTask { chunk, status: ChunkStatus::Full, loading: false, id: task_id() };
+            self.active.insert(chunk, task);
+            assert!(self.complete(task));
+        }
+        self.process_status_where(|position| position == chunk);
+        true
+    }
+
     /// Complete one stage, rejecting stale callbacks after cancellation,
     /// demotion or replacement.
     pub fn complete(&mut self, task: GenerationTask) -> bool {
@@ -279,4 +304,21 @@ impl HolderManager {
         self.work.insert((task.status, task.chunk));
         true
     }
+}
+
+#[test]
+fn synchronous_full_install_retires_an_outstanding_generation_task() {
+    use crate::ticket::{FULL_CHUNK_LEVEL, TicketManager};
+
+    let mut holders = HolderManager::for_world(&Regionizer::default());
+    let mut tickets = TicketManager::default();
+    let pos = ChunkPos::new(0, 0);
+    tickets.add(pos, 1, FULL_CHUNK_LEVEL, 0);
+    holders.apply(&tickets.apply());
+    let task = holders.take_work_where(1, |key| key == pos)[0];
+    assert!(holders.install_full(pos));
+    let holder = holders.get(pos).unwrap();
+    assert_eq!(holder.generated(), Some(ChunkStatus::Full));
+    assert_eq!(holder.status(), FullChunkStatus::Full);
+    assert!(!holders.complete(task));
 }

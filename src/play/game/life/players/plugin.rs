@@ -101,7 +101,7 @@ impl PlayerEntities {
         Some(inbox.lock().ok()?.attack)
     }
 
-    pub(crate) fn plugin_refresh_chunk(&self, id: i32, dimension: BuiltinDimension, pos: ChunkPos) -> bool {
+    pub fn plugin_refresh_chunk(&self, id: i32, dimension: BuiltinDimension, pos: ChunkPos) -> bool {
         let Some(inbox) = self.living_inbox(id, true) else { return false };
         inbox.lock().is_ok_and(|mut state| state.push(Edit::Refresh(dimension, pos)).is_ok())
     }

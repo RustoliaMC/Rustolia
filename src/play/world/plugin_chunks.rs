@@ -4,7 +4,7 @@ use super::*;
 use crate::queue::{Priority, QueueKind};
 use crate::ticket::FULL_CHUNK_LEVEL;
 
-struct ChunkTicket {
+pub(super) struct ChunkTicket {
     live: Arc<TickWorld>,
     pos: ChunkPos,
     id: u32,
@@ -22,6 +22,41 @@ impl WorldAccess {
         self.world.upgrade().is_some_and(|world| {
             world.mount.is_mounted() && world.generated_column(pos).unwrap_or(false)
         })
+    }
+
+    pub fn plugin_chunk_sync(&self, pos: ChunkPos, operation: i32) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        if !self.live.owns(pos) || self.live.in_shutdown_region() {
+            return Err(WrongOwner);
+        }
+        let world = self.world.upgrade().ok_or(Unavailable)?;
+        let _arrival = world.mount.arrive().ok_or(Unavailable)?;
+        match operation {
+            0..=2 => {
+                let loaded = self.owned_chunk(pos).is_some();
+                if loaded && (operation == 0 || world.plugin_loads.lock().unwrap().contains_key(&pos)) {
+                    return Ok(true);
+                }
+                let ticket = if loaded {
+                    Some(world.plugin_full_ticket(pos).map_err(|_| Unavailable)?)
+                } else {
+                    world.prepare_plugin_chunk(pos, operation != 1, Priority::Higher, true)
+                        .map_err(|_| Unavailable)?
+                };
+                let Some(ticket) = ticket else { return Ok(false) };
+                if !self.is_chunk_loaded(pos.x, pos.z) {
+                    return Ok(false);
+                }
+                if operation != 0 {
+                    world.plugin_loads.lock().unwrap().insert(pos, ticket);
+                }
+                Ok(true)
+            }
+            3 => Ok(self.is_chunk_loaded(pos.x, pos.z)),
+            4 => Ok(world.plugin_loads.lock().unwrap().remove(&pos).is_some()),
+            _ => Err(Unavailable),
+        }
     }
 
     pub fn load_chunk_async(
@@ -47,7 +82,7 @@ impl WorldAccess {
                 return;
             };
             let ticket = world
-                .prepare_plugin_chunk(pos, generate, priority)
+                .prepare_plugin_chunk(pos, generate, priority, false)
                 .unwrap_or_else(|error| {
                     eprintln!("Async chunk load at {pos:?} failed: {error}");
                     None
@@ -104,6 +139,7 @@ impl World {
         pos: ChunkPos,
         generate: bool,
         priority: Priority,
+        synchronous: bool,
     ) -> io::Result<Option<ChunkTicket>> {
         if !self.mount.is_active() {
             return Ok(None);
@@ -116,6 +152,7 @@ impl World {
             generate,
             fresh: !generated,
             priority,
+            synchronous,
         };
         let Some(reserved) =
             self.reserve_columns(pos, [pos].into_iter(), None, activation, None, || {
@@ -124,6 +161,17 @@ impl World {
         else {
             return Ok(None);
         };
+        let ticket = self.plugin_full_ticket(pos)?;
+        self.activate_columns(
+            pos,
+            reserved.prepared,
+            ticket.subscribers.clone(),
+            activation,
+        )?;
+        Ok(Some(ticket))
+    }
+
+    fn plugin_full_ticket(&self, pos: ChunkPos) -> io::Result<ChunkTicket> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         if !self
             .live
@@ -132,18 +180,53 @@ impl World {
         {
             return Err(invalid("duplicate API chunk ticket"));
         }
-        let ticket = ChunkTicket {
+        Ok(ChunkTicket {
             live: self.live.clone(),
             pos,
             id,
             subscribers: Arc::default(),
-        };
-        self.activate_columns(
-            pos,
-            reserved.prepared,
-            ticket.subscribers.clone(),
-            activation,
-        )?;
-        Ok(Some(ticket))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_chunk_load_checks_owner_and_pins_before_return() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (world, executor) = World::open(root.path(), TickRate::default())?;
+        let world = Arc::new(world);
+        world.weak.set(Arc::downgrade(&world)).unwrap();
+        let center = ChunkPos::new(0, 0);
+        let (view, _) = world.watch(center)?;
+        let stored = ChunkPos::new(3, 0);
+        let missing = ChunkPos::new(5, 0);
+        let access = world.access();
+        assert!(access.is_chunk_generated(stored));
+        assert!(!access.is_chunk_loaded(stored.x, stored.z));
+        assert!(!access.is_chunk_generated(missing));
+        assert_eq!(access.plugin_chunk_sync(center, 0), Err(PluginBlockError::WrongOwner));
+        let (send, recv) = mpsc::channel();
+        world.live.queue_task(center, QueueKind::Chunk, Priority::Higher, move || {
+            let result = (
+                access.plugin_chunk_sync(missing, 1),
+                access.plugin_chunk_sync(stored, 1),
+                access.is_chunk_loaded(stored.x, stored.z),
+                access.plugin_chunk_sync(stored, 3),
+                access.plugin_chunk_sync(stored, 4),
+                access.plugin_chunk_sync(missing, 0),
+                access.is_chunk_loaded(missing.x, missing.z),
+            );
+            let _ = send.send(result);
+        }).map_err(io::Error::other)?;
+        assert_eq!(
+            recv.recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)?,
+            (Ok(false), Ok(true), true, Ok(true), Ok(true), Ok(true), true)
+        );
+        drop(view);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 }
