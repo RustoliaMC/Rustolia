@@ -332,6 +332,8 @@ pub(super) fn load_in_world<'a>(
             || *s.name() == compost::ID
             || crate::chunk::WoodenShelf::block(s)
             || *s.name() == crate::chunk::CRAFTER
+            || *s.name() == STAND
+            || FurnaceKind::from_block(&s.name().to_string_lossy()).is_some()
     }) {
         // Never treat an unavailable or malformed container as empty air.
         return Err(Deferred::Busy);

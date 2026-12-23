@@ -4,7 +4,7 @@ use crate::nbt::{Compound, Tag};
 use std::collections::{BTreeMap, HashSet};
 
 mod residents;
-use residents::Resident;
+pub(in crate::play::world::mobs) use residents::Resident;
 
 type Uuid = [u8; 16];
 
@@ -368,6 +368,7 @@ impl JavaTree {
         let key = self.entity.pose().chunk();
         match self.entity {
             Entity::Resident(mut actor) => {
+                sim.load_object_tags(actor.uuid, &actor.nbt);
                 actor.pending.take().unwrap().publish(sim, &HashMap::new());
             }
             Entity::Mob(mob) => sim.state.lock().unwrap().insert(*mob),
@@ -381,12 +382,14 @@ impl JavaTree {
                 .or_default()
                 .push(stand),
             Entity::Frame(frame) => {
+                sim.load_object_tags(frame.uuid, &frame.java_nbt);
                 sim.frames
                     .lock()
                     .unwrap()
                     .insert((frame.pos, frame.face), Some(frame));
             }
             Entity::Painting(painting) => {
+                sim.load_object_tags(painting.uuid, &painting.java_nbt);
                 sim.paintings
                     .lock()
                     .unwrap()
@@ -453,6 +456,7 @@ impl Simulation {
                     // from starting, or disappear from the next checkpoint.
                     let resident = actor.pending.take().unwrap();
                     if resident.validate(self).is_ok() {
+                        self.load_object_tags(actor.uuid, &actor.nbt);
                         resident.publish(self, &owners);
                     } else {
                         actor.inactive = true;
@@ -488,6 +492,7 @@ impl Simulation {
             let frames = self.frames.lock().unwrap().clone();
             let paintings = self.paintings.lock().unwrap().snapshot();
             let mut objects = store::ResidentGroups {
+                object_tags: self.snapshot_object_tags(),
                 boats,
                 stands,
                 frames,
@@ -541,7 +546,12 @@ impl JavaObjects {
         }
         let mut saved = BTreeMap::new();
         let mut nested = HashSet::new();
-        let mut add = |id, pose, uuid, fields, seats: Vec<i32>| -> io::Result<()> {
+        let tags = std::mem::take(&mut objects.object_tags);
+        let mut add = |id, pose, uuid: Uuid, mut fields: Compound, seats: Vec<i32>| -> io::Result<()> {
+            // The original Java overlay may still contain a removed tag.
+            if let Some(tags) = tags.get(&uuid) {
+                tags.write(&mut fields);
+            }
             for &rider in &seats {
                 if !nested.insert(rider) {
                     return Err(invalid("Java passenger has multiple vehicles"));

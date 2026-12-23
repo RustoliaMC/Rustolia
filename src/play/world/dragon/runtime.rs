@@ -365,6 +365,35 @@ impl Runtime {
             .collect()
     }
 
+    pub(in crate::play::world) fn command_owner(&self, id: i32) -> Option<ChunkPos> {
+        self.locate(id).map(|(key, _)| key)
+    }
+
+    pub(in crate::play::world) fn command_record(
+        &self,
+        target: crate::commands::data::Candidate,
+        tags: Option<&crate::auxiliary::EntityTags>,
+    ) -> io::Result<Compound> {
+        let missing = || invalid("No entity was found");
+        let (_, handle) = self.locate(target.id).ok_or_else(missing)?;
+        let mut guard = handle.lock().unwrap();
+        let actor = guard
+            .as_mut()
+            .filter(|a| {
+                a.body.id == target.id
+                    && a.body.uuid == target.uuid
+                    && a.body.health > 0.
+                    && a.body.pose.chunk() == target.chunk()
+            })
+            .ok_or_else(missing)?;
+        let mut fields = actor.record()?;
+        if let Some(tags) = tags {
+            tags.write(&mut fields);
+            tags.write(Arc::make_mut(&mut actor.original));
+        }
+        Ok(fields)
+    }
+
     fn locate(&self, id: i32) -> Option<(ChunkPos, Handle)> {
         let actors = self.independent.lock().unwrap();
         let handle = actors

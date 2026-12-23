@@ -2,6 +2,7 @@
 //! retrieve its current data and apply supported changes on its tick owner.
 //! UUID, runtime relationships and transient simulation state survive edits.
 use super::*;
+use crate::auxiliary::EntityTags;
 use crate::commands::data::{Candidate, Selector};
 use crate::play::roster::Slot;
 
@@ -103,7 +104,11 @@ impl World {
         target: Candidate,
         edit: impl FnOnce(&mut Compound) -> io::Result<R> + Send + 'static,
     ) -> io::Result<R> {
-        let key = target.chunk();
+        let key = if target.kind == "minecraft:ender_dragon" {
+            self.dragon.command_owner(target.id).ok_or_else(|| invalid(MISSING))?
+        } else {
+            target.chunk()
+        };
         let live = self.live.clone();
         let copied = self.staged_copy();
         let sim = self.mobs.clone();
@@ -199,6 +204,140 @@ const VEHICLE_FIELDS: &[&str] = &[
 ];
 
 impl Simulation {
+    // These residents have compact runtime records, several of which are Copy.
+    // Keep tag sets on the dimension and seed them from the original Java NBT.
+    pub(in crate::play::world::mobs) fn load_object_tags(
+        &self,
+        uuid: [u8; 16],
+        source: &store::JavaNbt,
+    ) {
+        let tags = source.original().map(EntityTags::read).unwrap_or_default();
+        let mut saved = self.object_tags.lock().unwrap();
+        if tags.names().is_empty() {
+            saved.remove(&uuid);
+        } else {
+            saved.insert(uuid, tags);
+        }
+    }
+
+    // Called under the exclusive checkpoint barrier. Retire deleted objects
+    // without dropping the source's pending portal departures.
+    pub(in crate::play::world::mobs) fn snapshot_object_tags(&self) -> store::ObjectTags {
+        if self.object_tags.lock().unwrap().is_empty() {
+            return Default::default();
+        }
+        let mut live = HashSet::new();
+        self.visit_objects(|_, _, uuid, _| {
+            live.insert(uuid);
+        });
+        let pending = self.portals.checkpoint_objects(Default::default());
+        live.extend(pending.tnt.iter().map(|v| v.uuid));
+        live.extend(pending.bullets.iter().map(|v| v.uuid));
+        live.extend(pending.falls.iter().flat_map(|g| g.iter().map(|v| v.uuid)));
+        let mut saved = self.object_tags.lock().unwrap();
+        saved.retain(|uuid, _| live.contains(uuid));
+        saved.clone()
+    }
+
+    fn object_fields(&self, t: Candidate) -> io::Result<Option<Compound>> {
+        use store::ObjectRecord;
+        let key = t.chunk();
+        let same = |id, uuid| id == t.id && uuid == t.uuid;
+        let missing = || invalid(MISSING);
+        let mut fields = match t.kind {
+            "minecraft:ender_dragon" => {
+                let runtime = self.dragon.upgrade().ok_or_else(missing)?;
+                return runtime.command_record(t, None).map(Some);
+            }
+            "minecraft:item_frame" | "minecraft:glow_item_frame" => {
+                let anchor = t.pos.map(|n| n.floor() as i32);
+                let frames = self.frames.lock().unwrap();
+                let frame = frames
+                    .range((anchor, 0)..=(anchor, 5))
+                    .filter_map(|(_, slot)| slot.as_ref())
+                    .find(|f| same(f.id, f.uuid) && f.kind() == t.kind)
+                    .ok_or_else(missing)?;
+                frame.saved_frame()?
+            }
+            "minecraft:painting" => self
+                .paintings
+                .lock()
+                .unwrap()
+                .get(&t.id)
+                .filter(|p| p.uuid == t.uuid && p.pose.chunk() == key)
+                .ok_or_else(missing)?
+                .record()?,
+            "minecraft:cushion" => self
+                .cushions
+                .lock()
+                .unwrap()
+                .get(&t.id)
+                .filter(|c| c.uuid == t.uuid && c.pose.chunk() == key)
+                .ok_or_else(missing)?
+                .record()?,
+            "minecraft:end_crystal" => self
+                .all_crystals()
+                .into_iter()
+                .find(|c| same(c.id, c.uuid) && c.pose.chunk() == key)
+                .map(ObjectRecord::Crystal)
+                .ok_or_else(missing)?
+                .save()?,
+            "minecraft:tnt" => self
+                .tnt
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|g| g.iter().find(|v| same(v.id, v.uuid)))
+                .copied()
+                .map(ObjectRecord::Tnt)
+                .ok_or_else(missing)?
+                .save()?,
+            "minecraft:shulker_bullet" => self
+                .bullets
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|g| g.iter().find(|v| same(v.id, v.uuid)))
+                .cloned()
+                .map(|v| ObjectRecord::Bullet(v, [0; 16]))
+                .ok_or_else(missing)?
+                .save()?,
+            "minecraft:evoker_fangs" => self
+                .fangs
+                .lock()
+                .unwrap()
+                .get(&t.id)
+                .filter(|f| f.uuid == t.uuid && f.pose.chunk() == key)
+                .copied()
+                .map(ObjectRecord::Fang)
+                .ok_or_else(missing)?
+                .save()?,
+            "minecraft:falling_block" => self
+                .falls
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|g| g.iter().find(|v| same(v.id, v.uuid)))
+                .ok_or_else(missing)?
+                .java_record()?,
+            "minecraft:area_effect_cloud" => self
+                .clouds
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|g| g.iter().find(|v| same(v.id, v.uuid)))
+                .cloned()
+                .map(ObjectRecord::Cloud)
+                .ok_or_else(missing)?
+                .save()?,
+            _ => return Ok(None),
+        };
+        if let Some(tags) = self.object_tags.lock().unwrap().get(&t.uuid) {
+            tags.write(&mut fields);
+        }
+        Ok(Some(fields))
+    }
+
     fn fields(
         &self,
         key: ChunkPos,
@@ -239,6 +378,8 @@ impl Simulation {
                 })
                 .cloned();
             Ok(mob.ok_or_else(|| invalid(MISSING))?.save())
+        } else if let Some(fields) = self.object_fields(t)? {
+            Ok(fields)
         } else {
             let group = self
                 .shots
@@ -251,7 +392,7 @@ impl Simulation {
                 .iter()
                 .find(|f| same(f.shot.id, f.shot.uuid) && f.shot.hit.is_none())
                 .ok_or_else(|| invalid(MISSING))?;
-            flight.shot.save(flight.shooter)
+            store::ObjectRecord::Flight(flight.shot.clone(), flight.shooter).save()
         }
     }
 
@@ -348,14 +489,24 @@ impl Simulation {
         }
         if Kind::from_id(t.kind).is_none() {
             editable(old, &data, &["Tags"])?;
+            let tags = EntityTags::read(&data);
+            if t.kind == "minecraft:ender_dragon" {
+                let runtime = self.dragon.upgrade().ok_or_else(|| invalid(MISSING))?;
+                runtime.command_record(t, Some(&tags))?;
+                return Ok(());
+            }
+            if self.object_fields(t)?.is_some() {
+                // Keep empty sets to mask Tags in the original Java overlay.
+                self.object_tags.lock().unwrap().insert(t.uuid, tags);
+                return Ok(());
+            }
             let mut groups = self.shots.lock().unwrap();
             let flights = groups.get_mut(&key).ok_or_else(|| invalid(MISSING))?;
             let i = flights
                 .iter()
                 .position(|f| same(f.shot.id, f.shot.uuid) && f.shot.hit.is_none())
                 .ok_or_else(|| invalid(MISSING))?;
-            Arc::make_mut(flights)[i].shot.scoreboard_tags =
-                crate::auxiliary::EntityTags::read(&data);
+            Arc::make_mut(flights)[i].shot.scoreboard_tags = tags;
             return Ok(());
         }
         let mut state = self.state.lock().unwrap();
@@ -587,6 +738,11 @@ impl World {
             "minecraft:evoker_fangs" => [0.5, 0.8],
             _ => [0.25; 2],
         };
-        Some(([0.; 2], size, Default::default()))
+        let tags = if actor.kind == "minecraft:ender_dragon" {
+            EntityTags::read(&self.dragon.command_record(actor, None).ok()?)
+        } else {
+            sim.object_tags.lock().unwrap().get(&actor.uuid).cloned().unwrap_or_default()
+        };
+        Some(([0.; 2], size, tags))
     }
 }

@@ -38,7 +38,7 @@ impl Source {
         let registry = active
             .as_ref()
             .map_or(environment.registry, |pack| pack.registry.as_ref());
-        let mut runtime = CommandWorld::new(world, registry, environment.time);
+        let mut runtime = CommandWorld::new(world, registry, Some(environment.time));
         let actor = self
             .actor
             .as_ref()
@@ -55,19 +55,29 @@ impl Source {
 pub(in crate::play::game::command) fn command_loot(
     world: &World,
     roster: &super::Roster,
-    time: &crate::play::time::Time,
-    actor: Option<&targets::Target>,
+    time: Option<&crate::play::time::Time>,
+    actor: Option<(&targets::Target, Option<&World>)>,
     table: &str,
     origin: Position,
     fishing: Option<([i32; 3], Option<&crate::player_data::Item>)>,
 ) -> Option<std::io::Result<Vec<crate::player_data::Item>>> {
-    let tables = world.loot.as_deref()?;
+    let (tables, registry) = world.command_loot_tables()?;
     if !tables.contains_datapack_table(table) {
         return None;
     }
-    let registry = world.registry.as_deref()?;
+    let registry = registry.as_ref();
     let mut runtime = CommandWorld::new(world, registry, time);
-    let actor = actor.map(|target| Actor::new(target, roster, &runtime));
+    let actor = actor.map(|(target, level)| {
+        let mut actor = Actor::new(target, roster, &runtime);
+        if target.player.is_none()
+            && let Some(level) = level
+            && let Ok(data) = level.access_data(target.actor, |fields| Ok(fields.clone()))
+        {
+            actor.tags = crate::auxiliary::EntityTags::read(&data).names().to_vec();
+            actor.data = data;
+        }
+        actor
+    });
     runtime.actor_name = actor.as_ref().map(Actor::score_name);
     let actor = actor.as_ref().map(|entity| entity as &dyn EntityView);
     let mut seed = [0; 8];
@@ -125,7 +135,7 @@ pub(super) fn legacy(
         .time
         .as_ref()
         .ok_or_else(|| team::failure("Missing world clock"))?;
-    let mut runtime = CommandWorld::new(world, registry, time);
+    let mut runtime = CommandWorld::new(world, registry, Some(time));
     let target = actor.and_then(|actor| {
         let player = roster
             .snapshots()
@@ -163,7 +173,7 @@ pub(in crate::play::game) fn with_criterion_context<T>(
     let registry = active
         .as_ref()
         .map_or(session.registry, |pack| pack.registry.as_ref());
-    let mut world = CommandWorld::new(session.world, registry, session.time);
+    let mut world = CommandWorld::new(session.world, registry, Some(session.time));
     let name = session.slot.name.clone();
     let flags = player.metadata(&session.world.visual_settings()).flags;
     let details = player.details();
@@ -184,7 +194,8 @@ pub(in crate::play::game) fn with_criterion_context<T>(
             sleep_ticks: details.sleep_ticks,
         }),
         effects: player.life.effects.clone(),
-        game_tick: world.time.game_time().unwrap_or_default(),
+        data: Compound::new(),
+        game_tick: world.time.as_ref().and_then(|t| t.game_time()).unwrap_or_default(),
         flags: EntityFlags {
             on_ground: player.pose.grounded,
             on_fire: flags & 1 != 0,
@@ -267,9 +278,9 @@ struct CommandWorld<'a> {
     world: &'a World,
     registry: &'a RegistrySnapshot,
     tags: RegistryContext<'a>,
-    time: crate::play::time::GameRuleAccess,
-    clocks: crate::play::time::GameRuleAccess,
-    scores: &'a crate::play::time::Time,
+    time: Option<crate::play::time::GameRuleAccess>,
+    clocks: Option<crate::play::time::GameRuleAccess>,
+    scores: Option<&'a crate::play::time::Time>,
     actor_name: Option<String>,
     location: Option<Location>,
 }
@@ -278,9 +289,10 @@ impl<'a> CommandWorld<'a> {
     fn new(
         world: &'a World,
         registry: &'a RegistrySnapshot,
-        scores: &'a crate::play::time::Time,
+        scores: Option<&'a crate::play::time::Time>,
     ) -> Self {
-        let local = world.time.as_ref().unwrap_or(scores);
+        let scores = scores.or(world.time.as_ref());
+        let local = world.time.as_ref().or(scores);
         Self {
             world,
             registry,
@@ -289,12 +301,8 @@ impl<'a> CommandWorld<'a> {
                 brewing: world.brewing().map(Arc::as_ref),
                 prototypes: &|_| None,
             },
-            time: local.access(world),
-            clocks: if world.shared_time {
-                scores.access(world)
-            } else {
-                local.access(world)
-            },
+            time: local.map(|time| time.access(world)),
+            clocks: (if world.shared_time { scores } else { local }).map(|time| time.access(world)),
             scores,
             actor_name: None,
             location: None,
@@ -386,13 +394,13 @@ impl LootWorld for CommandWorld<'_> {
     }
 
     fn weather(&self) -> (bool, bool) {
-        self.time.weather().map_or((false, false), |weather| {
+        self.time.as_ref().and_then(|t| t.weather()).map_or((false, false), |weather| {
             (weather.raining, weather.raining && weather.thundering)
         })
     }
 
     fn clock_ticks(&self, clock: &str) -> Option<i64> {
-        Some(self.clocks.clock(clock)?.total_ticks)
+        Some(self.clocks.as_ref()?.clock(clock)?.total_ticks)
     }
 
     fn score_holder<'a>(&'a self, _: &'a dyn EntityView) -> Option<&'a str> {
@@ -400,7 +408,7 @@ impl LootWorld for CommandWorld<'_> {
     }
 
     fn score(&self, holder: &str, objective: &str) -> Option<i32> {
-        self.scores.objectives().score(holder, objective)
+        self.scores?.objectives().score(holder, objective)
     }
 }
 
@@ -599,6 +607,7 @@ struct Actor {
     flags: EntityFlags,
     team: Option<String>,
     tags: Vec<String>,
+    data: Compound,
     components: DataComponentMap,
 }
 
@@ -607,11 +616,11 @@ impl Actor {
         let entities = roster.entities_for(target.dimension);
         let id = target.actor.id;
         let player = target.player.as_ref().and_then(|_| entities.state(id));
-        let teams = runtime.scores.teams();
+        let teams = runtime.scores.map(|scores| scores.teams());
         let team = target
             .player
             .as_deref()
-            .and_then(|name| teams.by_member(name))
+            .and_then(|name| teams.as_ref()?.by_member(name))
             .map(|team| team.name.clone());
         Self {
             kind: target.actor.kind,
@@ -625,7 +634,7 @@ impl Actor {
             player: player.is_some(),
             inventory: entities.details(id),
             effects: entities.plugin_effects(id).unwrap_or_default(),
-            game_tick: runtime.time.game_time().unwrap_or_default(),
+            game_tick: runtime.time.as_ref().and_then(|t| t.game_time()).unwrap_or_default(),
             flags: player.map_or_else(EntityFlags::default, |player| EntityFlags {
                 on_ground: player.grounded,
                 on_fire: player.flags & 1 != 0,
@@ -636,6 +645,7 @@ impl Actor {
             }),
             team,
             tags: entities.scoreboard_tags(id).unwrap_or_default(),
+            data: Compound::new(),
             components: DataComponentMap::default(),
         }
     }
@@ -682,7 +692,7 @@ impl EntityView for Actor {
         [x.floor() as i32, (y - 0.5).floor() as i32, z.floor() as i32]
     }
     fn save_without_id(&self) -> Compound {
-        Compound::new()
+        self.data.clone()
     }
     fn selected_item_nbt(&self) -> Option<Tag> {
         Some(self.item(self.inventory.as_ref()?.selected)?.compound(None))

@@ -40,9 +40,8 @@ fn capture(
 }
 
 pub(in crate::play::world) enum Pickup<'a> {
-    /// The flag means a supported source was explicitly discarded by
-    /// HopperInventorySearchEvent. Only the block's collision matters then.
-    Block([i32; 3], bool, i32),
+    /// Source inventory resolution (including search events) has finished.
+    Block([i32; 3], i32),
     /// HopperBlock.entityInside considers only this one item entity.
     Contact([i32; 3], i32, i32),
     Cart(&'a Boat, bool),
@@ -165,7 +164,7 @@ impl Ground {
         mouth
     }
 
-    fn open_above(&self, loaded: &Loaded, [x, y, z]: [i32; 3], discarded: bool) -> bool {
+    fn open_above(&self, loaded: &Loaded, [x, y, z]: [i32; 3]) -> bool {
         if y == 319 {
             return true;
         }
@@ -173,16 +172,8 @@ impl Ground {
         let Some(block) = chunk.block(x, y + 1, z) else {
             return false;
         };
-        // The pinned does_not_block_hoppers tag contains the two beehives.
-        let name = block.name();
-        if *name == "minecraft:bee_nest" || *name == "minecraft:beehive" {
-            return true;
-        }
-        // A composter supplies a WorldlyContainer without a block entity.
-        // Never bypass an unsupported source container by taking loose items.
         self.registry.chunk_metadata(block).is_some_and(|meta| {
-            !meta.full_collision
-                && (discarded || !meta.has_block_entity && *name != "minecraft:composter")
+            !meta.full_collision || self.hopper_exceptions.contains(block.name())
         })
     }
 
@@ -197,7 +188,7 @@ impl Ground {
     ) -> io::Result<bool> {
         self.pickup_area(
             chunks,
-            Pickup::Block(pos, false, crate::hopper::TRANSFER),
+            Pickup::Block(pos, crate::hopper::TRANSFER),
             hopper,
             events,
             commit,
@@ -261,7 +252,7 @@ impl Ground {
             }
         }
         if cells.is_empty()
-            || matches!(source, Pickup::Block(_, discarded, _) if !self.open_above(loaded, pos, discarded))
+            || matches!(source, Pickup::Block(..) if !self.open_above(loaded, pos))
         {
             return Ok(false);
         }
@@ -333,7 +324,7 @@ impl Ground {
             // Java keeps scanning after a partial insertion. It stops
             // and starts the transfer cooldown on the first complete one.
             if taken {
-                if let Pickup::Block(_, _, delay) | Pickup::Contact(_, _, delay) = source {
+                if let Pickup::Block(_, delay) | Pickup::Contact(_, _, delay) = source {
                     staged.cooldown = delay;
                 }
                 removed = Some(entity.id());

@@ -429,6 +429,7 @@ pub(super) struct Simulation {
     falls: Mutex<falling::Groups>,
     tnt: Mutex<tnt::Groups>,
     spikes: Mutex<Option<crystals::Spikes>>,
+    object_tags: Mutex<store::ObjectTags>,
     frames: Mutex<frames::Frames>,
     cushions: Mutex<EntityIndex<Cushion>>,
     paintings: Mutex<EntityIndex<Painting>>,
@@ -1315,6 +1316,7 @@ impl Simulation {
         ) = {
             let _rewards = self.rewards.write().unwrap();
             let snapshot = ground();
+            let object_tags = self.snapshot_object_tags();
             let raids = self.raids.lock().unwrap().clone();
             let owners = (pearls == PearlSave::Suspended).then(|| self.players.pearl_owners());
             // Match boat destruction and its item publication at the same
@@ -1346,6 +1348,7 @@ impl Simulation {
                     .cloned()
                     .collect::<Vec<_>>(),
                 self.portals.checkpoint_objects(store::ResidentGroups {
+                    object_tags,
                     riders: Default::default(),
                     falls: self.falls.lock().unwrap().values().cloned().collect(),
                     tnt: self
@@ -3831,6 +3834,7 @@ impl World {
             falls: Mutex::default(),
             tnt: Mutex::default(),
             spikes: Mutex::default(),
+            object_tags: Mutex::default(),
             frames: Mutex::default(),
             cushions: Mutex::default(),
             cushion_events: settings.cushion_events.clone(),
@@ -4052,6 +4056,7 @@ impl World {
         sim.load_raids(&self.save, &mut mobs)?;
         sim.load_placed_crystals(directory)?;
         let store::ResidentGroups {
+            object_tags,
             riders,
             falls,
             tnt,
@@ -4072,6 +4077,7 @@ impl World {
             .as_ref()
             .unwrap()
             .take_residents();
+        *sim.object_tags.get_mut().unwrap() = object_tags;
         sim.restore_fangs(fangs)?;
         sim.publish_tnt(tnt);
         sim.restore_ominous(ominous)?;

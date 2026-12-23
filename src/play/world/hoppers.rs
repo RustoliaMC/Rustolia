@@ -433,7 +433,7 @@ impl<'a> Context<'a> {
         if pickup {
             let area = match phase {
                 Phase::Contact(id) => ground::HopperPickup::Contact(pos, id, settings.transfer),
-                Phase::Tick(_) => ground::HopperPickup::Block(pos, denied_input, settings.transfer),
+                Phase::Tick(_) => ground::HopperPickup::Block(pos, settings.transfer),
             };
             let result =
                 ground.pickup_with_debits(chunks, area, &mut next, self.pickup_events, &mut commit);
@@ -738,5 +738,65 @@ fn cross_region_hopper_transfer_survives_failed_checkpoint_and_retry() -> io::Re
         drop(view);
         executor.shutdown().unwrap();
     }
+    Ok(())
+}
+
+#[test]
+fn ordinary_hopper_tick_collects_through_a_floor_skull() -> io::Result<()> {
+    use crate::player_data::Item;
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (world, executor) = World::open(root.path(), TickRate::default())?;
+    world.install_ground(root.path(), registry, Default::default(), Default::default())?;
+    let (_view, _) = world.watch(CENTER)?;
+    let store = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let ground = store.get().unwrap();
+        let registry = &ground.registry;
+        let context = Context {
+            registry,
+            barrel_rows: 3,
+            furnaces: None,
+            brewing: None,
+            events: None,
+            pickup_events: None,
+        };
+        let dirty = Dirty::default();
+        for (x, name, collects) in [
+            (39, "minecraft:skeleton_skull", true),
+            (40, "minecraft:stone", false),
+            (41, "minecraft:beehive", true),
+            (42, "minecraft:composter", false),
+            (43, "minecraft:brewing_stand", false),
+        ] {
+            let pos = [x, 64, 40];
+            let id = registry.default_block_state(name).unwrap();
+            let block = registry.block_state(id).unwrap().pairs()
+                .fold(BlockState::new(name), |block, (key, value)| block.with_property(key, value));
+            {
+                let mut guard = chunks[&CENTER].chunk.write().unwrap();
+                let data = Arc::make_mut(&mut guard);
+                let hopper = BlockState::new(HOPPER)
+                    .with_property("enabled", "true")
+                    .with_property("facing", "down");
+                data.set_block(x, 64, 40, hopper).map_err(io::Error::other)?;
+                data.set_hopper(x, 64, 40, &Hopper { cooldown: 0, ..Default::default() }, registry)?;
+                data.set_block(x, 65, 40, block).map_err(io::Error::other)?;
+                if name == "minecraft:skeleton_skull" {
+                    data.place_music([x, 65, 40], None)?;
+                }
+            }
+            ground.publish(vec![crate::drops::GroundItem::new(
+                x, [x as u8; 16], Item::new("stone", 1)?,
+                [f64::from(x) + 0.5, 65.5, 40.5], [0.; 3], registry,
+            )?]);
+            context.step(chunks, ground, &dirty, pos, &HashSet::new())?;
+            let hopper = chunks[&CENTER].chunk.read().unwrap().hopper(x, 64, 40, registry)?;
+            assert_eq!(hopper.slots[0].is_some(), collects, "{name}");
+        }
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
     Ok(())
 }

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 mod boats;
 pub(super) mod frames;
 mod java_entities;
+pub(super) use java_entities::Resident as ObjectRecord;
 pub(in crate::play::world) use java_entities::JavaTree;
 mod java_nbt;
 pub(super) use java_nbt::JavaNbt;
@@ -52,8 +53,13 @@ pub(super) struct Store {
     residents: Mutex<ResidentGroups>,
 }
 
+// The compact object codecs validate their entity-specific fields exactly.
+// Keep common tags alongside those records, keyed by the persistent identity.
+pub(super) type ObjectTags = std::collections::BTreeMap<[u8; 16], crate::auxiliary::EntityTags>;
+
 #[derive(Default)]
 pub(super) struct ResidentGroups {
+    pub(super) object_tags: ObjectTags,
     pub(super) tnt: Vec<super::tnt::Primed>,
     pub(super) riders: super::mounts::Riders,
     pub(super) falls: Vec<Arc<Vec<Falling>>>,
@@ -99,6 +105,28 @@ fn decode(
     root: Compound,
     mut allocate: impl FnMut() -> io::Result<i32>,
 ) -> io::Result<(Snapshot, ResidentGroups)> {
+    let mut object_tags = ObjectTags::new();
+    if let Some(tag) = root.get("ObjectTags") {
+        let Tag::Compound(entries) = tag else {
+            return Err(invalid("invalid object tags"));
+        };
+        for (name, value) in entries.iter() {
+            let uuid = crate::play::operators::parse_uuid(&name.to_string_lossy())
+                .map_err(|_| invalid("invalid tagged object UUID"))?;
+            let Tag::Compound(fields) = value else {
+                return Err(invalid("invalid object tag record"));
+            };
+            let tags = crate::auxiliary::EntityTags::read(fields);
+            let mut canonical = Compound::new();
+            tags.write(&mut canonical);
+            if canonical.is_empty()
+                || &canonical != fields
+                || object_tags.insert(uuid, tags).is_some()
+            {
+                return Err(invalid("invalid or duplicate object tags"));
+            }
+        }
+    }
     let population = root.get(POPULATION);
     let projectiles = root.get(PROJECTILES);
     let clouds = root.get("Clouds");
@@ -116,7 +144,8 @@ fn decode(
     let ominous = root.get("OminousItemSpawners");
     let mounts = root.get("Mounts");
     if root.len()
-        != 4 + usize::from(population.is_some())
+        != 4 + usize::from(root.get("ObjectTags").is_some())
+            + usize::from(population.is_some())
             + usize::from(projectiles.is_some())
             + usize::from(clouds.is_some())
             + usize::from(falls.is_some())
@@ -290,6 +319,7 @@ fn decode(
     Ok((
         (mobs, processed, population, shots, active),
         ResidentGroups {
+            object_tags,
             tnt,
             riders,
             falls,
@@ -456,6 +486,7 @@ impl Store {
             return Err(invalid("mob checkpoint has not been loaded"));
         };
         let ResidentGroups {
+            object_tags,
             tnt,
             riders,
             falls,
@@ -470,7 +501,8 @@ impl Store {
             fangs,
             ominous,
         } = self.take_residents();
-        if falls.is_empty()
+        if object_tags.is_empty()
+            && falls.is_empty()
             && tnt.is_empty()
             && boats.is_empty()
             && frames.is_empty()
@@ -493,6 +525,17 @@ impl Store {
             return Ok(());
         }
         let mut root = checkpoint(mobs, processed, population, shots, clouds)?;
+        let mut entries = Compound::new();
+        for (uuid, tags) in object_tags {
+            let mut fields = Compound::new();
+            tags.write(&mut fields);
+            if !fields.is_empty() {
+                entries.insert(crate::play::operators::format_uuid(uuid), Tag::Compound(fields));
+            }
+        }
+        if !entries.is_empty() {
+            root.insert("ObjectTags", Tag::Compound(entries));
+        }
         super::mounts::write(&mut root, riders);
         super::tnt::Primed::write_all(&mut root, tnt)?;
         let nested = ravagers::write(&mut root, mobs)?;

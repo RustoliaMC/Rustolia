@@ -14,9 +14,10 @@ mod patrol;
 mod profile;
 mod resistance;
 use super::{COMPONENTS, StackView, finish};
-use crate::anvil::CUSTOM_NAME;
+use crate::anvil::{CUSTOM_NAME, REPAIRABLE, repairable};
 use crate::books::{WRITABLE_CONTENT, WRITTEN_CONTENT};
 use crate::brewing::{CONTENTS, POTIONS, potion_name};
+use crate::components::ComponentValueCodec;
 use crate::consumption::custom::{
     self, COOLDOWN, DEATH_PROTECTION, FOOD, REMAINDER, USE, USE_EFFECTS,
 };
@@ -24,6 +25,8 @@ use crate::consumption::drink;
 use crate::crafting::fireworks::{EXPLOSION, Explosion, FIREWORKS, Fireworks, ROCKET, STAR};
 use crate::crafting::stew::{self, StewEffect};
 use crate::crafting::{dye, pot};
+use crate::enchanting::ENCHANTABLE;
+use crate::enchantment_system::{Enchantable, Repairable};
 use crate::enchantments::{ACTIVE, REGISTRY, STORED, valid_levels};
 use crate::item_behaviors_inventory::charged;
 use crate::item_components_crafting::Identifier;
@@ -290,10 +293,10 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (TRIM, Tag::Compound(fields)) => ArmorTrim::parse(fields, registry).is_some(),
             (CUSTOM_NAME, tag) => lore::valid_name(tag, true),
             (Item::LORE, Tag::List(lines)) => lore::valid(lines),
-            (ACTIVE | STORED, Tag::Compound(levels)) => {
-                (name != STORED || item.id == "minecraft:enchanted_book")
-                    && valid_levels(levels, registry)
-            }
+            (REPAIRABLE, tag) => repairable(tag, registry).is_ok(),
+            (ENCHANTABLE, _) => Enchantable::from_components(item.components()).is_some(),
+            (ACTIVE | STORED, Tag::Compound(levels)) => valid_levels(levels, registry),
+            (ACTIVE | STORED, _) => false,
             _ => {
                 registry.is_none_or(|registry| registry.id(COMPONENTS, &name).is_some())
                     && super::write_other_component(&mut Vec::new(), registry, &name, value).is_ok()
@@ -572,11 +575,19 @@ fn read_values(
                 }
                 proposal.set_map_id(varint(&mut body, 5)? as i32)?;
             }
+            REPAIRABLE => {
+                let value = Repairable::read_stream(&mut body, registry)?;
+                proposal.insert_patch_component(name, registry.decode_json(name, &value.to_json())?);
+            }
+            ENCHANTABLE => {
+                let value = Enchantable::read_stream(&mut body)?;
+                let mut fields = Compound::new();
+                fields.insert("value", Tag::Int(value.value()));
+                proposal.insert_patch_component(name, Tag::Compound(fields));
+            }
             ACTIVE | STORED => {
                 let count = varint(&mut body, 5)? as usize;
-                if count > registry.entries(REGISTRY).map_or(0, <[String]>::len)
-                    || (name == STORED && proposal.id != "minecraft:enchanted_book")
-                {
+                if count > registry.entries(REGISTRY).map_or(0, <[String]>::len) {
                     return Ok(false);
                 }
                 let mut levels = Compound::new();
@@ -591,7 +602,8 @@ fn read_values(
                         return Err(invalid("invalid or duplicate enchantment"));
                     }
                 }
-                if delimited {
+                // An empty stored map on a non-book still changes anvil behavior.
+                if delimited && (name == ACTIVE || proposal.id == "minecraft:enchanted_book") {
                     proposal.set_levels(name, levels);
                 } else {
                     proposal.set_exact_levels(name, levels);
@@ -914,6 +926,12 @@ pub(super) fn write_patch_view(
                     .ok_or_else(|| invalid("unknown charged projectile"))?;
                 write_charged_projectile(bytes, registry, id, projectile, intangible)?;
             }
+        } else if key == REPAIRABLE {
+            repairable(tag, None)?.write_stream(bytes, registry)?;
+        } else if key == ENCHANTABLE {
+            Enchantable::from_components(item.components())
+                .ok_or_else(|| invalid("invalid enchantability"))?
+                .write_stream(bytes);
         } else if key == Item::RARITY
             && let Tag::String(rarity) = tag
         {
@@ -1279,4 +1297,43 @@ fn hash(value: &Tag, raw: bool) -> Option<u32> {
         }
         _ => None,
     }
+}
+
+#[test]
+fn repair_and_enchanting_patch_round_trips_empty_stored_presence() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let mut patch = vec![3, 0];
+    for (name, body) in [
+        (REPAIRABLE, &[2u8, 0][..]),
+        (ENCHANTABLE, &[37][..]),
+        (STORED, &[0][..]),
+    ] {
+        put_varint(&mut patch, registry.id(COMPONENTS, name).unwrap() as usize);
+        put_varint(&mut patch, body.len());
+        patch.extend_from_slice(body);
+    }
+    let mut item = Item::new("stone", 1)?;
+    assert!(read_patch(&patch, &registry, &mut item)?);
+    assert!(supported_with_registry(&item, &registry));
+    assert_eq!(Enchantable::from_components(item.components()).unwrap().value(), 37);
+    assert_eq!(item.components().get(STORED), Some(&Tag::Compound(Compound::new())));
+    let mut bytes = Vec::new();
+    write_patch(&mut bytes, &registry, &item)?;
+    let mut input = bytes.as_slice();
+    let mut copy = Item::new("stone", 1)?;
+    assert!(read_values(&mut input, &registry, &mut copy, PatchKind::Template, 0, &mut 99)?);
+    assert!(input.is_empty());
+    assert_eq!(item, copy);
+
+    let mut removed = vec![0, 3];
+    for key in [REPAIRABLE, ENCHANTABLE, STORED] {
+        put_varint(&mut removed, registry.id(COMPONENTS, key).unwrap() as usize);
+    }
+    let mut item = Item::new("stone", 1)?;
+    assert!(read_patch(&removed, &registry, &mut item)?);
+    assert!(supported_with_registry(&item, &registry));
+    for key in [REPAIRABLE, ENCHANTABLE, STORED] {
+        assert!(item.components().get(&format!("!{key}")).is_some());
+    }
+    Ok(())
 }

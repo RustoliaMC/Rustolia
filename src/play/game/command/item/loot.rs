@@ -319,21 +319,16 @@ impl LootContext<'_> {
         let crate::commands::loot::Table::Named(id) = table else {
             return None;
         };
-        if let Some(time) = self.time {
-            execute::command_loot(
-                self.world,
-                self.roster,
-                time,
-                self.actor,
-                id,
-                self.origin,
-                fishing,
-            )
-        } else if fishing.is_none() {
-            self.world.roll_datapack_loot(id)
-        } else {
-            None
-        }
+        execute::command_loot(
+            self.world,
+            self.roster,
+            self.time,
+            self.actor
+                .map(|target| (target, target.world(Some(self.worlds), self.world))),
+            id,
+            self.origin,
+            fishing,
+        )
     }
 
     fn player_actor(&self) -> bool {
@@ -623,4 +618,95 @@ mod tests {
         assert!(block_replace_range(30, 1, 27).is_empty());
         assert!(block_replace_range(5, 0, 27).is_empty());
     }
+}
+
+#[test]
+fn fishing_table_checks_executor_and_effective_tool_on_each_roll() -> io::Result<()> {
+    use crate::commands::{Command, CommandSet};
+    use crate::play::game::command::with_command_players;
+
+    with_command_players(
+        |root| crate::datapack::tests::write_pack(root, "demo", None, &[(
+            "demo/loot_table/tool.json",
+            r#"{
+                "type":"minecraft:fishing",
+                "pools":[{"rolls":1,"conditions":[
+                    {"condition":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:entity_type":"minecraft:player"}},
+                    {"condition":"minecraft:match_tool","predicate":{
+                        "items":"minecraft:diamond_pickaxe",
+                        "predicates":{"minecraft:enchantments":[{"enchantments":"minecraft:silk_touch","levels":{"min":1}}]}
+                    }}
+                ],"entries":[{"type":"minecraft:item","name":"minecraft:glass"}]},
+                {"rolls":1,"conditions":[
+                    {"condition":"minecraft:entity_properties","entity":"this","predicate":{
+                        "minecraft:entity_type":"minecraft:item_frame",
+                        "minecraft:entity_tags":{"all_of":["fisher"]}
+                    }}
+                ],"entries":[{"type":"minecraft:item","name":"minecraft:cod"}]}]
+            }"#,
+        )]),
+        |_, player, session, _, _| {
+            let source = execute::Source::player(player, session);
+            let mut pick = Item::new("diamond_pickaxe", 1)?;
+            pick.set_enchantment("silk_touch", 1, session.registry)?;
+            player.inventory[40] = Some(pick);
+            let roll = |tool: &str, actor: Option<&targets::Target>| -> io::Result<Vec<Item>> {
+                let input = format!("loot give @s fish demo:tool ~ ~ ~{tool}");
+                let Command::Loot(request) = CommandSet::all()
+                    .parse(&input, source.pos, session.registry)
+                    .unwrap()
+                else {
+                    panic!("expected loot");
+                };
+                let context = LootContext {
+                    worlds: session.worlds.unwrap(),
+                    world: session.world,
+                    origin: source.pos,
+                    spawn: &|_| unreachable!(),
+                    roster: &session.slot.roster,
+                    time: None,
+                    actor,
+                    select: &|_, _| unreachable!(),
+                    held: &|offhand| held_item(player, session, &source, offhand),
+                };
+                Ok(context.roll(request.source)?.1)
+            };
+            let explicit = " diamond_pickaxe[enchantments={silk_touch:1}]";
+            let expected = vec![Item::new("glass", 1)?];
+            let actor = source.actor.as_ref();
+            assert_eq!(roll(" offhand", actor)?, expected);
+            assert_eq!(roll(explicit, actor)?, expected);
+            assert!(roll(" mainhand", actor)?.is_empty());
+            assert!(roll(" diamond_pickaxe", actor)?.is_empty());
+            assert!(roll("", actor)?.is_empty());
+            assert!(roll(explicit, None)?.is_empty());
+
+            let input = "summon item_frame ~ ~ ~ {Fixed:1b,Tags:[fisher]}";
+            let Command::Summon { entity, pos } = CommandSet::all()
+                .parse(input, source.pos, session.registry)
+                .unwrap()
+            else {
+                panic!("expected summon");
+            };
+            let id = session.world.summon_command(&session.view, &entity, pos)?;
+            let frame = targets::console(
+                session.worlds.unwrap(),
+                session.world,
+                &session.slot.roster,
+                source.pos,
+                "@e[type=minecraft:item_frame,tag=fisher]",
+                false,
+            )
+            .into_iter()
+            .find(|target| target.actor.id == id)
+            .unwrap();
+            assert_eq!(roll(explicit, Some(&frame))?, [Item::new("cod", 1)?]);
+            session.world.access_data(frame.actor, |fields| {
+                fields.remove("Tags");
+                Ok(())
+            })?;
+            assert!(roll(explicit, Some(&frame))?.is_empty());
+            Ok(())
+        },
+    )
 }

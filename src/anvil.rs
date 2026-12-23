@@ -3,9 +3,9 @@
 mod read;
 use crate::chunk::BlockState;
 use crate::components::predicates::RegistryContext;
-use crate::enchantment_system::{Enchantment, ItemEnchantments};
+use crate::enchantment_system::{Enchantment, ItemEnchantments, Repairable};
 use crate::menu;
-use crate::nbt::NbtString;
+use crate::nbt::{NbtString, Tag};
 use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
@@ -17,6 +17,22 @@ pub const MAX_REPAIR_COST: i32 = 40;
 pub const DENIED: i32 = -1;
 pub(crate) const CUSTOM_NAME: &str = "minecraft:custom_name";
 
+pub(crate) const REPAIRABLE: &str = "minecraft:repairable";
+
+pub(crate) fn repairable(value: &Tag, registry: Option<&RegistrySnapshot>) -> io::Result<Repairable> {
+    let json = crate::paper_components_moonrise::adventure::tag_as_json(value);
+    match registry {
+        Some(registry) => Repairable::from_json(&json, registry),
+        None => Repairable::from_json(&json, &crate::components::NbtValues),
+    }
+}
+
+fn has_stored(item: &Item) -> bool {
+    item.components().get(crate::enchantments::STORED).is_some()
+        || item.id == "minecraft:enchanted_book"
+            && item.components().get("!minecraft:stored_enchantments").is_none()
+}
+
 #[derive(Debug)]
 struct Input {
     title: String,
@@ -24,6 +40,28 @@ struct Input {
     materials: Vec<String>,
     accepts: u64,
 }
+
+impl Input {
+    fn stores_enchantments(&self, item: &Item) -> bool {
+        let key = ItemEnchantments::component_key(item);
+        item.components().get(key).is_some()
+            || self.stores && item.components().get(&format!("!{key}")).is_none()
+    }
+
+    fn repairs(&self, item: &Item, other: &Item, registry: &RegistrySnapshot) -> io::Result<bool> {
+        if let Some(value) = item.components().get(REPAIRABLE) {
+            let tags = RegistryContext {
+                registry,
+                brewing: None,
+                prototypes: &|_| None,
+            };
+            return Ok(repairable(value, Some(registry))?.is_valid_repair_item(other, &tags));
+        }
+        Ok(item.components().get("!minecraft:repairable").is_none()
+            && self.materials.contains(&other.id))
+    }
+}
+
 #[derive(Debug)]
 struct Rule {
     name: String,
@@ -153,7 +191,7 @@ impl Anvils {
                 .enumerate()
                 .any(|(i, rule)| conflicts & (1 << i) != 0 && level(item, &rule.name) != 0);
         Some(EnchantmentTarget {
-            stores: input.stores,
+            stores: input.stores_enchantments(item),
             accepts: input.accepts & (1 << index) != 0,
             compatible,
             current,
@@ -186,7 +224,7 @@ impl Anvils {
             .items
             .get(&input.id)
             .ok_or_else(|| invalid("unknown anvil input"))?;
-        if !definition.stores {
+        if !definition.stores_enchantments(input) {
             return Ok(Repair::empty(DENIED));
         }
         if name.is_some_and(|name| filter_name(name).as_deref() != Some(name)) {
@@ -203,8 +241,10 @@ impl Anvils {
             input_meta.max_damage
         };
         if let Some(other) = addition {
-            let book = other.id == "minecraft:enchanted_book";
-            if durability > 0 && definition.materials.contains(&other.id) {
+            // AnvilMenu uses component presence for combining and pricing.
+            // The crafting map itself is still selected by item type.
+            let book = has_stored(other);
+            if durability > 0 && definition.repairs(input, other, registry)? {
                 let unit = durability / 4;
                 if unit == 0 || input.damage() == 0 {
                     return Ok(Repair::empty(DENIED));
@@ -353,4 +393,45 @@ impl Anvils {
             consumed,
         })
     }
+}
+
+#[test]
+fn stack_materials_override_and_remove_anvil_defaults() -> io::Result<()> {
+    use crate::commands::{Command, CommandSet};
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let anvils = Anvils::load(VANILLA_ANVIL, &registry)?;
+    let give = |argument: &str| {
+        let input = format!("give @s {argument}");
+        let Command::Give { item: Some(item), .. } = CommandSet::all()
+            .parse(&input, [0.; 3], &registry)
+            .unwrap()
+        else {
+            panic!("expected an item");
+        };
+        item
+    };
+    let repair = |item: &Item, material: &Item| {
+        anvils.resolve(item, Some(material), None, false, &registry)
+    };
+    let diamond = Item::new("diamond", 1)?;
+    let stone = Item::new("stone", 2)?;
+    let sword = give("diamond_sword[damage=800,repairable={items:stone}]");
+    assert!(repair(&sword, &diamond)?.result.is_none());
+    let repaired = repair(&sword, &stone)?;
+    assert_eq!((repaired.cost, repaired.consumed), (2, 2));
+    assert_eq!(repaired.result.unwrap().damage(), 20);
+    let removed = give("diamond_sword[damage=800,!repairable]");
+    assert!(repair(&removed, &diamond)?.result.is_none());
+
+    // Empty stored enchantments enable book pricing even on a non-book.
+    let addition = give("stone[stored_enchantments={},enchantments={fire_aspect:1}]");
+    let sword = Item::new("diamond_sword", 1)?;
+    let merged = repair(&sword, &addition)?;
+    assert_eq!(merged.cost, 2);
+    assert_eq!(merged.result.unwrap().enchantment("minecraft:fire_aspect"), 1);
+    let book = give("enchanted_book[!stored_enchantments]");
+    assert!(!has_stored(&book));
+    assert!(repair(&sword, &book)?.result.is_none());
+    Ok(())
 }

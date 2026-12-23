@@ -9,7 +9,7 @@ use crate::thrown::Thrown;
 
 mod projectiles;
 
-pub(super) enum Resident {
+pub(in crate::play::world::mobs) enum Resident {
     Flight(Thrown, Uuid),
     Bullet(Bullet, Uuid),
     Eye(eyes::Eye),
@@ -418,7 +418,7 @@ impl Resident {
         }
     }
 
-    pub(super) fn save(&self) -> io::Result<Compound> {
+    pub(in crate::play::world::mobs) fn save(&self) -> io::Result<Compound> {
         let (_, uuid, pose) = self.identity();
         let native = native_uuid(uuid);
         let mut root = Compound::new();
@@ -478,6 +478,76 @@ pub(super) struct Snapshot {
     clouds: Vec<Arc<Vec<cloud::Resident>>>,
     crystals: Vec<Crystal>,
     dragons: Vec<Actor>,
+}
+
+#[cfg(test)]
+fn tagged_test_frame() -> Frame {
+    Frame {
+        id: 1,
+        uuid: [1; 16],
+        pos: [8, 64, 8],
+        face: 2,
+        glow: false,
+        ship: false,
+        name: None,
+        item: None,
+        rotation: 0,
+        checks: None,
+        java_nbt: Default::default(),
+    }
+}
+
+#[test]
+fn native_checkpoint_relinks_frame_tags_by_uuid() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(
+        root.path().join("rustolia.flat"),
+        b"Rustolia disposable flat world v1\n",
+    )?;
+    let store = store::Store::open(root.path())?;
+    store.load(|| unreachable!())?;
+    let mut groups = store::ResidentGroups::default();
+    let frame = tagged_test_frame();
+    let uuid = frame.uuid;
+    groups.object_tags.entry(uuid).or_default().add("protected");
+    groups.frames.insert((frame.pos, frame.face), Some(frame));
+    store.stage_residents(groups);
+    store.save(&[], &HashSet::new(), &HashSet::new(), &[], &[])?;
+    store.load(|| Ok(17))?;
+    let reloaded = store.take_residents();
+    let frame = reloaded.frames.values().flatten().next().unwrap();
+    assert_eq!((frame.id, frame.uuid), (17, uuid));
+    assert_eq!(reloaded.object_tags[&frame.uuid].names(), ["protected"]);
+    Ok(())
+}
+
+#[test]
+fn java_checkpoint_keeps_tag_removal_over_original_frame_data() -> io::Result<()> {
+    use crate::auxiliary::EntityTags;
+
+    let mut frame = tagged_test_frame();
+    let projection = frame.saved_frame()?;
+    let mut original = projection.clone();
+    original.insert("Tags", Tag::List(vec![Tag::String("old".into())]));
+    frame.java_nbt = store::JavaNbt::retain(&original, projection, true);
+    assert_eq!(EntityTags::read(&frame.saved_frame()?).names(), ["old"]);
+    let mut groups = store::ResidentGroups::default();
+    groups.object_tags.insert(frame.uuid, EntityTags::default());
+    groups.frames.insert((frame.pos, frame.face), Some(frame));
+    let snapshot = Snapshot {
+        shots: Vec::new(),
+        clouds: Vec::new(),
+        crystals: Vec::new(),
+        dragons: Vec::new(),
+    };
+    let mut saved = Vec::new();
+    JavaObjects(groups, snapshot).encode(&[], &Mutex::default(), 1, |_, _, fields| {
+        saved.push(fields);
+        Ok(())
+    })?;
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].get("Tags").is_none());
+    Ok(())
 }
 
 impl Snapshot {

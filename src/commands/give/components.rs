@@ -10,6 +10,16 @@ use crate::{brewing::CONTENTS, enchantments};
 
 const BAD: CommandError = CommandError("Invalid or unsupported item component");
 
+fn removal(key: &str) -> Option<&'static str> {
+    match key {
+        crate::anvil::REPAIRABLE => Some("!minecraft:repairable"),
+        crate::enchanting::ENCHANTABLE => Some("!minecraft:enchantable"),
+        enchantments::ACTIVE => Some("!minecraft:enchantments"),
+        enchantments::STORED => Some("!minecraft:stored_enchantments"),
+        _ => custom::removal::key(key),
+    }
+}
+
 pub(crate) fn parse<'a>(
     input: &'a str,
     registry: &RegistrySnapshot,
@@ -26,7 +36,7 @@ pub(crate) fn parse<'a>(
             let n = rest.find(['=', ',', ']']).ok_or(BAD)?;
             let key = rest[..n].trim_end();
             let name = qualified(key.strip_prefix('!').unwrap_or(key));
-            let negative = custom::removal::key(&name);
+            let negative = removal(&name);
             if values.get(&name).is_some()
                 || negative.is_some_and(|key| values.get(key).is_some())
                 || registry
@@ -90,6 +100,8 @@ pub(crate) fn supported(name: &str) -> bool {
             | Item::CONTAINER
             | WRITABLE_CONTENT
             | WRITTEN_CONTENT
+            | crate::anvil::REPAIRABLE
+            | crate::enchanting::ENCHANTABLE
             | enchantments::ACTIVE
             | enchantments::STORED
             | crate::anvil::CUSTOM_NAME
@@ -434,6 +446,11 @@ fn normalize(key: &str, mut value: Tag, depth: u8) -> Option<Tag> {
                 omit(fields, "duration", Tag::Int(160));
             }
         }
+        (crate::anvil::REPAIRABLE, tag) => {
+            use crate::components::{ComponentValueCodec, NbtValues};
+            let repair = crate::anvil::repairable(tag, None).ok()?;
+            return NbtValues.decode_json(key, &repair.to_json()).ok();
+        }
         (enchantments::ACTIVE | enchantments::STORED, Tag::Compound(fields)) => {
             let mut entries = Compound::new();
             for (name, value) in fields.iter() {
@@ -479,10 +496,10 @@ fn normalize_patch(input: &Compound, depth: u8) -> Option<Compound> {
             {
                 return None;
             }
-            custom::removal::key(&component)?.to_owned()
+            removal(&component)?.to_owned()
         } else {
             let component = qualified(&raw);
-            if custom::removal::key(&component).is_some_and(|key| result.get(key).is_some()) {
+            if removal(&component).is_some_and(|key| result.get(key).is_some()) {
                 return None;
             }
             component

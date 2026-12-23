@@ -146,6 +146,7 @@ pub(super) struct Ground {
     pub(super) barrel_rows: u8,
     pub(super) treasure: Option<Arc<treasure::Treasure>>,
     pub(super) in_place_java: bool,
+    hopper_exceptions: HashSet<nbt::NbtString>,
     pause_hoppers: AtomicU32,
     checkpoint: Mutex<()>,
     pickup_epoch: AtomicI64,
@@ -419,8 +420,17 @@ impl Ground {
         settings: DropSettings,
         orb_settings: OrbSettings,
     ) -> Self {
+        let hopper_exceptions = registry
+            .tag_ids("minecraft:block", "minecraft:does_not_block_hoppers")
+            .ok()
+            .flatten()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| registry.name("minecraft:block", id).map(nbt::NbtString::from))
+            .collect();
         Self {
             registry,
+            hopper_exceptions,
             moisture_change_events: None,
             sponge_absorb_events: None,
             item_lifecycle_events: None,

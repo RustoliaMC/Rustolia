@@ -197,3 +197,64 @@ pub(in crate::play) fn run(
     reply.value = value.min(i32::MAX as usize) as i32;
     reply
 }
+
+#[test]
+fn decoration_and_tnt_tags_are_shared_with_data_and_selectors() -> std::io::Result<()> {
+    use crate::commands::{Command, CommandSet};
+
+    super::with_command_players(
+        |_| Ok(()),
+        |_, player, session, _, _| {
+            let worlds = session.worlds.unwrap();
+            let world = session.world;
+            let roster = &session.slot.roster;
+            let origin = player.pose.pos;
+            for (kind, fields, property) in [
+                ("item_frame", "{Fixed:1b,Facing:2b}", "Facing"),
+                ("glow_item_frame", "{Fixed:1b,Facing:3b}", "Facing"),
+                ("tnt", "{fuse:30000s}", "fuse"),
+                ("end_crystal", "{ShowBottom:1b}", "ShowBottom"),
+                ("cushion", "{}", "color"),
+            ] {
+                let input = format!("summon {kind} ~ ~ ~ {fields}");
+                let Command::Summon { entity, pos } = CommandSet::all()
+                    .parse(&input, origin, session.registry)
+                    .unwrap()
+                else {
+                    panic!("expected summon");
+                };
+                let id = world.summon_command(&session.view, &entity, pos)?;
+                let select = |tag: &str| {
+                    let input = format!("@e[type=minecraft:{kind},tag={tag}]");
+                    targets::console(worlds, world, roster, origin, &input, false)
+                        .into_iter()
+                        .find(|target| target.actor.id == id)
+                };
+                let target = select("!protected").unwrap();
+                let change = |action| edit(worlds, roster, &target, action);
+                assert!(matches!(
+                    change(Action::Add("protected".into())),
+                    Some(Result::Changed)
+                ));
+                assert!(select("protected").is_some());
+                assert!(select("!protected").is_none());
+                assert!(matches!(
+                    change(Action::List), Some(Result::Listed(tags)) if tags == ["protected"]
+                ));
+                world.access_data(target.actor, move |data| {
+                    assert!(data.get(property).is_some(), "{kind}");
+                    assert!(data.get("UUID").is_some());
+                    assert_eq!(EntityTags::read(data).names(), ["protected"]);
+                    Ok(())
+                })?;
+                assert!(matches!(
+                    change(Action::Remove("protected".into())),
+                    Some(Result::Changed)
+                ));
+                assert!(select("protected").is_none());
+                assert!(select("!protected").is_some());
+            }
+            Ok(())
+        },
+    )
+}

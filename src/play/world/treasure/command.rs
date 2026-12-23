@@ -37,6 +37,21 @@ impl World {
         })?
     }
 
+    /// Pair the active tables with the registry from the same reload.
+    /// Release the pack lock before querying the executing entity or chunk.
+    pub(in crate::play) fn command_loot_tables(
+        &self,
+    ) -> Option<(Arc<crate::loot::LootTables>, Arc<RegistrySnapshot>)> {
+        let packs = self.current_datapacks().read().unwrap();
+        let tables = packs.tables.loot.clone().or_else(|| self.loot.clone())?;
+        let registry = packs
+            .client
+            .as_ref()
+            .map(|p| p.registry.clone())
+            .or_else(|| self.registry.clone())?;
+        Some((tables, registry))
+    }
+
     pub(in crate::play) fn roll_named_loot(
         &self,
         source: &crate::commands::loot::Table,

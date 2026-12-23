@@ -17,6 +17,8 @@ use std::io;
 
 pub const VANILLA_ENCHANTING: &str = "target/registry/enchanting.json";
 
+pub(crate) const ENCHANTABLE: &str = "minecraft:enchantable";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Enchantment {
     pub id: u32,
@@ -36,6 +38,22 @@ pub struct Offer {
 struct Input {
     value: i32,
     primary: u64,
+}
+
+impl Input {
+    fn effective(mut self, item: &Item) -> Option<Self> {
+        let patch = item.components();
+        if patch.get("!minecraft:enchantable").is_some()
+            || patch.get("!minecraft:enchantments").is_some()
+            || matches!(patch.get(ACTIVE), Some(Tag::Compound(levels)) if !levels.is_empty())
+        {
+            return None;
+        }
+        if patch.get(ENCHANTABLE).is_some() {
+            self.value = Enchantable::from_components(patch)?.value();
+        }
+        (self.value > 0).then_some(self)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -122,17 +140,17 @@ impl Enchanting {
         {
             return Err(invalid("invalid enchantment input"));
         }
-        let input = *self
+        let prototype = *self
             .inputs
             .get(id as usize)
             .ok_or_else(|| invalid("incompatible enchantment registry"))?;
-        if input.value == 0
-            || matches!(item.components().get(ACTIVE),Some(Tag::Compound(levels)) if !levels.is_empty())
-        {
+        let Some(input) = prototype.effective(item) else {
             return Ok(offers);
-        }
+        };
         let table_tag = registry.tag_ids(REGISTRY, "minecraft:in_enchanting_table")?;
-        let changed = registry.enchantment_packet() != self.loaded_enchantments.as_deref()
+        // The exported primary masks cover only originally enchantable items.
+        let changed = prototype.value == 0
+            || registry.enchantment_packet() != self.loaded_enchantments.as_deref()
             || table_tag.as_ref().is_some_and(|tag| {
                 tag.iter()
                     .copied()
@@ -276,4 +294,42 @@ impl Offer {
         }
         Ok(result)
     }
+}
+
+#[test]
+fn stack_enchantability_controls_selection_and_requires_active_map() -> io::Result<()> {
+    let prototype = Input { value: 1, primary: 1 };
+    let mut tool = Item::new("diamond_sword", 1)?;
+    let fields = [("value", Tag::Int(100))].into_iter().collect();
+    tool.insert_patch_component(ENCHANTABLE, Tag::Compound(fields));
+    let patched = prototype.effective(&tool).unwrap();
+    let rules = [Rule {
+        id: 1,
+        weight: 1,
+        costs: vec![[8, 14], [15, 100]],
+        conflicts: 1,
+    }];
+    let select = |input| Enchanting::select(&rules, &mut LegacyRandomSource::new(0), input, 10);
+    assert_eq!(select(prototype)[0].level, 1);
+    assert_eq!(select(patched)[0].level, 2);
+    assert_eq!(Input::default().effective(&tool).unwrap().value, 100);
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let table = Enchanting::load(VANILLA_ENCHANTING, &registry)?;
+    let offers = |item: &Item| table.offers(item, 0, 15, &registry);
+    let normal = Item::new("diamond_sword", 1)?;
+    let base = offers(&normal)?;
+    let boosted = offers(&tool)?;
+    assert_eq!(base.each_ref().map(|o| o.cost), boosted.each_ref().map(|o| o.cost));
+    assert_ne!(base, boosted);
+
+    let mut enchanted = normal.clone();
+    enchanted.set_enchantment("sharpness", 1, &registry)?;
+    tool.insert_patch_component("!minecraft:enchantments", Tag::Compound(Default::default()));
+    let mut removed = normal;
+    removed.insert_patch_component("!minecraft:enchantable", Tag::Compound(Default::default()));
+    for item in [tool, removed, enchanted] {
+        assert_eq!(offers(&item)?, [Offer::default(), Offer::default(), Offer::default()]);
+    }
+    Ok(())
 }

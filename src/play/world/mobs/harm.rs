@@ -17,42 +17,53 @@ impl World {
         let Some(sim) = self.mobs.get() else { return };
         let mut consider =
             |pos, id, uuid, kind| selector.consider(output, origin, pos, id, uuid, kind, None);
-        if let Some(d) = self.dragon().filter(|d| d.health > 0.) {
+        for d in self.dragons().into_iter().filter(|d| d.health > 0.) {
             consider(d.pose.pos, d.id, d.uuid, "minecraft:ender_dragon");
         }
-        for frame in sim.frames.lock().unwrap().values().flatten() {
+        sim.visit_objects(consider);
+    }
+}
+
+impl Simulation {
+    pub(super) fn visit_objects(
+        &self,
+        mut consider: impl FnMut([f64; 3], i32, [u8; 16], &'static str),
+    ) {
+        for frame in self.frames.lock().unwrap().values().flatten() {
             consider(frame.pose().pos, frame.id, frame.uuid, frame.kind());
         }
-        for p in sim.paintings.lock().unwrap().values() {
+        for p in self.paintings.lock().unwrap().values() {
             consider(p.pose.pos, p.id, p.uuid, "minecraft:painting");
         }
-        for c in sim.cushions.lock().unwrap().values() {
+        for c in self.cushions.lock().unwrap().values() {
             consider(c.pose.pos, c.id, c.uuid, "minecraft:cushion");
         }
-        for c in sim.all_crystals() {
+        for c in self.all_crystals() {
             consider(c.pose.pos, c.id, c.uuid, "minecraft:end_crystal");
         }
-        for t in sim.tnt.lock().unwrap().values().flatten() {
+        for t in self.tnt.lock().unwrap().values().flatten() {
             consider(t.pose.pos, t.id, t.uuid, "minecraft:tnt");
         }
-        for b in sim.bullets.lock().unwrap().values().flatten() {
+        for b in self.bullets.lock().unwrap().values().flatten() {
             consider(b.pose.pos, b.id, b.uuid, "minecraft:shulker_bullet");
         }
-        for f in sim.fangs.lock().unwrap().values() {
+        for f in self.fangs.lock().unwrap().values() {
             consider(f.pose.pos, f.id, f.uuid, "minecraft:evoker_fangs");
         }
-        for group in sim.falls.lock().unwrap().values() {
+        for group in self.falls.lock().unwrap().values() {
             for f in group.iter() {
                 consider(f.pose.pos, f.id, f.uuid, "minecraft:falling_block");
             }
         }
-        for group in sim.clouds.lock().unwrap().values() {
+        for group in self.clouds.lock().unwrap().values() {
             for c in group.iter() {
                 consider(c.pos, c.id, c.uuid, "minecraft:area_effect_cloud");
             }
         }
     }
+}
 
+impl World {
     pub(in crate::play) fn harm_entity(
         &self,
         target: Candidate,
