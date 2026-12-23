@@ -61,22 +61,51 @@ impl TickWorld {
             }
         }
 
-        {
-            let mut batch = self.lock();
-            if !batch.stopped
-                || batch.shutdown_region.is_some()
-                || !batch
-                    .shutdown_ticks
-                    .as_ref()
-                    .is_some_and(|ticks| ticks.contains_key(&region))
-            {
-                return false;
-            }
-            batch.shutdown_region = Some((thread::current().id(), region));
+        if !self.claim_shutdown_region(region) {
+            return false;
         }
         let _reset = Reset(self);
         TickGuard::with_shutdown_scope(false, visit);
         true
+    }
+
+    fn claim_shutdown_region(&self, region: RegionId) -> bool {
+        let mut batch = self.lock();
+        if !batch.stopped
+            || batch.shutdown_region.is_some()
+            || !batch
+                .shutdown_ticks
+                .as_ref()
+                .is_some_and(|ticks| ticks.contains_key(&region))
+        {
+            return false;
+        }
+        batch.shutdown_region = Some((thread::current().id(), region));
+        true
+    }
+
+    pub(crate) fn component_shutdown_region(
+        self: &Arc<Self>,
+        region: RegionId,
+    ) -> Option<Box<dyn Send>> {
+        struct Claim(Arc<TickWorld>);
+        impl Drop for Claim {
+            fn drop(&mut self) {
+                self.0.lock().shutdown_region = None;
+                TickGuard::leave_component_shutdown_region();
+            }
+        }
+
+        if !TickGuard::enter_component_shutdown_region() {
+            return None;
+        }
+        if self.claim_shutdown_region(region) {
+            Some(Box::new(Claim(self.clone())))
+        } else {
+            // No claim was installed. Restore only the thread-local scope.
+            TickGuard::leave_component_shutdown_region();
+            None
+        }
     }
 
     pub fn tick_rate(&self) -> TickRate {

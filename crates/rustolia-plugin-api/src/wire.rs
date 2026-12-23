@@ -118,6 +118,16 @@ impl<A: Wire, B: Wire> Wire for (A, B) {
         Some((A::read(input)?, B::read(input)?))
     }
 }
+impl<A: Wire, B: Wire, C: Wire> Wire for (A, B, C) {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.0.write(out);
+        self.1.write(out);
+        self.2.write(out);
+    }
+    fn read(input: &mut &[u8]) -> Option<Self> {
+        Some((A::read(input)?, B::read(input)?, C::read(input)?))
+    }
+}
 macro_rules! record {
     ($t:ty,$($field:ident),+ $(,)?)=>{
         impl $crate::wire::Wire for $t {
@@ -362,6 +372,11 @@ record!(BlockFromToData, world, from, to, block);
 record!(BucketData, player, world, pos, face, bucket);
 record!(PistonData, world, pos, direction, blocks);
 
+record!(PlayerProfile, id, name, properties);
+record!(DatapackManager, enabled, disabled);
+variants!(Workstation, 0 => Workbench, 1 => Anvil, 2 => Enchanting, 3 => Grindstone,
+    4 => Loom, 5 => CartographyTable, 6 => SmithingTable, 7 => Stonecutter);
+
 /// Operations outside the original WIT world. Tags are append-only.
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -440,6 +455,39 @@ pub enum Request {
     EntityCount(Uuid),
     EntityState(Uuid),
     LivingHealth(Uuid, f32),
+    ReloadData,
+    UpdateResources,
+    SavePlayers,
+    DatapackManager,
+    SetDefaultGameMode(GameMode),
+    SetIdleTimeout(u32),
+    SpigotConfig,
+    PaperConfig,
+    BukkitConfig,
+    GlobalTps,
+    StepTicks(u32),
+    OpenMerchant(Uuid, Uuid, bool),
+    SetSneaking(Uuid, bool),
+    SetSprinting(Uuid, bool),
+    ResetCooldown(Uuid),
+    ResetFlyingTicks(Uuid),
+    SetPlayerProfile(Uuid, PlayerProfile),
+    SavePlayer(Uuid),
+    AttackCooldown(Uuid),
+    CanCriticalAttack(Uuid, Uuid),
+    ItemOnCursor(Uuid),
+    SetItemOnCursor(Uuid, Option<ItemStack>),
+    SetArrowsStuck(Uuid, i32),
+    SetHardcore(Uuid, bool),
+    RefreshChunk(Uuid, i32, i32),
+    SpawnArrow(Uuid, Vector3, Vector3, f32, f32),
+    SpawnFallingBlock(Uuid, Vector3, BlockState),
+    GenerateTree(Uuid, BlockPos, NamespacedKey),
+    PropagateSaveAll(Uuid, i32, i32, bool),
+    SaveWorld(Uuid),
+    OpenWorkstation(Uuid, Workstation, Option<Location>, bool),
+    EnterShutdownRegion(Uuid, i32, i32),
+    LeaveShutdownRegion,
 }
 variants!(Request,0=>SpawnLimit(w,k,v),1=>SpawnInterval(w,k,v),2=>BorderWarning(w,v),
 3=>Swing(p,h),4=>Health(p),5=>OpLevel(p,v),6=>Hurt(p,yaw),7=>Look(p,v),8=>Sign(p,pos,f),
@@ -455,7 +503,40 @@ variants!(Request,0=>SpawnLimit(w,k,v),1=>SpawnInterval(w,k,v),2=>BorderWarning(
 59=>ChunkGenerated(w,x,z),60=>OwnsRegion(w,x,z,r),61=>OwnsEntity(e),62=>OwnsGlobal,63=>CurrentTick,
 64=>TickRate(v),65=>TickFrozen(v),66=>TickSprint(v),67=>RegionizerConfig(w),68=>RegionAt(w,x,z),
 69=>AllRegions(w),70=>ChunkRegion(w,r),71=>ChunkCount(w),72=>EntityCount(w),
-73=>EntityState(e),74=>LivingHealth(e,h));
+73=>EntityState(e),74=>LivingHealth(e,h),
+    75 => ReloadData,
+    76 => UpdateResources,
+    77 => SavePlayers,
+    78 => DatapackManager,
+    79 => SetDefaultGameMode(mode),
+    80 => SetIdleTimeout(minutes),
+    81 => SpigotConfig,
+    82 => PaperConfig,
+    83 => BukkitConfig,
+    84 => GlobalTps,
+    85 => StepTicks(ticks),
+    86 => OpenMerchant(player, merchant, force),
+    87 => SetSneaking(player, sneaking),
+    88 => SetSprinting(player, sprinting),
+    89 => ResetCooldown(player),
+    90 => ResetFlyingTicks(player),
+    91 => SetPlayerProfile(player, profile),
+    92 => SavePlayer(player),
+    93 => AttackCooldown(player),
+    94 => CanCriticalAttack(player, target),
+    95 => ItemOnCursor(player),
+    96 => SetItemOnCursor(player, stack),
+    97 => SetArrowsStuck(player, count),
+    98 => SetHardcore(world, hardcore),
+    99 => RefreshChunk(world, cx, cz),
+    100 => SpawnArrow(world, pos, direction, speed, spread),
+    101 => SpawnFallingBlock(world, pos, block),
+    102 => GenerateTree(world, pos, kind),
+    103 => PropagateSaveAll(world, cx, cz, flush),
+    104 => SaveWorld(world),
+    105 => OpenWorkstation(player, kind, at, force),
+    106 => EnterShutdownRegion(world, cx, cz),
+    107 => LeaveShutdownRegion);
 
 #[test]
 fn region_request_and_response_keep_signed_coordinates_and_portable_counts() -> Result {
@@ -511,4 +592,50 @@ fn all_event_discriminants_and_callbacks_round_trip() {
         assert!(out.cancelled());
         assert_eq!(encoded, encode(&out).unwrap());
     }
+}
+
+#[test]
+fn extended_requests_preserve_profiles_locations_and_signed_coordinates() -> Result {
+    let profile = PlayerProfile {
+        id: (1, 2),
+        name: "Alex".into(),
+        properties: vec![
+            ("textures".into(), "value".into(), Some("signature".into())),
+            ("extra".into(), "unsigned".into(), None),
+        ],
+    };
+    let bytes = encode(&Request::SetPlayerProfile((3, 4), profile.clone()))?;
+    assert_eq!(&bytes[..2], &[1, 91]);
+    let Request::SetPlayerProfile(player, decoded) = decode(&bytes)? else {
+        panic!("expected a player profile request");
+    };
+    assert_eq!(player, (3, 4));
+    assert_eq!(decoded.id, profile.id);
+    assert_eq!(decoded.name, profile.name);
+    assert_eq!(decoded.properties, profile.properties);
+    assert!(decode::<Request>(&bytes[..bytes.len() - 1]).is_err());
+
+    let location = Location {
+        world: (5, 6),
+        x: -12.5,
+        y: 71.,
+        z: 16.5,
+        yaw: -90.,
+        pitch: 4.,
+    };
+    let bytes = encode(&Request::OpenWorkstation(
+        (3, 4),
+        Workstation::Loom,
+        Some(location),
+        true,
+    ))?;
+    assert!(matches!(
+        decode(&bytes)?,
+        Request::OpenWorkstation((3, 4), Workstation::Loom, Some(at), true) if at == location
+    ));
+    assert!(matches!(
+        decode(&encode(&Request::EnterShutdownRegion((5, 6), -8, 3))?)?,
+        Request::EnterShutdownRegion((5, 6), -8, 3)
+    ));
+    Ok(())
 }

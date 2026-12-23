@@ -1491,6 +1491,40 @@ impl abi::player::Host for Backend {
     }
 }
 
+struct StationInventory {
+    login: i32,
+    player: Uuid,
+    title: String,
+    kind: &'static str,
+    items: Arc<[Option<Item>]>,
+}
+
+impl Backend {
+    fn station_inventory(&self, handle: u64) -> Result<StationInventory, Error> {
+        let login = (handle >> 32) as i32;
+        let player = uuid(
+            self.live
+                .players
+                .plugin_player_uuid(login)
+                .ok_or(Error::Retired)?,
+        );
+        self.owned_player(player)?;
+        let menu = self
+            .live
+            .players
+            .plugin_menu_snapshot(login, false)
+            .filter(|menu| menu.token == handle as i32 && menu.token < 0 && !menu.plugin_closed)
+            .ok_or(Error::Retired)?;
+        Ok(StationInventory {
+            login,
+            player,
+            title: menu.title,
+            kind: menu.kind,
+            items: menu.top,
+        })
+    }
+}
+
 impl abi::inventory::Host for Backend {
     fn open_menu(
         &mut self,
@@ -1512,6 +1546,15 @@ impl abi::inventory::Host for Backend {
                 .menus
                 .access(self, handle, |menu| Ok(menu.view(handle)));
         }
+        if handle >> 32 != 0 {
+            let station = self.station_inventory(handle)?;
+            return Ok(abi::inventory::View {
+                id: handle,
+                title: plain(station.title),
+                size: station.items.len() as u32,
+                viewers: vec![station.player],
+            });
+        }
         let (_, player, details) = self.player_inventory(handle)?;
         Ok(abi::inventory::View {
             id: handle,
@@ -1524,6 +1567,14 @@ impl abi::inventory::Host for Backend {
     fn get_slot(&mut self, handle: u64, slot: u32) -> Result<Option<ItemStack>, Error> {
         if menus::custom(handle) {
             return self.menus.access(self, handle, |menu| menu.get(slot));
+        }
+        if handle >> 32 != 0 {
+            let station = self.station_inventory(handle)?;
+            let item = station
+                .items
+                .get(slot as usize)
+                .ok_or_else(|| invalid("inventory slot out of bounds"))?;
+            return Ok(item.as_ref().map(item_snapshot));
         }
         let (_, _, details) = self.player_inventory(handle)?;
         let stack = details
@@ -1557,6 +1608,30 @@ impl abi::inventory::Host for Backend {
                 }
                 menu.set(registry, slot, stack)
             });
+        }
+        if handle >> 32 != 0 {
+            let station = self.station_inventory(handle)?;
+            let index = slot as usize;
+            let previous = station
+                .items
+                .get(index)
+                .ok_or_else(|| invalid("inventory slot out of bounds"))?;
+            let input = match station.kind {
+                "WORKBENCH" => index != 0,
+                "ENCHANTING" => true,
+                "ANVIL" | "GRINDSTONE" | "SMITHING" | "LOOM" | "STONECUTTER" | "CARTOGRAPHY"
+                | "MERCHANT" => index + 1 < station.items.len(),
+                _ => false,
+            };
+            if !input {
+                return Err(invalid("expected a workstation input slot"));
+            }
+            let stack = slot_item_update(&self.live.registry, previous.as_ref(), stack)?;
+            return self
+                .live
+                .players
+                .plugin_station_input(station.login, handle as i32, index, stack)
+                .map_err(block_error);
         }
         let (id, _, details) = self.player_inventory(handle)?;
         let previous = details
@@ -1771,6 +1846,7 @@ type RecipeTable =
 pub(super) struct ComponentSettings {
     tickets: Mutex<BTreeMap<String, (u32, BTreeMap<Uuid, crate::region::ChunkPos>)>>,
     properties: OnceLock<Result<crate::properties::ServerProperties, String>>,
+    root: OnceLock<PathBuf>,
     pub(super) motd: Mutex<Option<rustolia_plugin_api::text::Component>>,
     pub(super) maps: Mutex<BTreeMap<i32, Uuid>>,
     recipes: Mutex<RecipeTable>,
@@ -1786,6 +1862,145 @@ impl ComponentSettings {
         }
     }
 }
+fn primary_world(live: &LiveServer) -> Result<&LiveWorld, String> {
+    live.worlds
+        .iter()
+        .find(|world| {
+            world.access.dimension() == BuiltinDimension::Overworld && world.access.is_mounted()
+        })
+        .ok_or_else(|| "primary world unavailable".into())
+}
+
+fn operation_error(error: impl std::fmt::Debug) -> String {
+    format!("{error:?}")
+}
+
+fn convert_mode(mode: rustolia_plugin_api::player::GameMode) -> GameMode {
+    use rustolia_plugin_api::player::GameMode as Api;
+    match mode {
+        Api::Survival => GameMode::Survival,
+        Api::Creative => GameMode::Creative,
+        Api::Adventure => GameMode::Adventure,
+        Api::Spectator => GameMode::Spectator,
+    }
+}
+
+impl Backend {
+    fn edit_player_living(&self, player: i32, field: i32, value: i32) -> Result<(), String> {
+        self.live
+            .players
+            .plugin_edit_living(player, field, value)
+            .map(drop)
+            .map_err(operation_error)
+    }
+
+    fn living_target_in_dimension(
+        &self,
+        target: Uuid,
+        dimension: Option<BuiltinDimension>,
+    ) -> Result<bool, String> {
+        let players = &self.live.players;
+        if let Ok(target) = self.live.player(target) {
+            return Ok(dimension == players.dimension(target)
+                && players
+                    .plugin_player_health(target)
+                    .is_some_and(|hp| hp > 0.));
+        }
+        match self.mob(target, false) {
+            Ok((access, mob)) => Ok(dimension == Some(access.dimension())
+                && access
+                    .plugin_entities(0)
+                    .into_iter()
+                    .any(|entity| entity.id == mob.id && entity.health.is_some_and(|hp| hp > 0.))),
+            Err(Error::Retired) => Ok(false),
+            Err(error) => Err(operation_error(error)),
+        }
+    }
+
+    fn open_workstation(
+        &self,
+        player: i32,
+        kind: rustolia_plugin_api::player::Workstation,
+        at: Option<rustolia_plugin_api::world::Location>,
+        force: bool,
+    ) -> Result<Option<u64>, String> {
+        use rustolia_plugin_api::player::Workstation::*;
+        let players = &self.live.players;
+        let state = players.state(player).ok_or("player retired")?;
+        let current = self
+            .live
+            .location(player, state.location.pos)
+            .ok_or("world unavailable")?;
+        let at = at.map(Into::into).unwrap_or(current);
+        if at.world != current.world {
+            return Ok(None);
+        }
+        let access = &self.live.world(at.world).map_err(operation_error)?.access;
+        let pos = owned_position(access, at.position)
+            .map_err(operation_error)?
+            .map(|axis| axis.floor() as i32);
+        let block = match kind {
+            Workbench => "minecraft:crafting_table",
+            Anvil => "minecraft:anvil",
+            Enchanting => "minecraft:enchanting_table",
+            Grindstone => "minecraft:grindstone",
+            Loom => "minecraft:loom",
+            CartographyTable => "minecraft:cartography_table",
+            SmithingTable => "minecraft:smithing_table",
+            Stonecutter => "minecraft:stonecutter",
+        };
+        if !force {
+            let [x, y, z] = pos;
+            let Some(chunk) = access.owned_chunk(ChunkPos::new(x >> 4, z >> 4)) else {
+                return Ok(None);
+            };
+            let Some(state) = chunk.block(x, y, z) else {
+                return Ok(None);
+            };
+            if *state.name() != block
+                && !(kind == Anvil && crate::anvil::is_anvil(&state.name().to_string_lossy()))
+            {
+                return Ok(None);
+            }
+        }
+        players
+            .plugin_request_menu(player, Some((pos, block)), None, force)
+            .map(Some)
+            .map_err(operation_error)
+    }
+
+    fn allow_terrain_edit(&self) -> Result<(), String> {
+        if self.terrain_event {
+            Err("cannot modify the world during a terrain callback".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn save_regions(
+        &self,
+        world: &WorldAccess,
+        regions: Vec<crate::region::RegionId>,
+        flush: bool,
+    ) -> Result<(), String> {
+        let save = world
+            .plugin_region_save(&self.live.players, regions, flush)
+            .ok_or("no region save ticket available")?;
+        let name = self.name.clone();
+        self.pool
+            .submit(
+                Duration::ZERO,
+                Box::new(move || {
+                    if let Err(error) = save() {
+                        eprintln!("[{name}] world save failed: {error}");
+                    }
+                }),
+            )
+            .map(drop)
+            .map_err(operation_error)
+    }
+}
+
 impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
     fn biome_at(&mut self, id: Uuid, pos: BlockPos) -> ServiceResult<NamespacedKey> {
         let access = &self.live.world(id)?.access;
@@ -1827,6 +2042,7 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
 
     fn configure(&mut self, root: &std::path::Path) {
         let settings = &self.hud.component;
+        settings.root.get_or_init(|| root.to_owned());
         settings.properties.get_or_init(|| {
             crate::properties::ServerProperties::load(root.join("server.properties"))
                 .map_err(|e| e.to_string())
@@ -1913,6 +2129,273 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
             Ok::<_, String>(controls)
         };
         match request {
+            ReloadData => primary_world(&self.live)?
+                .access
+                .plugin_reload_data()
+                .map_err(operation_error)?,
+            UpdateResources => {
+                players.plugin_update_resources().map_err(operation_error)?;
+            }
+            SavePlayers => players
+                .plugin_save_players(|| {
+                    let mut result = Ok(());
+                    for world in self.live.worlds.iter().filter(|world| world.access.is_mounted()) {
+                        result = result.and(world.access.plugin_save_ground_and_chunks());
+                    }
+                    result
+                })
+                .map_err(operation_error)?,
+            DatapackManager => {
+                let (enabled, disabled) = primary_world(&self.live)?
+                    .access
+                    .plugin_datapacks()
+                    .ok_or("data packs unavailable")?;
+                return encode(&rustolia_plugin_api::server::DatapackManager { enabled, disabled });
+            }
+            SetDefaultGameMode(mode) => primary_world(&self.live)?
+                .access
+                .plugin_set_default_mode(players, convert_mode(mode))
+                .map_err(operation_error)?,
+            SetIdleTimeout(minutes) => players
+                .plugin_set_idle_timeout(minutes)
+                .map_err(operation_error)?,
+            SpigotConfig | PaperConfig | BukkitConfig => {
+                let file = match request {
+                    SpigotConfig => "spigot.yml",
+                    PaperConfig => "config/paper-global.yml",
+                    _ => "bukkit.yml",
+                };
+                let root = settings
+                    .root
+                    .get()
+                    .ok_or("server configuration directory unavailable")?;
+                // Opaque I/O errors keep the server's directory out of guest diagnostics.
+                let config = fs::read_to_string(root.join(file))
+                    .map_err(|error| format!("could not read {file}: {}", error.kind()))?;
+                return encode(&config);
+            }
+            GlobalTps => {
+                use crate::canvas_runtime::spark::plugin::TpsWindow;
+                let live = primary()?;
+                let rate = f64::from(live.tick_rate().tps());
+                return encode(
+                    &TpsWindow::ALL
+                        .map(|window| live.global_report(window).map_or(rate, |report| report.tps)),
+                );
+            }
+            StepTicks(ticks) => {
+                let worlds = self
+                    .live
+                    .worlds
+                    .iter()
+                    .filter(|world| world.access.is_mounted())
+                    .map(|world| Ok(world.access.scheduler()));
+                let primary = primary()?;
+                return encode(&native::step_live_ticks(&primary, worlds, ticks)?);
+            }
+            EnterShutdownRegion(w, x, z) => {
+                let live = world(w)?.access.scheduler();
+                let region = live
+                    .owner(ChunkPos::new(x, z))
+                    .ok_or("no shutdown region at chunk")?;
+                self.shutdown_region = Some(
+                    live.component_shutdown_region(region)
+                        .ok_or("shutdown region is unavailable")?,
+                );
+            }
+            LeaveShutdownRegion => {
+                drop(self.shutdown_region.take().ok_or("no active shutdown region")?);
+            }
+            OpenMerchant(player, merchant, force) => {
+                let id = login(player)?;
+                let merchant = match self.mob(merchant, true) {
+                    Ok((access, mob))
+                        if players.dimension(id) == Some(access.dimension())
+                            && mob.kind.namespace == "minecraft"
+                            && matches!(mob.kind.key.as_str(), "villager" | "wandering_trader") =>
+                    {
+                        players
+                            .plugin_request_menu(
+                                id,
+                                None,
+                                Some((mob.id, uuid_bytes(merchant))),
+                                force,
+                            )
+                            .map(Some)
+                            .map_err(operation_error)?
+                    }
+                    Ok(_) | Err(Error::Retired | Error::WrongRegion) => None,
+                    Err(error) => return Err(operation_error(error)),
+                };
+                return encode(&merchant);
+            }
+            OpenWorkstation(player, kind, at, force) => {
+                return encode(&self.open_workstation(login(player)?, kind, at, force)?);
+            }
+            SetSneaking(player, value) => {
+                self.edit_player_living(login(player)?, 22, i32::from(value))?
+            }
+            SetSprinting(player, value) => {
+                self.edit_player_living(login(player)?, 23, i32::from(value))?
+            }
+            ResetCooldown(player) => self.edit_player_living(login(player)?, 24, 0)?,
+            ResetFlyingTicks(player) => self.edit_player_living(login(player)?, 25, 0)?,
+            SavePlayer(player) => self.edit_player_living(login(player)?, 19, 0)?,
+            SetArrowsStuck(player, count) => self.edit_player_living(login(player)?, 26, count)?,
+            SetPlayerProfile(player, profile) => {
+                use crate::protocol::online::{AuthenticatedProfile, ProfileProperty};
+                let id = login(player)?;
+                let profile = AuthenticatedProfile {
+                    id: uuid_bytes(player),
+                    name: profile.name,
+                    properties: profile
+                        .properties
+                        .into_iter()
+                        .map(|(name, value, signature)| ProfileProperty {
+                            name,
+                            value,
+                            signature,
+                        })
+                        .collect(),
+                };
+                if !players.set_display_profile(id, profile) {
+                    return Err("invalid or retired display profile".into());
+                }
+            }
+            AttackCooldown(player) => {
+                let (cooldown, _) = players
+                    .plugin_attack_status(login(player)?)
+                    .ok_or("player retired")?;
+                return encode(&cooldown);
+            }
+            CanCriticalAttack(player, target) => {
+                let id = login(player)?;
+                let ready = player != target
+                    && players
+                        .plugin_attack_status(id)
+                        .is_some_and(|(_, critical)| critical);
+                return encode(
+                    &(ready && self.living_target_in_dimension(target, players.dimension(id))?),
+                );
+            }
+            ItemOnCursor(player) => {
+                let menu = players
+                    .plugin_menu_snapshot(login(player)?, false)
+                    .ok_or("menu retired")?;
+                let stack = menu
+                    .cursor
+                    .as_ref()
+                    .map(item_snapshot)
+                    .map(rustolia_plugin_api::inventory::ItemStack::from);
+                return encode(&stack);
+            }
+            SetItemOnCursor(player, stack) => {
+                let id = login(player)?;
+                let menu = players
+                    .plugin_menu_snapshot(id, false)
+                    .ok_or("menu retired")?;
+                let stack = slot_item_update(
+                    &self.live.registry,
+                    menu.cursor.as_ref(),
+                    stack.map(Into::into),
+                )
+                .map_err(error)?;
+                player_reply(players.plugin_menu_cursor(id, menu.token, stack)).map_err(error)?;
+            }
+            SetHardcore(w, hardcore) => world(w)?
+                .rules
+                .set_hardcore(hardcore)
+                .map_err(operation_error)?,
+            RefreshChunk(w, x, z) => {
+                let access = &world(w)?.access;
+                let pos = ChunkPos::new(x, z);
+                if !access.is_chunk_loaded(x, z) {
+                    return encode(&false);
+                }
+                if !access.scheduler().owns(pos) {
+                    return Err(error(Error::WrongRegion));
+                }
+                let viewers: Vec<_> = self
+                    .hud
+                    .states
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, state)| state.chunks.contains(&(w, x, z)))
+                    .map(|(&player, _)| player)
+                    .collect();
+                let mut queued = true;
+                for player in viewers
+                    .into_iter()
+                    .filter_map(|player| self.live.player(player).ok())
+                {
+                    queued &= players.plugin_refresh_chunk(player, access.dimension(), pos);
+                }
+                return encode(&queued);
+            }
+            SpawnArrow(w, pos, direction, speed, spread) => {
+                use crate::random::{LegacyRandomSource, RandomSource};
+                let access = &world(w)?.access;
+                self.allow_terrain_edit()?;
+                let pos = owned_position(access, pos.into()).map_err(error)?;
+                let mut rng =
+                    LegacyRandomSource::new(getrandom::u64().map_err(operation_error)? as i64);
+                let motion =
+                    native::arrow_motion(direction, speed, spread, |dev| rng.triangle(0., dev))?;
+                let pose = EntityPose {
+                    pos,
+                    ..Default::default()
+                };
+                let id = access
+                    .plugin_spawn_initialized("minecraft:arrow", pose, false, |_, _| {
+                        let vector = Tag::List(motion.map(|v| Tag::Double(v.to_bits())).to_vec());
+                        Ok(Some([("Motion", vector)].into_iter().collect()))
+                    })
+                    .map_err(operation_error)?;
+                return encode(&spawned_uuid(access, id).map_err(error)?);
+            }
+            SpawnFallingBlock(w, pos, block) => {
+                let access = &world(w)?.access;
+                self.allow_terrain_edit()?;
+                let pos = owned_position(access, pos.into()).map_err(error)?;
+                let id = resolve_block_state(&self.live.registry, block.into()).map_err(error)?;
+                let state = self
+                    .live
+                    .registry
+                    .block_state(id)
+                    .ok_or("unknown block state")?;
+                let block = state.pairs().fold(
+                    crate::chunk::BlockState::new(state.name.as_str()),
+                    |block, (key, value)| block.with_property(key, value),
+                );
+                return encode(&uuid(
+                    access
+                        .plugin_falling_block(pos, block)
+                        .map_err(operation_error)?,
+                ));
+            }
+            GenerateTree(w, pos, kind) => {
+                self.allow_terrain_edit()?;
+                let feature = identifier(kind.into()).map_err(error)?;
+                return encode(
+                    &world(w)?
+                        .access
+                        .plugin_generate_tree([pos.x, pos.y, pos.z], &feature)
+                        .map_err(operation_error)?,
+                );
+            }
+            PropagateSaveAll(w, x, z, flush) => {
+                let access = &world(w)?.access;
+                let region = access
+                    .scheduler()
+                    .owner(ChunkPos::new(x, z))
+                    .ok_or("no region at chunk")?;
+                self.save_regions(access, vec![region], flush)?;
+            }
+            SaveWorld(w) => {
+                let access = &world(w)?.access;
+                self.save_regions(access, access.scheduler().region_ids(), false)?;
+            }
             ChunkGenerated(w, x, z) => {
                 return encode(&world(w)?.access.is_chunk_generated(ChunkPos::new(x, z)));
             }
@@ -2149,8 +2632,15 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
                     crate::region::ChunkPos::new(x, z),
                 )?);
             }
-            DefaultGameMode => return encode(&native::mode(properties()?.game_mode)),
-            IdleTimeout => return encode(&(properties()?.player_idle_timeout.max(0) as u32)),
+            DefaultGameMode => {
+                return encode(&native::mode(
+                    primary_world(&self.live)?
+                        .access
+                        .plugin_default_mode()
+                        .ok_or("primary world unavailable")?,
+                ));
+            }
+            IdleTimeout => return encode(&players.plugin_idle_timeout()),
             Motd(None) => {
                 let value = settings.motd.lock().unwrap().clone();
                 return encode(&match value {

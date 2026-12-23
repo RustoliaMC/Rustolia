@@ -65,6 +65,7 @@ pub struct Listener {
 pub(crate) struct Extensions {
     pub callback: Option<Callback>,
     pub(crate) running_task: Option<bool>,
+    pub(crate) disabling: bool,
     listeners: Vec<Listener>,
     channels: BTreeSet<(bool, String)>,
 }
@@ -122,6 +123,11 @@ pub(crate) fn link<B: ServerBackend>(linker: &mut Linker<HostState<B>>) -> wasmt
         |mut store: StoreContextMut<'_, HostState<B>>, (bytes,): (Vec<u8>,)| {
             let state = store.data_mut();
             let response = wire::decode::<Request>(&bytes).and_then(|req| match req {
+                Request::EnterShutdownRegion(..) | Request::LeaveShutdownRegion
+                    if !state.extensions.disabling =>
+                {
+                    Err("shutdown region tasks require the shutdown callback".into())
+                }
                 Request::Metrics if state.extensions.running_task.is_some() => {
                     let bytes = state.backend.extension(req)?;
                     let mut metrics: rustolia_plugin_api::server::SchedulerMetrics =

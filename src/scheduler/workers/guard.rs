@@ -207,6 +207,18 @@ impl TickGuard {
         )
     }
 
+    pub(super) fn enter_component_shutdown_region() -> bool {
+        if SHUTDOWN.get() != Some(true) {
+            return false;
+        }
+        SHUTDOWN.set(Some(false));
+        true
+    }
+
+    pub(super) fn leave_component_shutdown_region() {
+        SHUTDOWN.set(Some(true));
+    }
+
     pub(crate) fn with_shutdown<T>(visit: impl FnOnce() -> T) -> T {
         Self::with_shutdown_scope(true, visit)
     }
@@ -289,6 +301,34 @@ mod phase_tests {
     use std::num::NonZeroUsize;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn component_shutdown_region_limits_ownership_until_the_claim_drops() {
+        let chunk = ChunkPos::new(0, 0);
+        let far = ChunkPos::new(128, 128);
+        let mut scheduler = Scheduler::default();
+        let region = scheduler.load(chunk).unwrap();
+        let executor = scheduler
+            .start(NonZeroUsize::MIN, NonZeroUsize::MIN, |_, _, _| {}, |_, _| {})
+            .unwrap();
+        let live = executor.handle();
+        live.enable_region_reports();
+        executor.shutdown().unwrap();
+        assert!(live.component_shutdown_region(region).is_none());
+
+        TickGuard::with_shutdown(|| {
+            assert!(live.component_shutdown_region(region + 1).is_none());
+            let claim = live.component_shutdown_region(region).unwrap();
+            assert!(live.in_shutdown_region());
+            assert!(live.component_shutdown_region(region).is_none());
+            assert!(TickGuard::guard_chunk(&live, chunk, GuardSeverity::Throw, "edit").is_ok());
+            assert!(TickGuard::guard_chunk(&live, far, GuardSeverity::Throw, "edit").is_err());
+            drop(claim);
+            assert!(!live.in_shutdown_region());
+            assert!(TickGuard::guard_chunk(&live, far, GuardSeverity::Throw, "edit").is_ok());
+        });
+        assert!(!TickGuard::is_tick_thread());
+    }
 
     #[test]
     fn live_tick_guard_checks_startup_global_region_and_shutdown_owners() {

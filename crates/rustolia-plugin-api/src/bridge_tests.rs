@@ -239,3 +239,27 @@ fn entity_lock_is_taken_only_on_execution() -> Result {
     assert_eq!(*lock.lock().unwrap(), 4);
     Ok(())
 }
+
+#[test]
+fn wasm_bridge_overrides_generated_operations() {
+    let source = include_str!("wasm.rs");
+    let bridge = source
+        .split_once("impl HostBridge for Bridge {")
+        .unwrap()
+        .1
+        .split("\n}")
+        .next()
+        .unwrap();
+    let overrides: std::collections::BTreeSet<_> = bridge
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("fn ")?.split_once('('))
+        .map(|(name, _)| name)
+        .collect();
+    macro_rules! missing_overrides {
+        ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
+            [$(stringify!($name)),*].into_iter().filter(|name| !overrides.contains(name))
+        };
+    }
+    let missing: Vec<_> = host_methods!(missing_overrides).collect();
+    assert_eq!(missing, ["unload_world_async"]);
+}

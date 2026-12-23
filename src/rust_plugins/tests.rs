@@ -42,6 +42,7 @@ fn backend_for(live: LiveServer) -> Backend {
         tasks: BTreeMap::new(),
         visible_player: None,
         terrain_event: false,
+        shutdown_region: None,
     }
 }
 
@@ -1569,7 +1570,15 @@ fn component_requests_validate_ownership_and_shared_settings() -> io::Result<()>
         root.path().join("server.properties"),
         "player-idle-timeout=17\nmotd=Lobby\n",
     )?;
-    let server = LocalServer::start(root.path().join("world"), 0, Arc::new(registry()?))?;
+    let server = LocalServer::with_settings(
+        root.path().join("world"),
+        0,
+        Arc::new(registry()?),
+        PlaySettings {
+            player_idle_timeout: 17,
+            ..Default::default()
+        },
+    )?;
     let mut backend = backend(&server)?;
     backend.configure(root.path());
     let id = LiveServer::world_id(&server.world_access());
@@ -2186,5 +2195,39 @@ fn native_and_component_pdc_share_the_live_entity_and_chunk_stores() -> io::Resu
             Some(Tag::Compound(data)) if data.get("test:value") == Some(&Tag::Long(23))
         ))
     }));
+    Ok(())
+}
+
+#[test]
+fn component_management_requests_reach_live_settings_and_reject_stale_players() -> io::Result<()> {
+    use rustolia_plugin_api::wire::{self, Request};
+    use rustolia_wasm_host::extension::ExtendedBackend;
+
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("bukkit.yml"), "settings: {}\n")?;
+    let mut backend = backend_for(LiveServer {
+        players: PlayerEntities::empty(),
+        snapshots: Arc::new(Vec::new),
+        worlds: Vec::new(),
+        operators: None,
+        registry: crate::registry::terrain_registry(&[]),
+        manager: OnceLock::new(),
+    });
+    backend.configure(root.path());
+
+    let round_trip =
+        |backend: &mut Backend, request| backend.extension(wire::decode(&wire::encode(&request)?)?);
+    let config = round_trip(&mut backend, Request::BukkitConfig).unwrap();
+    assert_eq!(wire::decode::<String>(&config).unwrap(), "settings: {}\n");
+    assert!(round_trip(&mut backend, Request::PaperConfig).is_err());
+
+    round_trip(&mut backend, Request::SetIdleTimeout(9)).unwrap();
+    assert!(round_trip(&mut backend, Request::SetIdleTimeout(u32::MAX)).is_err());
+    let idle = round_trip(&mut backend, Request::IdleTimeout).unwrap();
+    assert_eq!(wire::decode::<u32>(&idle).unwrap(), 9);
+
+    assert!(round_trip(&mut backend, Request::ItemOnCursor((1, 2))).is_err());
+    assert!(round_trip(&mut backend, Request::OpenMerchant((1, 2), (3, 4), true)).is_err());
+    assert!(round_trip(&mut backend, Request::EnterShutdownRegion((5, 6), -2, 3)).is_err());
     Ok(())
 }

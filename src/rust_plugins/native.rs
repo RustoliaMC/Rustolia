@@ -737,7 +737,67 @@ struct NativeBridge {
     next_task: AtomicU64,
 }
 
-fn arrow_motion(direction: Vector3, speed: f32, spread: f32, mut sample: impl FnMut(f64) -> f64) -> Result<[f64; 3]> {
+pub(super) fn step_live_ticks(
+    primary: &TickWorld,
+    worlds: impl IntoIterator<Item = Result<Arc<TickWorld>>>,
+    ticks: u32,
+) -> Result<bool> {
+    if ticks == 0 {
+        return Ok(false);
+    }
+    let control = primary.global_control().ok_or("global tick stopped")?;
+    if !control.is_frozen() {
+        return Ok(false);
+    }
+    let step = |control: TickSender| {
+        let mut remaining = ticks;
+        move |task: &LiveTask| {
+            if remaining == ticks && control.post(Action::Play).is_err() {
+                task.cancel();
+                return;
+            }
+            if remaining == 0 {
+                let _ = control.post(Action::Pause);
+                task.cancel();
+            } else {
+                remaining -= 1;
+            }
+        }
+    };
+    let mut global = step(control);
+    let mut handles = vec![
+        primary
+            .schedule_global(1, Some(1), move |handle, _| global(handle))
+            .map_err(debug_error)?,
+    ];
+    for live in worlds {
+        let live = live?;
+        for region in live.region_ids() {
+            if let Some(control) = live.region_control(region)
+                && let Some(chunk) = live.region_chunks(region).into_iter().next()
+            {
+                let mut region_step = step(control);
+                match live.schedule(chunk, 1, Some(1), move |handle, _| region_step(handle)) {
+                    Ok(handle) => handles.push(handle),
+                    Err(error) => {
+                        for handle in handles {
+                            handle.cancel();
+                        }
+                        return Err(debug_error(error));
+                    }
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn arrow_motion(
+    direction: Vector3,
+    speed: f32,
+    spread: f32,
+    mut sample: impl FnMut(f64) -> f64,
+) -> Result<[f64; 3]> {
     let length = direction.x.hypot(direction.y).hypot(direction.z);
     if !length.is_finite() || length == 0. || !speed.is_finite() || speed < 0.
         || !spread.is_finite() || spread < 0.
@@ -813,6 +873,7 @@ impl NativeBridge {
             pool: self.runtime.pool.clone(),
             enabled: self.active.clone(),
             terrain_event: super::gameplay::in_native_terrain_event(),
+            shutdown_region: None,
             metadata: Arc::default(),
             registrations: Arc::default(),
             store: Arc::default(),
@@ -2496,51 +2557,12 @@ impl HostBridge for NativeBridge {
     }
 
     fn step_ticks(&self, ticks: u32) -> Result<bool> {
-        if ticks == 0 || !self.is_frozen()? {
-            return Ok(false);
-        }
-        let step = |control: TickSender| {
-            let mut remaining = ticks;
-            move |task: &LiveTask| {
-                if remaining == ticks && control.post(Action::Play).is_err() {
-                    task.cancel();
-                    return;
-                }
-                if remaining == 0 {
-                    let _ = control.post(Action::Pause);
-                    task.cancel();
-                } else {
-                    remaining -= 1;
-                }
-            }
-        };
-        let mut global = step(self.global_control()?);
-        let mut handles = vec![
-            self.runtime
-                .primary
-                .schedule_global(1, Some(1), move |handle, _| global(handle))
-                .map_err(debug_error)?,
-        ];
-        for world in self.runtime.world_ids() {
-            let live = self.live(world)?;
-            for region in live.region_ids() {
-                if let Some(control) = live.region_control(region)
-                    && let Some(chunk) = live.region_chunks(region).into_iter().next()
-                {
-                    let mut region_step = step(control);
-                    match live.schedule(chunk, 1, Some(1), move |handle, _| region_step(handle)) {
-                        Ok(handle) => handles.push(handle),
-                        Err(error) => {
-                            for handle in handles {
-                                handle.cancel();
-                            }
-                            return Err(debug_error(error));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(true)
+        let worlds = self
+            .runtime
+            .world_ids()
+            .into_iter()
+            .map(|world| self.live(world));
+        step_live_ticks(&self.runtime.primary, worlds, ticks)
     }
 
     fn sprint_ticks(&self, ticks: u32) -> Result<bool> {

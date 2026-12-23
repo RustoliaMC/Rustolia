@@ -481,6 +481,9 @@ impl WasmPluginManager {
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let host = Host::new()?;
         let candidates = host.discover(root)?;
+        for world in &live.worlds {
+            world.access.scheduler().enable_region_reports();
+        }
         let mut manager = Self {
             plugins: Vec::new(),
             live: Arc::new(live),
@@ -526,6 +529,7 @@ impl WasmPluginManager {
                 tasks: BTreeMap::new(),
                 visible_player: None,
                 terrain_event: false,
+                shutdown_region: None,
             };
             let instance = host.instantiate(root, &candidate, backend).map_err(|e| {
                 io::Error::other(format!("Rust plugin {name} instantiation: {e:#}"))
@@ -1060,6 +1064,7 @@ struct Backend {
     tasks: BTreeMap<u64, Task>,
     visible_player: Option<(Uuid, i32, Location)>,
     terrain_event: bool,
+    shutdown_region: Option<Box<dyn Send>>,
 }
 
 impl Backend {
@@ -1249,6 +1254,7 @@ impl ServerBackend for Backend {
     }
 
     fn shutdown(&mut self) {
+        drop(self.shutdown_region.take());
         self.enabled.store(false, Ordering::Release);
         for id in self.tasks.keys().copied().collect::<Vec<_>>() {
             self.cancel(id);

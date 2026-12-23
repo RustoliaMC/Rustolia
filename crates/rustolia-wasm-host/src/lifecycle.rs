@@ -156,7 +156,12 @@ impl<B: ServerBackend> Instance<B> {
     }
     pub fn disable(&mut self) -> Result<()> {
         let result = if self.fuel.0 == 0 && matches!(self.phase, Phase::Enabled | Phase::Loaded) {
-            self.call(|g, s| g.call_on_disable(s))
+            self.call(|g, s| {
+                s.data_mut().extensions.disabling = true;
+                let result = g.call_on_disable(&mut *s);
+                s.data_mut().extensions.disabling = false;
+                result
+            })
         } else {
             Ok(())
         };

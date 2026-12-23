@@ -553,6 +553,7 @@ impl Default for Roster {
 pub struct PlayerEntities {
     pub(super) limits: Arc<super::limits::Limits>,
     peers: Weak<Mutex<BTreeMap<i32, Peer>>>,
+    pub(super) checkpoints: Weak<checkpoint::Checkpoints>,
     tab_roster: Weak<Mutex<Option<Arc<TabRoster>>>>,
     dimension: Option<BuiltinDimension>,
 }
@@ -826,6 +827,72 @@ impl DetailSource<'_> {
 }
 
 impl PlayerEntities {
+    pub(crate) fn plugin_idle_timeout(&self) -> u32 {
+        self.limits.idle_minutes().max(0) as u32
+    }
+
+    pub(crate) fn plugin_set_idle_timeout(&self, minutes: u32) -> io::Result<()> {
+        let minutes = i32::try_from(minutes)
+            .map_err(|_| invalid("idle timeout exceeds the supported range"))?;
+        self.limits.set_idle(minutes)
+    }
+
+    pub(crate) fn plugin_update_resources(&self) -> io::Result<()> {
+        let peers = self
+            .peers
+            .upgrade()
+            .ok_or_else(|| invalid("server stopped"))?;
+        let mut complete = true;
+        for peer in peers
+            .lock()
+            .unwrap()
+            .values_mut()
+            .filter(|peer| !peer.quitting)
+        {
+            if peer
+                .command_send
+                .try_send(mailbox::Request::PluginUpdateInventory)
+                .is_ok()
+            {
+                peer.plugin_effect_batch = None;
+                peer.inventory_batch_open = false;
+                peer.command_refresh.store(true, Ordering::Release);
+            } else {
+                complete = false;
+            }
+        }
+        if !complete {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "player resource refresh queue is full",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn plugin_save_players(&self, save_worlds: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        if crate::scheduler::TickWorld::is_worker() {
+            return Err(invalid("cannot wait for player saves on a tick owner"));
+        }
+        let checkpoints = self
+            .checkpoints
+            .upgrade()
+            .ok_or_else(|| invalid("server stopped"))?;
+        let _pause = checkpoints.pause(std::time::Duration::from_secs(10))?;
+        // The player checkpoint cannot commit pickups or drops on only one side.
+        save_worlds()
+    }
+
+    pub(super) fn enforce_default_mode(&self, mode: crate::properties::GameMode) {
+        if let Some(peers) = self.peers.upgrade() {
+            for peer in peers.lock().unwrap().values().filter(|peer| !peer.quitting) {
+                let _ = peer
+                    .command_send
+                    .try_send(mailbox::Request::EnforceMode(mode));
+            }
+        }
+    }
+
     /// Keep account identity and entity tracking keyed to the admitted UUID.
     /// Clients use that same entity UUID to find the replacement tab profile.
     pub fn set_display_profile(&self, id: i32, mut profile: Profile) -> bool {
@@ -2196,6 +2263,7 @@ impl Roster {
         PlayerEntities {
             limits: self.limits.clone(),
             peers: Arc::downgrade(&self.peers),
+            checkpoints: Arc::downgrade(&self.checkpoints),
             tab_roster: Arc::downgrade(&self.tab_roster),
             dimension: None,
         }

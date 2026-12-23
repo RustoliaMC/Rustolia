@@ -618,6 +618,149 @@ impl HostBridge for Bridge {
         abi::boss_bar::remove(id).map_err(error)
     }
 
+    fn reload_data(&self) -> Result {
+        request(Request::ReloadData)
+    }
+
+    fn update_resources(&self) -> Result {
+        request(Request::UpdateResources)
+    }
+
+    fn save_players(&self) -> Result {
+        request(Request::SavePlayers)
+    }
+
+    fn datapack_manager(&self) -> Result<DatapackManager> {
+        request(Request::DatapackManager)
+    }
+
+    fn set_default_gamemode(&self, mode: GameMode) -> Result {
+        request(Request::SetDefaultGameMode(mode))
+    }
+
+    fn set_idle_timeout(&self, minutes: u32) -> Result {
+        request(Request::SetIdleTimeout(minutes))
+    }
+
+    fn spigot_config(&self) -> Result<ServerConfig> {
+        request(Request::SpigotConfig)
+    }
+
+    fn paper_config(&self) -> Result<ServerConfig> {
+        request(Request::PaperConfig)
+    }
+
+    fn bukkit_config(&self) -> Result<ServerConfig> {
+        request(Request::BukkitConfig)
+    }
+
+    fn global_tps(&self) -> Result<[f64; 5]> {
+        request(Request::GlobalTps)
+    }
+
+    fn step_ticks(&self, ticks: u32) -> Result<bool> {
+        request(Request::StepTicks(ticks))
+    }
+
+    fn open_merchant(&self, player: Uuid, merchant: Uuid, force: bool) -> Result<Option<u64>> {
+        request(Request::OpenMerchant(player, merchant, force))
+    }
+
+    fn set_sneaking(&self, player: Uuid, sneaking: bool) -> Result {
+        request(Request::SetSneaking(player, sneaking))
+    }
+
+    fn set_sprinting(&self, player: Uuid, sprinting: bool) -> Result {
+        request(Request::SetSprinting(player, sprinting))
+    }
+
+    fn reset_cooldown(&self, player: Uuid) -> Result {
+        request(Request::ResetCooldown(player))
+    }
+
+    fn reset_flying_ticks(&self, player: Uuid) -> Result {
+        request(Request::ResetFlyingTicks(player))
+    }
+
+    fn set_player_profile(&self, player: Uuid, profile: PlayerProfile) -> Result {
+        request(Request::SetPlayerProfile(player, profile))
+    }
+
+    fn save_data(&self, player: Uuid) -> Result {
+        request(Request::SavePlayer(player))
+    }
+
+    fn attack_cooldown(&self, player: Uuid) -> Result<f32> {
+        request(Request::AttackCooldown(player))
+    }
+
+    fn can_critical_attack(&self, player: Uuid, target: Uuid) -> Result<bool> {
+        request(Request::CanCriticalAttack(player, target))
+    }
+
+    fn item_on_cursor(&self, player: Uuid) -> Result<Option<ItemStack>> {
+        request(Request::ItemOnCursor(player))
+    }
+
+    fn set_item_on_cursor(&self, player: Uuid, stack: Option<ItemStack>) -> Result {
+        request(Request::SetItemOnCursor(player, stack))
+    }
+
+    fn set_arrows_stuck(&self, player: Uuid, count: i32) -> Result {
+        request(Request::SetArrowsStuck(player, count))
+    }
+
+    fn set_hardcore(&self, world: Uuid, hardcore: bool) -> Result {
+        request(Request::SetHardcore(world, hardcore))
+    }
+
+    fn refresh_chunk(&self, world: Uuid, cx: i32, cz: i32) -> Result<bool> {
+        request(Request::RefreshChunk(world, cx, cz))
+    }
+
+    fn spawn_arrow(
+        &self,
+        world: Uuid,
+        pos: Vector3,
+        direction: Vector3,
+        speed: f32,
+        spread: f32,
+    ) -> Result<Uuid> {
+        request(Request::SpawnArrow(world, pos, direction, speed, spread))
+    }
+
+    fn spawn_falling_block(&self, world: Uuid, pos: Vector3, block: &BlockState) -> Result<Uuid> {
+        request(Request::SpawnFallingBlock(world, pos, block.clone()))
+    }
+
+    fn generate_tree(&self, world: Uuid, pos: BlockPos, kind: &NamespacedKey) -> Result<bool> {
+        request(Request::GenerateTree(world, pos, kind.clone()))
+    }
+
+    fn propagate_save_all(&self, world: Uuid, cx: i32, cz: i32, flush: bool) -> Result {
+        request(Request::PropagateSaveAll(world, cx, cz, flush))
+    }
+
+    fn save_world(&self, world: Uuid) -> Result {
+        request(Request::SaveWorld(world))
+    }
+
+    fn open_workstation(
+        &self,
+        player: Uuid,
+        kind: Workstation,
+        at: Option<Location>,
+        force: bool,
+    ) -> Result<Option<u64>> {
+        request(Request::OpenWorkstation(player, kind, at, force))
+    }
+
+    fn run_shutdown_at(&self, world: Uuid, cx: i32, cz: i32, task: Task) -> Result {
+        request::<()>(Request::EnterShutdownRegion(world, cx, cz))?;
+        task();
+        request(Request::LeaveShutdownRegion)
+    }
+
     fn set_keep_spawn_in_memory(&self, w: Uuid, keep: bool) -> Result {
         request(Request::KeepSpawn(w, keep))
     }

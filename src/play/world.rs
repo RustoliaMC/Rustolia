@@ -621,6 +621,69 @@ impl WorldAccess {
         self.datapacks.read().unwrap().overlay.clone()
     }
 
+    pub(crate) fn plugin_datapacks(&self) -> Option<(Vec<String>, Vec<String>)> {
+        let world = self.world.upgrade()?;
+        let packs = world.datapacks.read().unwrap();
+        Some((
+            packs.selection.enabled.clone(),
+            packs.selection.available.clone(),
+        ))
+    }
+
+    pub(crate) fn plugin_reload_data(&self) -> io::Result<()> {
+        if TickWorld::is_worker() {
+            return Err(invalid("cannot reload data on a tick owner"));
+        }
+        let world = self
+            .world
+            .upgrade()
+            .ok_or_else(|| invalid("world is unavailable"))?;
+        if world.live.is_stopped() {
+            return Err(invalid("world is stopped"));
+        }
+        world
+            .reload_datapacks_with_cause(ReloadCause::Plugin, |_| Ok(None))
+            .map(drop)
+    }
+
+    pub(crate) fn plugin_default_mode(&self) -> Option<GameMode> {
+        Some(*self.world.upgrade()?.default_mode.lock().unwrap())
+    }
+
+    pub(crate) fn plugin_set_default_mode(
+        &self,
+        players: &PlayerEntities,
+        mode: GameMode,
+    ) -> io::Result<()> {
+        let world = self
+            .world
+            .upgrade()
+            .ok_or_else(|| invalid("world is unavailable"))?;
+        let clock = world
+            .time
+            .as_ref()
+            .ok_or_else(|| invalid("world clock is unavailable"))?;
+        let current = world.default_mode.clone();
+        let players = players.clone();
+        let forced = world.force_mode;
+        let apply = move || {
+            *current.lock().unwrap() = mode;
+            if forced {
+                players.enforce_default_mode(mode);
+            }
+        };
+        if world.live.owns_global() {
+            apply();
+            Ok(())
+        } else if TickWorld::is_worker() {
+            Err(invalid(
+                "cannot wait for a global command on a region owner",
+            ))
+        } else {
+            clock.on_global(&world, move |_| Ok(apply()))
+        }
+    }
+
     /// Start a writer for a world directory reserved for asynchronous
     /// checkpoints. The host owns its flush and shutdown lifecycle.
     pub fn async_region_saver(
@@ -3739,6 +3802,14 @@ impl World {
         &self,
         edit: impl FnOnce(&mut PackSelection) -> io::Result<Option<String>>,
     ) -> io::Result<String> {
+        self.reload_datapacks_with_cause(ReloadCause::Command, edit)
+    }
+
+    fn reload_datapacks_with_cause(
+        &self,
+        cause: ReloadCause,
+        edit: impl FnOnce(&mut PackSelection) -> io::Result<Option<String>>,
+    ) -> io::Result<String> {
         let _reload = self.datapack_reload.lock().unwrap();
         let mut selection = self.pack_selection()?;
         let required = edit(&mut selection)?;
@@ -3759,7 +3830,7 @@ impl World {
         let summary = self.replace_datapacks(load, selection.disabled)?;
         drop(_reload);
         if let Some(handler) = &self.resources_reloaded_events {
-            handler(ReloadCause::Command);
+            handler(cause);
         }
         Ok(summary)
     }

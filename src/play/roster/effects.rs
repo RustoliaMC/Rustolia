@@ -447,10 +447,8 @@ mod tests {
         // Keep the login's real entity handle, staged pose and effect inbox.
         let peers = Arc::new(Mutex::new(roster.peers.lock().unwrap().clone()));
         let recipients = PlayerEntities {
-            limits: roster.limits.clone(),
             peers: Arc::downgrade(&peers),
-            tab_roster: Arc::downgrade(&roster.tab_roster),
-            dimension: Some(world.dimension()),
+            ..roster.entities_for(world.dimension())
         };
         let sound_count = |origin, except| {
             let packet = Packet {

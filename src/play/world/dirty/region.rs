@@ -78,6 +78,54 @@ impl SaveContext {
     }
 }
 
+impl crate::play::WorldAccess {
+    pub(crate) fn plugin_save_ground_and_chunks(&self) -> io::Result<()> {
+        let world = self.world.upgrade().ok_or_else(|| io::Error::other("world retired"))?;
+        world.save_ground_and_chunks(PearlSave::All)
+    }
+
+    pub(crate) fn plugin_region_save(
+        &self,
+        players: &crate::play::PlayerEntities,
+        regions: Vec<RegionId>,
+        flush: bool,
+    ) -> Option<SaveJob> {
+        let world = self.world.upgrade()?;
+        let checkpoints = players.checkpoints.clone();
+        let tickets: Vec<_> = regions
+            .into_iter()
+            .filter_map(|id| world.live.save_ticket(id))
+            .collect();
+        if tickets.is_empty() {
+            return None;
+        }
+        let world = Arc::downgrade(&world);
+        Some(Box::new(move || {
+            for ticket in &tickets {
+                ticket.wait()?;
+            }
+            let world = world
+                .upgrade()
+                .ok_or_else(|| io::Error::other("world retired"))?;
+            let checkpoints = checkpoints
+                .upgrade()
+                .ok_or_else(|| io::Error::other("server stopped"))?;
+            let _pause = checkpoints.pause(CHECKPOINT_TIMEOUT)?;
+            world.save_ground_and_chunks(PearlSave::All)?;
+            if flush && cfg!(unix) {
+                if world.in_place_java() {
+                    world.flush_java_directories()?;
+                } else {
+                    std::fs::File::open(world.save.root())?.sync_all()?;
+                }
+            }
+            drop(_pause);
+            world.notify_saved();
+            Ok(())
+        }))
+    }
+}
+
 impl LocalServer {
     /// The host can retain this provider without keeping a server alive.
     /// None denotes an unavailable region or an already propagated ticket.
