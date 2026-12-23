@@ -98,9 +98,6 @@ impl Session<'_> {
                 "commands.gamerule.set"
             }
         };
-        if !unchanged && !self.level_time.rules().send_command_feedback {
-            return Ok(());
-        }
         let mut component = Compound::new();
         component.insert("translate", Tag::String(key.into()));
         component.insert(
@@ -113,7 +110,12 @@ impl Session<'_> {
         if unchanged {
             component.insert("color", Tag::String("red".into()));
         }
-        self.system_message(Tag::Compound(component))
+        if unchanged {
+            self.system_message(Tag::Compound(component))
+        } else {
+            let text = format!("Game rule {} is now {}", rule.id(), new.unwrap_or(old));
+            self.command_success(Tag::Compound(component), Some(&text))
+        }
     }
 
     /// Apply player-facing rule updates at the next connection poll,

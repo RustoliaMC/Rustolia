@@ -2033,6 +2033,36 @@ impl Roster {
         }
     }
 
+    pub(in crate::play) fn announce_admin_component(
+        &self,
+        issuer: i32,
+        message: Vec<u8>,
+        permissions: Option<&super::PlayerPermissions>,
+    ) {
+        let message: Arc<[u8]> = message.into();
+        let recipients: Vec<_> = self.peers.lock().unwrap().iter()
+            .filter(|(id, peer)| {
+                **id != issuer && peer.pose.is_some() && !peer.quitting
+                    && peer.kick.get().is_none() && peer.chat_visibility != ChatVisibility::Hidden
+            })
+            .map(|(&id, peer)| (id, peer.profile.id, peer.entity.clone(), peer.announcements.clone()))
+            .collect();
+        for (id, uuid, entity, output) in recipients {
+            let operator = self.operators.as_ref().is_some_and(|ops| ops.level(uuid).is_some());
+            if let Some(check) = permissions.cloned() {
+                let message = message.clone();
+                // Bukkit permissions must be queried on the recipient's current owner.
+                entity.execute(1, move |_| {
+                    if check(id, "minecraft.admin.command_feedback").unwrap_or(operator) {
+                        let _ = output.try_send(message.clone());
+                    }
+                }, None);
+            } else if operator {
+                let _ = output.try_send(message.clone());
+            }
+        }
+    }
+
     /// Bound concurrent sessions by the number of distinct bypass UUIDs at
     /// startup. Console grants always start without a bypass. The advertised
     /// player limit stays unchanged and lab sessions retain their hard cap.

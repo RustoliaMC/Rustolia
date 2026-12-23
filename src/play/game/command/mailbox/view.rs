@@ -397,6 +397,7 @@ pub(in crate::play::game::command) fn player(
     } else {
         session.command_replies.push_back(PendingReplies {
             queue: batch.queue,
+            admin_feedback: None,
             tracker: Some(Tracker::View(batch.results)),
         });
         Ok(())

@@ -1,8 +1,12 @@
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import io.netty.buffer.Unpooled;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MerchantContainer;
@@ -10,7 +14,9 @@ import net.minecraft.world.inventory.ResultContainer;
 import net.minecraft.world.inventory.TransientCraftingContainer;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
-import org.bukkit.Registry;
+import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.enchantments.CraftEnchantment;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.craftbukkit.inventory.*;
@@ -168,7 +174,6 @@ final class InventoryExtraEvents {
             case 2 -> drag(view, aux1, aux2 != 0);
             case 3 -> craft(player, view, aux1, aux2, meta);
             case 8 -> new TradeSelectEvent(view instanceof MerchantView current ? current : new TradeMenuView(player), aux1);
-            case 9, 10 -> enchant(player, view, block, sub, aux1, aux2, meta);
             case 17 -> cook(block, aux2, meta);
             default -> null;
         };
@@ -215,20 +220,80 @@ final class InventoryExtraEvents {
         return index >= 0 && index < values.length ? values[index] : fallback;
     }
 
-    private static Event enchant(Player player, InventoryView view, Block block, int sub, int aux1, int aux2, String meta) {
-        var enchantmentView = view instanceof EnchantmentView current ? current : new EnchantmentMenuView(player);
-        var inventory = enchantmentView.getTopInventory();
-        var item = inventory.getItem();
-        if (item == null) item = ItemStack.empty();
-        var offers = enchantmentView.getOffers();
-        if (sub == 9) return new PrepareItemEnchantEvent(player, enchantmentView, block, item, offers, aux1);
-
-        var key = NamespacedKey.fromString(meta);
-        var offer = aux2 >= 0 && aux2 < offers.length ? offers[aux2] : null;
-        var hint = key != null ? Registry.ENCHANTMENT.get(key) : offer == null ? null : offer.getEnchantment();
-        int level = offer == null ? hint == null ? 0 : 1 : offer.getEnchantmentLevel();
-        return new EnchantItemEvent(player, enchantmentView, block, item, aux1,
-            hint == null ? Map.of() : Map.of(hint, level), hint, level, aux2);
+    static byte[] enchant(PluginManager manager, World world, Player player, byte[] data, int length) {
+        var registry = CraftRegistry.getMinecraftRegistry();
+        var holders = registry.lookupOrThrow(Registries.ENCHANTMENT).asHolderIdMap();
+        var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length), registry);
+        var output = new RegistryFriendlyByteBuf(Unpooled.buffer(128, PluginMenus.LIMIT), registry);
+        try {
+            boolean prepare = input.readUnsignedByte() == 9;
+            input.skipBytes(1);
+            var block = world.getBlockAt(input.readInt(), input.readInt(), input.readInt());
+            int value = input.readInt(), button = input.readInt(), seed = input.readInt();
+            var offers = new EnchantmentOffer[3];
+            int[] costs = new int[3];
+            for (int i = 0; i < offers.length; i++) {
+                costs[i] = input.readInt();
+                int id = input.readInt(), level = input.readInt();
+                if (id >= 0) {
+                    offers[i] = new EnchantmentOffer(
+                        CraftEnchantment.minecraftHolderToBukkit(holders.byIdOrThrow(id)), level, costs[i]);
+                }
+            }
+            var enchantments = new HashMap<Enchantment, Integer>();
+            int count = input.readInt();
+            for (int i = 0; i < count; i++) {
+                var holder = holders.byIdOrThrow(input.readInt());
+                enchantments.put(CraftEnchantment.minecraftHolderToBukkit(holder), input.readInt());
+            }
+            var original = net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+            var lapis = net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+            if (input.isReadable() || original.isEmpty()) return new byte[]{0};
+            var contents = new SimpleContainer(original.copy(), lapis);
+            var item = CraftItemStack.asBukkitMirror(contents.getItem(0));
+            var view = new EnchantmentMenuView(player, block, contents);
+            view.setEnchantmentSeed(seed);
+            view.setOffers(offers);
+            var initialOffers = offers.clone();
+            output.writeByte(2);
+            if (prepare) {
+                var event = new PrepareItemEnchantEvent(player, view, block, item, offers, value);
+                event.setCancelled(!original.isEnchantable());
+                manager.callEvent(event);
+                if (event.isCancelled()) return new byte[]{0};
+                for (int i = 0; i < offers.length; i++) {
+                    var offer = event.getOffers()[i];
+                    if (offer == null) {
+                        output.writeInt(initialOffers[i] == null ? costs[i] : 0).writeInt(-1).writeInt(-1);
+                    } else {
+                        output.writeInt(offer.getCost());
+                        output.writeInt(holders.getId(CraftEnchantment.bukkitToMinecraftHolder(offer.getEnchantment())));
+                        output.writeInt(offer.getEnchantmentLevel());
+                    }
+                }
+            } else {
+                var hint = offers[button];
+                if (hint == null) return new byte[]{0};
+                var event = new EnchantItemEvent(player, view, block, item, value, enchantments,
+                    hint.getEnchantment(), hint.getEnchantmentLevel(), button);
+                manager.callEvent(event);
+                if (event.isCancelled() || event.getEnchantsToAdd().isEmpty()) return new byte[]{0};
+                output.writeInt(event.getExpLevelCost()).writeInt(event.getEnchantsToAdd().size());
+                for (var entry : event.getEnchantsToAdd().entrySet()) {
+                    output.writeInt(holders.getId(CraftEnchantment.bukkitToMinecraftHolder(entry.getKey())));
+                    output.writeInt(Math.clamp(entry.getValue(), 0, 255));
+                }
+                var changed = CraftItemStack.asNMSCopy(event.getItem());
+                if (changed.isEmpty()) return new byte[]{0};
+                if (!net.minecraft.world.item.ItemStack.matches(original, changed)) {
+                    output.writeBytes(PlayerInventoryView.stackPayload(changed));
+                }
+            }
+            return io.netty.buffer.ByteBufUtil.getBytes(output);
+        } finally {
+            input.release();
+            output.release();
+        }
     }
 
     private static Event cook(Block block, int duration, String meta) {
@@ -462,8 +527,11 @@ final class InventoryExtraEvents {
         private EnchantmentOffer[] offers = new EnchantmentOffer[3];
         private int seed;
 
-        EnchantmentMenuView(Player player) {
-            super(0, player, new CraftInventoryEnchanting(new SimpleContainer(2)), InventoryType.ENCHANTING.defaultTitle());
+        EnchantmentMenuView(Player player, Block block, SimpleContainer contents) {
+            super(0, player, new CraftInventoryEnchanting(contents) {
+                @Override public org.bukkit.Location getLocation() { return block.getLocation(); }
+            }, player.getOpenInventory() == null ? InventoryType.ENCHANTING.defaultTitle() : player.getOpenInventory().title(),
+                MenuType.ENCHANTMENT);
         }
 
         @Override public EnchantingInventory getTopInventory() { return (EnchantingInventory) super.getTopInventory(); }

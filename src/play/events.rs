@@ -276,8 +276,18 @@ pub struct LockCheck {
     pub sound: Option<(String, u8, f32, f32)>,
 }
 
+pub struct EnchantChange {
+    pub item: Item,
+    pub lapis: Option<Item>,
+    pub seed: i32,
+    pub offers: [crate::enchanting::Offer; 3],
+    pub cost: i32,
+    pub enchantments: Vec<crate::enchanting::Enchantment>,
+}
+
 #[derive(Default)]
 pub struct ContainerChanges {
+    pub enchant: Option<EnchantChange>,
     pub lock: Option<LockCheck>,
     /// Workstations supply the ordered inputs and a single editable result.
     /// The value carries the level cost for an anvil.

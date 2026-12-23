@@ -172,6 +172,14 @@ game_rules! {
     }
 }
 
+impl GameRules {
+    /// The first flag controls player delivery and the second controls console logging.
+    pub(crate) fn admin_feedback(self, command_block: bool) -> (bool, bool) {
+        let enabled = !command_block || self.command_block_output;
+        (enabled && self.send_command_feedback, enabled && self.log_admin_commands)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidValue(pub Rule);
 

@@ -3,7 +3,7 @@
 use super::*;
 use crate::chunk::{ChunkData, StorageGrid};
 use crate::menu::{self, Click, Inventory, Menu};
-use crate::play::events::{ContainerChanges, LockCheck};
+use crate::play::events::{ContainerChanges, EnchantChange, LockCheck};
 use crate::protocol::sound;
 mod beacon;
 mod boat;
@@ -411,6 +411,75 @@ impl Session<'_> {
                 rolls.retain(|xp| *xp > 0);
                 rolls
             })?;
+        }
+        Ok(())
+    }
+
+    fn enchant_event(
+        &self,
+        action: ContainerAction,
+        pos: [i32; 3],
+        aux: i32,
+        proposal: EnchantChange,
+    ) -> io::Result<Option<EnchantChange>> {
+        let (Some(handler), Some(registry)) = (
+            self.world.container_events.clone(),
+            self.world.registry.clone(),
+        ) else {
+            return Ok(Some(proposal));
+        };
+        let player = self.slot.id;
+        let world = self.world.dimension();
+        self.slot.on_owner(&self.world.live, move || {
+            let preparing = action == ContainerAction::PrepareEnchant;
+            let metadata = if preparing {
+                proposal.item.id.clone()
+            } else {
+                proposal.offers[aux as usize].clue
+                    .and_then(|clue| registry.name(crate::enchantments::REGISTRY, clue.id))
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let event = ContainerEvent {
+                action,
+                player: Some(player),
+                world,
+                pos,
+                aux1: if preparing { aux } else { proposal.cost },
+                aux2: if preparing { 0 } else { aux },
+                metadata: &metadata,
+            };
+            event.dispatch(&handler, ContainerChanges {
+                enchant: Some(proposal),
+                registry: Some(registry),
+                ..Default::default()
+            }).and_then(|reply| reply.enchant)
+        })
+    }
+
+    fn prepare_enchanting(&self, active: &mut Menu, pos: [i32; 3], shelves: u8) -> io::Result<()> {
+        if self.world.container_events.is_none() {
+            return Ok(());
+        }
+        let (Some(item), Some(offers), Some(data)) = (
+            active.container().first().and_then(Option::as_ref),
+            active.enchanting_offers(),
+            active.enchanting_data(),
+        ) else {
+            return Ok(());
+        };
+        let proposal = EnchantChange {
+            item: item.clone(),
+            lapis: active.container()[1].clone(),
+            seed: data[3],
+            offers: offers.clone(),
+            cost: 0,
+            enchantments: Vec::new(),
+        };
+        if let Some(reply) = self.enchant_event(ContainerAction::PrepareEnchant, pos, i32::from(shelves), proposal)? {
+            active.edit_enchanting_offers(reply.offers, self.registry)?;
+        } else {
+            active.clear_enchanting_offers();
         }
         Ok(())
     }
@@ -1461,12 +1530,32 @@ impl Player {
         let mut active = self.menus.active.clone();
         let mut xp = self.experience;
         let mut random = self.random.clone();
-        if !active.enchant(
+        let station = self.menus.station;
+        if !active.enchant_with(
             button,
             &mut xp,
             self.abilities.mode == GameMode::Creative,
             session.registry,
             &mut random,
+            |item, offer| {
+                let Some(pos) = station else {
+                    return Ok(Some((item.clone(), offer.clone())));
+                };
+                let proposal = EnchantChange {
+                    item: item.clone(),
+                    lapis: self.menus.active.container()[1].clone(),
+                    seed: self.experience.seed,
+                    offers: self.menus.active.enchanting_offers().unwrap().clone(),
+                    cost: offer.cost,
+                    enchantments: offer.enchantments.clone(),
+                };
+                Ok(session.enchant_event(ContainerAction::Enchant, pos, button as i32, proposal)?
+                    .map(|reply| (reply.item, crate::enchanting::Offer {
+                        cost: reply.cost,
+                        clue: offer.clue,
+                        enchantments: reply.enchantments,
+                    })))
+            },
         )? {
             return Ok(());
         }
@@ -1483,22 +1572,11 @@ impl Player {
         {
             return self.sync_contents(session);
         }
-        if let Some(pos) = self.menus.station
-            && let Some(offers) = self.menus.active.enchanting_data()
-        {
-            let index = button as usize;
-            let hint = session
-                .registry
-                .name(crate::enchantments::REGISTRY, offers[4 + index] as u32)
-                .unwrap_or_default();
-            if !session.container_event(
-                ContainerAction::Enchant,
-                pos,
-                [offers[index], button as i32],
-                hint,
-            )? {
-                return self.sync_contents(session);
-            }
+        if let Some(pos) = station {
+            let shelves = Self::bookshelves(session, pos);
+            active.set_bookshelves(shelves);
+            active.refresh_offers(session.registry)?;
+            session.prepare_enchanting(&mut active, pos, shelves)?;
         }
         let previous = std::mem::replace(&mut self.menus.active, active);
         self.experience = xp;
@@ -2650,15 +2728,8 @@ impl Player {
 
         if let Some(pos) = enchanting
             && active.container() != self.menus.active.container()
-            && let Some(input) = &active.container()[0]
-            && !session.container_event(
-                ContainerAction::PrepareEnchant,
-                pos,
-                [i32::from(shelves), 0],
-                &input.id,
-            )?
         {
-            active.clear_enchanting_offers();
+            session.prepare_enchanting(&mut active, pos, shelves)?;
         }
 
         // Prepare every drop before any owner can debit a shared slot

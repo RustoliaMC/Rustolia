@@ -12,7 +12,7 @@ use time::teams::{COLLISION, COLORS, Team, TeamAction, VISIBILITY};
 
 pub(in crate::play) struct Reply {
     pub(super) component: Tag,
-    text: String,
+    pub(super) text: String,
     pub(super) failed: bool,
     // CommandResponseTracker sums result values for multi-player feedback.
     pub(super) value: i32,
@@ -545,9 +545,10 @@ impl Session<'_> {
             command,
         )?;
         self.sync_scoreboard()?;
-        if reply.failed || self.level_time.rules().send_command_feedback {
-            self.system_message(reply.component)?;
+        if reply.failed {
+            self.system_message(reply.component)
+        } else {
+            self.command_success(reply.component, Some(&reply.text))
         }
-        Ok(())
     }
 }

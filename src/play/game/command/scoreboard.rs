@@ -586,10 +586,11 @@ impl Session<'_> {
             .filter(|reply| !reply.failed)
             .map(|reply| reply.value);
         self.sync_scoreboard()?;
-        let send = self.level_time.rules().send_command_feedback;
         for reply in replies {
-            if reply.failed || send {
+            if reply.failed {
                 self.system_message(reply.component)?;
+            } else {
+                self.command_success(reply.component, Some(&reply.text))?;
             }
         }
         Ok(())

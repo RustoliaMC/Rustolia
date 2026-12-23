@@ -18,7 +18,7 @@ import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.event.player.PlayerEditBookEvent;
 import org.bukkit.inventory.meta.BookMeta;
 
-/** Keep component-bearing originals intact. Reject unsupported changes as a unit. */
+/** Encode item replacements for event decisions. */
 final class ItemChanges {
     static long encode(ItemStack before, org.bukkit.inventory.ItemStack replacement) {
         var changed = CraftItemStack.asNMSCopy(replacement);
@@ -34,41 +34,18 @@ final class ItemChanges {
         codec.apply(ByteBufCodecs.registryFriendlyLengthPrefixed(4090)).encode(reply, stack.get(type));
     }
 
-    // A consumed stack and its optional hand replacement share a single decision line.
-    // Leave unchanged originals in Rust, including components this adapter cannot encode.
     static String consume(ItemStack before, org.bukkit.inventory.ItemStack replacement) {
-        var changed = CraftItemStack.asNMSCopy(replacement);
-        return changedStack(before, changed);
+        return changedStack(before, CraftItemStack.asNMSCopy(replacement));
     }
 
-    static String changedStack(ItemStack before, ItemStack changed) {
+    private static String changedStack(ItemStack before, ItemStack changed) {
         if (ItemStack.matches(before, changed)) return "0";
         if (changed.isEmpty()) return "1";
         if (changed.getCount() > changed.getMaxStackSize()) return null;
-        String value = Long.toString(((long) Item.getId(changed.getItem()) << 8) | changed.getCount());
-        var patch = changed.getComponentsPatch();
-        if (patch.isEmpty()) return value;
-        if (patch.size() > 16) return null;
-        var reply = new RegistryFriendlyByteBuf(Unpooled.buffer(128, 4090), CraftRegistry.getMinecraftRegistry());
         try {
-            reply.writeVarInt(patch.size()).writeVarInt(0);
-            for (var type : patch.map.keySet()) {
-                if (changed.get(type) == null || (type != DataComponents.FOOD
-                    && type != DataComponents.CONSUMABLE && type != DataComponents.USE_REMAINDER
-                    && type != DataComponents.USE_COOLDOWN && type != DataComponents.USE_EFFECTS
-                    && type != DataComponents.POTION_CONTENTS && type != DataComponents.POTION_DURATION_SCALE
-                    && type != DataComponents.OMINOUS_BOTTLE_AMPLIFIER && type != DataComponents.SUSPICIOUS_STEW_EFFECTS
-                    && type != DataComponents.INSTRUMENT && type != DataComponents.CUSTOM_NAME
-                    && type != DataComponents.WRITABLE_BOOK_CONTENT && type != DataComponents.WRITTEN_BOOK_CONTENT
-                    && type != DataComponents.LORE
-                    && type != DataComponents.ENCHANTMENTS && type != DataComponents.DAMAGE)) return null;
-                component(reply, changed, type);
-            }
-            return value + ":" + ByteBufUtil.hexDump(reply);
-        } catch (IndexOutOfBoundsException | EncoderException unsupported) {
+            return "stack:" + ByteBufUtil.hexDump(PlayerInventoryView.stackPayload(changed));
+        } catch (IllegalArgumentException | EncoderException unsupported) {
             return null;
-        } finally {
-            reply.release();
         }
     }
 
@@ -88,14 +65,12 @@ final class ItemChanges {
             manager.callEvent(event);
             if (event.isCancelled()) return "cancel";
             var meta = event.getNewBookMeta();
-            // Most edits pass through. Do not impose the reply budget on the
-            // original packet's longer, already validated page set.
             if (event.isSigning() == signing && proposed.equals(meta)) return "allow";
             var changed = original.copy();
             if (event.isSigning()) changed.setItem(Items.WRITTEN_BOOK);
             if (!CraftItemStack.setItemMeta(changed, meta)) return "cancel";
             String result = changedStack(ItemStack.EMPTY, changed);
-            return result == null || result.length() > 8187 ? "cancel" : "book " + result;
+            return result == null ? "cancel" : "book " + result;
         } finally {
             buffer.release();
         }
@@ -154,10 +129,10 @@ final class ItemChanges {
                 CraftItemStack.asBukkitCopy(main), CraftItemStack.asBukkitCopy(off));
             manager.callEvent(event);
             if (event.isCancelled()) return "cancel";
-            long left = encode(main, event.getMainHandItem());
-            long right = encode(off, event.getOffHandItem());
-            if (left < 0 || right < 0) return "cancel";
-            if (left == 0 && right == 0) return "allow";
+            String left = changedStack(main, CraftItemStack.asNMSCopy(event.getMainHandItem()));
+            String right = changedStack(off, CraftItemStack.asNMSCopy(event.getOffHandItem()));
+            if (left == null || right == null) return "cancel";
+            if (left.equals("0") && right.equals("0")) return "allow";
             return "swap " + left + " " + right;
         } finally {
             buffer.release();

@@ -1,3 +1,4 @@
+import com.destroystokyo.paper.ClientOption;
 import com.destroystokyo.paper.profile.CraftPlayerProfile;
 import com.destroystokyo.paper.event.player.PlayerJumpEvent;
 import io.papermc.paper.event.packet.ClientTickEndEvent;
@@ -23,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
@@ -345,7 +347,29 @@ abstract class LiveHost {
 
     final void notifyPlayer(Player player, Lifecycle event) {
         switch (event) {
-            case JOIN -> manager.callEvent(new PlayerJoinEvent(player, (Component) null));
+            case JOIN -> {
+                var oldName = commands == null ? "" : commands.admission.lastKnownName(player.getUniqueId());
+                var message = (oldName.isEmpty() || oldName.equalsIgnoreCase(player.getName())
+                    ? Component.translatable("multiplayer.player.joined", player.displayName())
+                    : Component.translatable("multiplayer.player.joined.renamed", player.displayName(), Component.text(oldName)))
+                    .color(NamedTextColor.YELLOW);
+                var join = new PlayerJoinEvent(player, message);
+                manager.callEvent(join);
+                var result = join.joinMessage();
+                if (result != null && !result.equals(Component.empty())) {
+                    for (var recipient : onlinePlayers()) {
+                        try {
+                            if (recipient.getClientOption(ClientOption.CHAT_VISIBILITY)
+                                    != ClientOption.ChatVisibility.HIDDEN) {
+                                recipient.sendMessage(result);
+                            }
+                        } catch (IllegalStateException failure) {
+                            // A roster snapshot can outlive a recipient's connection.
+                            if (recipient.isOnline()) throw failure;
+                        }
+                    }
+                }
+            }
             case QUIT -> {
                 try {
                     if (commands != null) commands.disconnects.quit(player);

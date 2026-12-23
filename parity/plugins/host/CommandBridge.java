@@ -850,6 +850,14 @@ final class CommandBridge {
                     var player = onlinePlayer(id);
                     return writeBinaryReply(player == null ? new byte[]{0} : menus.openNative(player));
                 }
+                if (sub == 9 || sub == 10) {
+                    if (!InventoryExtraEvents.listening(sub)) return writeBinaryReply(new byte[]{1});
+                    var level = host.worlds.level((int) (header >>> 48) & 255);
+                    var player = onlinePlayer(id);
+                    if (level == null || player == null) return 0;
+                    return writeBinaryReply(InventoryExtraEvents.enchant(host.manager, level.world, player,
+                        rawInput(length), length));
+                }
                 if (sub >= 4 && sub <= 7 || sub >= 11 && sub <= 16 || sub >= 19 && sub <= 23) {
                     if (!InventoryExtraEvents.listening(sub)) return writeBinaryReply(new byte[]{1});
                     var level = host.worlds.level((int) (header >>> 48) & 255);

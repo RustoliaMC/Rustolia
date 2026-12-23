@@ -109,12 +109,6 @@ impl Change {
         world: &World,
         session: &mut Session<'_>,
     ) -> io::Result<()> {
-        let feedback = world
-            .time
-            .as_ref()
-            .unwrap_or(session.time)
-            .rules()
-            .send_command_feedback;
         match self {
             Self::World(pos, rotation) => {
                 let spawn = match world.set_spawn(pos, rotation) {
@@ -125,14 +119,10 @@ impl Change {
                     Err(_) => return session.message("Could not update the world spawn"),
                 };
                 session.sync_spawn()?;
-                if feedback {
-                    session.system_message(world_feedback(
-                        world.dimension().id(),
-                        pos,
-                        spawn.rotation,
-                    ))?;
-                }
-                Ok(())
+                session.command_success(
+                    world_feedback(world.dimension().id(), pos, spawn.rotation),
+                    None,
+                )
             }
             Self::Personal(target, pos, rotation) => {
                 let result = run(
@@ -148,8 +138,7 @@ impl Change {
                     .slot
                     .receive_spawnpoint(&mut player.life.respawn, false);
                 match result {
-                    Ok((_, component)) if feedback => session.system_message(component),
-                    Ok(_) => Ok(()),
+                    Ok((_, component)) => session.command_success(component, None),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         session.system_message(missing_player())
                     }

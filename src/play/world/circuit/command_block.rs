@@ -237,7 +237,7 @@ fn record_result(fields: &mut Compound, result: io::Result<String>, rules: GameR
 impl Command {
     // Only send administrative success messages. In particular, /say,
     // private messages and queries have their own output destinations.
-    pub(in crate::play) fn broadcasts_block_success(&self) -> bool {
+    pub(in crate::play) fn broadcasts_admin_success(&self) -> bool {
         use crate::commands::{BossBarCommand, BorderCommand, ExperienceAction, ForceLoad};
         use crate::commands::{ScoreboardCommand, TeamCommand, tags};
         match self {
@@ -261,7 +261,8 @@ impl Command {
             | Self::SpawnPoint { .. } | Self::SetWorldSpawn { .. } | Self::TimeSet(_)
             | Self::TimeMarker(_) | Self::Weather(..) | Self::Difficulty(Some(_))
             | Self::GameRule(_, Some(_)) | Self::WorldBorder(_) | Self::GameModeTargets(..)
-            | Self::DefaultGameMode(_) | Self::Give { .. } | Self::Clear { .. }
+            | Self::DefaultGameMode(_) | Self::GameMode(_) | Self::Admin(_)
+            | Self::Give { .. } | Self::Clear { .. }
             | Self::Item(_) | Self::Loot(_) | Self::Enchant { .. } | Self::Experience { .. }
             | Self::Effect { .. } | Self::Advancement { .. } | Self::Recipe { .. }
             | Self::Scoreboard(_) | Self::Team(_) | Self::BossBar(_) | Self::Schedule(_)
@@ -273,14 +274,15 @@ impl Command {
 
 impl Roster {
     pub(in crate::play) fn block_feedback(&self, rules: GameRules, name: &str, text: &str) {
-        if !rules.command_block_output || text.is_empty() {
+        let (broadcast, log) = rules.admin_feedback(true);
+        if text.is_empty() {
             return;
         }
         let message = format!("[{name}: {text}]");
-        if rules.log_admin_commands {
-            eprintln!("{message}");
+        if log {
+            crate::util_runtime::eventlog::log_info(&message);
         }
-        if rules.send_command_feedback && let Some(operators) = &self.operators {
+        if broadcast && let Some(operators) = &self.operators {
             let players = self.entities();
             for player in self.snapshots() {
                 if operators.level(player.uuid).is_some() {
@@ -776,9 +778,9 @@ mod tests {
         use crate::gamerules::{Rule, Value};
         use crate::play::operators::Operators;
 
-        assert!(Command::GameRule(Rule::Pvp, Some(Value::Bool(false))).broadcasts_block_success());
-        assert!(!Command::GameRule(Rule::Pvp, None).broadcasts_block_success());
-        assert!(!Command::Say("hello".into()).broadcasts_block_success());
+        assert!(Command::GameRule(Rule::Pvp, Some(Value::Bool(false))).broadcasts_admin_success());
+        assert!(!Command::GameRule(Rule::Pvp, None).broadcasts_admin_success());
+        assert!(!Command::Say("hello".into()).broadcasts_admin_success());
         let dir = tempfile::tempdir()?;
         let (world, executor) = World::open(dir.path(), TickRate::default())?;
         let (_view, _) = world.watch(CENTER)?;

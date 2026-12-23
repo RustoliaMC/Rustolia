@@ -52,7 +52,7 @@ impl Menu {
         }
     }
 
-    pub(super) fn refresh_offers(&mut self, registry: &RegistrySnapshot) -> io::Result<()> {
+    pub(crate) fn refresh_offers(&mut self, registry: &RegistrySnapshot) -> io::Result<()> {
         if let Some(table) = &mut self.table {
             table.offers = match &self.top[0] {
                 None => std::array::from_fn(|_| Offer::default()),
@@ -70,6 +70,30 @@ impl Menu {
         }
     }
 
+    pub(crate) fn enchanting_offers(&self) -> Option<&[Offer; 3]> {
+        Some(&self.table.as_ref()?.offers)
+    }
+
+    pub(crate) fn edit_enchanting_offers(
+        &mut self,
+        mut offers: [Offer; 3],
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        if let (Some(table), Some(item)) = (&mut self.table, &self.top[0]) {
+            let costs = offers.each_ref().map(|offer| offer.cost);
+            if table.offers.each_ref().map(|offer| offer.cost) != costs {
+                let generated = table.source.offers_with_costs(
+                    item, table.seed, table.bookshelves, registry, Some(costs),
+                )?;
+                for (offer, generated) in offers.iter_mut().zip(generated) {
+                    offer.enchantments = generated.enchantments;
+                }
+            }
+            table.offers = offers;
+        }
+        Ok(())
+    }
+
     pub fn enchanting_data(&self) -> Option<[i32; 10]> {
         let table = self.table.as_ref()?;
         let mut data = [-1; 10];
@@ -78,7 +102,7 @@ impl Menu {
             data[i] = offer.cost;
             if let Some(clue) = offer.clue {
                 data[4 + i] = clue.id as i32;
-                data[7 + i] = clue.level.into();
+                data[7 + i] = clue.level;
             }
         }
         Some(data)
@@ -104,6 +128,21 @@ impl Menu {
         registry: &RegistrySnapshot,
         random: &mut impl RandomSource,
     ) -> io::Result<bool> {
+        self.enchant_with(button, xp, creative, registry, random, |item, offer| {
+            Ok(Some((item.clone(), offer.clone())))
+        })
+    }
+
+    pub(crate) fn enchant_with(
+        &mut self,
+        button: u32,
+        xp: &mut Experience,
+        creative: bool,
+        registry: &RegistrySnapshot,
+        random: &mut impl RandomSource,
+        edit: impl FnOnce(&crate::player_data::Item, &Offer)
+            -> io::Result<Option<(crate::player_data::Item, Offer)>>,
+    ) -> io::Result<bool> {
         let Some(table) = &mut self.table else {
             return Ok(false);
         };
@@ -117,7 +156,6 @@ impl Menu {
         if xp.seed != table.seed
             || offer.cost <= 0
             || offer.clue.is_none()
-            || offer.enchantments.is_empty()
             || (!creative
                 && (xp.level < offer.cost.max(price.into())
                     || !self.top[1]
@@ -127,7 +165,14 @@ impl Menu {
             return Ok(false);
         }
         xp.validate()?;
-        let result = offer.apply(input, registry)?;
+        let Some((input, offer)) = edit(input, offer)? else {
+            return Ok(false);
+        };
+        if offer.enchantments.is_empty() || (!creative && xp.level < offer.cost) {
+            return Ok(false);
+        }
+        let result = offer.apply(&input, registry)?;
+        super::metadata(registry, &result)?;
         // Player.onEnchantmentPerformed also runs for creative players.
         // ItemStack.consume skips only the lapis charge in that mode.
         if !creative {
@@ -144,4 +189,56 @@ impl Menu {
         table.offers = std::array::from_fn(|_| Offer::default());
         Ok(true)
     }
+}
+
+#[test]
+fn enchanting_edits_control_display_commit_and_affordability() -> io::Result<()> {
+    use crate::enchanting::{Clue, Enchantment, VANILLA_ENCHANTING};
+    use crate::player_data::Item;
+    use crate::random::LegacyRandomSource;
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let source = Arc::new(Enchanting::load(VANILLA_ENCHANTING, &registry)?);
+    let mut xp = Experience { level: 30, seed: 7, ..Default::default() };
+    let mut menu = Menu::enchanting(1, source, xp.seed, 15)?;
+    menu.top[0] = Some(Item::new("book", 1)?);
+    menu.top[1] = Some(Item::new("lapis_lazuli", 3)?);
+    menu.refresh_offers(&registry)?;
+    let mut offers = menu.enchanting_offers().unwrap().clone();
+    let mending = registry.id(crate::enchantments::REGISTRY, "minecraft:mending").unwrap();
+    offers[0].cost = 4;
+    offers[0].clue = Some(Clue { id: mending, level: 300 });
+    offers[1] = Offer::default();
+    menu.edit_enchanting_offers(offers, &registry)?;
+    let data = menu.enchanting_data().unwrap();
+    assert_eq!([data[0], data[1], data[4], data[5], data[7]], [4, 0, mending as i32, -1, 300]);
+
+    let mut random = LegacyRandomSource::new(42);
+    let mut expected_random = LegacyRandomSource::new(42);
+    let edit = |cost| move |item: &Item, offer: &Offer| {
+        assert!(!offer.enchantments.is_empty());
+        Ok(Some((item.clone(), Offer {
+            cost,
+            clue: offer.clue,
+            enchantments: vec![Enchantment { id: mending, level: 3 }],
+        })))
+    };
+    let before = xp;
+    assert!(!menu.enchant_with(0, &mut xp, false, &registry, &mut random, edit(31))?);
+    assert!(!menu.enchant_with(0, &mut xp, false, &registry, &mut random, |_, _| Ok(None))?);
+    assert!(!menu.enchant_with(0, &mut xp, false, &registry, &mut random, |item, offer| {
+        Ok(Some((item.clone(), Offer { enchantments: Vec::new(), ..offer.clone() })))
+    })?);
+    assert_eq!(xp, before);
+    assert_eq!(menu.top[1].as_ref().unwrap().count, 3);
+
+    assert!(menu.enchant_with(0, &mut xp, false, &registry, &mut random, edit(29))?);
+    assert_eq!(xp.level, 29);
+    assert_eq!(xp.seed, expected_random.next_int());
+    assert_eq!(menu.top[1].as_ref().unwrap().count, 2);
+    let book = menu.top[0].as_ref().unwrap();
+    assert_eq!(book.id, "minecraft:enchanted_book");
+    assert_eq!(book.stored_enchantment("mending"), 3);
+    assert!(!menu.enchant(0, &mut xp, false, &registry, &mut random)?);
+    Ok(())
 }

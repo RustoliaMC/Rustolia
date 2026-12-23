@@ -147,6 +147,10 @@ final class PluginAdmission {
         return new net.minecraft.nbt.CompoundTag();
     }
 
+    String lastKnownName(UUID id) {
+        return savedData(id).getCompoundOrEmpty("bukkit").getStringOr("lastKnownName", "");
+    }
+
     private long timestamp(UUID id, String section, String key, long fallback) {
         return savedData(id).getCompoundOrEmpty(section).getLongOr(key, fallback);
     }
@@ -496,7 +500,7 @@ final class PluginAdmission {
                 if (id.uuid().equals(row.uuid()) && !row.target().isEmpty()) return Identity.from(row);
             }
         }
-        var saved = savedData(id.uuid()).getCompoundOrEmpty("bukkit").getStringOr("lastKnownName", "");
+        var saved = lastKnownName(id.uuid());
         return saved.isEmpty() ? id : new Identity(id.uuid(), saved);
     }
 

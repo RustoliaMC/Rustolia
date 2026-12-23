@@ -583,7 +583,7 @@ impl ConsoleSource<'_> {
             run.cost()?;
         }
         let block = self.cart.as_ref().filter(|source| {
-            source.block && !run.is_nested() && command.broadcasts_block_success()
+            source.block && !run.is_nested() && command.broadcasts_admin_success()
         });
         let result = match command {
             Command::Return(action) => {

@@ -102,6 +102,7 @@ pub(in crate::play) struct Receipt {
 // response per active login and shares the same deadline across targets.
 pub(in crate::play::game) struct PendingReplies {
     queue: VecDeque<Pending>,
+    pub(super) admin_feedback: Option<(crate::level::BuiltinDimension, String)>,
     // Region bars reply for each player. Tracked commands reduce the
     // bounded set of per-login acknowledgements to a single response.
     tracker: Option<Tracker>,
@@ -188,6 +189,7 @@ impl From<VecDeque<Pending>> for PendingReplies {
         Self {
             queue,
             tracker: None,
+            admin_feedback: None,
         }
     }
 }
@@ -371,6 +373,7 @@ pub(super) fn items(
     session.command_replies.push_back(PendingReplies {
         queue,
         tracker: Some(Tracker::Items(Box::new(stage))),
+        admin_feedback: session.command_feedback.clone(),
     });
     Ok(())
 }
@@ -455,7 +458,7 @@ fn selected(
             queue.push_back(pending);
         }
     }
-    Ok((PendingReplies { queue, tracker }, local))
+    Ok((PendingReplies { queue, tracker, admin_feedback: None }, local))
 }
 
 pub(in crate::play) fn console_selected(
@@ -596,10 +599,13 @@ impl Session<'_> {
 
     pub(super) fn command_reply(&mut self, reply: Reply) -> io::Result<()> {
         self.command_result = (!reply.failed).then_some(reply.value);
-        if reply.failed || (!reply.silent() && self.level_time.rules().send_command_feedback) {
-            self.system_message(reply.component)?;
+        if reply.failed {
+            self.system_message(reply.component)
+        } else if !reply.silent() {
+            self.command_success(reply.component, Some(&reply.text))
+        } else {
+            Ok(())
         }
-        Ok(())
     }
 }
 
@@ -1047,14 +1053,20 @@ impl Player {
                 if let Some(tracker) = &mut replies.tracker {
                     tracker.track(reply);
                 } else {
-                    session.command_reply(reply)?;
+                    session.command_feedback = replies.admin_feedback.clone();
+                    let result = session.command_reply(reply);
+                    session.command_feedback = None;
+                    result?;
                 }
             }
-            match replies.tracker {
-                Some(Tracker::Items(stage)) => super::item::resume(self, session, *stage)?,
-                Some(tracker) => session.command_reply(tracker.finish())?,
-                None => {}
-            }
+            session.command_feedback = replies.admin_feedback;
+            let result = match replies.tracker {
+                Some(Tracker::Items(stage)) => super::item::resume(self, session, *stage),
+                Some(tracker) => session.command_reply(tracker.finish()),
+                None => Ok(()),
+            };
+            session.command_feedback = None;
+            result?;
         }
         Ok(())
     }

@@ -489,12 +489,12 @@ final class LifeEvents {
                     if (event.isCancelled()) yield "cancel";
                     String consumed = ItemChanges.consume(item, event.getItem());
                     var replacement = event.getReplacement();
-                    String output = replacement == null ? "0" : ItemChanges.consume(ItemStack.EMPTY, replacement);
+                    String output = replacement == null ? "0"
+                        : ItemChanges.consume(ItemStack.EMPTY, replacement);
                     if (consumed == null || output == null) yield "cancel";
                     if (replacement != null && output.equals("0")) output = "1"; // explicit air
                     if (consumed.equals("0") && output.equals("0")) yield "allow";
-                    String reply = "consume " + consumed + " " + output;
-                    yield reply.length() <= 8192 ? reply : "cancel";
+                    yield "consume " + consumed + " " + output;
                 }
                 case 20 -> {
                     float amount = input.readFloat();

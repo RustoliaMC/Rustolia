@@ -777,8 +777,48 @@ impl Session<'_> {
     }
 
     fn success(&mut self, text: &str) -> io::Result<()> {
-        if self.level_time.rules().send_command_feedback {
-            self.message(text)?;
+        self.command_success(crate::nbt::Tag::String(text.into()), Some(text))
+    }
+
+    pub(super) fn command_success(
+        &mut self,
+        component: crate::nbt::Tag,
+        text: Option<&str>,
+    ) -> io::Result<()> {
+        use crate::nbt::{Compound, Tag};
+
+        let rules = self.command_feedback.as_ref()
+            .and_then(|(dimension, _)| self.resolve_world(dimension.id()))
+            .and_then(|world| world.time.as_ref())
+            .unwrap_or(self.level_time)
+            .rules();
+        if let Some((_, name)) = &self.command_feedback {
+            let (broadcast, log) = rules.admin_feedback(false);
+            if log {
+                let rendered;
+                let text = if let Some(text) = text {
+                    text
+                } else {
+                    rendered = crate::chat::ComponentSerialization::from_nbt(&component)
+                        .map_or_else(|_| String::new(), |text| text.get_string());
+                    &rendered
+                };
+                crate::util_runtime::eventlog::log_info(&format!("[{name}: {text}]"));
+            }
+            if broadcast {
+                let mut admin = Compound::new();
+                admin.insert("translate", Tag::String("chat.type.admin".into()));
+                admin.insert("color", Tag::String("gray".into()));
+                admin.insert("italic", Tag::Byte(1));
+                admin.insert("with", Tag::List(vec![Tag::String(name.as_str().into()), component.clone()]));
+                if let Ok(mut packet) = crate::nbt::write_network(&Tag::Compound(admin)) {
+                    packet.push(0);
+                    self.slot.roster.announce_admin_component(self.slot.id, packet, self.permissions);
+                }
+            }
+        }
+        if rules.send_command_feedback {
+            self.system_message(component)?;
         }
         Ok(())
     }
@@ -1118,7 +1158,16 @@ impl Player {
         } else {
             run.result = None;
         }
+        let feedback = (!run.is_nested() && command.broadcasts_admin_success()).then(|| {
+            (source.level, source.label().unwrap_or_else(|| session.slot.name.clone()))
+        });
+        let previous = std::mem::replace(&mut session.command_feedback, feedback);
+        let pending = session.command_replies.len();
         let result = self.dispatch_native_command(session, command, commands, run, &source, queue);
+        for reply in session.command_replies.iter_mut().skip(pending) {
+            reply.admin_feedback = session.command_feedback.clone();
+        }
+        session.command_feedback = previous;
         if result.is_err() {
             run.result = None;
         } else if !deferred {
@@ -1366,10 +1415,11 @@ impl Player {
                     session.time.poll_difficulty(&mut session.cursor);
                     session.send_difficulty_changes()?;
                 }
-                if reply.failed() || session.level_time.rules().send_command_feedback {
-                    session.system_message(reply.component())?;
+                if reply.failed() {
+                    session.system_message(reply.component())
+                } else {
+                    session.command_success(reply.component(), None)
                 }
-                Ok(())
             }
             Command::Clear {
                 target,
@@ -1517,13 +1567,10 @@ impl Player {
                 if let Err(error) = world.summon_command(view, &entity, pos) {
                     return session.message(&error.to_string());
                 }
-                if !session.level_time.rules().send_command_feedback {
-                    return Ok(());
-                }
                 let mut feedback = Compound::new();
                 feedback.insert("translate", Tag::String("commands.summon.success".into()));
                 feedback.insert("with", Tag::List(vec![entity.display_name()]));
-                session.system_message(Tag::Compound(feedback))
+                session.command_success(Tag::Compound(feedback), None)
             }
             Command::Give {
                 target,
@@ -1679,15 +1726,12 @@ impl Player {
                     return session.message(&error.to_string());
                 }
                 session.sync_time()?;
-                if !session.level_time.rules().send_command_feedback {
-                    return Ok(());
-                }
                 let mut component = crate::nbt::Compound::new();
                 component.insert(
                     "translate",
                     crate::nbt::Tag::String(weather.translation_key().into()),
                 );
-                session.system_message(crate::nbt::Tag::Compound(component))
+                session.command_success(crate::nbt::Tag::Compound(component), None)
             }
             Command::SetBlock { pos, state } => set_block(
                 session,
@@ -2281,6 +2325,62 @@ fn execute_entity_operations_use_transformed_origin_rotation_and_hands() -> io::
                     .flatten()
                     .any(|item| item.id == "minecraft:glass")
             );
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn admin_feedback_routes_success_and_gates_log_independently() -> io::Result<()> {
+    with_command_players(
+        |_| Ok(()),
+        |server, player, session, alex, alex_session| {
+            use crate::gamerules::{Rule, Value};
+
+            static PERMISSIONS: std::sync::OnceLock<crate::play::PlayerPermissions> =
+                std::sync::OnceLock::new();
+            session.permissions = Some(PERMISSIONS.get_or_init(|| {
+                std::sync::Arc::new(|_, node| Some(node == "minecraft.admin.command_feedback"))
+            }));
+            let rules = || session.level_time.rules();
+            assert_eq!(rules().admin_feedback(false), (true, true));
+            server.world_command("gamerule log_admin_commands false")?;
+            assert_eq!(rules().admin_feedback(false), (true, false));
+            server.world_command("gamerule command_block_output false")?;
+            assert_eq!(rules().admin_feedback(true), (false, false));
+            assert_eq!(rules().admin_feedback(false), (true, false));
+
+            dispatch_test_command(player, session, "gamerule pvp false")?;
+            let recipient = alex_session.slot;
+            let received = &recipient.announcements;
+            let packet = received.recv_timeout(std::time::Duration::from_secs(5)).map_err(io::Error::other)?;
+            assert_eq!(packet.last(), Some(&0));
+            let crate::nbt::Tag::Compound(message) =
+                crate::nbt::read_network(&packet[..packet.len() - 1], Default::default())
+                    .map_err(io::Error::other)?
+            else {
+                panic!("missing admin component");
+            };
+            assert_eq!(message.get("translate"), Some(&team::string("chat.type.admin")));
+            assert!(session.slot.announcements.try_recv().is_err());
+            assert!(alex_session.slot.command_requests.try_recv().is_err());
+
+            dispatch_test_command(player, session, "gamerule pvp")?;
+            dispatch_test_command(player, session, "gamerule pvp false")?;
+            assert!(received.recv_timeout(std::time::Duration::from_millis(150)).is_err());
+
+            server.world_command("gamerule send_command_feedback false")?;
+            server.world_command("gamerule log_admin_commands true")?;
+            assert_eq!(session.level_time.rules().admin_feedback(false), (false, true));
+            dispatch_test_command(player, session, "gamerule pvp true")?;
+            assert_eq!(session.level_time.rules().get(Rule::Pvp), Value::Bool(true));
+            assert!(received.recv_timeout(std::time::Duration::from_millis(150)).is_err());
+
+            server.world_command("gamerule send_command_feedback true")?;
+            dispatch_test_command(player, session, "xp add Alex 1 levels")?;
+            alex.poll_commands(alex_session)?;
+            player.poll_commands(session)?;
+            received.recv_timeout(std::time::Duration::from_secs(5)).map_err(io::Error::other)?;
             Ok(())
         },
     )

@@ -432,6 +432,9 @@ impl LiveAccess {
     /// Preserve the previous stack on a zero reply. An explicit empty
     /// replacement is distinct from an unchanged stack.
     pub(crate) fn item_change(&self, value: &str) -> Option<Option<Option<Item>>> {
+        if let Some(encoded) = value.strip_prefix("stack:") {
+            return Some(Some(decode_event_stack(encoded, &self.registry)?));
+        }
         let (value, patch) = value
             .split_once(':')
             .map_or((value, None), |(code, patch)| (code, Some(patch)));
@@ -486,6 +489,53 @@ impl LiveAccess {
         };
         Some(())
     }
+}
+
+fn decode_event_stack(encoded: &str, registry: &RegistrySnapshot) -> Option<Option<Item>> {
+    let bytes = crate::commands::decode_hex(encoded)?;
+    rustolia::menu::read_plugin_stacks(&bytes, 1, registry).ok()?.pop()
+}
+
+#[test]
+fn event_stack_decodes_custom_data_and_removed_components() -> std::io::Result<()> {
+    use rustolia::nbt::{Compound, Tag};
+    fn put_varint(output: &mut Vec<u8>, mut value: usize) {
+        while value >= 128 {
+            output.push((value as u8) | 128);
+            value >>= 7;
+        }
+        output.push(value as u8);
+    }
+
+    let registry = RegistrySnapshot::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rustolia::registry::VANILLA_SNAPSHOT),
+    )?;
+    let custom_data = Tag::Compound(
+        [("probe", Tag::String("metadata".into()))].into_iter().collect::<Compound>()
+    );
+    let custom_bytes = rustolia::nbt::write_network(&custom_data).map_err(std::io::Error::other)?;
+    let item = registry.id("minecraft:item", "minecraft:apple").unwrap();
+    let component = |name| registry.id("minecraft:data_component_type", name).unwrap() as usize;
+    let mut stack = vec![1];
+    put_varint(&mut stack, item as usize);
+    stack.extend([1, 1]);
+    put_varint(&mut stack, component("minecraft:custom_data"));
+    put_varint(&mut stack, custom_bytes.len());
+    stack.extend(custom_bytes);
+    put_varint(&mut stack, component("minecraft:food"));
+
+    let mut payload = Vec::new();
+    put_varint(&mut payload, stack.len());
+    payload.extend(stack);
+    let hex = |data: &[u8]| data.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let decoded = decode_event_stack(&hex(&payload), &registry).flatten().unwrap();
+    assert_eq!(decoded.id, "minecraft:apple");
+    assert_eq!(decoded.components().get("minecraft:custom_data"), Some(&custom_data));
+    assert!(decoded.components().get("!minecraft:food").is_some());
+    assert!(decode_event_stack(&hex(&payload[..payload.len() - 1]), &registry).is_none());
+    Ok(())
 }
 
 thread_local! {

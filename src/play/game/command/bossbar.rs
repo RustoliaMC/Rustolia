@@ -254,9 +254,10 @@ impl Session<'_> {
         )?;
         self.command_result = (!reply.failed).then_some(reply.value);
         self.sync_bosses()?;
-        if reply.failed || self.level_time.rules().send_command_feedback {
-            self.system_message(reply.component)?;
+        if reply.failed {
+            self.system_message(reply.component)
+        } else {
+            self.command_success(reply.component, Some(&reply.text))
         }
-        Ok(())
     }
 }

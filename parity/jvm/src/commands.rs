@@ -604,8 +604,12 @@ fn swap(dispatch: Dispatch, id: i32, mut hands: PlayerHands) -> Option<ControlRe
         "allow" => (),
         text => {
             let (main, off) = text.strip_prefix("swap ")?.split_once(' ')?;
-            live.apply_item(&mut hands.main, main.parse().ok()?)?;
-            live.apply_item(&mut hands.off, off.parse().ok()?)?;
+            if let Some(item) = live.item_change(main)? {
+                hands.main = item;
+            }
+            if let Some(item) = live.item_change(off)? {
+                hands.off = item;
+            }
             reply.hands = Some(hands);
         }
     }
@@ -680,6 +684,7 @@ pub(super) fn exchange_bytes(
         | 234..=238
         | 229..=230
         | 209..=212
+        | 12 | 19
         | 218..=221
         | 223
         | 227
@@ -696,7 +701,7 @@ pub(super) fn exchange_bytes(
         121 => crate::live::explosion::MAX_INPUT + 66, // Creeper, radius, decay and bounded cells.
         156 => 89 + 6 * 257,
         65 => 9 + 195 + 6 * 257, // Source, proposal and up to 256 suspended/visible layers.
-        12 | 18 | 19 | 23 | 25 | 26 | 36 | 44 | 45 | 61 | 158 => 8192,
+        18 | 23 | 25 | 26 | 36 | 44 | 45 | 61 | 158 => 8192,
         _ => 1024,
     };
     if (kind != 253 && FRAME.with_borrow(Option::is_some)) || input.len() > limit {
@@ -711,7 +716,9 @@ pub(super) fn exchange_bytes(
         } else {
             0
         },
-        menu_reply_limit: if matches!(kind, 93 | 154 | 187) {
+        menu_reply_limit: if matches!(kind, 12 | 19 | 212) {
+            4 * crate::api_bridge::menus::LIMIT + 32 // Two hex-encoded stacks and decision tokens.
+        } else if matches!(kind, 93 | 154 | 187) {
             524288
         } else if kind == 265 && input.first() == Some(&6) {
             256 * 1024
@@ -1463,6 +1470,34 @@ pub(super) fn container(dispatch: Dispatch, event: rustolia::play::ContainerEven
     for field in event.pos.into_iter().chain([event.aux1, event.aux2]) {
         payload.extend(field.to_be_bytes());
     }
+    if matches!(event.action, ContainerAction::PrepareEnchant | ContainerAction::Enchant) {
+        return event.edit_changes(|change| {
+            let (Some(registry), Some(enchant)) = (&change.registry, &mut change.enchant) else {
+                return false;
+            };
+            payload.extend(enchant.seed.to_be_bytes());
+            for offer in &enchant.offers {
+                payload.extend(offer.cost.to_be_bytes());
+                let (id, level) = offer.clue.map_or((-1, -1), |clue| (clue.id as i32, clue.level));
+                payload.extend(id.to_be_bytes());
+                payload.extend(level.to_be_bytes());
+            }
+            payload.extend((enchant.enchantments.len() as i32).to_be_bytes());
+            for entry in &enchant.enchantments {
+                payload.extend(entry.id.to_be_bytes());
+                payload.extend(i32::from(entry.level).to_be_bytes());
+            }
+            for item in [Some(&enchant.item), enchant.lapis.as_ref()] {
+                if rustolia::menu::write_stack(&mut payload, registry, item).is_err() {
+                    return false;
+                }
+            }
+            let Some(reply) = binary_exchange(dispatch, event.player.unwrap_or(-1), 255, payload) else {
+                return false;
+            };
+            enchant_reply(enchant, event.action, &reply, registry).is_some()
+        });
+    }
     if event.action == ContainerAction::LockCheck {
         return event.edit_changes(|change| {
             let Some(lock) = change.lock.as_mut() else { return false };
@@ -1553,6 +1588,72 @@ pub(super) fn container(dispatch: Dispatch, event: rustolia::play::ContainerEven
     }
     exchange_bytes(dispatch, event.player.unwrap_or(-1), 255, payload)
         .is_none_or(|lines| !lines.iter().any(|line| line == "cancel"))
+}
+
+fn enchant_reply(
+    change: &mut rustolia::play::EnchantChange,
+    action: rustolia::play::ContainerAction,
+    reply: &[u8],
+    registry: &rustolia::registry::RegistrySnapshot,
+) -> Option<()> {
+    use rustolia::enchanting::{Clue, Enchantment};
+    let [status, data @ ..] = reply else {
+        return None;
+    };
+    let mut data = data;
+    match status {
+        1 if data.is_empty() => return Some(()),
+        2 => (),
+        _ => return None,
+    }
+    fn field(data: &mut &[u8]) -> Option<i32> {
+        let (bytes, tail) = data.split_first_chunk::<4>()?;
+        *data = tail;
+        Some(i32::from_be_bytes(*bytes))
+    }
+    let registry_id = |id: i32| {
+        let id = u32::try_from(id).ok()?;
+        registry.name("minecraft:enchantment", id)?;
+        Some(id)
+    };
+    if action == rustolia::play::ContainerAction::PrepareEnchant {
+        let mut offers = change.offers.clone();
+        for offer in &mut offers {
+            offer.cost = field(&mut data)?;
+            let id = field(&mut data)?;
+            let level = field(&mut data)?;
+            offer.clue = match (id, level) {
+                (-1, -1) => None,
+                _ => Some(Clue { id: registry_id(id)?, level }),
+            };
+        }
+        if !data.is_empty() {
+            return None;
+        }
+        change.offers = offers;
+    } else {
+        let cost = field(&mut data)?;
+        let count = usize::try_from(field(&mut data)?).ok()?;
+        if count == 0 || count > data.len() / 8 {
+            return None;
+        }
+        let mut enchantments = Vec::with_capacity(count);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..count {
+            let id = registry_id(field(&mut data)?)?;
+            let level = u8::try_from(field(&mut data)?).ok()?;
+            if !seen.insert(id) {
+                return None;
+            }
+            enchantments.push(Enchantment { id, level });
+        }
+        if !data.is_empty() {
+            change.item = rustolia::menu::read_plugin_stacks(data, 1, registry).ok()?.pop()??;
+        }
+        change.cost = cost;
+        change.enchantments = enchantments;
+    }
+    Some(())
 }
 
 type LockedSound = (String, u8, f32, f32);

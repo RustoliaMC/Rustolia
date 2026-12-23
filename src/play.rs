@@ -28,7 +28,7 @@ pub use events::{
     MobDamageEvents, ServerListPingEvent, ServerListPingEvents,
 };
 pub use events::{
-    ContainerAction, ContainerEvent, ContainerEvents, PlayerChunkEvent, PlayerChunkEvents,
+    ContainerAction, ContainerEvent, ContainerEvents, EnchantChange, PlayerChunkEvent, PlayerChunkEvents,
     WorldSaveEvents,
 };
 pub use events::{CopperSortEvent, CopperSortEvents};

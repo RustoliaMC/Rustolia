@@ -25,12 +25,18 @@ pub struct Enchantment {
     pub level: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clue {
+    pub id: u32,
+    pub level: i32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Offer {
     /// Level required to choose this offer. The levels spent are the
     /// one-based button number, independent of this threshold.
     pub cost: i32,
-    pub clue: Option<Enchantment>,
+    pub clue: Option<Clue>,
     pub enchantments: Vec<Enchantment>,
 }
 
@@ -130,6 +136,17 @@ impl Enchanting {
         bookshelves: u8,
         registry: &RegistrySnapshot,
     ) -> io::Result<[Offer; 3]> {
+        self.offers_with_costs(item, seed, bookshelves, registry, None)
+    }
+
+    pub(crate) fn offers_with_costs(
+        &self,
+        item: &Item,
+        seed: i32,
+        bookshelves: u8,
+        registry: &RegistrySnapshot,
+        costs: Option<[i32; 3]>,
+    ) -> io::Result<[Offer; 3]> {
         let mut offers: [Offer; 3] = std::array::from_fn(|_| Offer::default());
         let id = registry
             .id("minecraft:item", &item.id)
@@ -184,12 +201,10 @@ impl Enchanting {
                 1 => selected * 2 / 3 + 1,
                 _ => selected.max(shelves * 2),
             };
-            if cost > slot as i32 {
-                offer.cost = cost;
-            }
+            offer.cost = costs.map_or_else(|| if cost > slot as i32 { cost } else { 0 }, |costs| costs[slot]);
         }
         for (slot, offer) in offers.iter_mut().enumerate() {
-            if offer.cost == 0 {
+            if offer.cost <= 0 {
                 continue;
             }
             // Java adds in i32 before sign extension to long.
@@ -218,7 +233,8 @@ impl Enchanting {
                 choices.remove(random.next_bounded(choices.len() as i32) as usize);
             }
             if !choices.is_empty() {
-                offer.clue = Some(choices[random.next_bounded(choices.len() as i32) as usize]);
+                let choice = choices[random.next_bounded(choices.len() as i32) as usize];
+                offer.clue = Some(Clue { id: choice.id, level: i32::from(choice.level) });
                 offer.enchantments = choices;
             }
         }
@@ -286,10 +302,16 @@ impl Offer {
             let key = registry
                 .name(REGISTRY, enchant.id)
                 .ok_or_else(|| invalid("missing enchantment"))?;
-            if book {
-                result.set_stored_enchantment(key, enchant.level, registry)?;
+            if result.id == "minecraft:enchanted_book" {
+                let level = result.stored_enchantment(key).max(enchant.level);
+                if level != 0 {
+                    result.set_stored_enchantment(key, level, registry)?;
+                }
             } else {
-                result.set_enchantment(key, enchant.level, registry)?;
+                let level = result.enchantment(key).max(enchant.level);
+                if level != 0 {
+                    result.set_enchantment(key, level, registry)?;
+                }
             }
         }
         Ok(result)
