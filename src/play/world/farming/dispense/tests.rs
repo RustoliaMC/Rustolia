@@ -44,6 +44,9 @@ const BLOCKS: &[&str] = &[
     "minecraft:sculk_vein",
     "minecraft:sculk_sensor",
     "minecraft:sculk_shrieker",
+    "minecraft:sponge",
+    "minecraft:wet_sponge",
+    "minecraft:farmland",
 ];
 
 // The normal owner installs the growth rules along with resident mobs.
@@ -268,9 +271,14 @@ pub(in crate::play::world) fn world(
     }
     let wet = registry.test_block_variant(dry, "waterlogged", "true");
     registry.test_water_source(wet);
+    let farmland = registry.default_block_state("minecraft:farmland").unwrap();
+    registry.test_block_property(farmland, "moisture", "0");
     for name in ["minecraft:water", "minecraft:lava"] {
         let base = registry.default_block_state(name).unwrap();
         registry.test_block_property(base, "level", "0");
+        if name == "minecraft:water" {
+            registry.test_water_source(base);
+        }
         for level in 1..16 {
             registry.test_block_variant(base, "level", &level.to_string());
         }
@@ -305,7 +313,12 @@ pub(in crate::play::world) fn world(
             bytes.extend(
                 (registry.block_metadata(id as u32).unwrap().fluid_state as u16).to_be_bytes(),
             );
-            bytes.extend((u16::from(block.name == "minecraft:chest") * 16).to_be_bytes());
+            let flags = match block.name.as_str() {
+                "minecraft:stone" => 2u16,
+                "minecraft:chest" => 16,
+                _ => 0,
+            };
+            bytes.extend(flags.to_be_bytes());
             bytes.extend(if id as u32 == dry { wet } else { u32::MAX }.to_be_bytes());
             bytes.extend([0; 12]);
         }
@@ -314,7 +327,7 @@ pub(in crate::play::world) fn world(
     });
     let fluids = Arc::new(crate::fluids::Fluids::from_bytes(&fluids, &registry)?);
     let registry = Arc::new(registry);
-    let (mut world, executor) = World::open(dir, settings.rate)?;
+    let (mut world, executor) = World::configured(dir, &settings)?;
     world.registry = Some(registry.clone());
     world.install_ground(
         dir,

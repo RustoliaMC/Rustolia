@@ -149,12 +149,14 @@ impl Raid {
         let origin = cell(self.center);
         let groups: Vec<_> = {
             let state = sim.state.lock().unwrap();
-            state
+            let mut groups: Vec<_> = state
                 .by_chunk
                 .iter()
                 .filter(|(key, _)| key.x.abs_diff(origin.x) <= 8 && key.z.abs_diff(origin.z) <= 8)
                 .map(|(_, m)| m.clone())
-                .collect()
+                .collect();
+            sim.portals.snapshot(&mut groups);
+            groups
         };
         let mut members = Vec::new();
         for group in groups {
@@ -162,7 +164,13 @@ impl Raid {
                 let Some(member) = mob.brain.raid else {
                     continue;
                 };
-                if member.id == self.id && mob.health > 0. && live.owns(mob.pose.chunk()) {
+                let key = mob.pose.chunk();
+                if member.id == self.id
+                    && mob.health > 0.
+                    && key.x.abs_diff(origin.x) <= 8
+                    && key.z.abs_diff(origin.z) <= 8
+                    && live.owns(key)
+                {
                     let snapshot = HitMob {
                         uuid: mob.uuid,
                         pose: mob.pose,

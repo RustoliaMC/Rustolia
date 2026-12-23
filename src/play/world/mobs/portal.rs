@@ -166,6 +166,10 @@ impl Routes {
             }
             *ticks != 0
         });
+        self.restore_failed(state, chunks, live);
+    }
+
+    fn restore_failed(&self, state: &mut State, chunks: &Chunks, live: &TickWorld) {
         let failed: Vec<_> = self
             .pending
             .lock()
@@ -378,10 +382,134 @@ fn transferable_with_cart(mob: &Mob, cart: Option<i32>) -> bool {
                 && (mob.kind.camel()
                     && mob.portal_player_seats().all(|(seat, _)| mob_seats(mob)[seat].is_none())
                     || mob_seats(mob) == [None; 2] && mob.sole_rider().is_some()))
-        && !mob.trial_spawned
-        && mob.brain.raid.is_none()
         && mob.villager.ai.sleeping.is_none()
         && mob.villager.trades.customer.strong_count() == 0
+}
+
+#[test]
+fn tracked_mobs_can_transfer_and_keep_source_membership_until_commit() -> io::Result<()> {
+    use crate::mobs::RaidMember;
+
+    let dir = tempfile::tempdir()?;
+    let (world, executor, _, _) =
+        farming::dispense::tests::world(dir.path(), PlaySettings::default())?;
+    let (_view, _) = world.watch(CENTER)?;
+    let mobs = world.mobs.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let pose = EntityPose {
+            pos: [40.5, 75., 40.5],
+            ..Default::default()
+        };
+        let mut raider = Mob::new(1, Kind::Pillager, pose, false)?;
+        let raid = RaidMember {
+            id: 7,
+            wave: 1,
+            leader: true,
+        };
+        raider.brain.raid = Some(raid);
+        let mut trial = Mob::new(2, Kind::Zombie, pose, true)?;
+        trial.from_spawner = true;
+        trial.trial_spawned = true;
+        assert!(transferable(&raider));
+        assert!(transferable(&trial));
+        let source = Arc::new(vec![raider, trial]);
+        let uuid = source[0].uuid;
+        let departure = Departure {
+            hold: Hold {
+                live: Weak::new(),
+                key: CENTER,
+                ticket: 0,
+            },
+            id: source[0].id,
+            uuid,
+            riders: [None; 2],
+            pos: pose.pos,
+            entry: Entry {
+                pos: [40, 75, 40],
+                end: false,
+                from: Dimension::Nether,
+                to: sim.dimension,
+                origin: PlayerLocation {
+                    pos: pose.pos,
+                    rotation: pose.rotation,
+                },
+                gateway: None,
+            },
+            scale_search: false,
+            frame: None,
+            source_world: Weak::new(),
+        };
+        let routes = Routes::new(&PlaySettings::default());
+        let reserve = || {
+            let token = Arc::new(());
+            routes.pending.lock().unwrap().insert(
+                uuid,
+                Pending {
+                    source: source.clone(),
+                    token: Arc::downgrade(&token),
+                    driver: None,
+                },
+            );
+            token
+        };
+        let token = reserve();
+        let party = Party {
+            tree: source
+                .iter()
+                .map(|mob| restore_mob(sim, mob, &departure))
+                .collect::<io::Result<_>>()?,
+            source: routes.pending.clone(),
+            token: Arc::downgrade(&token),
+        };
+        let checkpoints = Checkpoints::default();
+        {
+            let _paused = checkpoints.pause_transfers();
+            assert_eq!(party.publish(sim, &checkpoints), Some(false));
+            let mut tracked = Vec::new();
+            routes.snapshot(&mut tracked);
+            assert_eq!(tracked[0][0].brain.raid.unwrap().id, 7);
+            assert!(tracked[0][1].from_spawner && tracked[0][1].trial_spawned);
+        }
+        drop(token);
+        assert_eq!(party.publish(sim, &checkpoints), None);
+        let mut rolled_back = State::default();
+        routes.restore_failed(&mut rolled_back, chunks, &sim.owner.upgrade().unwrap());
+        assert!(routes.pending.lock().unwrap().is_empty());
+        let returned = &rolled_back.by_chunk[&CENTER];
+        assert!(
+            returned
+                .iter()
+                .any(|mob| mob.brain.raid.is_some_and(|member| {
+                    member.id == raid.id && member.wave == raid.wave && member.leader
+                }))
+        );
+        assert!(
+            returned
+                .iter()
+                .any(|mob| mob.trial_spawned && mob.from_spawner)
+        );
+
+        let token = reserve();
+        let party = Party {
+            token: Arc::downgrade(&token),
+            ..party
+        };
+        assert_eq!(party.publish(sim, &checkpoints), Some(true));
+        assert!(routes.pending.lock().unwrap().is_empty());
+        let state = sim.state.lock().unwrap();
+        let arrived = &state.by_chunk[&CENTER];
+        let raider = arrived.iter().find(|mob| mob.uuid == uuid).unwrap();
+        assert!(raider.brain.raid.is_none());
+        let trial = arrived
+            .iter()
+            .find(|mob| mob.uuid == source[1].uuid)
+            .unwrap();
+        assert!(trial.trial_spawned);
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 fn restore_mob(sim: &Simulation, original: &Mob, departure: &Departure) -> io::Result<Mob> {
@@ -393,6 +521,9 @@ fn restore_mob(sim: &Simulation, original: &Mob, departure: &Departure) -> io::R
         return Ok(same);
     }
     let mut mob = Mob::load_resident(sim.allocate()?, &original.save_resident())?;
+    // Raid IDs belong to the source dimension. The original stays enrolled
+    // there until the destination consumes its reservation.
+    mob.brain.raid = None;
     mob.baby_speed = sim.baby_zombie_movement_modifier;
     mob.leash = None;
     mob.villager.home = None;

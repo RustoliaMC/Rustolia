@@ -329,6 +329,7 @@ struct Batch {
     happy: Vec<Pos>,
     snow_lifts: Vec<(Pos, u8)>,
     dirt_lifts: Vec<Pos>,
+    farmland_changes: Vec<(Pos, Option<crate::play::PlateEntity>)>,
     clay_drips: Vec<(Pos, Pos)>,
     deferred_ice: Vec<Pos>,
 }
@@ -384,7 +385,8 @@ impl Batch {
         let circuit = (!self.notify_neighbors.is_empty()
             || !self.plant_ticks.is_empty()
             || !self.tilt.is_empty()
-            || !self.shearing.is_empty())
+            || !self.shearing.is_empty()
+            || !self.farmland_changes.is_empty())
         .then(|| sim.circuit.upgrade())
         .flatten();
         let receiver = scheduled.or_else(|| circuit.as_ref().and_then(|c| c.get()));
@@ -491,6 +493,9 @@ impl Batch {
             bloom.send(sim, chunks);
         }
         if let Some(power) = receiver {
+            for (pos, actor) in self.farmland_changes {
+                power.contact_event(chunks, sim, pos, "minecraft:block_change", actor.as_ref());
+            }
             for (pos, player) in self.shearing {
                 power.game_event(
                     chunks,
@@ -674,6 +679,19 @@ impl<'a> Patch<'a> {
         self.set_inner(pos, new, false)
     }
 
+    fn drains_block_entity(&self, old: &BlockState, new: &BlockState) -> bool {
+        old.property("waterlogged").is_some_and(|v| *v == "true")
+            && self
+                .registry
+                .chunk_metadata(old)
+                .is_some_and(|m| m.has_block_entity)
+            && self
+                .registry
+                .chunk_metadata(new)
+                .is_some_and(|m| m.has_block_entity)
+            && *new == old.clone().with_property("waterlogged", "false")
+    }
+
     fn set_inner(
         &mut self,
         pos @ [x, y, z]: Pos,
@@ -684,7 +702,7 @@ impl<'a> Patch<'a> {
         if self.writing.contains(&key) || !self.sim.dimension.build_range().contains(&y) {
             return Ok(false);
         }
-        let Some(data) = self.terrain.get_mut(&key) else {
+        let Some(data) = self.terrain.get(&key) else {
             return Ok(false);
         };
         let Some(current) = data.block(x, y, z) else {
@@ -699,7 +717,8 @@ impl<'a> Patch<'a> {
             && current.name() == new.name()
             && crate::chunk::Campfire::block(current)
             && data.campfire(pos, self.registry).is_ok();
-        if !campfire
+        let preserve_entity = campfire || (!entity && self.drains_block_entity(current, &new));
+        if !preserve_entity
             && self
                 .registry
                 .chunk_metadata(current)
@@ -708,7 +727,7 @@ impl<'a> Patch<'a> {
             return Ok(false);
         }
         if self.registry.chunk_metadata(&new).is_none_or(|m| {
-            m.has_block_entity != (entity || campfire)
+            m.has_block_entity != (entity || preserve_entity)
                 || (entity
                     && *new.name() != "minecraft:bee_nest"
                     && *new.name() != golem::wither::SKULL
@@ -719,7 +738,7 @@ impl<'a> Patch<'a> {
         }) {
             return Err(invalid("invalid crop block state"));
         }
-        let data = Arc::make_mut(data);
+        let data = Arc::make_mut(self.terrain.get_mut(&key).unwrap());
         let old = data
             .set_block(x, y, z, new.clone())
             .map_err(io::Error::other)?;
@@ -877,13 +896,19 @@ pub(super) fn trample_soil(
     state: &BlockState,
     actor: trample::Actor,
 ) -> io::Result<bool> {
+    let source = match &actor {
+        trample::Actor::Player(id, _) => crate::play::PlateEntity::Player(*id),
+        trample::Actor::Mob(id, mob) => crate::play::PlateEntity::Mob(*id, mob.clone()),
+    };
     let patch = Patch::new(sim, chunks, ground);
     if !patch.allow_trample(pos, state, actor) {
         return Ok(false);
     }
     // A physical or block-change listener can edit this column on its owner.
     let mut patch = Patch::new(sim, chunks, ground);
-    if patch.block(pos).as_ref() != Some(state) || !soil::to_dirt(&mut patch, pos)? {
+    if patch.block(pos).as_ref() != Some(state)
+        || !soil::convert_farmland(&mut patch, pos, state, Some(source))?
+    {
         return Ok(false);
     }
     patch

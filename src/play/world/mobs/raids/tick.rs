@@ -153,6 +153,16 @@ impl Raid {
                 }
             }
         }
+        // The reservation is still a source resident until landing commits.
+        let mut pending = Vec::new();
+        sim.portals.snapshot(&mut pending);
+        for mob in pending.iter().flat_map(|group| group.iter()) {
+            if mob.health > 0. && mob.brain.raid.is_some_and(|member| member.id == self.id) {
+                let mut tracked = previous.remove(&mob.uuid).unwrap_or_default();
+                tracked.health = mob.health;
+                self.tracked.insert(mob.uuid, tracked);
+            }
+        }
         // A removal or dimension change leaves no resident to detach. Death
         // already cost the wave that health and must not shrink its total.
         for (uuid, tracked) in previous {

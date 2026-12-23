@@ -11,6 +11,57 @@ enum Columns<'a> {
     Loaded(&'a Chunks),
 }
 
+#[test]
+fn tracked_mobs_obey_the_non_player_nether_portal_setting() -> io::Result<()> {
+    for blocked in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let settings = PlaySettings {
+            blacklist_non_player_entities_from_entering_nether_portals: blocked,
+            ..Default::default()
+        };
+        let (world, executor, _, _) = farming::dispense::tests::world(dir.path(), settings)?;
+        let (_view, _) = world.watch(CENTER)?;
+        let mobs = world.mobs.clone();
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let sim = mobs.get().unwrap();
+            let pos = [40.5, 75., 40.5];
+            let pose = EntityPose {
+                pos,
+                ..Default::default()
+            };
+            let mut chunk = (**chunks[&CENTER].chunk.read().unwrap()).clone();
+            chunk
+                .set_block(
+                    40,
+                    75,
+                    40,
+                    BlockState::new("minecraft:nether_portal").with_property("axis", "x"),
+                )
+                .map_err(io::Error::other)?;
+            let terrain = [(CENTER, Arc::new(chunk))].into_iter().collect();
+            let columns = Columns::Mobs(&terrain, chunks);
+            let mut raider = Mob::new(1, Kind::Pillager, pose, false)?;
+            raider.brain.raid = Some(crate::mobs::RaidMember {
+                id: 1,
+                wave: 1,
+                leader: false,
+            });
+            let mut trial = Mob::new(2, Kind::Zombie, pose, true)?;
+            trial.from_spawner = true;
+            trial.trial_spawned = true;
+            for mob in [&raider, &trial] {
+                assert_eq!(
+                    sim.portal_entry(Actor::Mob(mob), pos, &columns).is_some(),
+                    !blocked,
+                );
+            }
+            Ok(())
+        })??;
+        executor.shutdown().unwrap();
+    }
+    Ok(())
+}
+
 impl Columns<'_> {
     fn get(&self, key: ChunkPos) -> Option<Cow<'_, Arc<ChunkData>>> {
         match self {

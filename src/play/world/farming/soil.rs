@@ -92,6 +92,22 @@ pub(super) fn to_dirt(patch: &mut Patch<'_>, pos: [i32; 3]) -> io::Result<bool> 
     Ok(true)
 }
 
+pub(super) fn convert_farmland(
+    patch: &mut Patch<'_>,
+    pos: Pos,
+    state: &BlockState,
+    source: Option<crate::play::PlateEntity>,
+) -> io::Result<bool> {
+    if source.is_none() && !patch.allow_decay(pos, state, Some(BlockState::new("minecraft:dirt"))) {
+        return Ok(false);
+    }
+    if !to_dirt(patch, pos)? {
+        return Ok(false);
+    }
+    patch.batch.farmland_changes.push((pos, source));
+    Ok(true)
+}
+
 /// A shape change above schedules this check one tick later. Re-read the
 /// cover so a block removed in the meantime leaves the farmland intact.
 pub(super) fn survival(patch: &mut Patch<'_>, pos: [i32; 3], state: &BlockState) -> io::Result<()> {
@@ -104,7 +120,11 @@ pub(super) fn survival(patch: &mut Patch<'_>, pos: [i32; 3], state: &BlockState)
         survives(patch, pos)
     };
     if survives == Some(false) {
-        to_dirt(patch, pos)?;
+        if *state.name() == FARMLAND {
+            convert_farmland(patch, pos, state, None)?;
+        } else {
+            to_dirt(patch, pos)?;
+        }
     }
     Ok(())
 }
@@ -170,7 +190,7 @@ pub(super) fn random_tick(
         current - 1
     } else {
         if cover(patch, pos).is_some_and(|above| !maintains(&above)) {
-            to_dirt(patch, pos)?;
+            convert_farmland(patch, pos, state, None)?;
         }
         return Ok(());
     };
@@ -262,6 +282,109 @@ pub(super) fn flatten(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn farmland_fades_only_after_approval_and_emits_block_change_with_source() -> io::Result<()> {
+        use crate::play::{HitMob, PlateEntity};
+        use std::sync::Mutex;
+
+        let dir = tempfile::tempdir()?;
+        let dry_pos = [40, 75, 40];
+        let covered_pos = [42, 75, 40];
+        let trampled_pos = [43, 75, 40];
+        let fades = Arc::new(Mutex::new(Vec::new()));
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let settings = PlaySettings {
+            decay_events: Some(Arc::new({
+                let fades = fades.clone();
+                move |event| {
+                    assert_eq!(*event.old.name(), FARMLAND);
+                    assert_eq!(event.fade, Some(BlockState::new("minecraft:dirt")));
+                    let mut fades = fades.lock().unwrap();
+                    let allow = fades.contains(&event.pos);
+                    fades.push(event.pos);
+                    allow
+                }
+            })),
+            game_events: Some(Arc::new({
+                let changes = changes.clone();
+                move |event| {
+                    if event.name == "minecraft:block_change" && !event.listener {
+                        let [x, y, z] = event.pos;
+                        assert_eq!(
+                            *event.chunk.block(x, y, z).unwrap().name(),
+                            "minecraft:dirt"
+                        );
+                        let source = match event.source {
+                            None => None,
+                            Some(PlateEntity::Mob(id, mob)) => Some((id, mob.uuid)),
+                            _ => panic!("unexpected farmland change source"),
+                        };
+                        changes.lock().unwrap().push((event.pos, source));
+                    }
+                    Some(event.radius)
+                }
+            })),
+            ..Default::default()
+        };
+        let (world, executor, _, _) = dispense::tests::world(dir.path(), settings)?;
+        let (_view, _) = world.watch(CENTER)?;
+        let mobs = world.mobs.clone();
+        let ground = world.ground.clone();
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let sim = mobs.get().unwrap();
+            let ground = ground.get().unwrap();
+            let farmland = BlockState::new(FARMLAND).with_property("moisture", "0");
+            let mut patch = Patch::new(sim, chunks, ground);
+            for pos in [dry_pos, covered_pos, trampled_pos] {
+                assert!(patch.set(pos, farmland.clone())?);
+            }
+            assert!(patch.set([42, 76, 40], BlockState::new("minecraft:stone"))?);
+            random_tick(&mut patch, dry_pos, &farmland)?;
+            survival(&mut patch, covered_pos, &farmland)?;
+            assert_eq!(patch.block(dry_pos), Some(farmland.clone()));
+            assert_eq!(patch.block(covered_pos), Some(farmland.clone()));
+            assert!(patch.batch.dirt_lifts.is_empty());
+            assert!(patch.batch.farmland_changes.is_empty());
+
+            random_tick(&mut patch, dry_pos, &farmland)?;
+            survival(&mut patch, covered_pos, &farmland)?;
+            patch
+                .finish(chunks)?
+                .publish(sim, chunks, ground, None, None)?;
+            assert!(trample_soil(
+                sim,
+                chunks,
+                ground,
+                trampled_pos,
+                &farmland,
+                trample::Actor::Mob(
+                    42,
+                    HitMob {
+                        uuid: [5; 16],
+                        pose: Default::default(),
+                        health: 10.,
+                        kind: "minecraft:cow",
+                    }
+                ),
+            )?);
+            Ok(())
+        })??;
+        assert_eq!(
+            *fades.lock().unwrap(),
+            [dry_pos, covered_pos, dry_pos, covered_pos]
+        );
+        assert_eq!(
+            *changes.lock().unwrap(),
+            [
+                (dry_pos, None),
+                (covered_pos, None),
+                (trampled_pos, Some((42, [5; 16])))
+            ],
+        );
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn soil_checks_farmland_cover_membership() {

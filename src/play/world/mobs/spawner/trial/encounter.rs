@@ -11,6 +11,19 @@ impl Tick<'_> {
         // walking every entity in the dimension for each active trial.
         let root = cell(trial.pos);
         let state = self.sim.state.lock().unwrap();
+        let track = |tracked: &mut HashMap<Id, Pos>, mob: &Mob| {
+            if mob.health > 0. && mob.from_spawner && trial.mobs.contains(&mob.uuid) {
+                let p = floor(mob.pose.pos);
+                if distance(p, trial.pos) <= 47. * 47. {
+                    tracked.insert(mob.uuid, p);
+                }
+            }
+        };
+        let mut pending = Vec::new();
+        self.sim.portals.snapshot(&mut pending);
+        for mob in pending.iter().flat_map(|group| group.iter()) {
+            track(&mut tracked, mob);
+        }
         for x in root.x - 3..=root.x + 3 {
             for z in root.z - 3..=root.z + 3 {
                 let key = ChunkPos::new(x, z);
@@ -21,12 +34,7 @@ impl Tick<'_> {
                     continue;
                 };
                 for mob in group.iter() {
-                    if mob.health > 0. && mob.from_spawner && trial.mobs.contains(&mob.uuid) {
-                        let p = floor(mob.pose.pos);
-                        if distance(p, trial.pos) <= 47. * 47. {
-                            tracked.insert(mob.uuid, p);
-                        }
-                    }
+                    track(&mut tracked, mob);
                 }
                 if tracked.len() == trial.mobs.len() {
                     return tracked;
