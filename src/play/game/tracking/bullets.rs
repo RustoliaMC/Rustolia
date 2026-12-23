@@ -64,6 +64,7 @@ impl Tracker {
         session: &mut Session<'_>,
         player: &Player,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.ready = false;
             return Ok(());
@@ -74,7 +75,7 @@ impl Tracker {
         let distance = session.send_distance();
         let mut current = BTreeMap::new();
         for bullet in session.world.bullet_snapshot(view) {
-            if view.visible(bullet.pose.chunk())
+            if !hidden.contains(&bullet.uuid) && view.visible(bullet.pose.chunk())
                 && range.contains(player.pose.pos, bullet.pose.pos, distance)
             {
                 current.insert(bullet.id, bullet);

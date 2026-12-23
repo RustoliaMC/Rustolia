@@ -39,6 +39,7 @@ impl Tracker {
         session: &mut Session<'_>,
         player: &Player,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.ready = false;
             return Ok(());
@@ -52,6 +53,7 @@ impl Tracker {
         let mut send = |kind, data: &[u8]| session.conn.send(kind, data);
         let snapshot: BTreeMap<_, _> = falls
             .iter()
+            .filter(|fall| !hidden.contains(&fall.uuid))
             .filter(|fall| {
                 view.visible(fall.pose.chunk())
                     && self

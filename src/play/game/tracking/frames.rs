@@ -21,6 +21,7 @@ impl Tracker {
         player: &Player,
         strip_lore: bool,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.seen.clear();
             return Ok(());
@@ -29,7 +30,7 @@ impl Tracker {
         let distance = session.send_distance();
         let mut current = BTreeMap::new();
         for f in session.world.item_frames(session.tracking_view()) {
-            if range.contains(player.pose.pos, f.pose().pos, distance) {
+            if !hidden.contains(&f.uuid) && range.contains(player.pose.pos, f.pose().pos, distance) {
                 current.insert(f.id, f);
             }
         }

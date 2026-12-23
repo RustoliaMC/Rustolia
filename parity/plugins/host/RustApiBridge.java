@@ -230,7 +230,7 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT));
         createExplosion = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_create_explosion"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT,
-                JAVA_INT, JAVA_INT));
+                JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG));
         highestBlockY = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_highest_block_y"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         highestBlockYMap = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_highest_block_y_map"),
@@ -1559,8 +1559,28 @@ final class RustApiBridge {
     }
 
     int createExplosion(int dimension, double x, double y, double z, float power, boolean fire, boolean blocks) {
+        return createExplosion(dimension, x, y, z, power, fire, blocks, null, true);
+    }
+
+    int createExplosion(int dimension, double x, double y, double z, float power, boolean fire, boolean blocks,
+                        org.bukkit.entity.Entity source, boolean exclude) {
+        int id = source == null ? 0 : source.getEntityId();
+        UUID uuid = source == null ? new UUID(0, 0) : source.getUniqueId();
+        boolean tnt = source instanceof org.bukkit.entity.TNTPrimed
+            || source instanceof org.bukkit.entity.minecart.ExplosiveMinecart;
+        int flags = source == null ? 0 : (exclude ? 1 : 0) | (tnt ? 2 : 0);
+        var causing = switch (source) {
+            case org.bukkit.entity.LivingEntity living -> living;
+            case org.bukkit.entity.TNTPrimed primed -> primed.getSource() instanceof org.bukkit.entity.LivingEntity living ? living : null;
+            case org.bukkit.entity.Projectile projectile -> projectile.getShooter() instanceof org.bukkit.entity.LivingEntity living ? living : null;
+            case null, default -> null;
+        };
+        int causeId = causing == null ? 0 : causing.getEntityId();
+        UUID cause = causing == null ? new UUID(0, 0) : causing.getUniqueId();
         try {
-            return (int) createExplosion.invokeExact(dimension, x, y, z, power, fire ? 1 : 0, blocks ? 1 : 0);
+            return (int) createExplosion.invokeExact(dimension, x, y, z, power, fire ? 1 : 0, blocks ? 1 : 0,
+                id, uuid.getMostSignificantBits(), uuid.getLeastSignificantBits(), flags,
+                causeId, cause.getMostSignificantBits(), cause.getLeastSignificantBits());
         } catch (Throwable error) {
             throw new IllegalStateException("Rust explosion failed", error);
         }

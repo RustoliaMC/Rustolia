@@ -298,12 +298,13 @@ impl Tracker {
         // Leave pickup collision independent of entity broadcast settings.
         let sent = session.send_distance();
         let misc = session.world.tracking.misc;
+        let hidden = session.slot.visibility.hidden_mobs();
         snapshot
             .items
-            .retain(|_, item| misc.contains(player.pose.pos, item.pos(), sent));
+            .retain(|_, item| !hidden.contains(&item.uuid()) && misc.contains(player.pose.pos, item.pos(), sent));
         snapshot
             .orbs
-            .retain(|_, orb| misc.contains(player.pose.pos, orb.pos(), sent));
+            .retain(|_, orb| !hidden.contains(&orb.uuid()) && misc.contains(player.pose.pos, orb.pos(), sent));
         self.sequence = snapshot.sequence;
         for (item, collector, count) in snapshot.collected {
             let amount = if self.known.contains_key(&item) {

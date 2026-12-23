@@ -666,7 +666,6 @@ fn wait_for_world_state(mut condition: impl FnMut() -> bool) -> std::io::Result<
 
 #[test]
 fn explosion_abi_rejects_invalid_arguments_and_inactive_sessions() {
-    use crate::rustolia_plugin_api_create_explosion as explode;
 
     let _serial = LIVE_API_TEST.lock().unwrap();
     for (dimension, x, power, fire, blocks) in [
@@ -2050,7 +2049,6 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         rustolia_plugin_api_set_difficulty as difficulty,
         rustolia_plugin_api_spawn_entity as spawn,
     };
-    use crate::rustolia_plugin_api_create_explosion as explode;
     use crate::rustolia_plugin_api_strike_lightning as strike;
     use crate::{
         rustolia_plugin_api_container_read as container_read,
@@ -6056,4 +6054,8 @@ fn live_player_recipe_and_respawn_storage_over_tcp() -> std::io::Result<()> {
     })();
     fs::remove_dir_all(path)?;
     checked
+}
+
+fn explode(dimension: i32, x: f64, y: f64, z: f64, power: f32, fire: i32, blocks: i32) -> i32 {
+    crate::rustolia_plugin_api_create_explosion(dimension, x, y, z, power, fire, blocks, 0, 0, 0, 0, 0, 0, 0)
 }

@@ -42,6 +42,20 @@ final class ExplosionEvents {
         return targets(host, level, input, (flags & 1) != 0, origin, state, null);
     }
 
+    static String plugin(LiveHost host, RustWorld level, ByteBuffer input) {
+        int id = input.getInt();
+        var uuid = new java.util.UUID(input.getLong(), input.getLong());
+        var center = new org.bukkit.Location(level.world, input.getDouble(), input.getDouble(), input.getDouble());
+        center.checkFinite();
+        input.get();
+        int decay = input.get();
+        float chance = input.getFloat();
+        var source = RustWorld.explosionSource.get();
+        if (source == null || id != source.getEntityId() || !uuid.equals(source.getUniqueId())
+            || (decay & ~1) != 0 || !(chance >= 0 && chance <= 1)) return "cancel";
+        return targets(host, level, input, decay == 1, null, null, source, chance, center);
+    }
+
     static String dragon(LiveHost host, byte[] data, int length) {
         var level = LiveHost.captured(host);
         int header = Integer.BYTES + MobSnapshot.LENGTH;

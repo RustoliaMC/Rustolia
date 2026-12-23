@@ -16,6 +16,7 @@ impl Tracker {
         session: &mut Session<'_>,
         player: &Player,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.visible.clear();
             return Ok(());
@@ -26,7 +27,7 @@ impl Tracker {
         for p in session.world.paintings(session.tracking_view()) {
             let mut pose = p.pose;
             pose.pos = p.pos.map(f64::from);
-            if !range.contains(player.pose.pos, pose.pos, distance) {
+            if hidden.contains(&p.uuid) || !range.contains(player.pose.pos, pose.pos, distance) {
                 continue;
             }
             current.insert(p.id, p.uuid);

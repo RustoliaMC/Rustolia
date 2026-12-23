@@ -53,6 +53,7 @@ pub(crate) fn create_explosion(
     power: f32,
     set_fire: i32,
     break_blocks: i32,
+    source: Option<rustolia::play::PluginExplosionSource>,
 ) -> Option<i32> {
     if !matches!(set_fire, 0 | 1) || !matches!(break_blocks, 0 | 1) {
         return None;
@@ -68,7 +69,7 @@ pub(crate) fn create_explosion(
             return None;
         }
     }
-    match world.plugin_create_explosion(pos, power, set_fire == 1, break_blocks == 1) {
+    match world.plugin_create_explosion(pos, power, set_fire == 1, break_blocks == 1, source) {
         Ok(exploded) => Some(i32::from(exploded)),
         Err(WrongOwner) => Some(-2),
         Err(Unavailable) => None,

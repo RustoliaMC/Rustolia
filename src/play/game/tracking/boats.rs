@@ -190,6 +190,7 @@ impl Tracker {
         peers: &super::Tracker,
         mobs: &crate::play::game::mobs::Tracker,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if !player.client_load.ready() {
             self.ready = false;
             return Ok(());
@@ -198,7 +199,7 @@ impl Tracker {
         let boats = session.world.boat_snapshot(view);
         let mut visible = BTreeMap::new();
         for boat in boats {
-            if !view.visible(boat.pose.chunk()) {
+            if hidden.contains(&boat.uuid) || !view.visible(boat.pose.chunk()) {
                 continue;
             }
             let mut seats = boat.passengers();

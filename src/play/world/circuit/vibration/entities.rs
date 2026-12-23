@@ -123,7 +123,11 @@ impl Simulation {
                 id: Some(source.uuid),
                 ..Source::default()
             },
-            BlastSource::Block { .. } | BlastSource::Pillar | BlastSource::Plugin { .. } => {
+            BlastSource::Plugin { source: Some(actor), .. } => Source {
+                id: Some(actor.uuid),
+                ..Source::default()
+            },
+            BlastSource::Block { .. } | BlastSource::Pillar | BlastSource::Plugin { source: None, .. } => {
                 Source::default()
             }
         };

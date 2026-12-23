@@ -29,6 +29,53 @@ fn float(fields: &Compound, key: &str, default: f32) -> io::Result<f32> {
 }
 
 impl Settings {
+    pub(super) fn tuning(&self, radius: f32) -> CloudTuning {
+        CloudTuning {
+            radius,
+            radius_on_use: self.on_use,
+            radius_per_tick: self.per_tick,
+            duration: self.duration,
+            duration_on_use: self.duration_on_use,
+            wait: self.wait,
+            delay: self.delay,
+        }
+    }
+
+    pub(super) fn from_state(state: &mut Cloud) -> Self {
+        let defaults = state.tuning();
+        let mut settings = Self {
+            duration: defaults.duration,
+            wait: defaults.wait,
+            delay: defaults.delay,
+            duration_on_use: defaults.duration_on_use,
+            per_tick: defaults.radius_per_tick,
+            on_use: defaults.radius_on_use,
+            particle: None,
+            victims: state.take_victims().collect(),
+        };
+        if state.breath.is_some() {
+            settings.particle = Some(Tag::String("minecraft:dragon_breath".into()));
+        }
+        settings
+    }
+
+    pub(super) fn update(&mut self, state: &mut Cloud, tuning: CloudTuning) {
+        state.radius = tuning.radius;
+        self.duration = tuning.duration;
+        self.wait = tuning.wait;
+        self.delay = tuning.delay;
+        self.duration_on_use = tuning.duration_on_use;
+        self.per_tick = tuning.radius_per_tick;
+        self.on_use = tuning.radius_on_use;
+    }
+
+    pub(super) fn update_particle(&mut self, particle: Compound, registry: &RegistrySnapshot) {
+        let previous = self.particle.replace(Tag::Compound(particle));
+        if self.particle(registry).is_err() {
+            self.particle = previous;
+        }
+    }
+
     pub(super) fn particle(&self, registry: &RegistrySnapshot) -> io::Result<Option<Vec<u8>>> {
         let Some(tag) = &self.particle else {
             return Ok(None);
@@ -53,7 +100,7 @@ impl Settings {
             .ok_or_else(|| invalid("unsupported cloud particle"))
     }
 
-    pub(super) fn save(&self, cloud: &Resident, fields: &mut Compound) {
+    pub(super) fn save(&self, cloud: &Resident, fields: &mut Compound) -> io::Result<()> {
         let state = &cloud.state;
         for (key, value) in [
             ("Age", state.age),
@@ -77,6 +124,15 @@ impl Settings {
         }
         if let Some(extra) = &state.lingering {
             fields.insert("potion_contents", Tag::Compound(extra.bottle.fields()));
+        } else if let Some(breath) = state.breath {
+            fields.insert("potion_contents", Tag::Compound(Cloud::effect_contents(dragon::damage(breath))?));
+            let kind = match breath {
+                Breath::Fireball => "fireball",
+                Breath::Flame => "flame",
+            };
+            fields.insert("Rustolia.Breath", Tag::String(kind.into()));
+        } else if let Some(effects) = &state.custom {
+            fields.insert("potion_contents", Tag::Compound(Cloud::effect_contents(effects)?));
         } else if let Some(name) = &cloud.potion {
             fields.insert(
                 "potion_contents",
@@ -87,6 +143,7 @@ impl Settings {
                 ),
             );
         }
+        Ok(())
     }
 
     fn adjust(state: &mut Cloud, delta: f32) -> bool {
@@ -99,7 +156,7 @@ impl Settings {
 
     pub(super) fn tick(&mut self, state: &mut Cloud) -> Step {
         state.age = state.age.saturating_add(1);
-        if self.duration != -1 && state.age - self.wait >= self.duration {
+        if self.duration != -1 && i64::from(state.age) - i64::from(self.wait) >= i64::from(self.duration) {
             return Step::Discard;
         }
         state.waiting = state.age < self.wait;
@@ -156,12 +213,7 @@ impl Resident {
         };
         let age = int("Age", 0)?;
         let scale = float(fields, "potion_duration_scale", 1.)?;
-        if age < 0
-            || scale < 0.
-            || settings.wait < 0
-            || settings.duration < -1
-            || settings.delay < 0
-        {
+        if age < 0 || scale < 0. {
             return Err(invalid("invalid cloud timing"));
         }
         let mut contents = match fields.get("potion_contents") {
@@ -198,8 +250,19 @@ impl Resident {
         } else {
             Bottle::parse(&contents, None).ok_or_else(|| invalid("invalid cloud potion"))?
         };
-        let potion = bottle.base.clone();
-        let mut state = Cloud::lingering(bottle, scale);
+        let breath = match fields.get("Rustolia.Breath") {
+            None => None,
+            Some(Tag::String(kind)) if *kind == "fireball" => Some(Breath::Fireball),
+            Some(Tag::String(kind)) if *kind == "flame" => Some(Breath::Flame),
+            _ => return Err(invalid("invalid dragon cloud origin")),
+        };
+        let potion = breath.map(|b| b.potion().to_owned()).or_else(|| bottle.base.clone());
+        let mut state = if let Some(breath) = breath {
+            Cloud::dragon(breath)
+        } else {
+            Cloud::lingering(bottle, scale)
+        };
+        state.duration_scale = scale;
         state.age = age;
         state.radius = float(fields, "Radius", 3.)?.clamp(0., 32.);
         Ok(Self {
@@ -260,5 +323,49 @@ fn cloud_wait_growth_reapplication_and_expiry() -> io::Result<()> {
     }
     assert!(settings.eligible(39));
     assert_eq!(settings.tick(state), Step::Discard);
+    Ok(())
+}
+
+#[test]
+fn cloud_listener_tuning_survives_checkpoint_and_keeps_existing_victim_deadlines() -> io::Result<()> {
+    let uuid = [17, 17, 17, 17, 17, 17, 0x41, 17, 0x81, 17, 17, 17, 17, 17, 17, 17];
+    let mut cloud = Resident {
+        id: 42,
+        uuid,
+        pos: [9., 64., 9.],
+        shooter: None,
+        potion: Some("minecraft:swiftness".into()),
+        state: Cloud::default(),
+        settings: None,
+    };
+    for _ in 0..10 {
+        cloud.state.tick();
+    }
+    assert_eq!(cloud.state.applied(90), Step::Apply);
+    let mut settings = Settings::from_state(&mut cloud.state);
+    let tuning = CloudTuning {
+        radius: 6.,
+        radius_on_use: -0.25,
+        radius_per_tick: 0.125,
+        duration: 850,
+        duration_on_use: -2,
+        wait: 5,
+        delay: 35,
+    };
+    settings.update(&mut cloud.state, tuning);
+    assert!(!settings.eligible(90));
+    assert_eq!(settings.applied(&mut cloud.state, 91), Step::Apply);
+    assert_eq!(settings.tuning(cloud.state.radius).radius, 5.75);
+    assert_eq!(settings.tuning(cloud.state.radius).duration, 848);
+    cloud.settings = Some(settings);
+    let saved = cloud.save()?;
+    let restored = Resident::load(43, &saved)?;
+    let settings = restored.settings.unwrap();
+    assert_eq!(settings.tuning(restored.state.radius), CloudTuning {
+        radius: 5.75,
+        duration: 848,
+        ..tuning
+    });
+    assert!(settings.eligible(90));
     Ok(())
 }

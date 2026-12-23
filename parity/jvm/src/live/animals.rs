@@ -2,7 +2,7 @@
 use super::{Frame, LiveAccess, live_access};
 use crate::commands::Dispatch;
 use rustolia::play::{
-    BottleImpact, CloudApplyEvent, CloudApplyEvents, EggHatchEvent, EggHatchEvents, HitMob,
+    BottleImpact, CloudApplyEvent, CloudApplyEvents, CloudApplyReply, CloudTuning, EggHatchEvent, EggHatchEvents, HitMob,
     LoveEvent, LoveEvents, LoveReply, PotionHit, PotionSplashEvent, PotionSplashEvents,
     PotionSplashReply, ProjectileHitEvents, TargetHitEvents, XpBottleEvents,
 };
@@ -1381,7 +1381,7 @@ fn splash(
         57
     };
     let line = frame.event_reply(&live.players, callback, sender, action, data)?;
-    let mut fields = line.strip_prefix("splash ")?.split(' ');
+    let mut fields = line.strip_prefix("splash ")?.split(' ').peekable();
     let mut reply = PotionSplashReply {
         water: fields.next()?.parse().ok()?,
         potion: fields.next()?.parse().ok()?,
@@ -1389,6 +1389,11 @@ fn splash(
     };
     if event.cloud.is_some() {
         reply.create_cloud = fields.next()?.parse::<bool>().ok()? && reply.potion;
+        if reply.create_cloud && fields.peek().is_some_and(|field| field.starts_with("cloud:")) {
+            let (tuning, particle) = cloud_edit(fields.next()?)?;
+            reply.cloud_tuning = Some(tuning);
+            reply.cloud_particle = particle;
+        }
     }
     for (id, _) in event.players {
         let scale: f64 = fields.next()?.parse().ok()?;
@@ -1493,11 +1498,37 @@ pub(super) fn applying(callback: Dispatch) -> CloudApplyEvents {
     Arc::new(move |event| apply(event, callback))
 }
 
-fn apply(event: CloudApplyEvent, callback: Dispatch) -> Option<Vec<i32>> {
+fn cloud_edit(edit: &str) -> Option<(CloudTuning, Option<rustolia::nbt::Compound>)> {
+    let mut fields = edit.strip_prefix("cloud:")?.split(':');
+    let mut float = || fields.next()?.parse::<f32>().ok().filter(|n| n.is_finite());
+    let tuning = CloudTuning {
+        radius: float()?.clamp(0., 32.),
+        radius_on_use: float()?,
+        radius_per_tick: float()?,
+        duration: fields.next()?.parse().ok()?,
+        duration_on_use: fields.next()?.parse().ok()?,
+        wait: fields.next()?.parse().ok()?,
+        delay: fields.next()?.parse().ok()?,
+    };
+    let particle = if let Some(hex) = fields.next() {
+        if hex.len() > 4096 || hex.len() % 2 != 0 {
+            return None;
+        }
+        let bytes: Vec<_> = hex.as_bytes().chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+            .collect::<Option<_>>()?;
+        Some(rustolia::nbt::snbt::compound(std::str::from_utf8(&bytes).ok()?).ok()?)
+    } else {
+        None
+    };
+    fields.next().is_none().then_some((tuning, particle))
+}
+
+fn apply(event: CloudApplyEvent, callback: Dispatch) -> Option<CloudApplyReply> {
     let live = live_access()?;
     let [x, _, z] = event.cloud.pos;
     let pos = rustolia::region::ChunkPos::new(x.floor() as i32 >> 4, z.floor() as i32 >> 4);
-    if event.players.len() > MAX_TARGETS || event.chunk.pos() != pos {
+    if event.targets.len() > MAX_TARGETS || event.chunk.pos() != pos {
         return None;
     }
     let frame = Frame::in_world(
@@ -1527,14 +1558,14 @@ fn apply(event: CloudApplyEvent, callback: Dispatch) -> Option<Vec<i32>> {
         })
         .and_then(|player| i32::try_from(player.id()).ok())
         .unwrap_or(-1);
-    let mut data = Vec::with_capacity(75 + 4 * event.players.len());
+    let mut data = Vec::with_capacity(103 + 4 * event.targets.len());
     data.extend(event.cloud.id.to_be_bytes());
     data.extend(event.cloud.uuid);
     for coord in event.cloud.pos {
         data.extend(coord.to_be_bytes());
     }
     data.extend(event.age.to_be_bytes());
-    data.extend(event.radius.to_be_bytes());
+    data.extend(event.tuning.radius.to_be_bytes());
     let potion = if event.potion.is_empty() {
         u32::MAX
     } else {
@@ -1546,7 +1577,7 @@ fn apply(event: CloudApplyEvent, callback: Dispatch) -> Option<Vec<i32>> {
             | (u8::from(event.dragon_breath) << 1)
             | (u8::from(event.creeper) << 2)
             | (u8::from(custom && !event.creeper) << 3)
-            | (u8::from(event.custom_color.is_some()) << 4),
+            | (u8::from(event.custom_color.is_some()) << 4) | 64,
     );
     if let Some(uuid) = event.shooter {
         data.extend(uuid);
@@ -1571,14 +1602,45 @@ fn apply(event: CloudApplyEvent, callback: Dispatch) -> Option<Vec<i32>> {
             );
         }
     }
-    data.extend((event.players.len() as u16).to_be_bytes());
-    for id in event.players {
+    for n in [event.tuning.radius_on_use, event.tuning.radius_per_tick] {
+        data.extend(n.to_be_bytes());
+    }
+    for n in [event.tuning.duration, event.tuning.duration_on_use, event.tuning.wait, event.tuning.delay] {
+        data.extend(n.to_be_bytes());
+    }
+    let particle = event.particle.unwrap_or_default();
+    if particle.len() > 1024 {
+        return None;
+    }
+    data.extend((particle.len() as u16).to_be_bytes());
+    data.extend(particle);
+    data.extend((event.targets.len() as u16).to_be_bytes());
+    for id in event.targets {
         data.extend(id.to_be_bytes());
     }
     let line = frame.event_reply(&live.players, callback, sender, 61, data)?;
     let mut fields = line.split(' ');
-    if fields.next()? != "targets" {
+    let decision = fields.next()?;
+    let mut reply = CloudApplyReply {
+        targets: Vec::new(),
+        cancelled: decision == "cancel",
+        removed: decision == "remove",
+        tuning: None,
+        particle: None,
+    };
+    if !matches!(decision, "targets" | "cancel" | "remove") {
         return None;
     }
-    fields.map(|field| field.parse().ok()).collect()
+    for field in fields {
+        if field.starts_with("cloud:") && reply.tuning.is_none() {
+            let (tuning, particle) = cloud_edit(field)?;
+            reply.tuning = Some(tuning);
+            reply.particle = particle;
+        } else if !reply.cancelled && !reply.removed && reply.targets.len() < MAX_TARGETS {
+            reply.targets.push(field.parse().ok()?);
+        } else {
+            return None;
+        }
+    }
+    Some(reply)
 }

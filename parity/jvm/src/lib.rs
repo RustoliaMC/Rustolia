@@ -434,9 +434,40 @@ pub extern "C" fn rustolia_plugin_api_create_explosion(
     power: f32,
     set_fire: i32,
     break_blocks: i32,
+    source_id: i32,
+    source_high: i64,
+    source_low: i64,
+    source_flags: i32,
+    cause_id: i32,
+    cause_high: i64,
+    cause_low: i64,
 ) -> i32 {
     plugins::ffi(|| {
-        api_bridge::world::create_explosion(dimension, [x, y, z], power, set_fire, break_blocks)
+        if source_id < 0 || cause_id < 0 || source_flags & !3 != 0 {
+            return None;
+        }
+        let mut uuid = [0; 16];
+        uuid[..8].copy_from_slice(&source_high.to_be_bytes());
+        uuid[8..].copy_from_slice(&source_low.to_be_bytes());
+        let mut cause_uuid = [0; 16];
+        cause_uuid[..8].copy_from_slice(&cause_high.to_be_bytes());
+        cause_uuid[8..].copy_from_slice(&cause_low.to_be_bytes());
+        if (source_id == 0) != (uuid == [0; 16])
+            || (cause_id == 0) != (cause_uuid == [0; 16])
+            || source_id == 0 && (source_flags != 0 || cause_id != 0)
+        {
+            return None;
+        }
+        let source = (source_id != 0).then_some(rustolia::play::PluginExplosionSource {
+            id: source_id,
+            uuid,
+            exclude: source_flags & 1 != 0,
+            tnt: source_flags & 2 != 0,
+            causing: (cause_id != 0).then_some((cause_id, cause_uuid)),
+            actor: None,
+            cause_actor: None,
+        });
+        api_bridge::world::create_explosion(dimension, [x, y, z], power, set_fire, break_blocks, source)
     })
 }
 

@@ -27,8 +27,8 @@ final class PlayerVisibility {
     private static final int CAN_SEE = 0, DEFAULT = 1, SET_DEFAULT = 2, INVERT = 3;
     private static final int IS_LISTED = 4, SET_LISTED = 5, SET_ORDER = 6;
     private final LiveHost host;
-    private final MethodHandle action, mobAction, observer;
-    private final Set<UUID> hiddenMobs = new HashSet<>();
+    private final MethodHandle action, entityAction, observer;
+    private final Set<UUID> hiddenEntities = new HashSet<>();
     private final ComponentWriter components;
     private final Map<Plugin, WeakReference<Plugin>> plugins = Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<Integer, Viewer> viewers = new HashMap<>();
@@ -36,7 +36,7 @@ final class PlayerVisibility {
     private static final class Viewer {
         final Player player;
         final Map<Integer, Set<WeakReference<Plugin>>> inverted = new HashMap<>();
-        final Map<UUID, Set<WeakReference<Plugin>>> mobs = new HashMap<>();
+        final Map<UUID, Set<WeakReference<Plugin>>> entities = new HashMap<>();
 
         Viewer(Player player) {
             this.player = player;
@@ -47,7 +47,7 @@ final class PlayerVisibility {
         this.host = host;
         action = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_visibility"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
-        mobAction = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_mob_visibility"),
+        entityAction = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_mob_visibility"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT));
         observer = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_tracked_by"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG));
@@ -116,7 +116,7 @@ final class PlayerVisibility {
         new PlayerListDisplay(id, this, components).attach(player);
         synchronized (viewers) {
             viewers.put(id, new Viewer(player));
-            for (var uuid : hiddenMobs) mark(id, uuid, false);
+            for (var uuid : hiddenEntities) mark(id, uuid, false);
         }
     }
 
@@ -137,15 +137,15 @@ final class PlayerVisibility {
 
     private boolean canSee(Player player, int id, Entity target) {
         if (target == player) return true;
-        if (Objects.requireNonNull(target) instanceof org.bukkit.entity.Mob) {
+        if (!(Objects.requireNonNull(target) instanceof Player)) {
             var uuid = target.getUniqueId();
             synchronized (viewers) {
                 var viewer = viewers.get(id);
                 return viewer != null && viewer.player == player
-                    && hiddenMobs.contains(uuid) == viewer.mobs.containsKey(uuid);
+                    && hiddenEntities.contains(uuid) == viewer.entities.containsKey(uuid);
             }
         }
-        if (!(target instanceof Player other)) return host.ownsEntity(target);
+        var other = (Player) target;
         int key = other.getEntityId();
         synchronized (viewers) {
             var subject = viewers.get(key);
@@ -168,11 +168,11 @@ final class PlayerVisibility {
 
     private Void change(Player player, int id, WeakReference<Plugin> reference, Entity entity, boolean show) {
         if (entity == null) throw new IllegalArgumentException(show ? "Entity show cannot be null" : "Entity hidden cannot be null");
-        if (entity instanceof org.bukkit.entity.Mob mob) {
-            changeMob(player, id, reference, mob, show);
+        if (!(entity instanceof Player other)) {
+            changeEntity(player, id, reference, entity, show);
             return null;
         }
-        if (entity == player || !(entity instanceof Player other)) return null;
+        if (entity == player) return null;
         int target = other.getEntityId();
         synchronized (viewers) {
             var viewer = viewers.get(id);
@@ -221,7 +221,7 @@ final class PlayerVisibility {
 
     private boolean mark(int id, UUID uuid, boolean visible) {
         try {
-            return (int) mobAction.invokeExact(id, uuid.getMostSignificantBits(),
+            return (int) entityAction.invokeExact(id, uuid.getMostSignificantBits(),
                 uuid.getLeastSignificantBits(), visible ? 1 : 0) == 1;
         } catch (Throwable error) {
             throw new IllegalStateException(error);
@@ -230,7 +230,7 @@ final class PlayerVisibility {
 
     boolean mobDefault(UUID uuid) {
         synchronized (viewers) {
-            return !hiddenMobs.contains(uuid);
+            return !hiddenEntities.contains(uuid);
         }
     }
 
@@ -239,10 +239,10 @@ final class PlayerVisibility {
         var uuid = mob.getUniqueId();
         var changed = Collections.newSetFromMap(new IdentityHashMap<Player, Boolean>());
         synchronized (viewers) {
-            if (!(visible ? hiddenMobs.remove(uuid) : hiddenMobs.add(uuid))) return;
+            if (!(visible ? hiddenEntities.remove(uuid) : hiddenEntities.add(uuid))) return;
             for (var entry : viewers.entrySet()) {
                 var viewer = entry.getValue();
-                if (viewer.mobs.remove(uuid) == null && mark(entry.getKey(), uuid, visible)) {
+                if (viewer.entities.remove(uuid) == null && mark(entry.getKey(), uuid, visible)) {
                     changed.add(viewer.player);
                 }
             }
@@ -252,20 +252,20 @@ final class PlayerVisibility {
         }
     }
 
-    private void changeMob(Player player, int id, WeakReference<Plugin> reference,
-                           org.bukkit.entity.Mob mob, boolean show) {
-        var uuid = mob.getUniqueId();
+    private void changeEntity(Player player, int id, WeakReference<Plugin> reference,
+                              Entity entity, boolean show) {
+        var uuid = entity.getUniqueId();
         synchronized (viewers) {
             var viewer = viewers.get(id);
             if (viewer == null || viewer.player != player) return;
-            var set = viewer.mobs.get(uuid);
-            if (show == hiddenMobs.contains(uuid)) {
+            var set = viewer.entities.get(uuid);
+            if (show == hiddenEntities.contains(uuid)) {
                 if (set != null) {
                     set.add(reference);
                     return;
                 }
                 if (!mark(id, uuid, show)) return;
-                viewer.mobs.computeIfAbsent(uuid, ignored -> new HashSet<>()).add(reference);
+                viewer.entities.computeIfAbsent(uuid, ignored -> new HashSet<>()).add(reference);
             } else {
                 if (set == null || !set.contains(reference)) return;
                 if (set.size() > 1) {
@@ -273,10 +273,10 @@ final class PlayerVisibility {
                     return;
                 }
                 if (!mark(id, uuid, show)) return;
-                viewer.mobs.remove(uuid);
+                viewer.entities.remove(uuid);
             }
         }
-        notify(player, mob, show);
+        notify(player, entity, show);
     }
 
     private void notify(Player viewer, Entity target, boolean visible) {

@@ -34,7 +34,7 @@ impl Resident {
             );
         }
         if let Some(settings) = &self.settings {
-            settings.save(self, &mut fields);
+            settings.save(self, &mut fields)?;
             return Ok(fields);
         }
         if self.state.custom.is_some() {
@@ -87,6 +87,9 @@ impl Resident {
         entity: &EntityRecord,
         shooter: Option<[u8; 16]>,
     ) -> io::Result<Self> {
+        if fields.get("Rustolia.Breath").is_some() {
+            return Self::configured(id, fields, entity, shooter);
+        }
         let Ok(state) = Cloud::load(fields) else {
             return Self::configured(id, fields, entity, shooter);
         };

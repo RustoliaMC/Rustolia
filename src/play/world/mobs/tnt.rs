@@ -233,6 +233,9 @@ impl Simulation {
             .map(|(_, v)| v)
         {
             for t in group {
+                if !gust.affects(t.id, t.uuid) {
+                    continue;
+                }
                 // ServerExplosion uses the feet for this entity's direction.
                 if let Some(delta) = gust.scaled_impulse(t.pose.pos, t.pose.pos, t.body(), factor) {
                     crate::drops::motion::push(&mut t.pose.motion, delta);

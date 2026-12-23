@@ -780,6 +780,7 @@ impl Simulation {
                 flow,
                 center,
                 farming::blast::BlastSource::Plugin {
+                    source: None,
                     sulfur_cube: Some(cube.id),
                     radius: explosion.power as f32,
                     fire: explosion.causes_fire,

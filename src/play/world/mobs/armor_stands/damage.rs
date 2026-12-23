@@ -358,6 +358,9 @@ impl Simulation {
                 .collect::<Vec<_>>()
         };
         for mut stand in candidates {
+            if !gust.affects(stand.id, stand.uuid) {
+                continue;
+            }
             if stand.appearance.invisible || stand.appearance.marker() {
                 continue;
             }

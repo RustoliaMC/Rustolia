@@ -3,7 +3,7 @@
 use super::*;
 use crate::brewing::Effect;
 use crate::effects::{splash_intensity, water_bottle_contact};
-use crate::play::events::{CloudProposal, PotionSplashEvent, PotionSplashEvents};
+use crate::play::events::{CloudProposal, CloudTuning, PotionSplashEvent, PotionSplashEvents};
 use crate::thrown::Thrown;
 use std::sync::atomic::Ordering;
 
@@ -23,6 +23,7 @@ pub(in crate::play) enum PotionDose {
     Cloud {
         radius: f32,
         duration_scale: f32,
+        approved: bool,
     },
 }
 
@@ -52,16 +53,16 @@ impl PlayerEntities {
         water: bool,
         event: Option<(&PotionSplashEvents, PotionSplashEvent)>,
         cloud: Option<CloudProposal>,
-    ) -> (bool, bool, bool) {
+    ) -> (bool, bool, bool, Option<CloudTuning>, Option<crate::nbt::Compound>) {
         let lingering = cloud.is_some();
         let point = shot.pose.pos;
         let Some(region) = live.owner(shot.pose.chunk()) else {
-            return (false, false, false);
+            return (false, false, false, None, None);
         };
         if !live.owns(shot.pose.chunk())
             || lingering != (shot.item.id == "minecraft:lingering_potion")
         {
-            return (false, false, false);
+            return (false, false, false, None, None);
         }
         let shooter = self.shot_player(shot.owner, live);
         let players = self.peers.upgrade();
@@ -116,7 +117,7 @@ impl PlayerEntities {
         candidates.retain(|_, c| {
             !c.entity.is_retired() && c.entity.attached_chunk().is_some_and(|pos| live.owns(pos))
         });
-        let mut approved = (true, true, lingering && !effects.is_empty());
+        let mut approved = (true, true, lingering && !effects.is_empty(), None, None);
         if let Some((callback, mut event)) = event {
             event.cloud = cloud;
             event.players = candidates
@@ -132,6 +133,8 @@ impl PlayerEntities {
                 reply.water,
                 reply.potion,
                 lingering && reply.potion && reply.create_cloud,
+                reply.cloud_tuning,
+                reply.cloud_particle,
             );
             // Only original candidates can be affected, at most once each.
             let scales: BTreeMap<_, _> = reply.players.into_iter().collect();

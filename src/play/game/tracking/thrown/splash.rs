@@ -113,6 +113,7 @@ fn splash_level_events_use_block_radius_once_even_without_pairing() -> io::Resul
                     center,
                     (301, position),
                     shots,
+                    |_| false,
                     |kind, data| {
                         packets.push((kind, data.to_vec()));
                         Ok(())

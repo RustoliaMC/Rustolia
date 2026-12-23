@@ -1443,7 +1443,7 @@ impl Simulation {
                             let separate = water
                                 && matches!(contact, Contact::Block(..))
                                 && self.water_bottle_events.is_some();
-                            let (allow_water, mut allow_potion, mut create_cloud) =
+                            let (allow_water, mut allow_potion, mut create_cloud, mut tuning, mut particle) =
                                 self.players.splash(
                                     shot,
                                     if separate { &[] } else { effects },
@@ -1476,7 +1476,7 @@ impl Simulation {
                                 // Rebuild both the owner snapshot and live player
                                 // candidates, even after a water veto. A second
                                 // pass must never enqueue another extinguish.
-                                (_, allow_potion, create_cloud) = self.players.splash(
+                                (_, allow_potion, create_cloud, tuning, particle) = self.players.splash(
                                     shot,
                                     effects,
                                     live,
@@ -1486,7 +1486,7 @@ impl Simulation {
                                 );
                             }
                             if create_cloud && let Some(cloud) = cloud {
-                                self.start_cloud(live, shot, cloud)?;
+                                self.start_cloud(live, shot, cloud, tuning, particle)?;
                             }
                             if !allow_water && !allow_potion {
                                 // A vetoed impact removes the tracked entity without

@@ -24,6 +24,7 @@ impl Tracker {
         id: i32,
         player: &Player,
         settings: &PlaySettings,
+        hidden: &std::collections::HashSet<[u8; 16]>,
     ) -> io::Result<()> {
         if self.known.is_empty() && self.nearby.is_empty() && player.life.rockets.is_empty() {
             return Ok(());
@@ -37,6 +38,9 @@ impl Tracker {
             .chain(std::iter::once((id, player.life.rockets.as_slice())));
         for (owner, rockets) in active {
             for rocket in rockets {
+                if hidden.contains(&rocket.uuid) {
+                    continue;
+                }
                 let [x, _, z] = rocket.pose.pos;
                 if owner != id
                     && (x - player.pose.pos[0]).powi(2) + (z - player.pose.pos[2]).powi(2)

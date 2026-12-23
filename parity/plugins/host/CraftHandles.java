@@ -335,7 +335,8 @@ final class CraftHandles {
         var minY = world.getMinHeight();
         // Canvas 26.3 uses an inclusive maximum, Bukkit uses an exclusive maximum.
         var maxY = world.getMaxHeight() - 1;
-        var random = RandomSource.create();
+        RandomSource random = new net.minecraft.world.level.levelgen.ThreadSafeLegacyRandomSource(
+            net.minecraft.world.level.levelgen.RandomSupport.generateUniqueSeed());
         var registries = CraftRegistry.getMinecraftRegistry();
         var dimensionType = registries == null ? null
             : registries.lookup(Registries.DIMENSION_TYPE).flatMap(registry -> registry.get(typeKey)).orElse(null);
@@ -427,6 +428,7 @@ final class CraftHandles {
             case "recipeAccess" -> server == null ? null : server.getRecipeManager();
             case "isClientSide", "isDebug" -> false;
             case "getRandom" -> random;
+            case "damageSources" -> new net.minecraft.world.damagesource.DamageSources(registries);
             case "paperConfig" -> lootConfig;
             case "enabledFeatures" -> net.minecraft.world.flag.FeatureFlags.VANILLA_SET;
             case "getDifficulty" -> net.minecraft.world.Difficulty.valueOf(world.getDifficulty().name());

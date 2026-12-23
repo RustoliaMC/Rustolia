@@ -18,6 +18,7 @@ impl Tracker {
         player: &Player,
         settings: &PlaySettings,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.ready = false;
             return Ok(());
@@ -31,6 +32,7 @@ impl Tracker {
             .world
             .tnt_snapshot(view)
             .into_iter()
+            .filter(|(t, ..)| !hidden.contains(&t.uuid))
             .filter(|(t, ..)| range.contains(player.pose.pos, t.pose.pos, view.radius as u8))
             .map(|row| (row.0.id, row))
             .collect();

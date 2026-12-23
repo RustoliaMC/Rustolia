@@ -168,6 +168,22 @@ impl Cloud {
         })
     }
 
+    pub(crate) fn take_victims(&mut self) -> impl Iterator<Item = (i32, i32)> {
+        std::mem::take(&mut self.victims).into_iter()
+    }
+
+    pub(crate) fn tuning(&self) -> crate::play::CloudTuning {
+        crate::play::CloudTuning {
+            radius: self.radius,
+            radius_on_use: if self.breath.is_some() { 0. } else { PER_USE },
+            radius_per_tick: self.per_tick(),
+            duration: self.duration(),
+            duration_on_use: 0,
+            wait: self.wait(),
+            delay: REAPPLY,
+        }
+    }
+
     fn wait(&self) -> i32 {
         if self.breath.is_some() { 20 } else { WAIT }
     }
@@ -288,26 +304,30 @@ impl Cloud {
         } else if let Some(contents) = &self.lingering {
             fields.insert("potion_contents", Tag::Compound(contents.bottle.fields()));
         } else if let Some(custom) = &self.custom {
-            let mut effects = Vec::with_capacity(custom.len());
-            for effect in custom.iter() {
-                let instance = Instance {
-                    kind: Kind::lookup(&effect.effect)
-                        .ok_or_else(|| invalid("unknown cloud effect"))?,
-                    layers: vec![Details {
-                        duration: effect.duration,
-                        amplifier: effect.amplifier,
-                        ambient: effect.ambient,
-                        visible: effect.visible,
-                        icon: effect.icon,
-                    }],
-                };
-                effects.push(Tag::Compound(instance.to_nbt()));
-            }
-            let mut contents = Compound::new();
-            contents.insert("custom_effects", Tag::List(effects));
+            let contents = Self::effect_contents(custom)?;
             fields.insert("potion_contents", Tag::Compound(contents));
         }
         Ok(())
+    }
+
+    pub(crate) fn effect_contents(effects: &[Effect]) -> io::Result<Compound> {
+        let effects = effects.iter().map(|effect| {
+            let instance = Instance {
+                kind: Kind::lookup(&effect.effect)
+                    .ok_or_else(|| invalid("unknown cloud effect"))?,
+                layers: vec![Details {
+                    duration: effect.duration,
+                    amplifier: effect.amplifier,
+                    ambient: effect.ambient,
+                    visible: effect.visible,
+                    icon: effect.icon,
+                }],
+            };
+            Ok(Tag::Compound(instance.to_nbt()))
+        }).collect::<io::Result<_>>()?;
+        let mut contents = Compound::new();
+        contents.insert("custom_effects", Tag::List(effects));
+        Ok(contents)
     }
 
     /// Neither the waiting metadata flag nor session-local victim identities

@@ -217,7 +217,7 @@ impl Simulation {
         });
         for c in self.all_crystals() {
             let key = c.pose.chunk();
-            if (chain || !c.invulnerable)
+            if gust.affects(c.id, c.uuid) && (chain || !c.invulnerable)
                 && live.owns(key)
                 && gust.loaded(key)
                 && (0..3)

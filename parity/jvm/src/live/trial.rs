@@ -65,6 +65,15 @@ pub(super) fn vault(callback: Dispatch) -> VaultEvents {
                     }
                     data.push(event.loot_table.len().try_into().ok()?);
                     data.extend(event.loot_table.as_bytes());
+                    let world = live.dimension(frame.dimension())?;
+                    let definition = world.plugin_loot_table_definition(&event.loot_table)
+                        .map(|definition| definition.to_string())
+                        .unwrap_or_default();
+                    if definition.len() > 256 * 1024 - data.len() - 6 {
+                        return None;
+                    }
+                    data.extend((definition.len() as u32).to_be_bytes());
+                    data.extend(definition.as_bytes());
                 } else if event.items.len() > 1 || event.player.is_some() {
                     return None;
                 }

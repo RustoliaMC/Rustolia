@@ -335,8 +335,12 @@ impl Simulation {
             let Some((damage, _)) = gust.impact(pos, pos, d.body(), 1.) else {
                 continue;
             };
+            let target = d.target()?;
+            if !gust.affects(target.entity, target.uuid) {
+                continue;
+            }
             if self
-                .decoration_event(chunks, d.target()?, 6, -1, 0, damage, None)
+                .decoration_event(chunks, target, 6, -1, 0, damage, None)
                 .is_some()
             {
                 let contents = d.displayed();

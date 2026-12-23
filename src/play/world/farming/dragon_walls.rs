@@ -188,6 +188,7 @@ fn approve(
         chunks.entry(key).or_insert_with(|| chunk.clone());
     }
     let (edited, fraction) = hook(crate::play::events::EntityExplodeEvent {
+        plugin_source: false,
         fireball: None,
         tnt: None,
         creeper: None,

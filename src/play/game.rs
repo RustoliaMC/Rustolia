@@ -2207,7 +2207,7 @@ fn run_session(
                 )?;
                 tracker
                     .boosts
-                    .sync(conn, registry, slot.id, &player, settings)?;
+                    .sync(conn, registry, slot.id, &player, settings, &slot.visibility.hidden_mobs())?;
                 for packet in slot.chat_inbox.try_iter() {
                     session.deliver_chat(&packet)?;
                 }

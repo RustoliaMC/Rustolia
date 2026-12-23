@@ -503,30 +503,42 @@ final class RustWorld {
             case "spawnEntity", "spawn" -> spawn(method, args);
             case "createExplosion" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 var first = method.getParameterTypes()[0];
-                int powerIndex = first == Location.class ? 1 : 3;
-                if ((first != Location.class && first != double.class) || args.length > powerIndex + 3) {
-                    throw new UnsupportedOperationException(method.toString());
-                }
+                boolean sourceFirst = first == Entity.class;
                 double x, y, z;
-                if (first == Location.class) {
-                    var at = worldLocation((Location) args[0]);
-                    x = at.getX();
-                    y = at.getY();
-                    z = at.getZ();
-                } else {
+                int powerIndex;
+                Entity source;
+                if (first == double.class) {
                     x = (double) args[0];
                     y = (double) args[1];
                     z = (double) args[2];
+                    powerIndex = 3;
+                } else {
+                    var at = sourceFirst ? (Location) args[1] : worldLocation((Location) args[0]);
+                    x = at.getX();
+                    y = at.getY();
+                    z = at.getZ();
+                    powerIndex = sourceFirst ? 2 : 1;
                 }
+                source = (Entity) args[sourceFirst ? 0 : powerIndex + 3];
                 float power = (float) args[powerIndex];
                 if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
                     || !Float.isFinite(power) || power < 0) {
                     throw new IllegalArgumentException("Explosion requires finite coordinates and finite non-negative power");
                 }
-                boolean fire = args.length > powerIndex + 1 && (boolean) args[powerIndex + 1];
-                boolean blocks = args.length <= powerIndex + 2 || (boolean) args[powerIndex + 2];
-                int result = api.createExplosion(dimension, x, y, z, power, fire, blocks);
+                boolean fire = (boolean) args[powerIndex + 1];
+                boolean blocks = (boolean) args[powerIndex + 2];
+                boolean exclude = !sourceFirst || (boolean) args[5];
+                Entity previous = explosionSource.get();
+                int result;
+                try {
+                    if (source != null) explosionSource.set(source);
+                    result = api.createExplosion(dimension, x, y, z, power, fire, blocks, source, exclude);
+                } finally {
+                    if (previous == null) explosionSource.remove();
+                    else explosionSource.set(previous);
+                }
                 if (result == -2) throw new IllegalStateException("Explosion requires the destination region owner");
                 yield result == 1;
             }
@@ -1624,6 +1636,8 @@ final class RustWorld {
     private Location entityLocation(RustApiBridge.EntityView view) {
         return new Location(world, view.x(), view.y(), view.z(), view.yaw(), view.pitch());
     }
+
+    static final ThreadLocal<Entity> explosionSource = new ThreadLocal<>();
 
     Entity liveEntity(UUID uuid) {
         if (api == null) return null;

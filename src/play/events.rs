@@ -1034,15 +1034,32 @@ pub struct CloudProposal {
     pub pos: [f64; 3],
 }
 
-/// An active AreaEffectCloudApplyEvent can veto the entire application
-/// (None), or reorder and filter the local player portion. Mob handles
-/// are not exposed. Returning an empty list retains any native mob targets.
-pub type CloudApplyEvents = Arc<dyn Fn(CloudApplyEvent) -> Option<Vec<i32>> + Send + Sync>;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloudTuning {
+    pub radius: f32,
+    pub radius_on_use: f32,
+    pub radius_per_tick: f32,
+    pub duration: i32,
+    pub duration_on_use: i32,
+    pub wait: i32,
+    pub delay: i32,
+}
+
+pub struct CloudApplyReply {
+    pub targets: Vec<i32>,
+    pub cancelled: bool,
+    pub removed: bool,
+    pub tuning: Option<CloudTuning>,
+    pub particle: Option<crate::nbt::Compound>,
+}
+
+pub type CloudApplyEvents = Arc<dyn Fn(CloudApplyEvent) -> Option<CloudApplyReply> + Send + Sync>;
 
 pub struct CloudApplyEvent {
     pub cloud: CloudProposal,
     pub age: i32,
-    pub radius: f32,
+    pub tuning: CloudTuning,
+    pub particle: Option<Vec<u8>>,
     pub shooter: Option<[u8; 16]>,
     pub dragon_breath: bool,
     pub creeper: bool,
@@ -1050,7 +1067,7 @@ pub struct CloudApplyEvent {
     /// Empty for a creeper cloud or a potion with no base potion.
     pub potion: String,
     pub custom_effects: Vec<crate::brewing::Effect>,
-    pub players: Vec<i32>,
+    pub targets: Vec<i32>,
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,
 }
@@ -1326,6 +1343,8 @@ pub struct PotionSplashReply {
     pub water: bool,
     pub potion: bool,
     pub create_cloud: bool,
+    pub cloud_tuning: Option<CloudTuning>,
+    pub cloud_particle: Option<crate::nbt::Compound>,
     pub players: Vec<(i32, f64)>,
     pub extinguish: Vec<i32>,
 }
@@ -2871,8 +2890,20 @@ pub struct TntEvent {
 /// None vetoes a transition. ExplosionPrimeEvent can adjust both values.
 pub type TntEvents = Arc<dyn Fn(TntEvent) -> Option<(f32, bool)> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug)]
+pub struct PluginExplosionSource {
+    pub id: i32,
+    pub uuid: [u8; 16],
+    pub exclude: bool,
+    pub tnt: bool,
+    pub causing: Option<(i32, [u8; 16])>,
+    pub actor: Option<super::CommandDamageActor>,
+    pub cause_actor: Option<super::CommandDamageActor>,
+}
+
 /// The block phase of an entity blast, or one EnderDragon.checkWalls pass.
 pub struct EntityExplodeEvent {
+    pub plugin_source: bool,
     pub radius: f32,
     pub fireball: Option<FireballHit>,
     pub tnt: Option<TntSource>,

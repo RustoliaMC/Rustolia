@@ -25,6 +25,7 @@ impl Tracker {
         session: &mut Session<'_>,
         player: &Player,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.known.clear();
             return Ok(());
@@ -35,7 +36,10 @@ impl Tracker {
         let mut current = BTreeMap::new();
         for crystal in session.world.crystals() {
             let pose = crystal.pose;
-            if view.visible(pose.chunk()) && range.contains(player.pose.pos, pose.pos, distance) {
+            if !hidden.contains(&crystal.uuid)
+                && view.visible(pose.chunk())
+                && range.contains(player.pose.pos, pose.pos, distance)
+            {
                 current.insert(crystal.id, crystal);
             }
         }

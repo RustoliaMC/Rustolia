@@ -127,6 +127,7 @@ impl Simulation {
         let CloudPulse {
             source,
             duration_scale,
+            approved,
             ..
         } = pulse.into();
         if !(FIRST_ID..END_ID).contains(&id) || !ActiveEffects::supports(effects) {
@@ -135,15 +136,22 @@ impl Simulation {
         let Some(live) = self.owner.upgrade() else {
             return Ok(false);
         };
-        let target = self
-            .cloud_mob_groups(chunks, &live, source.pos, source.radius, 0)
-            .into_iter()
+        let groups = if approved {
+            let key = self.plugin_entity(id).map(|(key, _)| key);
+            let state = self.state.lock().unwrap();
+            key.filter(|key| live.owns(*key))
+                .and_then(|key| Some((key, state.by_chunk.get(&key)?.clone())))
+                .into_iter().collect()
+        } else {
+            self.cloud_mob_groups(chunks, &live, source.pos, source.radius, 0)
+        };
+        let target = groups.into_iter()
             .find_map(|(pos, group)| {
                 let (index, mob) = group.iter().enumerate().find(|(_, mob)| mob.id == id)?;
                 let at = mob.pose.pos;
                 (mob.health > 0.
                     && game::allowed(at)
-                    && cloud::contact(source.pos, source.radius, mob.body(at), at)
+                    && (approved || cloud::contact(source.pos, source.radius, mob.body(at), at))
                     && effects.iter().any(|effect| accepts_dose(mob.kind, effect)))
                 .then(|| (pos, index, mob.clone()))
             });

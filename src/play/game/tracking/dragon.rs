@@ -57,6 +57,7 @@ impl Tracker {
         player: &Player,
         broadcast: i32,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.dead()
             || player.waiting
             || player.confirmed.is_none()
@@ -88,6 +89,7 @@ impl Tracker {
             .world
             .dragons()
             .into_iter()
+            .filter(|dragon| !hidden.contains(&dragon.uuid))
             .filter(|dragon| {
                 let dx = pos[0] - dragon.pose.pos[0];
                 let dz = pos[2] - dragon.pose.pos[2];

@@ -98,6 +98,7 @@ impl Tracker {
         player: &Player,
         shots: &[Thrown],
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.ready = false;
             return Ok(());
@@ -115,6 +116,7 @@ impl Tracker {
             ),
             (session.slot.id, player.pose.pos),
             shots,
+            |shot| hidden.contains(&shot.uuid),
             |kind, data| session.conn.send(kind, data),
         )
     }
@@ -126,11 +128,12 @@ impl Tracker {
         area: impl Into<world::TrackingView<'a>>,
         (viewer, position): (i32, [f64; 3]),
         shots: &[Thrown],
+        hidden: impl Fn(&Thrown) -> bool,
         mut send: impl FnMut(u32, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         let view = area.into();
         let visible = |shot: &Thrown| {
-            view.visible(shot.pose.chunk())
+            !hidden(shot) && view.visible(shot.pose.chunk())
                 && self
                     .range
                     .contains(position, shot.pose.pos, view.radius as u8)
@@ -145,7 +148,7 @@ impl Tracker {
         self.ready = true;
         for (id, seen) in self.known.extract_if(.., |id, seen| {
             (initial && seen.flight.is_some())
-                || snapshot.get(id).is_none_or(|s| s.uuid != seen.uuid)
+                || snapshot.get(id).is_none_or(|s| s.uuid != seen.uuid || (seen.flight.is_some() && hidden(s)))
         }) {
             if seen.flight.is_some() {
                 send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
@@ -640,6 +643,7 @@ fn short_throws_pair_once_with_owner_and_item_before_impact() -> io::Result<()> 
                 pose.chunk(),
                 (301, pose.pos),
                 shots,
+                |_| false,
                 |kind, body| {
                     packets.push((kind, body.to_vec()));
                     Ok(())

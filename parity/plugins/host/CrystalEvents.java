@@ -60,6 +60,9 @@ final class CrystalEvents {
         var level = LiveHost.captured(host);
         if (action != 87 && action != 95 && action != 214 && (player == null || !host.ownsEntity(player) || player.getWorld() != level.world)) return "cancel";
         var input = ByteBuffer.wrap(data, 0, length);
+        if (action == 87 && length >= LENGTH + 5 && data[LENGTH - 1] == 2)
+            return ExplosionEvents.plugin(host, level, input);
+
         try {
             var actor = read(host, level.world, input, action == 86 || action == 95 || action == 214, action == 87);
             current.set(actor);

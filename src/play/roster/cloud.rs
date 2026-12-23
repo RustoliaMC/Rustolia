@@ -91,6 +91,7 @@ impl PlayerEntities {
             duration_scale,
             custom_color,
             custom_effects,
+            approved,
         } = pulse.into();
         if source.waiting || effects.is_empty() || !crate::effects::ActiveEffects::supports(effects)
         {
@@ -118,7 +119,7 @@ impl PlayerEntities {
             return false;
         };
         if peer.hit_epoch.load(Ordering::Acquire) != epoch
-            || !contact(
+            || !approved && !contact(
                 source.pos,
                 source.radius,
                 peer.metadata.geometry().body(pose.pos),
@@ -158,6 +159,7 @@ impl PlayerEntities {
                 dose: Some(PotionDose::Cloud {
                     radius: source.radius,
                     duration_scale,
+                    approved,
                 }),
                 extinguish: false,
             })

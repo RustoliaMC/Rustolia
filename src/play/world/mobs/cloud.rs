@@ -32,6 +32,7 @@ pub(in crate::play) struct CloudPulse<'a> {
     pub duration_scale: f32,
     pub custom_color: Option<i32>,
     pub custom_effects: bool,
+    pub approved: bool,
 }
 
 impl<'a> From<&'a CloudSnapshot> for CloudPulse<'a> {
@@ -41,6 +42,7 @@ impl<'a> From<&'a CloudSnapshot> for CloudPulse<'a> {
             duration_scale: 0.25,
             custom_color: None,
             custom_effects: false,
+            approved: false,
         }
     }
 }
@@ -120,6 +122,19 @@ impl Resident {
         }
     }
 
+    fn edit(&mut self, sim: &Simulation, tuning: Option<CloudTuning>, particle: Option<crate::nbt::Compound>) {
+        if tuning.is_none() && particle.is_none() {
+            return;
+        }
+        let settings = self.settings.get_or_insert_with(|| configured::Settings::from_state(&mut self.state));
+        if let Some(tuning) = tuning {
+            settings.update(&mut self.state, tuning);
+        }
+        if let Some(particle) = particle {
+            settings.update_particle(particle, &sim.registry);
+        }
+    }
+
     fn pulse(
         &mut self,
         sim: &Simulation,
@@ -147,6 +162,7 @@ impl Resident {
             duration_scale: self.state.duration_scale,
             custom_color: extra.and_then(|extra| extra.bottle.color),
             custom_effects: custom_count > 0,
+            approved: false,
         };
         let players = sim.players.cloud_candidates(live, &self.state, self.pos);
         let residents = sim.cloud_mobs(chunks, &self.state, self.pos);
@@ -158,10 +174,11 @@ impl Resident {
         if let Some(settings) = &self.settings {
             targets.retain(|id| settings.eligible(*id));
         }
+        let mut approved = false;
         if sim.cloud_apply_events.is_some()
             && (!targets.is_empty() || sim.cloud_overlap(chunks, live, &source))
         {
-            sim.approve_cloud_targets(
+            if let Some(reply) = sim.approve_cloud_targets(
                 chunks,
                 pulse,
                 self.shooter,
@@ -171,9 +188,18 @@ impl Resident {
                         .custom_effects
                         .then(|| &effects[effects.len() - custom_count..])
                 }),
+                self.settings.as_ref().map_or_else(|| self.state.tuning(), |s| s.tuning(self.state.radius)),
+                self.settings.as_ref().and_then(|s| s.particle(&sim.registry).ok().flatten()),
                 &mut targets,
-            );
+            ) {
+                self.edit(sim, reply.tuning, reply.particle);
+                approved = true;
+                if reply.removed {
+                    return Ok(false);
+                }
+            }
         }
+        let pulse = CloudPulse { approved, ..pulse };
         for id in targets {
             let applied = if (FIRST_ID..END_ID).contains(&id) {
                 sim.dose_cloud_mob(chunks, ground, id, pulse, shooter, &effects)?
@@ -213,10 +239,12 @@ impl Simulation {
         live: &TickWorld,
         shot: &Thrown,
         proposal: CloudProposal,
+        tuning: Option<CloudTuning>,
+        particle: Option<crate::nbt::Compound>,
     ) -> io::Result<()> {
         let bottle =
             Bottle::from_item(&shot.item).ok_or_else(|| invalid("invalid lingering potion"))?;
-        let cloud = Resident {
+        let mut cloud = Resident {
             id: proposal.id,
             uuid: proposal.uuid,
             pos: proposal.pos,
@@ -228,6 +256,7 @@ impl Simulation {
         if !live.owns(cloud.chunk()) {
             return Ok(());
         }
+        cloud.edit(self, tuning, particle);
         self.add_cloud(cloud)
     }
 

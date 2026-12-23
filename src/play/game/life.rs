@@ -76,6 +76,7 @@ impl PlaySettings {
 enum Impact<'a> {
     Command(&'a command::mailbox::harm::Hit),
     BlockBlast([f64; 3], Option<u32>),
+    PluginBlast(crate::play::PluginExplosionSource, [f64; 3], Option<(i32, [u8; 16], &'a str)>),
     Creeper(&'a controls::CreeperSource),
     Tnt(crate::play::TntSource, Option<(i32, [u8; 16], &'a str)>),
     Crystal(controls::CrystalSource, Option<(i32, [u8; 16], &'a str)>),
@@ -98,11 +99,23 @@ enum Impact<'a> {
 }
 
 impl Impact<'_> {
+    fn event_source(self) -> Option<crate::play::CommandDamageSource> {
+        match self {
+            Self::Command(hit) => Some(hit.event()),
+            Self::PluginBlast(source, ..) => Some(crate::play::CommandDamageSource {
+                direct: Some(source.actor?),
+                cause: source.cause_actor,
+                at: None,
+            }),
+            _ => None,
+        }
+    }
+
     fn player_source(self, victim: i32) -> Option<i32> {
         match self {
             Self::Command(hit) => hit.cause_player().map(|target| target.actor.id),
             Self::Player(request, _) => Some(request.hit.player),
-            Self::Crystal(_, owner) | Self::Tnt(_, owner) => owner.map(|(id, ..)| id),
+            Self::Crystal(_, owner) | Self::Tnt(_, owner) | Self::PluginBlast(_, _, owner) => owner.map(|(id, ..)| id),
             Self::Arrow(hit, _) if hit.player => Some(hit.owner),
             Self::Fireball(hit) if hit.player() => Some(hit.owner),
             Self::Wind(hit, _) if hit.shooter_mob.is_none() && hit.owner > 0 => Some(hit.owner),
@@ -1414,10 +1427,6 @@ impl Player {
             _ => None,
         };
         let breach = weapon.map_or(0, |weapon| weapon.breach);
-        let command = match strike {
-            Some(Impact::Command(source)) => Some(source),
-            _ => None,
-        };
         let anchor = match strike {
             Some(Impact::BlockBlast(center, Some(prior))) => {
                 Some((center.map(|v| v.floor() as i32), prior))
@@ -1513,7 +1522,7 @@ impl Player {
             Some(Impact::Command(hit)) => hit
                 .cause_player()
                 .and_then(|t| Some((t.actor.id, t.player.as_deref()?))),
-            Some(Impact::Crystal(_, Some((id, _, name))) | Impact::Tnt(_, Some((id, _, name)))) => {
+            Some(Impact::Crystal(_, Some((id, _, name))) | Impact::Tnt(_, Some((id, _, name))) | Impact::PluginBlast(_, _, Some((id, _, name)))) => {
                 Some((id, name))
             }
             Some(Impact::Firework(_, shooter)) => shooter.filter(|(id, _)| *id != session.slot.id),
@@ -1550,7 +1559,7 @@ impl Player {
         self.leave_bed(session, beds::Wake::Forced)?;
         let origin = match strike {
             Some(Impact::Command(hit)) => hit.origin(),
-            Some(Impact::BlockBlast(center, _) | Impact::Crystal((_, _, center, _), _)) => {
+            Some(Impact::BlockBlast(center, _) | Impact::Crystal((_, _, center, _), _) | Impact::PluginBlast(_, center, _)) => {
                 Some(center)
             }
             Some(Impact::Tnt(source, _)) => Some(source.pose.pos),
@@ -1655,7 +1664,7 @@ impl Player {
             let response = self.life_event(
                 session,
                 PlayerControl::Damage {
-                    command: command.map(|hit| hit.event()),
+                    command: strike.and_then(Impact::event_source),
                     cause,
                     anchor,
                     falling,
@@ -1800,7 +1809,7 @@ impl Player {
         // when absorption left health unchanged. Cancelled hits exit above.
         let player = match strike {
             Some(Impact::Command(hit)) => hit.cause_player().map(|t| t.actor.uuid),
-            Some(Impact::Crystal(_, Some((_, uuid, _))) | Impact::Tnt(_, Some((_, uuid, _)))) => {
+            Some(Impact::Crystal(_, Some((_, uuid, _))) | Impact::Tnt(_, Some((_, uuid, _))) | Impact::PluginBlast(_, _, Some((_, uuid, _)))) => {
                 Some(uuid)
             }
             Some(Impact::Player(request, _)) => Some(request.hit.uuid),
@@ -1870,6 +1879,7 @@ impl Player {
                     hit.direct.as_ref().map(|t| t.actor.id),
                 ],
                 Some(Impact::Creeper(source)) => [Some(source.id); 2],
+                Some(Impact::PluginBlast(source, _, _)) => [source.causing.map(|(id, _)| id), Some(source.id)],
                 Some(Impact::Tnt(source, player)) => {
                     [player.map(|(cause, ..)| cause), Some(source.id)]
                 }
@@ -1955,7 +1965,7 @@ impl Player {
                 arrow,
                 lightning,
                 bee,
-                command.map(|hit| hit.event()),
+                strike.and_then(Impact::event_source),
                 credit.as_ref(),
                 message,
             )?
@@ -2007,6 +2017,7 @@ impl Player {
                 .as_ref()
                 .filter(|t| t.player.is_some() || crate::mobs::Kind::from_id(t.actor.kind).is_some())
                 .map(|t| (t.actor.id, t.actor.uuid)),
+            Some(Impact::PluginBlast(source, ..)) => source.causing,
             Some(Impact::Fangs(hit, _) | Impact::Mob(hit, _)) if hit.source > 0 => {
                 Some((hit.source, hit.uuid))
             }
@@ -2056,7 +2067,7 @@ impl Player {
             // These damage types are in #no_knockback. The explosion
             // computes its own impulse after the damage callback.
             Some(
-                Impact::BlockBlast(..) | Impact::Crystal(..) | Impact::Tnt(..) | Impact::Creeper(_),
+                Impact::BlockBlast(..) | Impact::Crystal(..) | Impact::Tnt(..) | Impact::Creeper(_) | Impact::PluginBlast(..),
             ) => {
                 if animate && !intact {
                     self.impact_sound(session);

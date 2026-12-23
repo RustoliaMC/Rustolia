@@ -1268,6 +1268,10 @@ impl WorldAccess {
         self.strike_plugin_bolt(pos, effect_only)
     }
 
+    pub fn plugin_loot_table_definition(&self, key: &str) -> Option<serde_json::Value> {
+        self.datapacks.read().unwrap().overlay.custom_loot_table_json(key).cloned()
+    }
+
     /// Detonate synchronously in an editable column on its region owner.
     pub fn plugin_create_explosion(
         &self,
@@ -1275,6 +1279,7 @@ impl WorldAccess {
         power: f32,
         set_fire: bool,
         break_blocks: bool,
+        source: Option<PluginExplosionSource>,
     ) -> Result<bool, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
 
@@ -1311,8 +1316,25 @@ impl WorldAccess {
         let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
         let ground = self.ground.upgrade().ok_or(Unavailable)?;
         let liquid = self.liquid.upgrade();
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let actor = |id, uuid| {
+            if sim.players.plugin_player_uuid(id) == Some(uuid) {
+                sim.players.state(id).map(|player| (id, uuid, "minecraft:player", player.location.pos))
+            } else {
+                self.plugin_entities(id).into_iter()
+                    .find(|view| view.uuid == uuid)
+                    .map(|view| (id, uuid, view.kind, view.pose.pos))
+            }
+        };
+        let source = source.map(|mut source| {
+            source.actor = actor(source.id, source.uuid);
+            source.cause_actor = source.causing.and_then(|(id, uuid)| {
+                if id == source.id && uuid == source.uuid { source.actor } else { actor(id, uuid) }
+            });
+            source
+        });
         farming::blast::explode_plugin(
-            mobs.get().ok_or(Unavailable)?,
+            sim,
             &mut chunks,
             ground.get().ok_or(Unavailable)?,
             liquid.as_ref().and_then(|liquid| liquid.get()),
@@ -1320,6 +1342,7 @@ impl WorldAccess {
             power,
             set_fire,
             break_blocks,
+            source,
         )
         .map_err(|_| Unavailable)
     }

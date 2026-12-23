@@ -1,7 +1,13 @@
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.nio.charset.StandardCharsets;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.nbt.NbtOps;
+import org.bukkit.craftbukkit.CraftParticle;
 import java.util.UUID;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.component.DataComponents;
@@ -27,13 +33,38 @@ import org.bukkit.entity.ThrownPotion;
 import org.bukkit.event.entity.AreaEffectCloudApplyEvent;
 import org.bukkit.event.entity.LingeringPotionSplashEvent;
 
-/** The initial cloud is detached. Only stock cloud parameters are supported
- * by the native tick and save paths. */
+/** Cloud state scoped to the owner callback that can commit its edits. */
 final class CloudEvents {
     static final ThreadLocal<AreaEffectCloud> current = new ThreadLocal<>();
     private final AreaEffectCloud cloud;
     private final boolean empty;
     private boolean removed;
+    private boolean writable, changed, particleChanged;
+    private float radius, radiusOnUse, radiusPerTick;
+    private int duration, durationOnUse, wait, delay;
+    private ParticleOptions particle;
+
+    private void edit() {
+        if (!writable || current.get() != cloud) throw new IllegalStateException("Cloud transaction is closed");
+        changed = true;
+    }
+
+    private float radiusEdit(Object argument) {
+        float value = (float) argument;
+        if (!Float.isFinite(value)) throw new IllegalArgumentException("Cloud radius must be finite");
+        edit();
+        return value;
+    }
+
+    private void appendEdits(StringBuilder reply) {
+        if (!changed) return;
+        reply.append(" cloud:").append(radius).append(':').append(radiusOnUse).append(':').append(radiusPerTick)
+            .append(':').append(duration).append(':').append(durationOnUse).append(':').append(wait).append(':').append(delay);
+        if (particleChanged) {
+            var tag = ParticleTypes.CODEC.encodeStart(NbtOps.INSTANCE, particle).getOrThrow();
+            reply.append(':').append(HexFormat.of().formatHex(tag.toString().getBytes(StandardCharsets.UTF_8)));
+        }
+    }
 
     static CloudEvents read(LiveHost host, ThrownPotion shot, RegistryFriendlyByteBuf input) {
         if (input.readableBytes() != 44 || current.get() != null) return null;
@@ -65,6 +96,12 @@ final class CloudEvents {
                         LivingEntity source, UUID owner, boolean breath, boolean fireball, boolean creeper,
                         boolean partial) {
         empty = !contents.hasEffects();
+        this.radius = radius;
+        radiusOnUse = breath ? 0F : -0.5F;
+        radiusPerTick = fireball ? 4F / 600 : breath ? 0F : creeper ? -2.5F / 300 : -3F / 600;
+        duration = breath && !fireball ? 200 : creeper ? 300 : 600;
+        wait = breath ? 20 : 10;
+        delay = 20;
         var custom = contents.customEffects().stream().map(CraftPotionUtil::toBukkit).toList();
         cloud = RustWorld.adapter(AreaEffectCloud.class, (proxy, method, args) -> switch (method.getName()) {
             case "getType" -> EntityType.AREA_EFFECT_CLOUD;
@@ -72,7 +109,7 @@ final class CloudEvents {
             case "getUniqueId" -> uuid;
             case "getSource" -> source;
             case "getOwnerUniqueId" -> owner;
-            case "isValid", "isInWorld" -> age > 0 && current.get() == proxy;
+            case "isValid", "isInWorld" -> age > 0 && !removed && current.get() == proxy;
             case "hasCustomEffects" -> partial || creeper || !custom.isEmpty();
             case "hasCustomEffect", "getCustomEffects", "getColor" -> {
                 // Per-player effect deliveries carry the source identity only.
@@ -86,15 +123,30 @@ final class CloudEvents {
                 };
             }
             case "getBasePotionType" -> contents.potion().map(CraftPotionType::minecraftHolderToBukkit).orElse(null);
-            case "getParticle" -> breath ? Particle.DRAGON_BREATH : Particle.ENTITY_EFFECT;
-            case "getRadius" -> radius;
-            case "getRadiusOnUse" -> breath ? 0F : -0.5F;
-            case "getRadiusPerTick" -> fireball ? 4F / 600 : breath ? 0F : creeper ? -2.5F / 300 : -3F / 600;
-            case "getDuration" -> breath && !fireball ? 200 : creeper ? 300 : 600;
-            case "getDurationOnUse" -> 0;
+            case "getParticle" -> particle != null ? CraftParticle.minecraftToBukkit(particle.getType())
+                : breath ? Particle.DRAGON_BREATH : Particle.ENTITY_EFFECT;
+            case "setParticle" -> {
+                var value = CraftParticle.createParticleParam((Particle) args[0], args.length == 1 ? null : args[1]);
+                edit();
+                particle = value;
+                particleChanged = true;
+                yield null;
+            }
+            case "getRadius" -> this.radius;
+            case "setRadius" -> { this.radius = Math.clamp(radiusEdit(args[0]), 0F, 32F); yield null; }
+            case "getRadiusOnUse" -> radiusOnUse;
+            case "setRadiusOnUse" -> { radiusOnUse = radiusEdit(args[0]); yield null; }
+            case "getRadiusPerTick" -> radiusPerTick;
+            case "setRadiusPerTick" -> { radiusPerTick = radiusEdit(args[0]); yield null; }
+            case "getDuration" -> duration;
+            case "setDuration" -> { edit(); duration = (int) args[0]; yield null; }
+            case "getDurationOnUse" -> durationOnUse;
+            case "setDurationOnUse" -> { edit(); durationOnUse = (int) args[0]; yield null; }
             case "getTicksLived" -> age;
-            case "getWaitTime" -> breath ? 20 : 10;
-            case "getReapplicationDelay" -> 20;
+            case "getWaitTime" -> wait;
+            case "setWaitTime" -> { edit(); wait = (int) args[0]; yield null; }
+            case "getReapplicationDelay" -> delay;
+            case "setReapplicationDelay" -> { edit(); delay = (int) args[0]; yield null; }
             case "getWorld" -> pos.getWorld();
             case "getX" -> pos.getX();
             case "getY" -> pos.getY();
@@ -109,7 +161,7 @@ final class CloudEvents {
                 yield target.set(pos.getX(), pos.getY(), pos.getZ());
             }
             case "remove" -> {
-                if (age > 0) throw new UnsupportedOperationException(method.toString());
+                if ((!writable && age > 0) || current.get() != proxy) throw new IllegalStateException("Cloud transaction is closed");
                 removed = true;
                 yield null;
             }
@@ -119,11 +171,16 @@ final class CloudEvents {
     }
 
     static boolean validLength(int length) {
-        return length >= 59 && length <= 81 + 256 * (10 + Integer.BYTES);
+        return length >= 59 && length <= 1131 + 256 * (10 + Integer.BYTES);
     }
 
     /** The same owner snapshot supplies both application and effect events. */
     static AreaEffectCloud active(LiveHost host, Player source, ByteBuffer input, World world) {
+        var state = snapshot(host, source, input, world);
+        return state == null ? null : state.cloud;
+    }
+
+    private static CloudEvents snapshot(LiveHost host, Player source, ByteBuffer input, World world) {
         if (input.remaining() < 57 || current.get() != null) return null;
         int id = input.getInt();
         var uuid = new UUID(input.getLong(), input.getLong());
@@ -134,6 +191,8 @@ final class CloudEvents {
         int key = input.getInt();
         var potion = key == -1 ? null : BuiltInRegistries.POTION.get(key).orElse(null);
         int flags = input.get();
+        boolean configured = (flags & 64) != 0;
+        flags &= ~64;
         int present = flags & 1;
         boolean breath = flags == 3;
         boolean extra = (flags & 8) != 0;
@@ -141,21 +200,21 @@ final class CloudEvents {
         boolean partial = (flags & 32) != 0;
         boolean creeper = key == -1 && !extra && !partial;
         if (creeper) {
-            if ((flags != 5 && flags != 1) || source != null || age >= 310 || !(radius >= 0.5F && radius <= 2.5F)) return null;
+            if ((flags != 5 && flags != 1) || source != null) return null;
         } else if ((key != -1 && potion == null) || (extra && partial)
             || (!breath && (flags & ~(1 | 8 | 16 | 32)) != 0)) return null;
-        if (id <= 0 || age < 10 || age % 5 != 0 || input.remaining() < 16 * present
+        if (id <= 0 || age < 0 || age % 5 != 0 || input.remaining() < 16 * present
             || !host.owns(world, pos.getBlockX() >> 4, pos.getBlockZ() >> 4)) return null;
         boolean fireball = breath && potion == Potions.STRONG_HARMING;
         var contents = potion == null ? PotionContents.EMPTY : new PotionContents(potion);
         if (breath) {
             if (source != null || world.getEnvironment() != World.Environment.THE_END
-                || (!fireball && potion != Potions.HARMING) || age < 20 || age >= (fireball ? 620 : 220)
-                || !(radius >= 0F && radius <= (fireball ? 7.001F : 5F))) return null;
+                || (!fireball && potion != Potions.HARMING)) return null;
             contents = PotionContents.EMPTY.withEffectAdded(fireball
                 ? new MobEffectInstance(MobEffects.INSTANT_DAMAGE, 1, 1)
                 : new MobEffectInstance(MobEffects.INSTANT_DAMAGE));
-        } else if (!(radius >= 0.5F && radius <= 3F)) return null;
+        }
+        if (!(radius >= 0F && radius <= 32F)) return null;
         var owner = present == 1 ? new UUID(input.getLong(), input.getLong()) : null;
         if (source != null && (!source.getUniqueId().equals(owner) || !host.ownsEntity(source)
             || source.getWorld() != world)) return null;
@@ -167,7 +226,7 @@ final class CloudEvents {
         if (flags == 5 || extra) {
             if (input.remaining() < 2) return null;
             int count = Short.toUnsignedInt(input.getShort());
-            if (count == 0 || count > (extra ? 16 : 256) || input.remaining() < 10 * count) return null;
+            if (count == 0 || count > 256 || input.remaining() < 10 * count) return null;
             for (int i = 0; i < count; ++i) {
                 var effect = BuiltInRegistries.MOB_EFFECT.get(input.getInt());
                 int duration = input.getInt(), amplifier = Byte.toUnsignedInt(input.get()), bits = input.get();
@@ -178,53 +237,103 @@ final class CloudEvents {
         }
         var state = new CloudEvents(id, uuid, pos, age, radius, contents, source, owner, breath, fireball,
             creeper, partial);
-        return state.empty && !creeper && !partial ? null : state.cloud;
+        if (configured) {
+            if (input.remaining() < 26) return null;
+            state.radiusOnUse = input.getFloat();
+            state.radiusPerTick = input.getFloat();
+            state.duration = input.getInt();
+            state.durationOnUse = input.getInt();
+            state.wait = input.getInt();
+            state.delay = input.getInt();
+            int length = Short.toUnsignedInt(input.getShort());
+            if (length > input.remaining() || length > 1024) return null;
+            if (length != 0) {
+                var bytes = new byte[length];
+                input.get(bytes);
+                var particleInput = new RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(bytes),
+                    org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+                try {
+                    state.particle = ParticleTypes.STREAM_CODEC.decode(particleInput);
+                    if (particleInput.isReadable()) return null;
+                } finally {
+                    particleInput.release();
+                }
+            }
+        }
+        return state.empty && !creeper && !partial ? null : state;
     }
 
-    /** Only local players have live handles. Mobs are retained by the
-     * simulation unless a listener cancels the entire application. */
     static String apply(LiveHost host, Player source, byte[] data, int length) {
         if (!validLength(length) || data.length < length) return "cancel";
         var input = ByteBuffer.wrap(data, 0, length);
-        var cloud = active(host, source, input, LiveHost.captured(host).world);
-        if (cloud == null || input.remaining() < 2) return "cancel";
+        var level = LiveHost.captured(host);
+        var state = snapshot(host, source, input, level.world);
+        if (state == null || input.remaining() < 2) return "cancel";
         int size = Short.toUnsignedInt(input.getShort());
         if (size > 256 || input.remaining() != size * Integer.BYTES) return "cancel";
         var online = new HashMap<Integer, Player>();
         for (var player : host.onlinePlayers()) online.put(player.getEntityId(), player);
         var targets = new ArrayList<LivingEntity>();
-        var eligible = new IdentityHashMap<LivingEntity, Integer>();
+        var original = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<LivingEntity, Boolean>());
+        var unresolved = new ArrayList<Integer>();
         for (int i = 0; i < size; i++) {
-            var player = online.remove(input.getInt());
-            if (player != null && player.getWorld() == cloud.getWorld() && host.ownsEntity(player)) {
-                targets.add(player);
-                eligible.put(player, player.getEntityId());
+            int id = input.getInt();
+            var entity = online.containsKey(id) ? online.get(id) : level.liveEntity(id);
+            if (entity instanceof LivingEntity living && local(host, level, living, online) && original.add(living)) {
+                targets.add(living);
+            } else if (entity == null && id >= (1 << 28)) {
+                unresolved.add(id);
             }
         }
-        var event = new AreaEffectCloudApplyEvent(cloud, targets);
-        current.set(cloud);
+        var event = new AreaEffectCloudApplyEvent(state.cloud, targets);
+        state.writable = true;
+        current.set(state.cloud);
         try {
             host.manager.callEvent(event);
-            if (event.isCancelled()) return "cancel";
-            var result = new StringBuilder("targets");
-            for (var target : event.getAffectedEntities()) {
-                var retained = eligible.remove(target);
-                if (retained != null) result.append(' ').append(retained);
+            var result = new StringBuilder(state.removed ? "remove" : event.isCancelled() ? "cancel" : "targets");
+            if (!state.removed && !event.isCancelled()) {
+                var selected = new HashSet<Integer>();
+                for (var target : event.getAffectedEntities()) {
+                    if (selected.size() == 256) break;
+                    if (target != null && local(host, level, target, online) && selected.add(target.getEntityId())) {
+                        result.append(' ').append(target.getEntityId());
+                    }
+                }
+                for (int id : unresolved) {
+                    if (selected.size() == 256) break;
+                    if (selected.add(id)) result.append(' ').append(id);
+                }
             }
+            if (!state.removed) state.appendEdits(result);
             return result.toString();
         } finally {
+            state.writable = false;
             current.remove();
         }
     }
 
+    private static boolean local(LiveHost host, RustWorld level, LivingEntity entity, HashMap<Integer, Player> online) {
+        if (entity.getWorld() != level.world || entity.isDead()) return false;
+        if (entity instanceof Player player)
+            return online.get(player.getEntityId()) == player && host.ownsEntity(player)
+                && player.getGameMode() != org.bukkit.GameMode.SPECTATOR;
+        var at = entity.getLocation();
+        if (at == null || !host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) return false;
+        var resident = level.liveEntity(entity.getEntityId());
+        return resident instanceof LivingEntity && entity.getUniqueId().equals(resident.getUniqueId());
+    }
+
     void dispatch(LiveHost host, ThrownPotion shot, Player target, Block block, BlockFace face, StringBuilder result) {
         var event = new LingeringPotionSplashEvent(shot, target, block, face, cloud);
+        writable = true;
         current.set(cloud);
         try {
             host.manager.callEvent(event);
             boolean create = !event.isCancelled() && !removed && (!empty || event.allowsEmptyCreation());
             result.append(' ').append(!event.isCancelled()).append(' ').append(create);
+            if (create) appendEdits(result);
         } finally {
+            writable = false;
             current.remove();
         }
     }

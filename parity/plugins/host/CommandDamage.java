@@ -86,7 +86,7 @@ final class CommandDamage {
     static DamageSource read(LiveHost host, Player victim, RegistryFriendlyByteBuf input, String cause) {
         if (!host.ownsEntity(victim)) return null;
         int mode = input.readUnsignedByte();
-        if (mode > 3) return null;
+        if (mode > 4) return null;
         var world = victim.getWorld();
         var position = mode == 1 ? point(input) : null;
         var direct = mode >= 2 ? actor(host, world, input, null) : null;
@@ -96,6 +96,7 @@ final class CommandDamage {
         if (position != null) return new DamageSource(type, position);
         if (mode == 0) return new DamageSource(type);
         if (mode == 2) return new DamageSource(type, direct);
+        if (mode == 4) return new DamageSource(type, direct, null);
         return new DamageSource(type, direct, causing);
     }
 }

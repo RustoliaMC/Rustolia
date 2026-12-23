@@ -9,7 +9,7 @@ pub(super) fn command_damage(
     let tag = match (source.direct, source.cause, source.at) {
         (None, None, None) => 0,
         (None, None, Some(_)) => 1,
-        (Some(_), None, None) => 2,
+        (Some(_), None, None) => 4,
         (Some(_), Some(_), None) => 3,
         _ => return None,
     };

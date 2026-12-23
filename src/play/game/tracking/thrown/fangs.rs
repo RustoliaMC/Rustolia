@@ -9,7 +9,11 @@ impl Tracker {
     ) -> io::Result<()> {
         let view = session.tracking_view();
         let mut visible = BTreeMap::new();
+        let hidden = session.slot.visibility.hidden_mobs();
         for fang in session.world.fang_snapshot(view) {
+            if hidden.contains(&fang.uuid) {
+                continue;
+            }
             if self
                 .range
                 .contains(player.pose.pos, fang.pose.pos, view.radius as u8)

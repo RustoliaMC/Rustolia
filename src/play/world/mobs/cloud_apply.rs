@@ -10,17 +10,19 @@ impl Simulation {
         shooter: Option<[u8; 16]>,
         potion: Option<&str>,
         custom: Option<&[crate::brewing::Effect]>,
+        tuning: CloudTuning,
+        particle: Option<Vec<u8>>,
         targets: &mut Vec<i32>,
-    ) {
+    ) -> Option<CloudApplyReply> {
         let Some(callback) = &self.cloud_apply_events else {
-            return;
+            return None;
         };
         let cloud = pulse.source;
         let [x, _, z] = cloud.pos;
         let pos = ChunkPos::new(x.floor() as i32 >> 4, z.floor() as i32 >> 4);
         let (Some(owner), Some(cell)) = (self.owner.upgrade(), chunks.get(&pos)) else {
             targets.clear();
-            return;
+            return None;
         };
         if !owner.owns(pos)
             || !cell.editable
@@ -28,7 +30,7 @@ impl Simulation {
             || (potion.is_none() && custom.is_none())
         {
             targets.clear();
-            return;
+            return None;
         }
         let chunk = cell.chunk.read().unwrap().clone();
         let approved = callback(CloudApplyEvent {
@@ -38,55 +40,38 @@ impl Simulation {
                 pos: cloud.pos,
             },
             age: cloud.age,
-            radius: cloud.radius,
+            tuning,
+            particle,
             shooter,
             dragon_breath: cloud.color == CloudSnapshot::DRAGON_BREATH,
             creeper: custom.is_some() && !pulse.custom_effects,
             custom_color: pulse.custom_color,
             potion: potion.unwrap_or_default().to_owned(),
             custom_effects: custom.unwrap_or_default().to_vec(),
-            players: targets
-                .iter()
-                .copied()
-                .filter(|&id| id < FIRST_ID)
-                .collect(),
+            targets: targets.iter().copied().take(256).collect(),
             chunk,
             owner,
         });
-        filter_targets(targets, approved);
+        targets.clear();
+        if let Some(reply) = &approved
+            && !reply.cancelled && !reply.removed
+        {
+            targets.extend(unique_cloud_targets(&reply.targets));
+        }
+        approved
     }
 }
 
-fn filter_targets(targets: &mut Vec<i32>, approved: Option<Vec<i32>>) {
-    let Some(mut approved) = approved else {
-        targets.clear();
-        return;
-    };
-    // Reject additions and duplicates. Leave mobs in their original relative
-    // order and put the retained players back into the remaining player slots.
-    let mut original: HashSet<_> = targets
-        .iter()
-        .copied()
-        .filter(|&id| id < FIRST_ID)
-        .collect();
-    approved.retain(|id| original.remove(id));
-    targets.retain(|id| !original.contains(id));
-    for (slot, player) in targets
-        .iter_mut()
-        .filter(|id| **id < FIRST_ID)
-        .zip(approved)
-    {
-        *slot = player;
-    }
+fn unique_cloud_targets(targets: &[i32]) -> impl Iterator<Item = i32> {
+    let mut seen = HashSet::new();
+    targets.iter().copied().take(256).filter(move |id| *id > 0 && seen.insert(*id))
 }
 
 #[test]
-fn cloud_target_edits_keep_mobs_and_never_duplicate_a_player() {
-    let mut targets = vec![1, FIRST_ID, 2, 3, FIRST_ID + 1];
-    filter_targets(&mut targets, Some(vec![3, 5, 3, FIRST_ID, 2]));
-    assert_eq!(targets, [FIRST_ID, 3, 2, FIRST_ID + 1]);
-    filter_targets(&mut targets, Some(vec![]));
-    assert_eq!(targets, [FIRST_ID, FIRST_ID + 1]);
-    filter_targets(&mut targets, None);
-    assert!(targets.is_empty());
+fn cloud_target_edits_reorder_and_accept_additions_once() {
+    let targets = [3, FIRST_ID, 2, FIRST_ID + 1, 3, 0];
+    assert_eq!(
+        unique_cloud_targets(&targets).collect::<Vec<_>>(),
+        [3, FIRST_ID, 2, FIRST_ID + 1]
+    );
 }

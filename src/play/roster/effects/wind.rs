@@ -42,6 +42,7 @@ impl Impact {
 // whether their explosion packet contains an impulse.
 pub(in crate::play) struct Blast {
     pub center: [f64; 3],
+    pub plugin: Option<crate::play::PluginExplosionSource>,
     pub wind_point: Option<[f64; 3]>,
     pub prior: Option<u32>,
     pub crystal: Option<(i32, [u8; 16], bool)>,
@@ -287,11 +288,19 @@ impl PlayerEntities {
             )
         };
         let visual = burst(None);
+        let plugin = source.and_then(BlastSource::plugin_source);
         let mut victims = Vec::new();
         let attacker;
         {
             let peers = peers.lock().unwrap();
             attacker = match source {
+                _ if let Some((id, uuid)) = plugin.and_then(|actor| actor.causing) => self.peer(&peers, id)
+                    .filter(|peer| peer.profile.id == uuid)
+                    .map(|peer| Arc::new(Shooter {
+                        id,
+                        uuid,
+                        name: peer.profile.name.clone(),
+                    })),
                 Some(BlastSource::Fireball { shot, .. }) if shot.player() => {
                     shot.player_name.as_deref().map(|name| {
                         Arc::new(Shooter {
@@ -342,6 +351,7 @@ impl PlayerEntities {
                     continue;
                 }
                 if at != region
+                    || plugin.is_some_and(|actor| actor.exclude && actor.id == id && actor.uuid == peer.profile.id)
                     || !peer.mob_active
                     || peer.mode == GameMode::Spectator
                     || (peer.mode == GameMode::Creative && peer.metadata.flying)
@@ -440,6 +450,7 @@ impl PlayerEntities {
                 if impact_room(&pending, "explosion damage") {
                     pending.push(Blast {
                         center: gust.center,
+                        plugin,
                         prior,
                         wind_point: None,
                         crystal,
@@ -480,6 +491,7 @@ impl PlayerEntities {
                 if impact_room(&pending, "explosion motion") {
                     pending.push(Blast {
                         center: gust.center,
+                        plugin: None,
                         prior: None,
                         wind_point: (breeze == Some(false)).then_some(pos),
                         crystal: None,

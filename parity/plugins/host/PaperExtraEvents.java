@@ -589,6 +589,28 @@ final class PaperExtraEvents {
         return ByteBuffer.allocate(1 + text.length).put((byte) 2).put(text).array();
     }
 
+    static LootTable registeredLoot(org.bukkit.NamespacedKey key, net.minecraft.network.RegistryFriendlyByteBuf input) {
+        int length = input.readInt();
+        if (length < 0 || length > input.readableBytes()) return null;
+        if (length == 0) {
+            var table = Bukkit.getLootTable(key);
+            if (table == null && key.equals(org.bukkit.NamespacedKey.minecraft("empty"))) {
+                return new org.bukkit.craftbukkit.CraftLootTable(key,
+                    net.minecraft.world.level.storage.loot.LootTable.EMPTY);
+            }
+            return table;
+        }
+        var json = com.google.gson.JsonParser.parseString(
+            input.readCharSequence(length, StandardCharsets.UTF_8).toString());
+        var ops = net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE,
+            input.registryAccess());
+        var handle = net.minecraft.world.level.storage.loot.LootTable.DIRECT_CODEC.parse(ops, json)
+            .result().orElse(null);
+        if (handle == null) return null;
+        handle.craftLootTable = new org.bukkit.craftbukkit.CraftLootTable(key, handle);
+        return handle.craftLootTable;
+    }
+
     private static byte[] dispatchLoot(LiveHost host, byte[] bytes) {
         var registry = org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry();
         var input = new net.minecraft.network.RegistryFriendlyByteBuf(
@@ -607,25 +629,7 @@ final class PaperExtraEvents {
             var key = org.bukkit.NamespacedKey.fromString(input.readCharSequence(
                 input.readUnsignedShort(), StandardCharsets.UTF_8).toString());
             if (key == null) return null;
-            int jsonLength = input.readInt();
-            if (jsonLength < 0 || jsonLength > input.readableBytes()) return null;
-            LootTable table;
-            if (jsonLength == 0) {
-                table = Bukkit.getLootTable(key);
-                if (table == null && key.equals(org.bukkit.NamespacedKey.minecraft("empty"))) {
-                    table = new org.bukkit.craftbukkit.CraftLootTable(key,
-                        net.minecraft.world.level.storage.loot.LootTable.EMPTY);
-                }
-            } else {
-                var json = com.google.gson.JsonParser.parseString(
-                    input.readCharSequence(jsonLength, StandardCharsets.UTF_8).toString());
-                var ops = net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, registry);
-                var handle = net.minecraft.world.level.storage.loot.LootTable.DIRECT_CODEC.parse(ops, json)
-                    .result().orElse(null);
-                if (handle == null) return null;
-                handle.craftLootTable = new org.bukkit.craftbukkit.CraftLootTable(key, handle);
-                table = handle.craftLootTable;
-            }
+            LootTable table = registeredLoot(key, input);
             if (table == null) return null;
             int count = input.readUnsignedShort();
             var original = new ArrayList<net.minecraft.world.item.ItemStack>(count);

@@ -33,6 +33,7 @@ pub(in crate::play) struct Gust<'a> {
     pub radius: f32,
     pub count: usize,
     pub registry: &'a RegistrySnapshot,
+    pub excluded: Option<(i32, [u8; 16])>,
     pub legacy_blast: bool,
     pub disable_player_knockback: bool,
     exposure_cache: Option<Mutex<HashMap<[u64; 6], Option<f32>>>>,
@@ -40,6 +41,10 @@ pub(in crate::play) struct Gust<'a> {
 }
 
 impl Gust<'_> {
+    pub fn affects(&self, id: i32, uuid: [u8; 16]) -> bool {
+        self.excluded != Some((id, uuid))
+    }
+
     pub fn loaded(&self, key: ChunkPos) -> bool {
         self.terrain.contains_key(&key)
     }
@@ -350,7 +355,8 @@ impl Simulation {
                 .local_bodies(live)
                 .into_iter()
                 .filter(|dragon| {
-                    length(std::array::from_fn(|i| dragon.pose.pos[i] - center[i])) <= diameter
+                    blast.plugin_source().is_none_or(|source| !source.exclude || (source.id, source.uuid) != (dragon.id, dragon.uuid))
+                        && length(std::array::from_fn(|i| dragon.pose.pos[i] - center[i])) <= diameter
                 })
                 .collect()
         });
@@ -392,6 +398,7 @@ impl Simulation {
             center,
             radius: blast.power(),
             count,
+            excluded: blast.plugin_source().filter(|source| source.exclude).map(|source| (source.id, source.uuid)),
             registry: &self.registry,
             legacy_blast: self.combat_settings().use_legacy_blast_protection,
             disable_player_knockback: self.environment.disable_explosion_knockback,
@@ -405,6 +412,7 @@ impl Simulation {
         // both direct and indirect sources. Anchors have a dedicated type.
         let cause = match blast {
             BlastSource::Block { .. } => "minecraft:bad_respawn_point",
+            BlastSource::Plugin { source: Some(actor), .. } if actor.causing.is_some() => "minecraft:player_explosion",
             BlastSource::Fireball { shot, .. } if shot.owner > 0 => "minecraft:player_explosion",
             BlastSource::Creeper { .. }
             | BlastSource::Crystal { attacker: 1.., .. }
@@ -433,6 +441,9 @@ impl Simulation {
         }
         let mut impacts = Vec::new();
         self.area_targets_in(chunks, live, key, reach, |pos, index, source| {
+            if !gust.affects(source.id, source.uuid) {
+                return;
+            }
             let feet = source.pose.pos;
             let Some((power, diameter)) = gust.blast_exposure(feet, source.body(feet)) else {
                 return;
@@ -446,6 +457,19 @@ impl Simulation {
                 } => {
                     if mob.hurt_crystal(&self.registry, damage, entity, -1) {
                         mob.record_direct(entity, "minecraft:sulfur_cube", gust.center);
+                    }
+                }
+                BlastSource::Plugin { source: Some(actor), .. } => {
+                    let causing = actor.causing.map_or(-1, |(id, _)| id);
+                    if mob.hurt_crystal(&self.registry, damage, actor.id, causing) {
+                        if let Some((id, _, kind, at)) = actor.actor {
+                            mob.record_direct(id, kind, at);
+                        }
+                        if let Some((id, uuid)) = actor.causing
+                            && self.players.plugin_player_uuid(id) == Some(uuid)
+                        {
+                            mob.credit_player_hit(uuid);
+                        }
                     }
                 }
                 BlastSource::Pillar | BlastSource::Plugin { .. } => {
@@ -718,6 +742,7 @@ impl Simulation {
             center,
             radius,
             count: 0,
+            excluded: None,
             registry: &self.registry,
             legacy_blast: self.combat_settings().use_legacy_blast_protection,
             disable_player_knockback: self.environment.disable_explosion_knockback,
@@ -747,7 +772,7 @@ impl Simulation {
             let mut changed = false;
             for i in 0..group.len() {
                 let flight = &group[i];
-                if flight.shot.kind.wind() || !flight.can_push(|id| owners.contains_key(&id)) {
+                if !gust.affects(flight.shot.id, flight.shot.uuid) || flight.shot.kind.wind() || !flight.can_push(|id| owners.contains_key(&id)) {
                     continue;
                 }
                 // Wind charges ignore pushes. Other supported projectiles
@@ -897,6 +922,7 @@ mod tests {
             center: CENTER,
             radius,
             count: 0,
+            excluded: None,
             registry,
             legacy_blast: false,
             disable_player_knockback: false,
@@ -976,6 +1002,7 @@ mod tests {
                 center: [8., 65., 8.],
                 radius: block.power(),
                 count: 0,
+            excluded: None,
                 registry: &registry,
                 legacy_blast: false,
                 disable_player_knockback: false,

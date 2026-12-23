@@ -56,6 +56,7 @@ impl Ground {
                         affect_items,
                         Some((chunks, cause)),
                         None,
+                        gust.excluded,
                         |pos, eye, bounds| gust.impact(pos, eye, bounds, 1.),
                     );
                 } else {
@@ -158,7 +159,7 @@ impl Ground {
         affect_items: bool,
         impulse: impl Fn([f64; 3], [f64; 3], CollisionBox) -> Option<(f32, [f64; 3])>,
     ) {
-        self.impact_cell(cell, affect_items, None, None, impulse)
+        self.impact_cell(cell, affect_items, None, None, None, impulse)
     }
 
     /// LightningBolt.thunderHit does five points of damage and no push.
@@ -191,6 +192,7 @@ impl Ground {
                     !self.drop_rules().lightning_immune,
                     Some((chunks, "minecraft:lightning_bolt")),
                     Some(&|item| item.can_be_struck(&self.drop_rules()) && approve(loaded, item)),
+                    None,
                     |_, _, body| bounds.intersects_entity(&body).then_some((5., [0.; 3])),
                 );
             }
@@ -203,6 +205,7 @@ impl Ground {
         affect_items: bool,
         contact: Option<(&Chunks, &'static str)>,
         lightning: Option<&dyn Fn(&GroundItem) -> bool>,
+        excluded: Option<(i32, [u8; 16])>,
         impulse: impl Fn([f64; 3], [f64; 3], CollisionBox) -> Option<(f32, [f64; 3])>,
     ) {
         // Only the owner writes this cell. Take immutable snapshots before
@@ -222,6 +225,9 @@ impl Ground {
         let mut changed_orbs = false;
         if let Some(list) = items.as_mut() {
             for i in 0..list.len() {
+                if excluded == Some((list[i].id(), list[i].uuid())) {
+                    continue;
+                }
                 let pos = list[i].pos();
                 let mut eye = pos;
                 eye[1] += f64::from(0.2125_f32);
@@ -261,6 +267,9 @@ impl Ground {
         }
         if let Some(list) = orbs.as_mut() {
             for i in 0..list.len() {
+                if excluded == Some((list[i].id(), list[i].uuid())) {
+                    continue;
+                }
                 let pos = list[i].pos();
                 let mut eye = pos;
                 eye[1] += f64::from(0.5_f32 * 0.85);

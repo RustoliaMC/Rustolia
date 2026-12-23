@@ -17,6 +17,7 @@ impl Tracker {
         player: &Player,
         peers: &super::Tracker,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.seen.clear();
             return Ok(());
@@ -30,7 +31,9 @@ impl Tracker {
                     .horizontal
                     .max(session.world.tracking.player.horizontal);
             }
-            if !range.contains(player.pose.pos, c.pose.pos, session.send_distance()) {
+            if hidden.contains(&c.uuid)
+                || !range.contains(player.pose.pos, c.pose.pos, session.send_distance())
+            {
                 continue;
             }
             let shown = occupant.filter(|&id| id == session.slot.id || peers.shown(id));

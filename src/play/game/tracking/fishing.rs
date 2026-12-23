@@ -61,6 +61,7 @@ impl Tracker {
         player: &Player,
         peers: &super::Tracker,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.known.clear();
             return Ok(());
@@ -71,6 +72,7 @@ impl Tracker {
             .world
             .bobbers(session.tracking_view())
             .into_iter()
+            .filter(|bobber| !hidden.contains(&bobber.uuid))
             .filter_map(|bobber| {
                 (range.contains(player.pose.pos, bobber.pose.pos, distance)
                     && (bobber.owner == session.slot.id || peers.shown(bobber.owner)))

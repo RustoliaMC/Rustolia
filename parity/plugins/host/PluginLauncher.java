@@ -101,6 +101,10 @@ public final class PluginLauncher extends LiveHost {
             throws ReflectiveOperationException {
         super(arena, library, manager, map);
         statistics = new PlayerStatistics(this, symbols);
+        var lootRandoms = new net.minecraft.world.RandomSequences();
+        var dedicated = ((CraftServer) Bukkit.getServer()).getServer();
+        doAnswer(call -> lootRandoms.get(call.getArgument(0), worlds.level(0).world.getSeed()))
+            .when(dedicated).getRandomSequence(any(net.minecraft.resources.Identifier.class));
         visibility = new PlayerVisibility(this, symbols);
         connections = commands.channels.connections;
         virtualChannels = new VirtualChannelManager((CraftServer) Bukkit.getServer(), symbols, arena);

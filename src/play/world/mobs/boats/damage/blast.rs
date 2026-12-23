@@ -49,6 +49,7 @@ impl Simulation {
                 })
                 .filter_map(|key| groups.get(&key))
                 .flatten()
+                .filter(|b| gust.affects(b.id, b.uuid))
                 .filter(|b| !matches!(source, BlastSource::Tnt {source: t, ..} if t.id == b.id))
                 .cloned()
                 .collect::<Vec<_>>()

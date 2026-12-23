@@ -65,7 +65,8 @@ impl Player {
                 Some(roster::PotionDose::Cloud {
                     radius,
                     duration_scale,
-                }) if crate::effects::cloud::contact(hit.point, radius, body, self.pose.pos) => {
+                    approved,
+                }) if approved || crate::effects::cloud::contact(hit.point, radius, body, self.pose.pos) => {
                     Delivery::Cloud(duration_scale)
                 }
                 _ => continue,
@@ -224,7 +225,7 @@ fn splash_water_and_timed_effects_work_with_pvp_disabled_but_harm_needs_pvp() ->
         assert_eq!(
             slot.on_owner(&world.live, move || players
                 .splash(&shot, &effects, &live, water, None, cloud))?,
-            (true, true, create)
+            (true, true, create, None, None)
         );
         Ok(())
     };

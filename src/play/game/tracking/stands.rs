@@ -21,6 +21,7 @@ impl Tracker {
         player: &Player,
         strip_lore: bool,
     ) -> io::Result<()> {
+        let hidden = session.slot.visibility.hidden_mobs();
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.seen.clear();
             return Ok(());
@@ -31,6 +32,7 @@ impl Tracker {
             .world
             .armor_stands(session.tracking_view())
             .into_iter()
+            .filter(|s| !hidden.contains(&s.uuid))
             .filter(|s| range.contains(player.pose.pos, s.pose.pos, distance))
             .map(|s| (s.id, s))
             .collect();

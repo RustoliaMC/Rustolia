@@ -71,6 +71,9 @@ impl Player {
                 .as_deref()
                 .filter(|p| p.id != session.slot.id || blast.fireball.is_none());
             let allowed = owner.is_none_or(|player| {
+                if blast.plugin.is_some() && player.id == session.slot.id {
+                    return true;
+                }
                 let teams = session.time.teams();
                 let team = teams.by_member(&player.name);
                 players::allowed_by_team(
@@ -124,6 +127,10 @@ impl Player {
                         };
                         (cause, Impact::Tnt(blast.tnt.unwrap(), player))
                     }
+                    (None, None) if let Some(source) = blast.plugin => (
+                        if source.causing.is_some() { "player_explosion" } else { "explosion" },
+                        Impact::PluginBlast(source, blast.center, owner.map(|p| (p.id, p.uuid, p.name.as_str()))),
+                    ),
                     (None, None) => (
                         if blast.prior.is_some() {
                             "bad_respawn_point"

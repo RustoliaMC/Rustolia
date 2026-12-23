@@ -17,6 +17,7 @@ pub(in crate::play::world) const MAX_TNT_POWER: f32 = 128.;
 pub(in crate::play) enum BlastSource<'a> {
     Pillar,
     Plugin {
+        source: Option<PluginExplosionSource>,
         sulfur_cube: Option<i32>,
         radius: f32,
         fire: bool,
@@ -73,11 +74,19 @@ impl BlastSource<'_> {
     fn heart_breaker(self, sim: &mobs::Simulation) -> Option<[u8; 16]> {
         let uuid = match self {
             Self::Tnt { owner, .. } => owner?,
+            Self::Plugin { source: Some(source), .. } => source.causing?.1,
             Self::Fireball { shot, .. } if shot.owner > 0 => shot.shooter,
             _ => return None,
         };
         let player = sim.players.state(sim.players.current_id(uuid)?)?;
         matches!(player.mode, GameMode::Survival | GameMode::Adventure).then_some(uuid)
+    }
+
+    pub(in crate::play) fn plugin_source(self) -> Option<PluginExplosionSource> {
+        match self {
+            Self::Plugin { source, .. } => source,
+            _ => None,
+        }
     }
 
     pub(in crate::play) fn keeps_blocks(self) -> bool {
@@ -126,7 +135,8 @@ impl BlastSource<'_> {
         use crate::play::TntCause;
         match self {
             Self::Pillar | Self::Block { .. } | Self::Plugin { .. } => {
-                (TntCause::Block(center.map(|n| n.floor() as i32)), None)
+                let cause = TntCause::Block(center.map(|n| n.floor() as i32));
+                (cause, self.plugin_source().and_then(|source| source.causing.map(|(_, uuid)| uuid)))
             }
             Self::Crystal {
                 entity,
@@ -340,6 +350,9 @@ fn targets(
             ..
         } => rules.tnt_explosion_drop_decay,
         // Canvas STANDARD does not use blockExplosionDropDecay.
+        BlastSource::Plugin { source: Some(source), .. } => {
+            if source.tnt { rules.tnt_explosion_drop_decay } else { rules.mob_explosion_drop_decay }
+        }
         BlastSource::Plugin { .. } => false,
         _ => rules.block_explosion_drop_decay,
     };
@@ -354,13 +367,14 @@ fn targets(
             sulfur_cube: Some(_),
             ..
         } => false,
-        BlastSource::Block { .. } | BlastSource::Plugin { .. } => {
+        BlastSource::Block { .. } | BlastSource::Plugin { source: None, .. } => {
             patch.sim.block_explode_events.is_some()
         }
         BlastSource::Crystal { .. }
         | BlastSource::Creeper { .. }
         | BlastSource::Fireball { .. }
-        | BlastSource::Tnt { .. } => patch.sim.entity_explode_events.is_some(),
+        | BlastSource::Tnt { .. }
+        | BlastSource::Plugin { source: Some(_), .. } => patch.sim.entity_explode_events.is_some(),
     };
     if !hooked {
         return Some((blocks, default));
@@ -376,7 +390,7 @@ fn targets(
     let dimension = patch.sim.dimension;
     let (edited, fraction) = match source {
         BlastSource::Pillar => return Some((blocks, default)),
-        BlastSource::Block { .. } | BlastSource::Plugin { .. } => {
+        BlastSource::Block { .. } | BlastSource::Plugin { source: None, .. } => {
             let prior = if let BlastSource::Block { prior, .. } = source {
                 prior
             } else {
@@ -397,7 +411,8 @@ fn targets(
         BlastSource::Crystal { .. }
         | BlastSource::Creeper { .. }
         | BlastSource::Fireball { .. }
-        | BlastSource::Tnt { .. } => {
+        | BlastSource::Tnt { .. }
+        | BlastSource::Plugin { source: Some(_), .. } => {
             let hook = patch.sim.entity_explode_events.as_ref()?;
             let (entity, uuid, showing_base, attacker, creeper, tnt) = match source {
                 BlastSource::Crystal {
@@ -434,11 +449,13 @@ fn targets(
                 BlastSource::Fireball { shot, .. } => {
                     (shot.id, shot.uuid, false, shot.owner, None, None)
                 }
-                BlastSource::Pillar | BlastSource::Block { .. } | BlastSource::Plugin { .. } => {
+                BlastSource::Plugin { source: Some(source), .. } => (source.id, source.uuid, false, -1, None, None),
+                BlastSource::Pillar | BlastSource::Block { .. } | BlastSource::Plugin { source: None, .. } => {
                     return None;
                 }
             };
             hook(crate::play::events::EntityExplodeEvent {
+                plugin_source: source.plugin_source().is_some(),
                 fireball: match source {
                     BlastSource::Fireball { shot, .. } => Some(shot.clone()),
                     _ => None,
@@ -531,7 +548,9 @@ pub(in crate::play::world) fn explode_plugin(
     radius: f32,
     fire: bool,
     terrain: bool,
+    source: Option<PluginExplosionSource>,
 ) -> io::Result<bool> {
+    let terrain = terrain && source.is_none_or(|source| source.tnt || sim.clock.rules().mob_griefing);
     run_explosion(
         sim,
         chunks,
@@ -539,6 +558,7 @@ pub(in crate::play::world) fn explode_plugin(
         flow,
         center,
         BlastSource::Plugin {
+            source,
             sulfur_cube: None,
             radius,
             fire,
@@ -883,12 +903,75 @@ fn listener_can_destroy_a_new_owned_block_even_when_the_ray_list_is_empty() -> i
             0.,
             false,
             true,
+            None,
         )?);
         let [x, y, z] = added;
         let data = chunks[&key].chunk.read().unwrap();
         assert_eq!(*data.block(x, y, z).unwrap().name(), "minecraft:air");
         Ok(())
     })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn sourced_plugin_explosion_uses_entity_events_and_the_source_interaction_policy() -> io::Result<()> {
+    use crate::gamerules::{Rule, Value};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(root.path(), registry.clone(), Default::default(), Default::default())?;
+    let time = time::Time::start(root.path(), &registry, &world, None)?;
+    time.edit_rules(&world, -1, vec![
+        (Rule::MobGriefing, Value::Bool(false)),
+        (Rule::TntExplosionDropDecay, Value::Bool(true)),
+        (Rule::BlockDrops, Value::Bool(false)),
+    ], false)?;
+    world.time = Some(time);
+    let calls = Arc::new(AtomicU32::new(0));
+    let settings = PlaySettings {
+        entity_explode_events: Some(Arc::new({
+            let calls = calls.clone();
+            move |event| {
+                assert!(event.plugin_source && event.decay);
+                assert_eq!((event.entity, event.uuid), (17, [2; 16]));
+                calls.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        })),
+        block_explode_events: Some(Arc::new(|_| panic!("sourced blast emitted a block event"))),
+        ..Default::default()
+    };
+    let roster = Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    let center = [40.5, 124.5, 40.5];
+    let key = cell(center.map(|n: f64| n.floor() as i32));
+    let (_view, _) = world.watch(key)?;
+    let simulation = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(key, move |chunks| -> io::Result<()> {
+        let sim = simulation.get().unwrap();
+        let ground = ground.get().unwrap();
+        let actor = PluginExplosionSource {
+            id: 17,
+            uuid: [2; 16],
+            exclude: true,
+            tnt: false,
+            causing: Some((17, [2; 16])),
+            actor: None,
+            cause_actor: None,
+        };
+        assert!(explode_plugin(sim, chunks, ground, None, center, 0., false, true, Some(actor))?);
+        assert!(!explode_plugin(sim, chunks, ground, None, center, 0., false, true,
+            Some(PluginExplosionSource { tnt: true, ..actor }))?);
+        assert!(explode_plugin(sim, chunks, ground, None, center, 0., false, false,
+            Some(PluginExplosionSource { tnt: true, ..actor }))?);
+        Ok(())
+    })??;
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
     executor.shutdown().unwrap();
     Ok(())
 }

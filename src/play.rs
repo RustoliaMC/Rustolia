@@ -65,7 +65,7 @@ pub use events::{
     BlockInteractEvent, BlockInteractEvents, BlockMultiPlaceEvent, BlockMultiPlaceEvents,
     BlockPlacement, BlockUse, BoatPlaceEvent, BoatPlaceEvents, BottleImpact, BreakEvents,
     BreakRewards, BucketEvent, BucketEvents, BucketReply, CauldronEvent, CauldronEvents,
-    CauldronSource, CloudApplyEvent, CloudApplyEvents, CloudProposal, ConversionEvent,
+    CauldronSource, CloudApplyEvent, CloudApplyEvents, CloudApplyReply, CloudProposal, CloudTuning, ConversionEvent, PluginExplosionSource,
     ConversionEvents, ConversionReason, ConversionStage, CrystalHitEvent, CrystalHitEvents,
     CrystalPlaceEvent, CrystalPlaceEvents, DecayEvent, DecayEvents, DragonEggFormEvent,
     DragonEggFormEvents, EggHatchEvent, EggHatchEvents, EntityChangeBlockEvent,

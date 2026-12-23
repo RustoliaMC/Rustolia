@@ -188,6 +188,9 @@ pub(super) fn explode(callback: Dispatch) -> EntityExplodeEvents {
                 event.center,
                 event.showing_base,
             );
+            if event.plugin_source {
+                input[44] = 2;
+            }
             input.push(u8::from(event.decay));
             let chance = if event.decay && event.radius > 1. {
                 event.radius.recip()

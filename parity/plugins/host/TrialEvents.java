@@ -72,10 +72,9 @@ final class TrialEvents {
                 var key = NamespacedKey.fromString(input.readCharSequence(
                     input.readUnsignedByte(), StandardCharsets.US_ASCII).toString());
                 if (key == null) return "cancel";
-                table = RustWorld.adapter(LootTable.class, (proxy, method, args) -> switch (method.getName()) {
-                    case "getKey", "key" -> key;
-                    default -> throw new UnsupportedOperationException(method.toString());
-                });
+                if (input.readableBytes() < Integer.BYTES + Short.BYTES) return "cancel";
+                table = PaperExtraEvents.registeredLoot(key, input);
+                if (table == null) return "cancel";
             } else if (action != 2 || player != null) return "cancel";
 
             int count = input.readUnsignedShort();
