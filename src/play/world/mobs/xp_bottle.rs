@@ -16,7 +16,7 @@ impl Simulation {
             return Err(invalid("expected experience bottle"));
         }
         let direction = match shot.hit {
-            Some(Contact::Block(_, face)) => crate::redstone::DIRECTIONS
+            Some(Contact::Block(_, face) | Contact::Border(_, face)) => crate::redstone::DIRECTIONS
                 .get(face)
                 .ok_or_else(|| invalid("invalid experience bottle face"))?
                 .map(f64::from),

@@ -18,7 +18,7 @@ mod event_comparison;
 
 pub const TRANSFER: i32 = 8;
 const DOWN: u8 = 0;
-const UP: u8 = 1;
+pub(crate) const UP: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -71,17 +71,18 @@ pub(crate) struct MoveCandidate<'a> {
     pub slot: usize,
 }
 
-pub(crate) trait Transfers {
-    fn contact(&self) -> bool {
-        false
-    }
+/// The inventory selected by a hopper search listener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventorySelection {
+    Original,
+    Empty,
+    Block([i32; 3]),
+    Vehicle { id: i32, uuid: [u8; 16] },
+}
 
+pub(crate) trait Transfers {
     fn settings(&self) -> Settings {
         Settings::default()
-    }
-
-    fn search(&mut self, _push: bool, _inventory: Option<&[Option<Item>]>) -> bool {
-        true
     }
 
     fn prepare(&mut self, _push: bool, _from: &[Option<Item>], _into: &[Option<Item>]) -> u64 {
@@ -284,7 +285,7 @@ fn add(slot: &mut Option<Item>, item: &Item, count: u8) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Attempt {
+pub(crate) enum Attempt {
     Skipped,
     Rejected,
     Cancelled,
@@ -566,66 +567,50 @@ pub(crate) fn tick_with_events(
     registry: &RegistrySnapshot,
     mut dispatch: impl FnMut(MoveCandidate<'_>) -> InventoryMoveReply,
 ) -> io::Result<bool> {
-    tick_neighbors(
+    let (mut destination, mut source) = (destination, source);
+    tick_transfers(
         hopper,
         enabled,
         facing,
-        (destination, source),
         false,
+        Settings::default(),
         registry,
-        &mut dispatch,
+        |hopper, push, face| {
+            let neighbor = if push { &mut destination } else { &mut source };
+            attempt_transfer(hopper, push, face, neighbor.as_mut(), registry, &mut dispatch)
+        },
     )
 }
 
-/// A moving inventory may overlap both search cubes. Its pull must see
-/// the result of the push and publish exactly one final inventory.
-pub(crate) fn tick_neighbors<'a>(
+/// Age the hopper before searching, and search for a source only after
+/// the ejection attempt. The owner stages the endpoint selected each time.
+pub(crate) fn tick_transfers(
     hopper: &mut Hopper,
     enabled: bool,
     facing: u8,
-    (mut destination, source): (Option<Endpoint<'a>>, Option<Endpoint<'a>>),
-    shared: bool,
+    contact: bool,
+    settings: Settings,
     registry: &RegistrySnapshot,
-    dispatch: &mut impl Transfers,
+    mut attempt: impl FnMut(&mut Hopper, bool, u8) -> io::Result<Attempt>,
 ) -> io::Result<bool> {
     if !matches!(facing, DOWN | 2..=5) {
         return Err(invalid("invalid hopper facing"));
     }
-    // entityInside calls tryMoveItems directly. Only pushItemsTick ages
-    // the cooldown and runs the normal source-container search.
-    if !dispatch.contact() {
+    if !contact {
         hopper.cooldown = hopper.cooldown.wrapping_sub(1).max(0);
     }
     if hopper.cooldown > 0 || !enabled {
         return Ok(false);
     }
-    let face = facing ^ 1;
-    let settings = dispatch.settings();
     let room = can_pull(hopper, registry)?;
-    let mut pushed = Attempt::Skipped;
-    if hopper.slots.iter().any(Option::is_some)
-        && dispatch.search(true, destination.as_ref().map(Endpoint::slots))
-        && let Some(target) = destination.as_mut()
-        // ejectItems skips an entirely full face before hopperPush can
-        // apply cooldownWhenFull to a refused transfer.
-        && has_space(target.indices(face).map(|i| &target.slots()[i]), registry)?
-    {
-        pushed = transfer(
-            &mut Endpoint::Hopper(hopper, true),
-            target,
-            face,
-            registry,
-            true,
-            dispatch,
-        )?;
-    }
-    let source = if shared { destination } else { source };
-    let pulled = if !dispatch.contact()
-        && (pushed == Attempt::Moved || room)
-        && dispatch.search(false, source.as_ref().map(Endpoint::slots))
-        && let Some(source) = source
-    {
-        pull(hopper, source, registry, dispatch)?
+    let pushed = if hopper.slots.iter().any(Option::is_some) {
+        attempt(hopper, true, facing ^ 1)?
+    } else {
+        Attempt::Skipped
+    };
+    let pulled = if !contact && (pushed == Attempt::Moved || room) {
+        let result = attempt(hopper, false, UP)?;
+        finish_pull(hopper, result, settings)
     } else {
         false
     };
@@ -637,29 +622,35 @@ pub(crate) fn tick_neighbors<'a>(
     Ok(pushed == Attempt::Moved || pulled)
 }
 
-/// A source backed by a loot table is first queried after the ejection
-/// attempt has made space. Do not repeat the cooldown or push phase.
-pub(crate) fn pull(
+pub(crate) fn attempt_transfer(
     hopper: &mut Hopper,
-    mut source: Endpoint<'_>,
+    push: bool,
+    face: u8,
+    neighbor: Option<&mut Endpoint<'_>>,
     registry: &RegistrySnapshot,
     dispatch: &mut impl Transfers,
-) -> io::Result<bool> {
-    let result = transfer(
-        &mut source,
-        &mut Endpoint::Hopper(hopper, true),
-        UP,
-        registry,
-        false,
-        dispatch,
-    )?;
-    let settings = dispatch.settings();
+) -> io::Result<Attempt> {
+    let Some(neighbor) = neighbor else { return Ok(Attempt::Skipped) };
+    let mut hopper = Endpoint::Hopper(hopper, true);
+    if push {
+        // ejectItems skips a full face before hopperPush can apply
+        // cooldownWhenFull to a refused transfer.
+        if !has_space(neighbor.indices(face).map(|i| &neighbor.slots()[i]), registry)? {
+            return Ok(Attempt::Skipped);
+        }
+        transfer(&mut hopper, neighbor, face, registry, true, dispatch)
+    } else {
+        transfer(neighbor, &mut hopper, face, registry, false, dispatch)
+    }
+}
+
+pub(crate) fn finish_pull(hopper: &mut Hopper, result: Attempt, settings: Settings) -> bool {
     if matches!(result, Attempt::Moved | Attempt::Cancelled)
         || result == Attempt::Rejected && settings.cooldown_when_full
     {
         hopper.cooldown = settings.transfer;
     }
-    Ok(matches!(result, Attempt::Moved | Attempt::Cancelled))
+    matches!(result, Attempt::Moved | Attempt::Cancelled)
 }
 
 /// A cart calls suckInItems directly. It never ejects through a face

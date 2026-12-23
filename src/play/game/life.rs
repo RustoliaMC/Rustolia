@@ -1782,31 +1782,42 @@ impl Player {
             Some(Impact::Command(hit)) => hit
                 .cause
                 .as_ref()
-                .filter(|t| {
-                    crate::mobs::Kind::from_id(t.actor.kind).is_some()
-                        && cause != "mob_attack_no_aggro"
-                })
+                .filter(|t| t.player.is_some() || crate::mobs::Kind::from_id(t.actor.kind).is_some())
                 .map(|t| (t.actor.id, t.actor.uuid)),
-            Some(Impact::Fangs(hit, _)) => (hit.source > 0).then_some((hit.source, hit.uuid)),
-            Some(Impact::Mob(hit, _)) if cause != "mob_attack_no_aggro" => {
+            Some(Impact::Fangs(hit, _) | Impact::Mob(hit, _)) if hit.source > 0 => {
                 Some((hit.source, hit.uuid))
             }
-            Some(Impact::Arrow(hit, _)) if !hit.player => Some((hit.owner, hit.shooter)),
-            Some(Impact::Fireball(hit)) if hit.shooter_mob.is_some() => {
-                Some((hit.owner, hit.shooter))
+            Some(Impact::Arrow(hit, _)) => Some((hit.owner, hit.shooter)),
+            Some(Impact::Fireball(hit)) => Some((hit.owner, hit.shooter)),
+            Some(Impact::Wind(hit, _)) => Some((hit.owner, hit.shooter)),
+            Some(Impact::Player(request, _)) => Some((request.hit.player, request.hit.uuid)),
+            Some(Impact::Firework(hit, Some((id, _)))) => Some((id, hit.shooter_uuid)),
+            Some(Impact::Potion(hit)) => hit.shooter.as_ref().map(|p| (p.id, p.uuid)),
+            _ => None,
+        }
+        .filter(|(id, _)| !no_anger && *id > 0);
+        let attack = match strike {
+            Some(Impact::Player(request, _)) if !request.swept() && block.is_none() => {
+                Some((request.hit.player, request.hit.uuid))
             }
-            Some(Impact::Wind(hit, _)) if hit.shooter_mob.is_some() => {
-                Some((hit.owner, hit.shooter))
-            }
+            Some(Impact::Arrow(hit, Some(_))) => Some((hit.owner, hit.shooter)),
             _ => None,
         };
-        if let Some((id, uuid)) = threat
-            && !self.dead()
+        let retaliation_excluded = if session
+            .registry
+            .damage_tag("minecraft:no_wolf_retaliation")
+            .is_some()
         {
-            session
-                .slot
-                .record_mob_threat(id, uuid, session.level_time.game_time());
-        }
+            tags.has("minecraft:no_wolf_retaliation")
+        } else {
+            matches!(cause, "sulfur_cube_hot" | "minecraft:sulfur_cube_hot")
+        };
+        session.slot.record_owner_combat(
+            threat.filter(|_| !self.dead()),
+            attack,
+            session.level_time.game_time(),
+            block.is_none().then_some(retaliation_excluded),
+        );
         match strike {
             Some(_) if tags.has("minecraft:no_knockback") => {
                 if animate && !intact {

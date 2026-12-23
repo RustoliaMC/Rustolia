@@ -159,6 +159,14 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
     ) -> io::Result<()> {
+        if session.slot.gameplay_overloaded() {
+            let reason = "Gameplay event queue overloaded";
+            let payload = crate::nbt::write_network(&crate::nbt::Tag::String(reason.into()))
+                .map_err(io::Error::other)?;
+            session.conn.send(32, &payload)?;
+            session.conn.flush_packets()?;
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, reason));
+        }
         self.flush_blasts(session)?;
         self.tick_mace_smash_push(session)?;
         for hit in session.slot.effects.firework_hits()? {

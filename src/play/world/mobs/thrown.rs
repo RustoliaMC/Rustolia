@@ -440,6 +440,7 @@ impl Simulation {
         let projectiles = self.projectiles.read().unwrap().clone();
         let combat = self.combat_settings();
         let fluids = flow.map(|f| f.tables.as_ref());
+        let border = self.border.at(self.clock.game_time()).edges(self.border.limit);
         let players = self.players.mob_targets();
         let owners = self.players.shot_owners();
         let pearl_owners = std::cell::OnceCell::new();
@@ -744,7 +745,7 @@ impl Simulation {
                     let dragon_parts = dragons
                         .into_iter()
                         .flat_map(|body| body.projectile_parts(owner));
-                    if !shot.step_in_world(
+                    if !shot.step_with_border(
                         &self.registry,
                         fluids,
                         &mut read,
@@ -777,7 +778,7 @@ impl Simulation {
                             .chain(redirect_targets)
                             .chain(dragon_parts),
                         |p| unavailable = Some(p),
-                        Some(&mut touches),
+                        (Some(&mut touches), Some(border)),
                     ) {
                         if shot.unsupported_portal() {
                             continue;
@@ -1208,7 +1209,9 @@ impl Simulation {
                                         self.spit_hit(chunks, live, ground, shot, llama, id)?;
                                     }
                                 }
-                                if !shot.in_water && !matches!(shot.hit, Some(Contact::Block(..))) {
+                                if !shot.in_water
+                                    && !matches!(shot.hit, Some(Contact::Block(..) | Contact::Border(..)))
+                                {
                                     shot.hit = None;
                                     next.entry(to).or_default().push(flight);
                                 }
@@ -1404,7 +1407,7 @@ impl Simulation {
                                         .ok_or_else(|| {
                                             invalid("cloud target disappeared from impact snapshot")
                                         })?,
-                                    Contact::Block(..) | Contact::Fuse => shot.pose.pos,
+                                    Contact::Block(..) | Contact::Border(..) | Contact::Fuse => shot.pose.pos,
                                 };
                                 Some(self.cloud_proposal(pos)?)
                             } else {
@@ -1818,4 +1821,72 @@ fn ordinary_projectiles_hit_boats_minecarts_and_crystals() -> io::Result<()> {
             Ok(())
         },
     )
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn border_arrows_reverse_and_pearls_land_at_the_previous_position() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+
+    projectile_region(|sim, chunks, live, ground| {
+        sim.border.edit(sim.clock.game_time(), |border| {
+            border.center_x = 38.;
+            border.center_z = 42.;
+            border.size = 10.;
+            border.lerp_target = 10.;
+            border.lerp_time = 0;
+        });
+        let shooter = sim.spawn(Kind::Cow, [37., 70., 42.], false)?;
+        let shooter_id = shooter.id;
+        let owner = Tag::IntArray(
+            shooter.uuid.as_chunks::<4>().0.iter().copied().map(i32::from_be_bytes).collect(),
+        );
+        sim.state.lock().unwrap().insert(shooter);
+        let bystander = sim.spawn(Kind::Cow, [44., 70., 40.], false)?;
+        sim.state.lock().unwrap().insert(bystander);
+        let spawn = |kind, pos, speed, fields: Compound| -> io::Result<i32> {
+            Ok(sim
+                .summon_record(
+                    chunks,
+                    Some(ground),
+                    kind,
+                    EntityPose {
+                        pos,
+                        motion: [speed, 0., 0.],
+                        ..Default::default()
+                    },
+                    fields,
+                )?
+                .spawned()
+                .unwrap())
+        };
+        let arrow = spawn("minecraft:arrow", [42., 70.5, 40.], 2., Compound::new())?;
+        let blocked = spawn("minecraft:arrow", [38., 69.5, 44.5], 6., Compound::new())?;
+        let landing = [42., 70.5, 42.];
+        let pearl = spawn(
+            "minecraft:ender_pearl",
+            landing,
+            2.,
+            [("Owner", owner)].into_iter().collect(),
+        )?;
+        sim.tick_shots(chunks, live, ground, None)?;
+        let shots = sim.shots.lock().unwrap();
+        let find = |id| {
+            &shots[&CENTER].iter().find(|flight| flight.shot.id == id).unwrap().shot
+        };
+        assert!(matches!(find(blocked).kind, ProjectileKind::Arrow(a) if a.embedded));
+        assert_eq!(find(arrow).hit, None);
+        assert!(find(arrow).pose.pos[0] < 43. && find(arrow).pose.pos[0] > 42.99);
+        assert!((find(arrow).pose.motion[0] - (-0.2 * f64::from(0.99f32))).abs() < 1e-9);
+        assert_eq!(find(pearl).hit, Some(Contact::Border([42, 70, 42], 5)));
+        drop(shots);
+        let residents = sim.mob_snapshot(CENTER);
+        let owner = residents
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.id == shooter_id)
+            .unwrap();
+        assert_eq!(owner.pose.pos, landing);
+        Ok(())
+    })
 }

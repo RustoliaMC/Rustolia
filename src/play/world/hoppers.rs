@@ -4,7 +4,6 @@
 use super::*;
 use crate::chunk::{HOPPER, Hopper};
 use crate::hopper;
-use crate::hopper::Transfers;
 use crate::nbt::Tag;
 use std::collections::{BTreeMap, HashSet};
 
@@ -250,7 +249,7 @@ impl<'a> Context<'a> {
         };
         // A paired endpoint is indivisible. If its partner is unavailable,
         // age the cooldown but defer both directions and ground suction.
-        let (mut dest, mut source, pending, deferred) = match (output_state, input_state) {
+        let (dest, source, pending, deferred) = match (output_state, input_state) {
             (Ok(dest), Ok(source)) => (dest, source, None, false),
             (Ok(dest), Err(loot)) if !matches!(loot, endpoint::Deferred::Busy) => {
                 (dest, None, Some(loot), false)
@@ -259,101 +258,123 @@ impl<'a> Context<'a> {
         };
         // HopperBlockEntity checks block inventories first. A vehicle
         // intersecting a search cube takes precedence over loose items.
-        let mut boats = vehicles::Search::default();
-        if ready
-            && !deferred
-            && let Some((sim, live)) = fleet
-        {
-            if dest.is_none() && before.slots.iter().any(Option::is_some) {
-                boats.output = vehicles::find(sim, live, chunks, self.registry, output)?;
+        let mut inventories = moves::Neighbors::default();
+        let mut destination = dest.map(|state| inventories.add_block(output, state));
+        let mut source = source.map(|state| inventories.add_block(above, state));
+        if ready && !deferred && let Some((sim, live)) = fleet {
+            if destination.is_none() && before.slots.iter().any(Option::is_some) {
+                destination = vehicles::find(sim, live, chunks, self.registry, output)?
+                    .map(|cargo| inventories.add_vehicle(cargo));
             }
             if !contact && source.is_none() && pending.is_none() {
                 let center = above.map(|v| f64::from(v) + 0.5);
-                boats.input =
-                    vehicles::find_near(sim, live, chunks, self.registry, center, None, false)?;
+                source = vehicles::find_near(sim, live, chunks, self.registry, center, None, false)?
+                    .map(|cargo| inventories.add_vehicle(cargo));
             }
         }
-        if boats.present() && ground.hoppers_paused() {
+        if !inventories.cargo.is_empty() && ground.hoppers_paused() {
             return Ok(());
         }
-        // Some transfers rewrite both the palette and the block entity.
-        // Keep the exact input snapshots across both kinds of callback.
-        // The input above shares this hopper's chunk.
-        let mut guarded = Vec::new();
         if (listeners || self.pickup_events.is_some())
-            && (boats.present()
-                || [&dest, &source]
-                    .into_iter()
-                    .any(|s| s.as_ref().is_some_and(endpoint::State::changes_block)))
+            && (!inventories.cargo.is_empty()
+                || inventories.blocks.values().any(endpoint::State::changes_block))
         {
-            guarded.push(chunks[&key].chunk.read().unwrap().clone());
-            if (dest.is_some() || boats.output.is_some()) && chunk(output) != key {
-                guarded.push(chunks[&chunk(output)].chunk.read().unwrap().clone());
+            inventories.guard(chunks, key);
+            for selected in [destination, source].into_iter().flatten() {
+                let (at, _) = inventories.location(selected);
+                inventories.guard(chunks, chunk(at));
+                if let Some(pair) = inventories.blocks.get(&at).and_then(endpoint::State::chest_pair) {
+                    for at in pair.positions() {
+                        inventories.guard(chunks, chunk(at));
+                    }
+                }
             }
         }
-        let current = |chunks: &Chunks, guarded: &[Arc<ChunkData>]| {
-            guarded.iter().all(|was| {
-                chunks.get(&was.pos()).is_some_and(|loaded| {
-                    available_in_world(loaded, ground.in_place_java)
-                        && Arc::ptr_eq(&loaded.chunk.read().unwrap(), was)
-                })
-            })
-        };
+
         let mut next = before.clone();
-        let shared = boats.shared();
-        let (pushed, pulled) = boats.listeners(listeners);
-        let mut handler = moves::Handler::new(self.events, sim, chunks, pos);
-        handler.contact = contact;
-        handler.output = Some((output, pushed.as_ref()));
-        handler.input = pending.is_none().then_some((above, pulled.as_ref()));
-        let mut notify = hopper::tick_neighbors(
+        let mut transfer_order = Vec::new();
+        let mut pickup_source = source.is_none() && pending.is_none();
+        let mut notify = hopper::tick_transfers(
             &mut next,
             enabled && !deferred,
             face,
-            (
-                dest.as_mut()
-                    .map(|e| e.endpoint(phase.ticked(output)))
-                    .or_else(|| boats.output.as_mut().map(vehicles::Cargo::endpoint)),
-                source
-                    .as_mut()
-                    .map(|e| e.endpoint(phase.ticked(above)))
-                    .or_else(|| boats.input.as_mut().map(vehicles::Cargo::endpoint)),
-            ),
-            shared,
+            contact,
+            settings,
             self.registry,
-            &mut handler,
+            |hopper, push, face| {
+                if !push && pending.is_some() {
+                    return Ok(hopper::Attempt::Skipped);
+                }
+                let (search, original) = if push { (output, destination) } else { (above, source) };
+                let neighbor = inventories.search(
+                    self, chunks, ground, dirty, sim, pos, None, search, push, original,
+                )?;
+                if !push {
+                    pickup_source = neighbor.is_none();
+                }
+                let Some(neighbor) = neighbor else { return Ok(hopper::Attempt::Skipped) };
+                let (at, _) = inventories.location(neighbor);
+                if let moves::Neighbor::Block(at) = neighbor
+                    && !transfer_order.contains(&at)
+                {
+                    transfer_order.push(at);
+                }
+                let mut handler = inventories.move_handler(self, chunks, sim, pos, None, neighbor);
+                let mut endpoint = inventories.endpoint(neighbor, phase.ticked(at));
+                hopper::attempt_transfer(
+                    hopper, push, face, Some(&mut endpoint), self.registry, &mut handler,
+                )
+            },
         )?;
-        let mut denied_input = handler.denied_input;
-        if !current(chunks, &guarded) {
+        if !inventories.current(chunks, ground.in_place_java) {
             return Ok(());
         }
-        let reserved = pending.is_some();
         if let Some(loot) = pending
             && (notify || hopper::can_pull(&next, self.registry)?)
         {
-            let Some(mut state) = loot.open(chunks, above, self, ground, dirty)? else {
-                return Ok(());
+            let original = match inventories.blocks.get(&above) {
+                Some(_) => moves::Neighbor::Block(above),
+                None => {
+                    // A replacement ejection may already have opened this
+                    // same loot inventory, including either half of a chest.
+                    let state = match endpoint::load_in_world(chunks, above, self, ground.in_place_java) {
+                        Ok(state) => state,
+                        Err(_) => loot.open(chunks, above, self, ground, dirty)?,
+                    };
+                    let Some(state) = state else { return Ok(()) };
+                    let positions = state.chest_pair().map_or([above; 2], |pair| pair.positions());
+                    for key in positions.map(chunk) {
+                        if let Some(data) = inventories.guarded.get_mut(&key) {
+                            *data = chunks[&key].chunk.read().unwrap().clone();
+                        }
+                    }
+                    inventories.add_block(above, state)
+                }
             };
-            // The push callback's snapshots were checked above. The owner
-            // just replaced the loot columns, so guard the new revisions.
-            for data in &mut guarded {
-                *data = chunks[&data.pos()].chunk.read().unwrap().clone();
+            let neighbor = inventories.search(
+                self, chunks, ground, dirty, sim, pos, None, above, false, Some(original),
+            )?;
+            pickup_source = neighbor.is_none();
+            if let Some(neighbor) = neighbor {
+                if let moves::Neighbor::Block(at) = neighbor
+                    && !transfer_order.contains(&at)
+                {
+                    transfer_order.push(at);
+                }
+                let mut handler = inventories.move_handler(self, chunks, sim, pos, None, neighbor);
+                let mut endpoint = inventories.endpoint(neighbor, false);
+                let result = hopper::attempt_transfer(
+                    &mut next, false, hopper::UP, Some(&mut endpoint), self.registry, &mut handler,
+                )?;
+                notify |= hopper::finish_pull(&mut next, result, settings);
             }
-            let mut handler = moves::Handler::new(self.events, sim, chunks, pos);
-            handler.input = Some((above, None));
-            let input = state.endpoint(false);
-            if handler.search(false, Some(input.slots())) {
-                notify |= hopper::pull(&mut next, input, self.registry, &mut handler)?;
-            }
-            denied_input = handler.denied_input;
-            if !current(chunks, &guarded) {
+            if !inventories.current(chunks, ground.in_place_java) {
                 return Ok(());
             }
-            source = Some(state);
         }
         let pickup = ready
             && !deferred
-            && (denied_input || !reserved && source.is_none() && boats.input.is_none())
+            && pickup_source
             && hopper::can_pull(&next, self.registry)?;
         // Spigot applies hopper-check only when tryMoveItems returned
         // false. A subsequent full loose-item pickup replaces this delay.
@@ -368,31 +389,24 @@ impl<'a> Context<'a> {
         let mut staged = BTreeMap::new();
         let mut signals = Vec::new();
         let mut changes = Vec::new();
-        for (at, state) in [(output, dest), (above, source)] {
-            if let Some(mut state) = state.filter(|s| s.changed()) {
-                if !state.resolve_compost(chunks, at, runtime.map(|(sim, _)| sim))? {
-                    return Ok(());
-                }
-                endpoint::write(
-                    chunks,
-                    &mut staged,
-                    &mut signals,
-                    &mut changes,
-                    at,
-                    &state,
-                    self,
-                )?;
+        for at in transfer_order {
+            let Some(state) = inventories.blocks.get_mut(&at).filter(|state| state.changed()) else {
+                continue;
+            };
+            if !state.resolve_compost(chunks, at, sim)? {
+                return Ok(());
             }
+            endpoint::write(chunks, &mut staged, &mut signals, &mut changes, at, state, self)?;
         }
         let mut commit =
             |chunks: &mut Chunks, after: &Hopper, debits: &[([u8; 16], u8)]| -> io::Result<()> {
-                if !current(chunks, &guarded) {
+                if !inventories.current(chunks, ground.in_place_java) {
                     // Ground::pickup_hopper must also discard its item debit.
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
                 if debits.is_empty()
                     && staged.is_empty()
-                    && !boats.changed()
+                    && !inventories.cargo.iter().any(vehicles::Cargo::changed)
                     && after.slots == before.slots
                 {
                     if after.cooldown != before.cooldown {
@@ -411,9 +425,9 @@ impl<'a> Context<'a> {
                 let column = staged_chunk(chunks, &mut staged, pos);
                 column.update_hopper(pos, after, self.registry)?;
                 column.record_pickups(ground.pickup_epoch(), debits);
-                if boats.changed()
-                    && let Some((sim, _)) = fleet
-                    && !boats.commit(sim, ground)
+                if inventories.cargo.iter().any(vehicles::Cargo::changed)
+                    && let Some(sim) = sim
+                    && !vehicles::commit(&inventories.cargo, sim, ground)
                 {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
@@ -437,7 +451,7 @@ impl<'a> Context<'a> {
             };
             let result =
                 ground.pickup_with_debits(chunks, area, &mut next, self.pickup_events, &mut commit);
-            if !current(chunks, &guarded)
+            if !inventories.current(chunks, ground.in_place_java)
                 || result
                     .as_ref()
                     .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)

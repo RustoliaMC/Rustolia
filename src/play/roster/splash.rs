@@ -84,6 +84,7 @@ impl PlayerEntities {
                 };
                 if at != region
                     || !peer.mob_active
+                    || peer.gameplay_overloaded.load(Ordering::Acquire)
                     || peer.mode == GameMode::Spectator
                     || peer.kick.get().is_some()
                 {
@@ -159,26 +160,30 @@ impl PlayerEntities {
                 && peer.hit_epoch.load(Ordering::Acquire) == candidate.epoch
                 && peer.pose.is_some_and(|(_, at)| at == region)
             {
-                let _ = peer.splash.try_send(Splash {
-                    cause: EffectCause::PotionSplash {
-                        id: shot.id,
-                        uuid: shot.uuid,
-                        pose: shot.pose,
-                        ticks: shot.ticks,
+                admit_gameplay(
+                    &peer.gameplay_overloaded,
+                    &peer.splash,
+                    Splash {
+                        cause: EffectCause::PotionSplash {
+                            id: shot.id,
+                            uuid: shot.uuid,
+                            pose: shot.pose,
+                            ticks: shot.ticks,
+                        },
+                        projectile: shot.id,
+                        shooter: source.clone(),
+                        point,
+                        effects: effects.clone(),
+                        dose: candidate.intensity.map(|intensity| PotionDose::Splash {
+                            ticks: shot.ticks,
+                            intensity,
+                            duration_scale: crate::consumption::drink::Bottle::duration_scale(
+                                &shot.item,
+                            ),
+                        }),
+                        extinguish: candidate.extinguish,
                     },
-                    projectile: shot.id,
-                    shooter: source.clone(),
-                    point,
-                    effects: effects.clone(),
-                    dose: candidate.intensity.map(|intensity| PotionDose::Splash {
-                        ticks: shot.ticks,
-                        intensity,
-                        duration_scale: crate::consumption::drink::Bottle::duration_scale(
-                            &shot.item,
-                        ),
-                    }),
-                    extinguish: candidate.extinguish,
-                });
+                );
             }
         }
         approved

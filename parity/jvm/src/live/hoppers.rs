@@ -3,6 +3,7 @@
 use super::{Frame, event_mask, live_access};
 use crate::commands::Dispatch;
 use rustolia::chunk_wire::ChunkIds;
+use rustolia::hopper::InventorySelection;
 use rustolia::menu;
 use rustolia::play::{
     InventoryMoveEvent, InventoryMoveEvents, InventoryMoveReply, InventoryPickupEvent,
@@ -69,8 +70,30 @@ pub(super) fn search_provider(callback: Dispatch) -> InventorySearchEvents {
             }
             frame.event_reply(&live.players, callback, -1, 190, input)
         };
-        attempt().is_some_and(|reply| reply == "allow")
+        attempt()
+            .as_deref()
+            .and_then(search_selection)
+            .unwrap_or(InventorySelection::Empty)
     })
+}
+
+fn search_selection(reply: &str) -> Option<InventorySelection> {
+    let mut fields = reply.split(':');
+    let selection = match fields.next()? {
+        "original" => InventorySelection::Original,
+        "empty" => InventorySelection::Empty,
+        "block" => InventorySelection::Block([
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+        ]),
+        "vehicle" => InventorySelection::Vehicle {
+            id: fields.next()?.parse().ok()?,
+            uuid: rustolia::server_services::players::parse_uuid(fields.next()?)?,
+        },
+        _ => return None,
+    };
+    fields.next().is_none().then_some(selection)
 }
 
 pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
@@ -568,4 +591,17 @@ fn dispatch(event: InventoryMoveEvent, callback: Dispatch) -> Option<InventoryMo
         _ => return None,
     };
     fields.next().is_none().then_some(result)
+}
+
+#[test]
+fn hopper_search_reply_distinguishes_replacement_and_empty() {
+    assert_eq!(search_selection("original"), Some(InventorySelection::Original));
+    assert_eq!(search_selection("empty"), Some(InventorySelection::Empty));
+    assert_eq!(search_selection("block:-3:70:24"), Some(InventorySelection::Block([-3, 70, 24])));
+    assert_eq!(
+        search_selection("vehicle:28:01010101-0101-0101-0101-010101010101"),
+        Some(InventorySelection::Vehicle { id: 28, uuid: [1; 16] }),
+    );
+    assert_eq!(search_selection("block:1:2:3:4"), None);
+    assert_eq!(search_selection("vehicle:28:invalid"), None);
 }

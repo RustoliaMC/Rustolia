@@ -457,6 +457,10 @@ impl Simulation {
                 return Ok(None);
             }
             Hit::Entity(id) => id,
+            Hit::Border(..) => {
+                shot.bounce_at_border(&mut *self.sound_seed.lock().unwrap());
+                return Ok(None);
+            }
             Hit::Fuse => return Ok(None),
         };
         // A trident stops looking for entity contacts after its first hit,

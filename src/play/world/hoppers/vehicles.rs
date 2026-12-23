@@ -18,7 +18,7 @@ impl From<&Boat> for BoatInventory {
 }
 
 pub(super) struct Cargo {
-    boat: Boat,
+    pub(super) boat: Boat,
     slots: Vec<Option<Item>>,
 }
 
@@ -27,7 +27,7 @@ impl Cargo {
         hopper::Endpoint::Plain(&mut self.slots)
     }
 
-    fn changed(&self) -> bool {
+    pub(super) fn changed(&self) -> bool {
         self.boat.chest.as_deref() != Some(&self.slots)
     }
 }
@@ -41,10 +41,6 @@ pub(super) struct Search {
 impl Search {
     pub(super) fn present(&self) -> bool {
         self.output.is_some() || self.input.is_some()
-    }
-
-    pub(super) fn shared(&self) -> bool {
-        matches!((&self.output,&self.input), (Some(a), Some(b)) if a.boat.id == b.boat.id)
     }
 
     pub(super) fn listeners(&self, active: bool) -> (Option<Boat>, Option<Boat>) {
@@ -69,43 +65,67 @@ impl Search {
         self.changes().next().is_some()
     }
 
-    /// Match save_ground_and_chunks: either our vehicle update precedes
-    /// the boat snapshot and Dirty waits for this owner to finish, or
-    /// the checkpoint pause defers both halves. Ground pickup may already
-    /// hold its item mutex here. Do not enter callbacks or take reward locks.
     pub(super) fn commit(&self, sim: &mobs::Simulation, ground: &ground::Ground) -> bool {
-        let mut groups = sim.boats.lock().unwrap();
-        if ground.hoppers_paused() {
+        commit(self.output.iter().chain(self.input.iter()), sim, ground)
+    }
+}
+
+/// Validate every staged vehicle under one lock before updating cargo.
+pub(super) fn commit<'a>(
+    cargo: impl IntoIterator<Item = &'a Cargo> + Clone,
+    sim: &mobs::Simulation,
+    ground: &ground::Ground,
+) -> bool {
+    let mut groups = sim.boats.lock().unwrap();
+    if ground.hoppers_paused() {
+        return false;
+    }
+    for cargo in cargo.clone() {
+        let before = &cargo.boat;
+        let Some(current) = groups.get(&before.pose.chunk()).and_then(|group| {
+            group.iter().find(|b| {
+                b.id == before.id
+                    && b.uuid == before.uuid
+                    && b.pose == before.pose
+                    && b.kind == before.kind
+                    && b.enabled == before.enabled
+            })
+        }) else {
+            return false;
+        };
+        if !matches!((&before.chest,&current.chest),(Some(a),Some(b)) if Arc::ptr_eq(a,b)) {
             return false;
         }
-        for cargo in self.output.iter().chain(self.input.iter()) {
-            let before = &cargo.boat;
-            let Some(current) = groups.get(&before.pose.chunk()).and_then(|group| {
-                group.iter().find(|b| {
-                    b.id == before.id
-                        && b.uuid == before.uuid
-                        && b.pose == before.pose
-                        && b.kind == before.kind
-                        && b.enabled == before.enabled
-                })
-            }) else {
-                return false;
-            };
-            if !matches!((&before.chest,&current.chest),(Some(a),Some(b)) if Arc::ptr_eq(a,b)) {
-                return false;
-            }
+    }
+    for cargo in cargo.into_iter().filter(|cargo| cargo.changed()) {
+        let before = &cargo.boat;
+        let current = groups
+            .get_mut(&before.pose.chunk())
+            .unwrap()
+            .iter_mut()
+            .find(|b| b.id == before.id)
+            .unwrap();
+        current.chest = Some(Arc::new(cargo.slots.clone()));
+    }
+    true
+}
+
+pub(super) fn resolve(
+    sim: &mobs::Simulation,
+    live: &TickWorld,
+    chunks: &Chunks,
+    id: i32,
+    uuid: [u8; 16],
+) -> io::Result<Option<Cargo>> {
+    let boat = sim.boats.lock().unwrap().iter().find_map(|(&key, group)| {
+        if !live.owns(key) || !chunks.get(&key).is_some_and(available) {
+            return None;
         }
-        for cargo in self.changes() {
-            let before = &cargo.boat;
-            let current = groups
-                .get_mut(&before.pose.chunk())
-                .unwrap()
-                .iter_mut()
-                .find(|b| b.id == before.id)
-                .unwrap();
-            current.chest = Some(Arc::new(cargo.slots.clone()));
-        }
-        true
+        group.iter().find(|boat| boat.id == id && boat.uuid == uuid && boat.chest.is_some()).cloned()
+    });
+    match boat {
+        Some(boat) => load_cargo(sim, boat),
+        None => Ok(None),
     }
 }
 
@@ -193,7 +213,10 @@ pub(super) fn find_near(
         1 => 0,
         count => reward_random()?.next_bounded(count as i32) as usize,
     };
-    let mut boat = candidates.swap_remove(index);
+    load_cargo(sim, candidates.swap_remove(index))
+}
+
+fn load_cargo(sim: &mobs::Simulation, mut boat: Boat) -> io::Result<Option<Cargo>> {
     if !sim.unpack_cart(&mut boat)? {
         return Ok(None);
     }
@@ -272,7 +295,7 @@ impl Context<'_> {
         if !chunks.get(&key).is_some_and(available) {
             return Ok(());
         }
-        let mut source = match endpoint::load(chunks, above, self) {
+        let source = match endpoint::load(chunks, above, self) {
             Ok(value) => value,
             Err(waiting) => {
                 let Some(state) = waiting.open(chunks, above, self, ground, dirty)? else {
@@ -282,7 +305,7 @@ impl Context<'_> {
             }
         };
         let before = chunks[&key].chunk.read().unwrap().clone();
-        let mut input = if source.is_none() {
+        let input = if source.is_none() {
             find_near(
                 sim,
                 live,
@@ -306,61 +329,37 @@ impl Context<'_> {
             });
         let mut next = Hopper::default();
         next.slots.clone_from_slice(slots);
-        let other = input
-            .as_ref()
-            .map(|c| &c.boat)
-            .filter(|_| {
-                self.events.is_some()
-                    || sim.inventory_search_events.is_some()
-                    || sim.inventory_prepare_events.is_some()
-            })
-            .cloned();
-        let mut handler = moves::Handler::new(self.events, Some(sim), chunks, pos);
-        handler.cart = Some(&cart);
-        handler.input = Some((above, other.as_ref()));
-        let from = source
-            .as_mut()
-            .map(|v| v.endpoint(false))
-            .or_else(|| input.as_mut().map(Cargo::endpoint));
-        let allow = handler.search(false, from.as_ref().map(hopper::Endpoint::slots));
-        let open = open || handler.denied_input;
-        if allow && let Some(from) = from {
+        let mut inventories = moves::Neighbors::default();
+        inventories.guarded.insert(key, before);
+        let original = source.map(|state| inventories.add_block(above, state))
+            .or_else(|| input.map(|cargo| inventories.add_vehicle(cargo)));
+        let neighbor = inventories.search(
+            self, chunks, ground, dirty, Some(sim), pos, Some(&cart), above, false, original,
+        )?;
+        let open = open || original.is_some() && neighbor.is_none();
+        if let Some(neighbor) = neighbor {
+            let mut handler = inventories.move_handler(self, chunks, Some(sim), pos, Some(&cart), neighbor);
+            let from = inventories.endpoint(neighbor, false);
             let consumed = hopper::cart_pull(from, &mut next.slots, self.registry, &mut handler)?;
+            if !inventories.current(chunks, ground.in_place_java) {
+                return Ok(());
+            }
             let mut staged = BTreeMap::new();
             let mut signals = Vec::new();
             let mut changes = Vec::new();
-            if !chunks
-                .get(&key)
-                .is_some_and(|v| available(v) && Arc::ptr_eq(&before, &v.chunk.read().unwrap()))
+            if let moves::Neighbor::Block(at) = neighbor
+                && let Some(block) = inventories.blocks.get(&at).filter(|s| s.changed())
             {
-                return Ok(());
+                endpoint::write(chunks, &mut staged, &mut signals, &mut changes, at, block, self)?;
             }
-            if let Some(block) = source.as_ref().filter(|s| s.changed()) {
-                endpoint::write(
-                    chunks,
-                    &mut staged,
-                    &mut signals,
-                    &mut changes,
-                    above,
-                    block,
-                    self,
-                )?;
-            }
-            let transfer = Search {
-                output: Some(Cargo {
-                    boat: cart.clone(),
-                    slots: next.slots.to_vec(),
-                }),
-                input,
-            };
-            if transfer.changed() || !staged.is_empty() {
-                if !transfer.commit(sim, ground) {
+            let cart_after = Cargo { boat: cart.clone(), slots: next.slots.to_vec() };
+            let cargo = inventories.cargo.iter().chain(std::iter::once(&cart_after));
+            if cargo.clone().any(Cargo::changed) || !staged.is_empty() {
+                if !commit(cargo, sim, ground) {
                     return Ok(());
                 }
                 publish(chunks, dirty, staged, &signals, &changes);
-                // A listener may mutate a source on a refused pull. Never
-                // reuse a pre-change vehicle snapshot to debit another item.
-                if transfer.output.as_ref().is_some_and(Cargo::changed) {
+                if cart_after.changed() {
                     return Ok(());
                 }
             }

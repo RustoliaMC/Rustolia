@@ -43,7 +43,7 @@ impl Simulation {
         let breeze = shot.kind == Projectile::BreezeWindCharge;
         let mut center = shot.pose.pos;
         match shot.hit {
-            Some(Hit::Block(_, face)) => {
+            Some(Hit::Block(_, face) | Hit::Border(_, face)) => {
                 for (value, delta) in center.iter_mut().zip(crate::redstone::offset([0; 3], face)) {
                     *value += 0.25 * f64::from(delta);
                 }

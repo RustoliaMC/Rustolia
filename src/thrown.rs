@@ -301,8 +301,37 @@ fn thrown_knockback_defaults_off_and_is_independent_for_each_projectile() {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Hit {
     Block(Pos, usize),
+    Border(Pos, usize),
     Entity(i32),
     Fuse,
+}
+
+// CollisionGetter clips terrain first, then clamps the hit location if
+// the sweep started inside and the terrain hit (or miss) is outside.
+fn border_contact(edges: [[f64; 2]; 2], from: Point, end: Point) -> Option<(Point, Hit)> {
+    if !inside_border(edges, from) || inside_border(edges, end) {
+        return None;
+    }
+    let mut point = end;
+    for (axis, [min, max]) in [0, 2].into_iter().zip(edges) {
+        point[axis] = end[axis].max(min).min(max - f64::from(1e-5f32));
+    }
+    let [x, y, z]: [f32; 3] = std::array::from_fn(|i| (end[i] - from[i]) as f32);
+    let mut face = 2;
+    let mut highest = f32::MIN_POSITIVE;
+    for (i, dot) in [-y, y, -z, z, -x, x].into_iter().enumerate() {
+        if dot > highest {
+            face = i;
+            highest = dot;
+        }
+    }
+    Some((point, Hit::Border(point.map(|v| v.floor() as i32), face)))
+}
+
+fn inside_border(edges: [[f64; 2]; 2], point: Point) -> bool {
+    [0, 2].into_iter().zip(edges).all(|(axis, [min, max])| {
+        point[axis] >= min && point[axis] < max
+    })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -689,6 +718,14 @@ impl Thrown {
         bounds(pos, self.kind.size())
     }
 
+    pub(crate) fn bounce_at_border(&mut self, random: &mut impl RandomSource) {
+        debug_assert!(matches!(self.hit, Some(Hit::Border(..))));
+        reverse(&mut self.pose, 0.2, random);
+        self.hit = None;
+        self.impulse_revision = self.impulse_revision.wrapping_add(1);
+        self.arrow_drag();
+    }
+
     pub(crate) fn arrive_gateway(&mut self, pose: EntityPose) {
         self.pose = pose;
         if self.kind == Kind::Pearl {
@@ -741,16 +778,31 @@ impl Thrown {
         self.step_in_world(registry, fluids, read, targets, unavailable, None)
     }
 
-    /// Include the owner in targets for the departure check. A missing ray
-    /// cell can inform the owner's setPos budget, never authorize movement.
+    #[cfg(test)]
     pub fn step_in_world(
         &mut self,
         registry: &RegistrySnapshot,
         fluids: Option<&Fluids>,
-        mut read: impl FnMut(Pos) -> Option<u32>,
+        read: impl FnMut(Pos) -> Option<u32>,
         targets: impl IntoIterator<Item = (i32, CollisionBox)>,
         unavailable: impl FnOnce(Point),
-        mut portals: Option<&mut PortalTouches>,
+        portals: Option<&mut PortalTouches>,
+    ) -> bool {
+        self.step_with_border(
+            registry, fluids, read, targets, unavailable, (portals, None),
+        )
+    }
+
+    /// Include the owner in targets for the departure check. A missing ray
+    /// cell can inform the owner's setPos budget, never authorize movement.
+    pub fn step_with_border(
+        &mut self,
+        registry: &RegistrySnapshot,
+        fluids: Option<&Fluids>,
+        mut terrain: impl FnMut(Pos) -> Option<u32>,
+        targets: impl IntoIterator<Item = (i32, CollisionBox)>,
+        unavailable: impl FnOnce(Point),
+        (mut portals, border): (Option<&mut PortalTouches>, Option<[[f64; 2]; 2]>),
     ) -> bool {
         if self.hit.is_some()
             || self.unsupported_portal
@@ -763,6 +815,24 @@ impl Thrown {
         {
             return false;
         }
+        let from = self.pose.pos;
+        let started_inside = border.filter(|&edges| inside_border(edges, from));
+        let mut read = |pos: Pos| {
+            terrain(pos).or_else(|| {
+                // Near the hard limit, a ray or the projectile's collision
+                // box can sample wholly exterior cells with no loaded column.
+                let edges = started_inside?;
+                let outside = [0, 2].into_iter().zip(edges).any(|(axis, [min, max])| {
+                    let cell = f64::from(pos[axis]);
+                    cell + 1. <= min || cell >= max
+                });
+                if outside {
+                    registry.default_block_state("minecraft:air")
+                } else {
+                    None
+                }
+            })
+        };
         let arrow = matches!(self.kind, Kind::Arrow(_));
         let spit = self.kind == Kind::Spit;
         let remaining = self.piercing.as_ref().and_then(|ray| ray.end);
@@ -775,7 +845,6 @@ impl Thrown {
             }
         }
         let ticks = self.ticks.saturating_add(i32::from(remaining.is_none()));
-        let from = self.pose.pos;
         let mut motion = self.pose.motion;
         let hurting = self.kind.hurting();
         let rocket = matches!(self.kind, Kind::Firework { .. });
@@ -816,8 +885,13 @@ impl Thrown {
         let trace = clip_path(registry, from, end, &mut read);
         let block = trace.flatten();
         let to = block.map_or(end, |b| b.location);
+        let (to, mut hit) = border
+            .and_then(|edges| border_contact(edges, from, to))
+            .map_or_else(
+                || (to, block.map(|b| Hit::Block(b.pos, b.face as usize))),
+                |(point, hit)| (point, Some(hit)),
+            );
         let mut pos = to;
-        let mut hit = block.map(|b| Hit::Block(b.pos, b.face as usize));
 
         // AbstractHurtingProjectile clips before super.tick. Ordinary
         // throwables call commonTick before ProjectileUtil chooses its margin.
@@ -882,10 +956,10 @@ impl Thrown {
         let mut horizontal = false;
         let mut grounded = false;
         // LlamaSpit.onHitEntity deals damage without stopping its flight.
-        if spit && !matches!(hit, Some(Hit::Block(..))) {
+        if spit && !matches!(hit, Some(Hit::Block(..) | Hit::Border(..))) {
             pos = end;
         }
-        if rocket {
+        if rocket && !matches!(hit, Some(Hit::Border(..))) {
             // The hit ray and the physical body travel independently.
             let Some(delta) = rocket::travel(registry, self.body(), motion, &mut read) else {
                 unavailable(end);
@@ -1032,4 +1106,16 @@ impl Thrown {
         });
         true
     }
+}
+
+#[test]
+fn border_contact_only_clamps_inside_to_outside_sweeps() {
+    let edges = [[-5., 5.], [-4., 4.]];
+    let from = [4., 70., 1.];
+    let end = [6., 71., 2.];
+    let (point, hit) = border_contact(edges, from, end).unwrap();
+    assert_eq!(point, [5. - f64::from(1e-5f32), 71., 2.]);
+    assert_eq!(hit, Hit::Border([4, 71, 2], 5));
+    assert_eq!(border_contact(edges, end, from), None);
+    assert_eq!(border_contact(edges, from, [4.5, 72., 1.]), None);
 }

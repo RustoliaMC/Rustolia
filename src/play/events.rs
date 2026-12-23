@@ -2169,9 +2169,9 @@ pub enum DispenseReply {
 /// synchronously without waiting on another owner or scheduling a world edit.
 pub type InventoryMoveEvents = Arc<dyn Fn(InventoryMoveEvent) -> InventoryMoveReply + Send + Sync>;
 
-/// The search event can discard a result, including an entity inventory.
-/// Only snapshots on this owner may supply or receive a stack.
-pub type InventorySearchEvents = Arc<dyn Fn(InventorySearchEvent) -> bool + Send + Sync>;
+/// The search event selects an inventory for this owner's transfer.
+pub type InventorySearchEvents =
+    Arc<dyn Fn(InventorySearchEvent) -> crate::hopper::InventorySelection + Send + Sync>;
 
 pub struct InventorySearchEvent {
     pub hopper: [i32; 3],

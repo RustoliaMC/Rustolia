@@ -94,9 +94,9 @@ final class HopperEvents {
 
     static String search(LiveHost host, byte[] data, int length) {
         if (length < 26 || length > MAX_BYTES || data.length < length || BoatEvents.current.get() != null)
-            return "cancel";
+            return "empty";
         if (HopperInventorySearchEvent.getHandlerList().getRegisteredListeners().length == 0)
-            return "allow";
+            return "original";
         var bytes = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length),
             CraftRegistry.getMinecraftRegistry());
         try {
@@ -104,9 +104,9 @@ final class HopperEvents {
             var hopper = block(host, bytes);
             var search = block(host, bytes);
             int present = bytes.readUnsignedByte();
-            if (push > 1 || hopper == null || search == null || present > 1) return "cancel";
+            if (push > 1 || hopper == null || search == null || present > 1) return "empty";
             var snapshot = present == 0 ? null : read(host, bytes);
-            if (bytes.isReadable() || present == 1 && snapshot == null) return "cancel";
+            if (bytes.isReadable() || present == 1 && snapshot == null) return "empty";
             var selected = snapshot == null ? null : snapshot.view();
             var event = new HopperInventorySearchEvent(selected,
                 push == 1 ? HopperInventorySearchEvent.ContainerType.DESTINATION
@@ -114,13 +114,36 @@ final class HopperEvents {
                 hopper, search);
             var vehicle = snapshot != null && snapshot.vehicle != null ? selected : null;
             deliver(host, event, push == 1 ? null : vehicle, push == 1 ? vehicle : null);
-            // An external inventory isn't part of this owner transaction.
-            return event.getInventory() == selected ? "allow" : "cancel";
-        } catch (IndexOutOfBoundsException | IllegalArgumentException | IllegalStateException | DecoderException malformed) {
-            return "cancel";
+            return searchSelection(host, selected, event.getInventory());
+        } catch (IndexOutOfBoundsException | IllegalArgumentException | IllegalStateException
+                 | DecoderException | UnsupportedOperationException malformed) {
+            return "empty";
         } finally {
             bytes.release();
         }
+    }
+
+    private static String searchSelection(LiveHost host, Inventory original, Inventory selected) {
+        if (selected == null) return "empty";
+        if (selected == original) return "original";
+        var world = LiveHost.captured(host).world;
+        var holder = selected.getHolder();
+        if (holder instanceof org.bukkit.entity.Vehicle vehicle) {
+            var at = vehicle.getLocation();
+            if (at.getWorld() == world && host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4))
+                return "vehicle:" + vehicle.getEntityId() + ":" + vehicle.getUniqueId();
+            return "empty";
+        }
+        if (holder instanceof DoubleChest chest) holder = chest.getLeftSide();
+        Block at = null;
+        if (holder instanceof org.bukkit.block.BlockState state) {
+            if (state.isPlaced()) at = state.getBlock();
+        } else if (holder instanceof org.bukkit.inventory.BlockInventoryHolder container) {
+            at = container.getBlock();
+        }
+        if (at == null || at.getWorld() != world
+            || !host.owns(world, at.getX() >> 4, at.getZ() >> 4)) return "empty";
+        return "block:" + at.getX() + ":" + at.getY() + ":" + at.getZ();
     }
 
     static String prepare(LiveHost host, byte[] data, int length) {

@@ -27,6 +27,8 @@ pub(crate) struct Wolf {
     pub begging: Option<(i32, u8)>,
     pub teleport: Option<[f64; 3]>,
     pub teleports: u32,
+    pub owner_combat_seen: [Option<(i32, i64)>; 2],
+    pub assisted_player: Option<i32>,
 }
 
 impl Default for Wolf {
@@ -54,6 +56,8 @@ impl Default for Wolf {
             begging: None,
             teleport: None,
             teleports: 0,
+            owner_combat_seen: [None; 2],
+            assisted_player: None,
         }
     }
 }

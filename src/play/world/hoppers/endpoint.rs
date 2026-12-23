@@ -54,6 +54,13 @@ pub(super) struct State<'a> {
 }
 
 impl State<'_> {
+    pub(super) fn chest_pair(&self) -> Option<ChestPair> {
+        match &self.before {
+            Inventory::Double(pair, _) => Some(*pair),
+            _ => None,
+        }
+    }
+
     pub(super) fn changes_block(&self) -> bool {
         matches!(
             self.before,

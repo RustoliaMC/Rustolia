@@ -77,6 +77,23 @@ fn protected_target(mob: &Mob, other: &Mob) -> bool {
             && (other.kind != Kind::Wolf || other.wolf.owner == mob.wolf.owner)
 }
 
+fn owner_assist(
+    combat: [Option<crate::play::roster::CombatMemory>; 2],
+    seen: [Option<(i32, i64)>; 2],
+    owner: i32,
+    target: (i32, [u8; 16]),
+) -> Option<(u8, i64)> {
+    combat
+        .into_iter()
+        .zip(seen)
+        .enumerate()
+        .find_map(|(rank, (hit, seen))| {
+            let hit = hit?;
+            ((hit.id, hit.uuid) == target && seen != Some((owner, hit.tick)))
+                .then_some((rank as u8, hit.tick))
+        })
+}
+
 impl Pack<'_> {
     pub(in crate::play::world::mobs) fn opponent(
         &self,
@@ -121,7 +138,16 @@ impl Pack<'_> {
             return None;
         }
         let tamed = mob.wolf.owner.is_some();
-        let guard = owner.and_then(|p| self.sim.players.owner_threat(p.id, now));
+        let (hurt_by, attacked) = if mob.kind == Kind::Wolf && tamed {
+            owner.map_or((None, None), |p| self.sim.players.wolf_owner_combat(p.id, now))
+        } else {
+            (None, None)
+        };
+        let guard = if mob.kind == Kind::Wolf && tamed {
+            hurt_by.map(|hit| (hit.id, hit.uuid))
+        } else {
+            owner.and_then(|p| self.sim.players.owner_threat(p.id, now))
+        };
         let mut retaliate = (!ocelot && mob.hurt_ticks >= 8)
             .then_some(mob.attacker)
             .flatten();
@@ -156,7 +182,12 @@ impl Pack<'_> {
             }) == Some(true)
         };
         let teams = self.sim.clock.teams();
-        let owner_name = owner.and_then(|p| self.sim.players.mob_target_name(p.id));
+        let owner_name = owner.and_then(|p| {
+            mob.wolf.owner
+                .and_then(|uuid| self.sim.players.shooter_name(p.id, uuid))
+                .or_else(|| self.sim.players.mob_target_name(p.id))
+        });
+        let pvp = mob.kind == Kind::Wolf && tamed && self.sim.clock.rules().pvp;
         let team = owner_name
             .as_deref()
             .and_then(|name| teams.by_member(name))
@@ -279,18 +310,43 @@ impl Pack<'_> {
                 }
                 let protects = cub_nearby && d <= 100. && visible([p.pos[0], p.eye, p.pos[2]]);
                 let defends = !witnesses.is_empty() && village.intersects_entity(&p.body);
+                let owner_related = [hurt_by, attacked]
+                    .into_iter()
+                    .flatten()
+                    .any(|hit| hit.id == p.id)
+                    || mob.wolf.assisted_player == Some(p.id);
                 if !defends
                     && !protects
                     && retaliate != Some(p.id)
                     && mob.brain.prey != Some(p.id)
                     && !search_player
+                    && !owner_related
                 {
                     continue;
                 }
                 let Some(uuid) = self.sim.players.shot_player(p.id, self.live) else {
                     continue;
                 };
-                let rank = if defends
+                let Some(name) = self.sim.players.mob_target_name(p.id) else {
+                    continue;
+                };
+                let can_assist = owner_related
+                    && pvp
+                    && owner.is_some_and(|o| {
+                        self.sim.players.plugin_team_relation(o.id, &name)
+                            .is_none_or(|(friendly, teammate)| friendly != Some(false) || !teammate)
+                    });
+                let assist = owner.filter(|_| can_assist).and_then(|o| {
+                    owner_assist(
+                        [hurt_by, attacked],
+                        mob.wolf.owner_combat_seen,
+                        o.id,
+                        (p.id, uuid),
+                    )
+                });
+                let rank = if let Some((rank, _)) = assist {
+                    rank
+                } else if defends
                     && witnesses.iter().any(|v| v.reputation(uuid) <= -100)
                     && visible([p.pos[0], p.eye, p.pos[2]])
                 {
@@ -298,8 +354,11 @@ impl Pack<'_> {
                 } else if retaliate == Some(p.id) {
                     2
                 } else if protects || mob.brain.prey == Some(p.id) {
+                    if mob.wolf.assisted_player == Some(p.id) && !can_assist {
+                        continue;
+                    }
                     3
-                } else if search_player {
+                } else if search_player && mob.wolf.assisted_player != Some(p.id) {
                     4
                 } else {
                     continue;
@@ -316,12 +375,7 @@ impl Pack<'_> {
                 {
                     continue;
                 }
-                if self
-                    .sim
-                    .players
-                    .mob_target_name(p.id)
-                    .is_some_and(|name| !ally(&name))
-                {
+                if !ally(&name) {
                     offer(rank, d, p, uuid);
                 }
             }
@@ -331,6 +385,21 @@ impl Pack<'_> {
             stop(mob);
             return None;
         };
+        if let Some(o) = owner
+            && rank < 2
+            && !(FIRST_ID..END_ID).contains(&target.id)
+            && let Some((_, tick)) = owner_assist(
+                [hurt_by, attacked],
+                mob.wolf.owner_combat_seen,
+                o.id,
+                (target.id, uuid),
+            )
+        {
+            mob.wolf.owner_combat_seen[usize::from(rank)] = Some((o.id, tick));
+            mob.wolf.assisted_player = Some(target.id);
+        } else if rank != 3 || mob.wolf.assisted_player != Some(target.id) {
+            mob.wolf.assisted_player = None;
+        }
         if mob.brain.prey != Some(target.id) {
             stop(mob);
             mob.brain.prey = Some(target.id);
@@ -779,4 +848,125 @@ mod melee_effect_tests {
         }
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn standing_wolves_assist_owners_in_player_combat() -> io::Result<()> {
+    use crate::gamerules::{Rule, Value};
+    use crate::mobs::TargetReason;
+    use crate::play::roster::Pose;
+    use crate::play::time::teams::TeamAction;
+    use crate::properties::GameMode;
+
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    let roster = Roster::default();
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let clock = time::Time::start(dir.path(), &registry, &world, None)?;
+    world.time = Some(clock.clone());
+    world.install_mobs(
+        dir.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let login = |name: &str, uuid: [u8; 16], x| -> io::Result<_> {
+        let profile = crate::play::Profile {
+            name: name.into(),
+            id: uuid,
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        slot.move_to(CENTER)?;
+        slot.stage(
+            Pose { pos: [x, 70., 40.], ..Default::default() },
+            Default::default(),
+            GameMode::Survival,
+            Default::default(),
+        );
+        slot.set_mob_active(true);
+        Ok(slot)
+    };
+    let owner = login("Owner", [1; 16], 41.)?;
+    let attacker = login("Attacker", [2; 16], 45.)?;
+    let target = login("Target", [3; 16], 43.)?;
+    for _ in 0..60 {
+        if roster.entities().mob_targets().len() == 3 {
+            break;
+        }
+        world.call(CENTER, |_| ())?;
+    }
+    assert_eq!(roster.entities().mob_targets().len(), 3);
+    let owner_id = owner.id;
+    let owner_uuid = owner.profile_id;
+    let pick = |sitting| -> io::Result<_> {
+        let live = world.live.clone();
+        let mobs = world.mobs.clone();
+        world.call(CENTER, move |chunks| -> io::Result<_> {
+            let sim = mobs.get().unwrap();
+            let air = sim.registry.default_block_state("minecraft:air");
+            let block = |_, _, _| air;
+            let players = sim.players.mob_targets();
+            let pack = Pack::new(sim, chunks, &live, &block, &players, &[]);
+            let mut wolf = sim.spawn(Kind::Wolf, [40., 70., 40.], false)?;
+            wolf.wolf.owner = Some(owner_uuid);
+            wolf.wolf.sitting = sitting;
+            let owned_by = players.iter().copied().find(|p| p.id == owner_id).unwrap();
+            Ok(pack.opponent(&mut wolf, Some(owned_by))
+                .map(|p| (p.id, wolf.brain.acquisition_reason)))
+        })?
+    };
+
+    clock.edit_rules(&world, owner_id, vec![(Rule::Pvp, Value::Bool(true))], false)?;
+    let tick = clock.game_time();
+    target.record_owner_combat(
+        Some((owner_id, owner_uuid)),
+        Some((owner_id, owner_uuid)),
+        tick,
+        Some(false),
+    );
+    assert_eq!(
+        pick(false)?,
+        Some((target.id, Some(TargetReason::OwnerAttackedTarget)))
+    );
+    assert_eq!(pick(true)?, None);
+
+    owner.record_owner_combat(
+        Some((attacker.id, attacker.profile_id)), None, tick, Some(false),
+    );
+    assert_eq!(
+        pick(false)?,
+        Some((attacker.id, Some(TargetReason::TargetAttackedOwner)))
+    );
+    owner.record_owner_combat(None, None, tick, Some(true));
+    assert_eq!(
+        pick(false)?,
+        Some((target.id, Some(TargetReason::OwnerAttackedTarget)))
+    );
+
+    for action in [
+        TeamAction::Add("pack".into(), None),
+        TeamAction::Join("pack".into(), "Owner".into()),
+        TeamAction::Join("pack".into(), "Target".into()),
+    ] {
+        assert!(clock.change_team(&clock.teams(), action)?.is_some());
+    }
+    assert_eq!(pick(false)?, None);
+    assert!(clock.change_team(&clock.teams(), TeamAction::Remove("pack".into()))?.is_some());
+
+    clock.edit_rules(&world, owner_id, vec![(Rule::Pvp, Value::Bool(false))], false)?;
+    assert_eq!(pick(false)?, None);
+    drop((owner, attacker, target));
+    executor.shutdown().unwrap();
+    Ok(())
 }

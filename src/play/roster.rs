@@ -129,6 +129,16 @@ pub(super) enum MobContact {
     ElderAppearance,
 }
 pub(super) const THROWN_CAPACITY: usize = 32;
+
+// The bounded gameplay inboxes stay FIFO. A full queue retires this
+// connection instead of skipping an effect while letting it keep playing.
+fn admit_gameplay<T>(overloaded: &AtomicBool, queue: &mpsc::SyncSender<T>, event: T) {
+    if !overloaded.load(Ordering::Acquire)
+        && matches!(queue.try_send(event), Err(mpsc::TrySendError::Full(_)))
+    {
+        overloaded.store(true, Ordering::Release);
+    }
+}
 // A stationary player's footprint spans at most four snow columns,
 // each with seven possible new collision layers.
 pub(super) const BLOCK_LIFT_CAPACITY: usize = 32;
@@ -361,8 +371,10 @@ pub(super) struct Peer {
     pub dimension: BuiltinDimension,
     pub(super) live: Weak<TickWorld>,
     owner_revision: u64,
-    // Entity id, UUID and level time of the last accepted mob hit in this life.
-    mob_threat: Option<(i32, [u8; 16], i64)>,
+    // Last accepted living attacker and PvP attack target in this life.
+    mob_threat: Option<CombatMemory>,
+    player_attack: Option<CombatMemory>,
+    wolf_last_damage: Option<(i64, bool)>,
     warden: Option<Arc<Mutex<crate::player_data::WardenTracker>>>,
     counted_against_limit: bool,
     ender: Option<Arc<ender::Access>>,
@@ -399,6 +411,7 @@ pub(super) struct Peer {
     plugin_effect_batch: Option<Arc<player_state::EffectBatch>>,
     inventory_batch_open: bool,
     kick: Arc<console::KickSlot>,
+    gameplay_overloaded: Arc<AtomicBool>,
     events: mpsc::SyncSender<EntityEvent>,
     mob_active: bool,
     joining: bool,
@@ -412,6 +425,20 @@ pub(super) struct Peer {
     block_lift: mpsc::SyncSender<BlockLift>,
     effects: Arc<effects::Inbox>,
     spawnpoint: Arc<Mutex<spawnpoint::Mailbox>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CombatMemory {
+    pub id: i32,
+    pub uuid: [u8; 16],
+    pub tick: i64,
+    dimension: BuiltinDimension,
+}
+
+impl CombatMemory {
+    fn recent(self, now: i64) -> bool {
+        (0..=100).contains(&now.saturating_sub(self.tick))
+    }
 }
 
 impl Peer {
@@ -1620,10 +1647,33 @@ impl PlayerEntities {
     pub(super) fn owner_threat(&self, owner: i32, now: i64) -> Option<(i32, [u8; 16])> {
         let players = self.peers.upgrade()?;
         let peers = players.lock().unwrap();
-        let (id, uuid, tick) = self.peer(&peers, owner)?.mob_threat?;
-        (0..=100)
-            .contains(&now.saturating_sub(tick))
-            .then_some((id, uuid))
+        let peer = self.peer(&peers, owner)?;
+        let hit = peer.mob_threat?;
+        (hit.dimension == peer.dimension && hit.recent(now)).then_some((hit.id, hit.uuid))
+    }
+
+    pub(super) fn wolf_owner_combat(
+        &self,
+        owner: i32,
+        now: i64,
+    ) -> (Option<CombatMemory>, Option<CombatMemory>) {
+        let Some(players) = self.peers.upgrade() else {
+            return (None, None);
+        };
+        let peers = players.lock().unwrap();
+        let Some(peer) = self.peer(&peers, owner).filter(|p| p.mob_active && !p.quitting) else {
+            return (None, None);
+        };
+        let eligible = |hit: &CombatMemory| hit.dimension == peer.dimension && hit.recent(now);
+        (
+            peer.mob_threat.filter(|hit| {
+                eligible(hit)
+                    && peer.wolf_last_damage.is_some_and(|(tick, excluded)| {
+                        !excluded && (0..=100).contains(&now.saturating_sub(tick))
+                    })
+            }),
+            peer.player_attack.filter(eligible),
+        )
     }
 
     // RegionizedWorldData.getRandomLocalPlayer selects living players,
@@ -1821,7 +1871,7 @@ impl PlayerEntities {
                 tick: peer.pose_tick,
             };
             if hit.touches(&peer.metadata.geometry().body(pose.pos)) {
-                let _ = peer.thrown.try_send(hit);
+                admit_gameplay(&peer.gameplay_overloaded, &peer.thrown, hit);
             }
         }
     }
@@ -1845,7 +1895,11 @@ impl PlayerEntities {
             })
         {
             // A slow or retiring connection must never stall a region.
-            let _ = peer.mob_strikes.try_send((contact, strike));
+            admit_gameplay(
+                &peer.gameplay_overloaded,
+                &peer.mob_strikes,
+                (contact, strike),
+            );
         }
     }
 
@@ -2468,6 +2522,7 @@ impl Roster {
         let command_refresh = Arc::new(AtomicBool::new(false));
         let (command_send, command_requests) = mpsc::sync_channel(mailbox::CAPACITY);
         let kick = Arc::new(console::KickSlot::default());
+        let gameplay_overloaded = Arc::new(AtomicBool::new(false));
         let staged = Arc::new(Mutex::new(None));
         let stream_diagnostics = Arc::new(Mutex::new(StreamDiagnostics::default()));
         peers.insert(
@@ -2484,6 +2539,8 @@ impl Roster {
                 live: Arc::downgrade(&world.live),
                 owner_revision: 0,
                 mob_threat: None,
+                player_attack: None,
+                wolf_last_damage: None,
                 warden: None,
                 counted_against_limit,
                 ender: None,
@@ -2520,6 +2577,7 @@ impl Roster {
                 plugin_effect_batch: None,
                 inventory_batch_open: false,
                 kick: kick.clone(),
+                gameplay_overloaded: gameplay_overloaded.clone(),
                 events,
                 mob_active: false,
                 joining: true,
@@ -2560,6 +2618,7 @@ impl Roster {
             command_requests,
             command_refresh,
             kick,
+            gameplay_overloaded,
             latency,
             notifications,
             last_knockback: Cell::default(),
@@ -2789,6 +2848,7 @@ pub(super) struct Slot {
     pub command_requests: mpsc::Receiver<mailbox::Request>,
     command_refresh: Arc<AtomicBool>,
     kick: Arc<console::KickSlot>,
+    gameplay_overloaded: Arc<AtomicBool>,
     pub latency: mpsc::Receiver<Arc<[u8]>>,
     pub notifications: mpsc::Receiver<EntityEvent>,
     last_knockback: Cell<[f64; 3]>,
@@ -2854,11 +2914,41 @@ impl Slot {
         }
     }
 
-    pub(super) fn record_mob_threat(&self, id: i32, uuid: [u8; 16], tick: i64) {
-        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id)
-            && peer.mob_active
+    pub(super) fn gameplay_overloaded(&self) -> bool {
+        self.gameplay_overloaded.load(Ordering::Acquire)
+    }
+
+    pub(super) fn record_owner_combat(
+        &self,
+        attacker: Option<(i32, [u8; 16])>,
+        player_attack: Option<(i32, [u8; 16])>,
+        tick: i64,
+        retaliation_excluded: Option<bool>,
+    ) {
+        let mut peers = self.roster.peers.lock().unwrap();
+        let Some(victim) = peers.get_mut(&self.id).filter(|peer| peer.mob_active) else {
+            return;
+        };
+        if let Some(excluded) = retaliation_excluded {
+            victim.wolf_last_damage = Some((tick, excluded));
+        }
+        let dimension = victim.dimension;
+        if let Some((id, uuid)) = attacker.filter(|(id, _)| *id != self.id) {
+            victim.mob_threat = Some(CombatMemory { id, uuid, tick, dimension });
+        }
+        if let Some((id, uuid)) = player_attack.filter(|(id, _)| *id != self.id)
+            && let Some(source) = peers.get_mut(&id)
+            && source.profile.id == uuid
+            && source.mob_active
+            && source.dimension == dimension
+            && !source.quitting
         {
-            peer.mob_threat = Some((id, uuid, tick));
+            source.player_attack = Some(CombatMemory {
+                id: self.id,
+                uuid: self.profile_id,
+                tick,
+                dimension,
+            });
         }
     }
 
@@ -2872,6 +2962,8 @@ impl Slot {
             peer.mob_active = active;
             if !active {
                 peer.mob_threat = None;
+                peer.player_attack = None;
+                peer.wolf_last_damage = None;
                 peer.rockets = None;
                 self.invalidate_hits(peer);
             }
@@ -3894,6 +3986,102 @@ mod tests {
             },
         ));
         drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn gameplay_queue_overload_is_terminal_and_preserves_queued_events() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        let (_view, _) = world.watch(CENTER)?;
+        for queue in 0..3 {
+            let profile = Profile {
+                name: format!("Recipient{queue}"),
+                id: [queue + 1; 16],
+                properties: Vec::new(),
+            };
+            let slot = roster.reserve(&world, &profile)?.unwrap();
+            slot.move_to(CENTER)?;
+            let id = slot.id;
+            let region = world.live.owner(CENTER).unwrap();
+            {
+                let mut peers = roster.peers.lock().unwrap();
+                let peer = peers.get_mut(&id).unwrap();
+                peer.pose = Some((Pose::default(), region));
+                peer.mode = GameMode::Survival;
+                peer.metadata.on_fire = true;
+            }
+            slot.set_mob_active(true);
+            let capacity = if queue == 0 {
+                MOB_STRIKE_CAPACITY
+            } else {
+                THROWN_CAPACITY
+            };
+            let send = |sequence| {
+                match queue {
+                    0 => players.mob_strike(crate::mobs::Strike {
+                        kind: crate::mobs::Kind::Wolf,
+                        dimensions: [0.6, 0.85],
+                        damage: 3.,
+                        target: id,
+                        source: sequence,
+                        uuid: [2; 16],
+                        pose: Default::default(),
+                        health: 20.,
+                        burning: false,
+                        armed: false,
+                        trial_knockback: false,
+                        baby_zombie: false,
+                    }),
+                    1 => players.thrown_impact(id, SPAWN),
+                    _ => {
+                        let players = players.clone();
+                        let live = world.live.clone();
+                        let mut shot = crate::thrown::Thrown::launch(
+                            sequence,
+                            0,
+                            crate::player_data::Item::new("splash_potion", 1)?,
+                            crate::auxiliary::EntityPose {
+                                pos: SPAWN,
+                                ..Default::default()
+                            },
+                            1.,
+                            &mut LegacyRandomSource::new(31),
+                        )?;
+                        shot.pose.pos = SPAWN;
+                        slot.on_owner(&world.live, move || {
+                            players.splash(&shot, &[], &live, true, None, None)
+                        })?;
+                    }
+                }
+                Ok::<(), io::Error>(())
+            };
+            let first = 100;
+            for n in 0..capacity {
+                send(first + n as i32)?;
+            }
+            assert!(!slot.gameplay_overloaded());
+            send(first + capacity as i32)?;
+            assert!(slot.gameplay_overloaded(), "queue {queue}");
+            match queue {
+                0 => assert!(
+                    slot.mob_strikes.try_iter().map(|(_, hit)| hit.source)
+                        .eq(first..first + capacity as i32)
+                ),
+                1 => assert_eq!(slot.thrown_impacts.try_iter().count(), capacity),
+                _ => assert!(
+                    slot.splashes.try_iter().map(|hit| hit.projectile)
+                        .eq(first..first + capacity as i32)
+                ),
+            }
+            send(first + capacity as i32 + 1)?;
+            assert!(slot.mob_strikes.try_recv().is_err());
+            assert!(slot.thrown_impacts.try_recv().is_err());
+            assert!(slot.splashes.try_recv().is_err());
+        }
         executor.shutdown().unwrap();
         Ok(())
     }

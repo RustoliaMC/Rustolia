@@ -200,7 +200,7 @@ impl Simulation {
         };
         capture(shot.pose.chunk());
         let hit = match contact {
-            Hit::Block(pos, face) => {
+            Hit::Block(pos, face) | Hit::Border(pos, face) => {
                 capture(ChunkPos::new(pos[0] >> 4, pos[2] >> 4));
                 PotionHit::Block(pos, face)
             }
