@@ -7,7 +7,7 @@ pub use admission::{
     LoginEvent, LoginEvents, LoginMessage, LoginProfileEvents, install_login_events,
     install_login_profile_events,
 };
-pub use configure::{ConfigureEvent, ConfigureEvents};
+pub use configure::{ConfigureEvent, ConfigureEvents, InitialSpawnEvents};
 pub mod assets;
 mod autosave;
 use autosave::PearlSave;
@@ -196,7 +196,8 @@ use std::time::{Duration, Instant};
 use world::World;
 pub use world::border::{BorderEdit, BorderEvent, BorderEvents};
 pub use world::{
-    ArrowSource, FireballHit, PluginBlockError, WorldAccess, import_player, migrate_ground,
+    ArrowSource, FireballHit, PluginBlockError, RuntimeRecipeEdit, WorldAccess, import_player,
+    migrate_ground,
 };
 
 pub const MAX_PLAYERS: usize = 4;
@@ -217,6 +218,7 @@ pub struct PlaySettings {
     pub brand: String,
     pub display_world_load_screen_for_cross_region_transfers: bool,
     pub configuration_tasks: ConfigurationTasks,
+    pub initial_spawn_events: Option<InitialSpawnEvents>,
     /// Optional server settings directory for embedded hosts with an
     /// isolated save. World patches and administrative files stay local.
     pub config_root: Option<std::path::PathBuf>,
@@ -447,6 +449,8 @@ pub struct PlaySettings {
     pub love_events: Option<LoveEvents>,
     pub ride_events: Option<RideEvents>,
     pub map_filled_events: Option<MapFilledEvents>,
+    pub map_initialize: Option<crate::maps::InitializeMap>,
+    pub map_render: Option<crate::maps::RenderMap>,
     pub cauldron_events: Option<CauldronEvents>,
     pub decay_events: Option<DecayEvents>,
     pub fire_events: Option<FireEvents>,
@@ -515,6 +519,7 @@ impl Default for PlaySettings {
             threshold: 256,
             brand: "Rustolia".into(),
             display_world_load_screen_for_cross_region_transfers: true,
+            initial_spawn_events: None,
             configuration_tasks: ConfigurationTasks::default(),
             config_root: None,
             paper: None,
@@ -734,6 +739,8 @@ impl Default for PlaySettings {
             love_events: None,
             ride_events: None,
             map_filled_events: None,
+            map_initialize: None,
+            map_render: None,
             cauldron_events: None,
             decay_events: None,
             fire_events: None,
@@ -887,6 +894,7 @@ impl PlaySettings {
                 properties.prevent_proxy_connections,
             ));
         let mut settings = Self {
+            initial_spawn_events: None,
             configuration_tasks: ConfigurationTasks::load(properties, root)?,
             paper: Some(Arc::new(config.paper.clone())),
             operators: Some(Arc::new(Operators::empty(properties.op_permission_level))),
@@ -1022,6 +1030,8 @@ impl PlaySettings {
             love_events: None,
             ride_events: None,
             map_filled_events: None,
+            map_initialize: None,
+            map_render: None,
             cauldron_events: None,
             decay_events: None,
             fire_events: None,
@@ -1817,7 +1827,10 @@ impl LocalServer {
         if dedicated && let Some(operators) = settings.operators.clone() {
             world.protect_spawn(properties.spawn_protection, operators);
         }
-        world.maps = Some(Arc::new(crate::maps::MapStore::open(directory.as_ref())?));
+        world.maps = Some(Arc::new(crate::maps::MapStore::open_with_events(
+            directory.as_ref(),
+            settings.map_initialize.clone(),
+        )?));
         world.loom = Some(Arc::new(crate::loom::Patterns::load(&registry)?));
         world.difficulty = Some(Arc::new(
             crate::difficulty::SavedDifficulty::open_disposable(
@@ -2053,9 +2066,10 @@ impl LocalServer {
                 } else if let Some(denial) = denied(&profile, &mut whitelist)? {
                     return disconnect_login(&mut conn, denial);
                 }
-                // Reserve the UUID before reading the saved world. A second
-                // login must never race the final save of the old session.
-                let Some(claim) = destinations.claim(profile.id) else {
+                // The claim outlives the slot and its final save, including when
+                // the old session is between play and configuration.
+                let socket = conn.stream().socket().try_clone()?;
+                let Some(claim) = destinations.pending_join(&profile, socket, &players) else {
                     return disconnect(&mut conn, RESERVATION_DENIED);
                 };
                 let mut previous = None;
@@ -2114,14 +2128,22 @@ impl LocalServer {
                         };
                         if let Some(denial) = denial {
                             drop(slot);
-                            drop(claim);
                             return disconnect_login(&mut conn, denial);
                         }
                     }
                     if let Some(brand) = brand.take() {
                         slot.set_brand(brand);
                     }
-                    let prewarm = game::Prewarm::start(world, settings, &slot, saved.as_ref());
+                    let choose_spawn = if entered_play {
+                        None
+                    } else {
+                        settings.initial_spawn_events.as_ref()
+                    };
+                    let prewarm = std::cell::RefCell::new(if choose_spawn.is_none() {
+                        game::Prewarm::start(world, settings, &slot, saved.as_ref())
+                    } else {
+                        None
+                    });
                     let login = settings
                         .configure_events
                         .as_ref()
@@ -2131,15 +2153,42 @@ impl LocalServer {
                             profile: &profile,
                             events,
                         });
-                    let mut handler = |request| login.as_ref().unwrap().handle(request);
                     let packs = datapacks.datapack_configuration()?;
+                    let selected = std::cell::Cell::new(None);
+                    let saved = std::cell::RefCell::new(saved);
+                    let mut handler = |request| {
+                        if matches!(request, crate::protocol::ConfigurationRequest::PrepareSpawn)
+                            && let Some(select) = choose_spawn
+                        {
+                            let saved = saved.borrow();
+                            let (target, pose) = destinations.initial_spawn(
+                                destination,
+                                &slot,
+                                saved.as_ref(),
+                                &packs.registry,
+                                select,
+                            )?;
+                            selected.set(Some((target, pose)));
+                            *prewarm.borrow_mut() = game::Prewarm::start_at(
+                                &target.world,
+                                &target.settings,
+                                &slot,
+                                saved.as_ref(),
+                                pose,
+                            );
+                        }
+                        match &login {
+                            Some(login) => login.handle(request),
+                            None => Ok(slot.take_configuration_packets()),
+                        }
+                    };
                     let configuration = &packs.packets;
                     let mut client = configuration.configure_with_handler(
                         &mut conn,
                         &settings.configuration_tasks,
                         Some(transport::Transport::socket),
                         settings.alternative_keepalive,
-                        if login.is_some() {
+                        if login.is_some() || choose_spawn.is_some() {
                             Some(&mut handler)
                         } else {
                             None
@@ -2148,6 +2197,10 @@ impl LocalServer {
                     )?;
                     if let Some(info) = &client.state.info {
                         slot.update_client_options(info);
+                    }
+                    let (destination, spawn) = selected.get().unwrap_or((destination, None));
+                    if !claim.set_play_slot(Some(slot.id)) {
+                        return Ok(());
                     }
                     if runtime.is_none() {
                         let authenticated =
@@ -2178,12 +2231,15 @@ impl LocalServer {
                         &packs.registry,
                         &slot,
                         (&destinations, &command_runtime),
-                        saved,
-                        prewarm,
+                        (saved.borrow_mut().take(), spawn),
+                        prewarm.borrow_mut().take(),
                         connection,
                     );
                     active.lock().unwrap().remove(&slot.id);
                     if !result? {
+                        return Ok(());
+                    }
+                    if !claim.set_play_slot(None) {
                         return Ok(());
                     }
                     let mut state = client.state;

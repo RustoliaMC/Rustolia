@@ -112,6 +112,8 @@ impl MapStore {
                 .insert(key.packed());
         }
         state.loaded.get_mut(&id).unwrap().preview = Some(preview.clone());
+        drop(state);
+        self.notify_initialized(id, "minecraft:overworld");
         Ok(Some(id))
     }
 

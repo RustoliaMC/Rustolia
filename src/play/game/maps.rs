@@ -3,7 +3,7 @@
 mod banners;
 mod carriers;
 use super::{Item, OVERWORLD, Player, Pose, Session};
-use crate::maps::MapData;
+use crate::maps::{MapData, PluginMapCursor, PluginMapRender};
 use crate::protocol::{invalid, put_varint};
 use crate::registry::RegistrySnapshot;
 pub(in crate::play) use carriers::Carriers;
@@ -38,6 +38,8 @@ struct Holder {
     markers: Vec<Marker>,
     dirty_marker: bool,
     last_marker: i64,
+    plugin_cursors: Vec<PluginMapCursor>,
+    suppress_native: bool,
 }
 
 impl Viewer {
@@ -134,7 +136,16 @@ impl Viewer {
                     .iter()
                     .filter_map(|frame| frame_marker(&map, *frame, game_time)),
             );
-            if let Some(packet) = holder.update(id, map, &carrier, tick, session.registry)? {
+            let rendered = if store.has_plugin_renderer(id) && let Some(render) = session.map_render {
+                let render = Arc::clone(render);
+                let dimension = session.world.dimension();
+                let viewer = session.slot.id;
+                let source = map.clone();
+                session.slot.on_owner(&session.world.live, move || render(dimension, viewer, id, &source))?
+            } else {
+                None
+            };
+            if let Some(packet) = holder.update(id, map, &carrier, tick, session.registry, rendered)? {
                 session.conn.send(MAP_ITEM_DATA, &packet)?;
             }
         }
@@ -295,8 +306,26 @@ impl Holder {
         carrier: &Carrier<'_>,
         tick: i64,
         registry: &RegistrySnapshot,
+        rendered: Option<PluginMapRender>,
     ) -> io::Result<Option<Vec<u8>>> {
         self.observe(id, &map, carrier);
+        let (map, cursors, suppress_native) = match rendered {
+            Some(rendered) if rendered.colors.len() == SIZE * SIZE => {
+                let mut pixels = map;
+                if pixels.colors != rendered.colors {
+                    Arc::make_mut(&mut pixels).colors = rendered.colors;
+                }
+                (pixels, rendered.cursors, !rendered.include_native)
+            }
+            _ => (map, Vec::new(), false),
+        };
+        if self.plugin_cursors != cursors || self.suppress_native != suppress_native {
+            self.plugin_cursors = cursors;
+            self.suppress_native = suppress_native;
+            self.dirty_marker = true;
+        }
+        let metadata_changed = self.pixels.as_ref()
+            .is_some_and(|previous| previous.scale != map.scale || previous.locked != map.locked);
         // Paper MapItemSavedData.HoldingPlayer uses independent intervals
         // for pixels and decorations. Inventory access takes precedence.
         let frame_only = self.framed && !self.carried;
@@ -313,6 +342,7 @@ impl Holder {
         let mut patch = None;
         if self.pixels.is_none()
             || !frame_only
+            || metadata_changed
             || due(self.last_pixels, self.settings.pixel_interval)
         {
             patch = Patch::changed(self.pixels.as_ref(), &map);
@@ -321,7 +351,7 @@ impl Holder {
                 self.last_pixels = tick;
             }
         }
-        if patch.is_none() && !decorations {
+        if patch.is_none() && !decorations && !metadata_changed {
             return Ok(None);
         }
         let mut bytes = Vec::new();
@@ -330,16 +360,37 @@ impl Holder {
         if decorations {
             self.last_marker = tick;
             self.dirty_marker = false;
-            put_varint(&mut bytes, self.markers.len() + self.banners.count);
-            bytes.extend_from_slice(&self.banners.restored);
-            for icon in &self.markers {
-                let kind = registry
-                    .id("minecraft:map_decoration_type", icon.kind)
-                    .ok_or_else(|| invalid("unknown map decoration type"))?;
-                put_varint(&mut bytes, kind as usize);
-                bytes.extend([icon.x as u8, icon.y as u8, icon.rot, 0]); // no caption
+            let custom = self.plugin_cursors.iter().filter_map(|cursor| {
+                let kind = registry.id("minecraft:map_decoration_type", &cursor.kind)?;
+                Some((kind, cursor))
+            }).collect::<Vec<_>>();
+            let native_count = if self.suppress_native { 0 } else { self.markers.len() + self.banners.count };
+            put_varint(&mut bytes, native_count + custom.len());
+            if !self.suppress_native {
+                bytes.extend_from_slice(&self.banners.restored);
+                for icon in &self.markers {
+                    let kind = registry
+                        .id("minecraft:map_decoration_type", icon.kind)
+                        .ok_or_else(|| invalid("unknown map decoration type"))?;
+                    put_varint(&mut bytes, kind as usize);
+                    bytes.extend([icon.x as u8, icon.y as u8, icon.rot, 0]); // no caption
+                }
+                bytes.extend_from_slice(&self.banners.placed);
             }
-            bytes.extend_from_slice(&self.banners.placed);
+            for (kind, cursor) in custom {
+                put_varint(&mut bytes, kind as usize);
+                bytes.extend([cursor.x as u8, cursor.y as u8, cursor.rotation]);
+                let caption = cursor.caption.as_ref().and_then(|json| {
+                    let json = serde_json::from_str(json).ok()?;
+                    let component = crate::chat::ComponentSerialization::from_json(&json).ok()?;
+                    let tag = crate::chat::ComponentSerialization::to_nbt(&component).ok()?;
+                    crate::nbt::write_network(&tag).ok()
+                });
+                bytes.push(u8::from(caption.is_some()));
+                if let Some(caption) = caption {
+                    bytes.extend(caption);
+                }
+            }
         }
         if let Some(patch) = patch {
             patch.write(&mut bytes, &map.colors);
@@ -435,6 +486,39 @@ mod tests {
     }
 
     #[test]
+    fn contextual_map_pixels_do_not_modify_saved_terrain() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let carriers = Arc::new(Carriers::default());
+        let map = Arc::new(empty_map());
+        let mut colors = map.colors.clone();
+        colors[7] = 42;
+        let mut holder = Holder { carried: true, ..Default::default() };
+        let rendered = PluginMapRender {
+            colors,
+            cursors: vec![PluginMapCursor {
+                kind: "minecraft:player".into(),
+                x: 1,
+                y: -2,
+                rotation: 4,
+                caption: Some(r#"{"text":"home"}"#.into()),
+            }],
+            include_native: false,
+        };
+        let viewer = peer(&carriers, 7, 1.);
+        let packet = holder.update(42, map.clone(), &viewer, 0, &registry, Some(rendered))?.unwrap();
+        assert!(holder.suppress_native);
+        assert_eq!(holder.plugin_cursors.len(), 1);
+        assert_eq!(holder.pixels.as_ref().unwrap().colors[7], 42);
+        assert_eq!(packet[packet.len() - SIZE * SIZE + 7], 42);
+        assert_eq!(map.colors[7], 0);
+        assert!(holder.update(42, map.clone(), &viewer, 5, &registry, None)?.is_some());
+        assert!(!holder.suppress_native);
+        assert!(holder.plugin_cursors.is_empty());
+        assert!(Arc::ptr_eq(holder.pixels.as_ref().unwrap(), &map));
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires the vanilla registry snapshot"]
     fn shared_map_sends_ordered_markers_then_disconnect_removal_at_interval() -> io::Result<()> {
         let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
@@ -454,6 +538,7 @@ mod tests {
                 &peer(&carriers, owner, x),
                 tick,
                 &registry,
+                None,
             )
         };
         assert!(packet(&mut alice, 7, 1., 0)?.is_some());
@@ -602,7 +687,7 @@ mod tests {
                 joined: true,
                 hidden: false,
             };
-            let packet = holder.update(row.id, map, &carrier, row.tick, &registry)?;
+            let packet = holder.update(row.id, map, &carrier, row.tick, &registry, None)?;
             counts[usize::from(packet.is_some())] += 1;
             assert_eq!(
                 packet.as_ref().map_or(-1, |_| MAP_ITEM_DATA as i32),

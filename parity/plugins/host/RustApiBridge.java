@@ -662,22 +662,62 @@ final class RustApiBridge {
     enum RecipeAction { HAS, DISCOVER, UNDISCOVER }
 
     boolean playerRecipe(int id, RecipeAction action, String key, IntUnaryOperator listener) {
-        var reader = new TextReader(key, null);
+        int status = storageAction(id, action.ordinal(), key, listener);
+        if (status < 0) requirePlayerAction(status, "Player recipe book is unavailable");
+        return status == 1;
+    }
+
+    private int storageAction(int id, int action, String input, IntUnaryOperator listener) {
+        var reader = new TextReader(input, null);
         var decision = listener == null ? null : new UnaryDecision(listener);
         int status;
         try (var arena = Arena.ofConfined()) {
             var read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
             var decide = decision == null ? MemorySegment.NULL
                 : linker.upcallStub(decideInt.bindTo(decision), READ_BYTE, arena);
-            status = (int) playerRecipe.invokeExact(id, action.ordinal(), reader.first.length, read, decide);
+            status = (int) playerRecipe.invokeExact(id, action, reader.first.length, read, decide);
         } catch (Throwable error) {
-            throw new IllegalStateException("Rust player recipe access failed", error);
+            throw new IllegalStateException("Rust storage action failed", error);
         }
         if (decision != null && decision.failure != null) {
             throw new IllegalStateException("Player recipe discover event failed", decision.failure);
         }
-        if (status < 0) requirePlayerAction(status, "Player recipe book is unavailable");
-        return status == 1;
+        return status;
+    }
+
+    enum ServerRecipeAction {
+        ADD(3), REMOVE(4), CLEAR(5), RESET(6), SYNCHRONIZE(7), REVISION(8), SYNCHRONIZE_RESOURCES(12);
+
+        final int code;
+
+        ServerRecipeAction(int code) {
+            this.code = code;
+        }
+    }
+
+    int serverRecipeAction(ServerRecipeAction action, String input) {
+        return storageAction(-1, action.code, input, null);
+    }
+
+    int createMapData(int dimension, int x, int z, byte scale, int flags) {
+        return storageAction(-2, 9, dimension + " " + x + " " + z + " " + scale + " " + flags, null);
+    }
+
+    boolean updateMapData(int id, int x, int z, byte scale, int flags, String dimension) {
+        return storageAction(-2, 10, id + " " + x + " " + z + " " + scale + " " + flags + " " + dimension, null) == 1;
+    }
+
+    void trackMapRenderers(int id, boolean enabled) {
+        storageAction(-2, 11, id + (enabled ? " 1" : " 0"), null);
+    }
+
+    byte[] serverRecipes() {
+        return readPlayerStorage(playerRecipeKeys, -1, "Server recipe registry is unavailable");
+    }
+
+    byte[] mapSnapshot(int id) {
+        if (id < 0) return new byte[0];
+        return readPlayerStorage(playerRespawn, ~id, "Map storage is unavailable");
     }
 
     List<String> playerRecipeKeys(int id) {

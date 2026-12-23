@@ -165,6 +165,35 @@ pub(super) fn configure(dispatch: Dispatch) -> rustolia::play::ConfigureEvents {
     })
 }
 
+pub(super) fn initial_spawn(dispatch: Dispatch) -> rustolia::play::InitialSpawnEvents {
+    use rustolia::{level::BuiltinDimension, play::PlayerLocation};
+    Arc::new(move |id, dimension, location, first_join| {
+        let mut data = vec![3, crate::live::dimensions::code(dimension)];
+        for coordinate in location.pos {
+            data.extend(coordinate.to_be_bytes());
+        }
+        for angle in location.rotation {
+            data.extend(angle.to_be_bytes());
+        }
+        data.push(u8::from(first_join));
+        let reply = exchange_bytes(dispatch, id, 265, data)?.pop()?;
+        let mut words = reply.split_ascii_whitespace();
+        let dimension = match words.next()? {
+            "to" => dimension,
+            "world" => match words.next()? {
+                "0" => BuiltinDimension::Overworld,
+                "1" => BuiltinDimension::Nether,
+                "2" => BuiltinDimension::End,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let pos = [words.next()?.parse().ok()?, words.next()?.parse().ok()?, words.next()?.parse().ok()?];
+        let rotation = [words.next()?.parse().ok()?, words.next()?.parse().ok()?];
+        words.next().is_none().then_some((dimension, PlayerLocation { pos, rotation }))
+    })
+}
+
 pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
     Arc::new(move |id, action| {
         let (kind, input) = match action {
@@ -679,7 +708,13 @@ pub(super) fn exchange_bytes(
         } else {
             0
         },
-        menu_reply_limit: if matches!(kind, 93 | 154 | 187) { 524288 } else { 0 },
+        menu_reply_limit: if matches!(kind, 93 | 154 | 187) {
+            524288
+        } else if kind == 265 && input.first() == Some(&6) {
+            256 * 1024
+        } else {
+            0
+        },
         explosion_reply_limit: if matches!(kind, 204 | 231) && id == -1 {
             // Edited lists use at most eight bytes per twelve-byte input cell.
             // The input also includes the actor and explosion fields.
@@ -2064,6 +2099,29 @@ mod gameplay_tests {
         let (_, _, data) = REQUEST.take();
         KNOCKBACK_EXCHANGES.with_borrow_mut(|exchanges| exchanges.push((sub, data)));
         rc
+    }
+
+    #[test]
+    fn initial_spawn_round_trips_a_different_world_and_rotation() {
+        use rustolia::level::BuiltinDimension;
+        let original = PlayerLocation { pos: [1., 63., -1.], rotation: [20., 5.] };
+        let mut payload = Vec::new();
+        for value in original.pos {
+            payload.extend(value.to_be_bytes());
+        }
+        for value in original.rotation {
+            payload.extend(value.to_be_bytes());
+        }
+        payload.push(1);
+
+        REPLY.set("world 1 -128.5 70 240 145 -20");
+        let selected = initial_spawn(dispatch)(42, BuiltinDimension::Overworld, original, true);
+        expect(42, 265, 3, &payload);
+        assert_eq!(selected, Some((BuiltinDimension::Nether, PlayerLocation {
+            pos: [-128.5, 70., 240.], rotation: [145., -20.],
+        })));
+        REPLY.set("world 7 0 70 0 0 0");
+        assert!(initial_spawn(dispatch)(42, BuiltinDimension::Overworld, original, false).is_none());
     }
 
     #[test]

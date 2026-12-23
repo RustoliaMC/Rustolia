@@ -126,6 +126,22 @@ impl MapData {
         root
     }
 
+    pub(super) fn write_metadata(&self, root: &mut Compound) {
+        let fields = content(root);
+        fields.insert("xCenter", Tag::Int(self.x));
+        fields.insert("zCenter", Tag::Int(self.z));
+        fields.insert("scale", Tag::Byte(self.scale as i8));
+        fields.insert("trackingPosition", Tag::Byte(i8::from(self.tracking)));
+        fields.insert("unlimitedTracking", Tag::Byte(i8::from(self.unlimited)));
+        fields.insert("locked", Tag::Byte(i8::from(self.locked)));
+        if !matches!(fields.get("dimension"), Some(Tag::String(current)) if current.to_string_lossy() == self.dimension) {
+            fields.insert("dimension", Tag::String(self.dimension.as_str().into()));
+            fields.remove("UUID");
+            fields.remove("UUIDLeast");
+            fields.remove("UUIDMost");
+        }
+    }
+
     /// MapItemSavedData.locked copies bannerMarkers and live decorations
     /// other than players. Live decorations have no SavedData field, and
     /// frameMarkers itself is not copied. Rebuild the new map's own data

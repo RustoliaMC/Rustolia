@@ -8,7 +8,7 @@ use crate::canvas_runtime::util::migration::{
 use crate::level::{self, saved};
 use crate::nbt::{Compound, Tag};
 use crate::play::operators::{format_uuid, parse_uuid};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const FILE: &str = "pearls.dat";
 type Uuid = [u8; 16];

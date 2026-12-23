@@ -9,6 +9,7 @@ use session::{Barrier, Session};
 pub use tasks::ConfigurationTasks;
 
 pub(crate) enum ConfigurationRequest {
+    PrepareSpawn,
     Open,
     Links(Option<String>),
     Client(ClientInformation),
@@ -203,12 +204,15 @@ impl PreparedConfiguration {
         }
         session.connection.stream.write_all(offer)?;
         session.wait_for(Barrier::KnownPacks)?;
-        if tasks.is_empty() {
+        if tasks.is_empty() && session.handler.is_none() {
             session.connection.stream.write_all(&self.registries)?;
         } else {
             let (sync, finish) = self.registries.split_at(self.finish_offset);
             session.connection.stream.write_all(sync)?;
-            session.optional_tasks()?;
+            if !tasks.is_empty() {
+                session.optional_tasks()?;
+            }
+            session.notify(ConfigurationRequest::PrepareSpawn)?;
             session.connection.stream.write_all(finish)?;
         }
         session.wait_for(Barrier::Finish)?;

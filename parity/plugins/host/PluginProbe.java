@@ -98,7 +98,6 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
-import org.bukkit.event.server.MapInitializeEvent;
 import org.bukkit.inventory.meta.MapMeta;
 import org.bukkit.map.MapCursor;
 import org.bukkit.map.MapView;
@@ -567,13 +566,15 @@ public final class PluginProbe {
         doReturn(new CraftStructureManager(templates, registries)).when(server).getStructureManager();
         doAnswer(call -> {
             refresh.run();
+            recipeStorage(RustApiBridge.ServerRecipeAction.SYNCHRONIZE_RESOURCES, "");
             return null;
         }).when(server).updateResources();
     }
 
     @SuppressWarnings({"deprecation", "removal"})
     private void bindWorldFactories(net.minecraft.server.dedicated.DedicatedServer dedicated) throws ReflectiveOperationException {
-        var maps = new ConcurrentHashMap<Integer, CraftMapView>();
+        var maps = new ConcurrentHashMap<Integer, MapItemSavedData>();
+        var fixtureMaps = new ConcurrentHashMap<Integer, CraftMapView>();
         var nextMapId = new AtomicInteger();
         doAnswer(call -> {
             net.minecraft.resources.ResourceKey<Level> key = call.getArgument(0);
@@ -597,11 +598,43 @@ public final class PluginProbe {
         bindField(ServerCommandSender.class, console, "perm", mock(PermissibleBase.class, withSettings().stubOnly()));
         doReturn(console).when(server).getConsoleSender();
         doCallRealMethod().when(server).createCommandSender(nullable(Consumer.class));
-        doAnswer(call -> maps.get(call.<Integer>getArgument(0))).when(server).getMap(anyInt());
+        var cache = mock(io.papermc.paper.world.MapDataCache.class, withSettings().stubOnly());
+        bindField(MinecraftServer.class, dedicated, "mapDataCache", cache);
+        doAnswer(call -> {
+            MapId id = call.getArgument(0);
+            return live == null ? null : getNativeMap(maps, id.id());
+        }).when(cache).get(any(MapId.class));
+        doAnswer(call -> {
+            if (live != null) {
+                MapItemSavedData data = call.getArgument(0);
+                int flags = (data.trackingPosition ? 1 : 0) | (data.unlimitedTracking ? 2 : 0) | (data.locked ? 4 : 0);
+                if (!live.api.updateMapData(data.id.id(), data.centerX, data.centerZ,
+                        data.scale, flags, data.dimension.identifier().toString())) {
+                    throw new IllegalStateException("Could not update a saved map");
+                }
+            }
+            return null;
+        }).when(cache).markDirty(any(MapItemSavedData.class));
+        doAnswer(call -> {
+            if (live != null) {
+                MapItemSavedData data = call.getArgument(0);
+                var renderers = data.mapView.getRenderers();
+                boolean custom = renderers.size() != 1
+                    || renderers.getFirst().getClass() != org.bukkit.craftbukkit.map.CraftMapRenderer.class;
+                live.api.trackMapRenderers(data.id.id(), custom);
+            }
+            return null;
+        }).when(cache).markUsed(any(MapItemSavedData.class));
+        doAnswer(call -> {
+            int id = call.getArgument(0);
+            if (live == null) return fixtureMaps.get(id);
+            var data = cache.get(new MapId(id));
+            return data == null ? null : data.mapView;
+        }).when(server).getMap(anyInt());
         doAnswer(call -> {
             World target = Objects.requireNonNull(call.getArgument(0), "World is required");
             var center = live == null ? new Location(target, 0, 0, 0) : target.getSpawnLocation();
-            return createMap(maps, nextMapId, target, center, MapView.Scale.CLOSEST, false);
+            return createMap(fixtureMaps, nextMapId, target, center, MapView.Scale.FAR, false, false);
         }).when(server).createMap(nullable(World.class));
 
         doCallRealMethod().when(server).createExplorerMap(nullable(World.class), nullable(Location.class),
@@ -616,7 +649,7 @@ public final class PluginProbe {
             org.bukkit.StructureType type = Objects.requireNonNull(call.getArgument(2), "Structure type is required");
             var marker = Objects.requireNonNull(type.getMapIcon(), "Structure type has no map marker");
             var found = target.locateNearestStructure(origin, type, call.getArgument(3), call.getArgument(4));
-            return explorerMap(maps, nextMapId, target, origin, found, marker);
+            return explorerMap(fixtureMaps, nextMapId, target, origin, found, marker);
         }).when(server).createExplorerMap(nullable(World.class), nullable(Location.class),
             nullable(org.bukkit.StructureType.class), anyInt(), anyBoolean());
         doAnswer(call -> {
@@ -624,7 +657,7 @@ public final class PluginProbe {
             Location origin = Objects.requireNonNull(call.getArgument(1), "Location is required");
             org.bukkit.generator.structure.StructureType type = Objects.requireNonNull(call.getArgument(2), "Structure type is required");
             var found = target.locateNearestStructure(origin, type, call.getArgument(4), call.getArgument(5));
-            return explorerMap(maps, nextMapId, target, origin, found == null ? null : found.getLocation(), call.getArgument(3));
+            return explorerMap(fixtureMaps, nextMapId, target, origin, found == null ? null : found.getLocation(), call.getArgument(3));
         }).when(server).createExplorerMap(nullable(World.class), nullable(Location.class),
             nullable(org.bukkit.generator.structure.StructureType.class), nullable(MapCursor.Type.class), anyInt(), anyBoolean());
         doAnswer(call -> {
@@ -632,27 +665,69 @@ public final class PluginProbe {
             Location origin = Objects.requireNonNull(call.getArgument(1), "Location is required");
             org.bukkit.generator.structure.Structure structure = Objects.requireNonNull(call.getArgument(2), "Structure is required");
             var found = target.locateNearestStructure(origin, structure, call.getArgument(4), call.getArgument(5));
-            return explorerMap(maps, nextMapId, target, origin, found == null ? null : found.getLocation(), call.getArgument(3));
+            return explorerMap(fixtureMaps, nextMapId, target, origin, found == null ? null : found.getLocation(), call.getArgument(3));
         }).when(server).createExplorerMap(nullable(World.class), nullable(Location.class),
             nullable(org.bukkit.generator.structure.Structure.class), nullable(MapCursor.Type.class), anyInt(), anyBoolean());
     }
 
     private CraftMapView createMap(ConcurrentHashMap<Integer, CraftMapView> maps, AtomicInteger nextMapId,
-                                   World target, Location center, MapView.Scale scale, boolean unlimited) {
+                                   World target, Location center, MapView.Scale scale, boolean tracking, boolean unlimited) {
+        if (live != null) {
+            int flags = (tracking ? 1 : 0) | (unlimited ? 2 : 0);
+            int id = live.api.createMapData(live.worlds.index(target), center.getBlockX(), center.getBlockZ(),
+                scale.getValue(), flags);
+            if (id < 0) throw new IllegalStateException("Could not allocate a saved map");
+            return Objects.requireNonNull(server.getMap(id), "Allocated map is missing");
+        }
         var dimension = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION,
             org.bukkit.craftbukkit.util.CraftNamespacedKey.toMinecraft(target.getKey()));
-        var data = MapItemSavedData.createFresh(center.getX(), center.getZ(), scale.getValue(), true, unlimited, dimension);
+        var data = MapItemSavedData.createFresh(center.getX(), center.getZ(), scale.getValue(), tracking, unlimited, dimension);
         int id = nextMapId.getAndUpdate(Math::incrementExact);
         data.id = new MapId(id);
         maps.put(id, data.mapView);
-        if (manager != null) manager.callEvent(new MapInitializeEvent(data.mapView));
+        if (manager != null) manager.callEvent(new org.bukkit.event.server.MapInitializeEvent(data.mapView));
         return data.mapView;
+    }
+
+    private MapItemSavedData getNativeMap(ConcurrentHashMap<Integer, MapItemSavedData> maps, int id) {
+        var cached = maps.get(id);
+        if (cached != null) {
+            synchronized (cached) {
+                byte[] bytes = live.api.mapSnapshot(id);
+                if (bytes.length != 0) loadNativeMap(bytes, cached);
+            }
+            return cached;
+        }
+        byte[] bytes = live.api.mapSnapshot(id);
+        if (bytes.length == 0) return null;
+        var data = MapItemSavedData.createFresh(0, 0, (byte) 0, false, false, Level.OVERWORLD);
+        data.id = new MapId(id);
+        loadNativeMap(bytes, data);
+        var existing = maps.putIfAbsent(id, data);
+        if (existing != null) return existing;
+        if (manager != null) manager.callEvent(new org.bukkit.event.server.MapInitializeEvent(data.mapView));
+        return data;
+    }
+
+    private static void loadNativeMap(byte[] bytes, MapItemSavedData data) {
+        var buffer = java.nio.ByteBuffer.wrap(bytes);
+        data.centerX = buffer.getInt();
+        data.centerZ = buffer.getInt();
+        data.scale = buffer.get();
+        int flags = Byte.toUnsignedInt(buffer.get());
+        data.trackingPosition = (flags & 1) != 0;
+        data.unlimitedTracking = (flags & 2) != 0;
+        data.locked = (flags & 4) != 0;
+        var dimension = java.nio.charset.StandardCharsets.UTF_8.decode(buffer).toString();
+        var key = Objects.requireNonNull(NamespacedKey.fromString(dimension), "Invalid saved map dimension");
+        data.dimension = net.minecraft.resources.ResourceKey.create(Registries.DIMENSION,
+            org.bukkit.craftbukkit.util.CraftNamespacedKey.toMinecraft(key));
     }
 
     private ItemStack explorerMap(ConcurrentHashMap<Integer, CraftMapView> maps, AtomicInteger nextMapId,
                                   World target, Location origin, Location found, MapCursor.Type marker) {
         Objects.requireNonNull(marker, "Map marker is required");
-        var map = createMap(maps, nextMapId, target, found == null ? origin : found, MapView.Scale.NORMAL, true);
+        var map = createMap(maps, nextMapId, target, found == null ? origin : found, MapView.Scale.NORMAL, true, true);
         var item = new ItemStack(Material.FILLED_MAP);
         var meta = (MapMeta) item.getItemMeta();
         meta.setMapId(map.getId());
@@ -818,6 +893,10 @@ public final class PluginProbe {
         return true;
     }
 
+    private record RegisteredRecipe(Recipe bukkit,
+                                    net.minecraft.world.item.crafting.RecipeHolder<?> holder,
+                                    com.google.gson.JsonElement definition) {}
+
     private void bindRecipes(net.minecraft.server.dedicated.DedicatedServer dedicated,
                              RegistryAccess registries) throws ReflectiveOperationException {
         var recipes = new RecipeManager(registries);
@@ -825,13 +904,46 @@ public final class PluginProbe {
         var createResult = MethodHandles.privateLookupIn(CraftServer.class, MethodHandles.lookup())
             .findVirtual(CraftServer.class, "createItemCraftResult", MethodType.methodType(CraftItemCraftResult.class,
                 Optional.class, ItemStack.class, CraftingContainer.class)).bindTo(server);
-        var customRecipes = new ConcurrentHashMap<NamespacedKey, Recipe>();
+        var customRecipes = new LinkedHashMap<NamespacedKey, RegisteredRecipe>();
+        var nativeRevision = new AtomicInteger(-1);
+        var ops = net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, registries);
         Runnable reset = () -> {
             recipes.recipes = dedicated.reloadableRegistries().lookup().lookup(Registries.RECIPE)
                 .map(net.minecraft.world.item.crafting.RecipeMap::create)
                 .orElseGet(net.minecraft.world.item.crafting.RecipeMap::createEmpty);
             customRecipes.clear();
             recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+        };
+        Runnable refresh = () -> {
+            int revision = recipeStorage(RustApiBridge.ServerRecipeAction.REVISION, "");
+            if (revision < 0 || revision == nativeRevision.get()) return;
+            var snapshot = java.nio.ByteBuffer.wrap(live.api.serverRecipes());
+            int snapshotRevision = snapshot.getInt();
+            String json = java.nio.charset.StandardCharsets.UTF_8.decode(snapshot).toString();
+            var next = net.minecraft.world.item.crafting.RecipeMap.createEmpty();
+            var retained = new LinkedHashMap<NamespacedKey, RegisteredRecipe>();
+            for (var encoded : com.google.gson.JsonParser.parseString(json).getAsJsonArray()) {
+                var entry = encoded.getAsJsonArray();
+                var key = NamespacedKey.fromString(entry.get(0).getAsString());
+                var definition = entry.get(1);
+                var custom = customRecipes.get(key);
+                if (custom != null && definition.equals(custom.definition())) {
+                    next.addRecipe(custom.holder());
+                    retained.put(key, custom);
+                    continue;
+                }
+                var id = org.bukkit.craftbukkit.util.CraftNamespacedKey.toResourceKey(Registries.RECIPE, key);
+                net.minecraft.world.item.crafting.Recipe.DIRECT_CODEC.parse(ops, definition).result().ifPresent(recipe -> {
+                    var holder = new net.minecraft.world.item.crafting.RecipeHolder<>(id, recipe);
+                    next.byKey.put(id, holder);
+                    next.byType.put(recipe.getType(), holder);
+                });
+            }
+            recipes.recipes = next;
+            customRecipes.clear();
+            customRecipes.putAll(retained);
+            recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+            nativeRevision.set(snapshotRevision);
         };
         reset.run();
         doReturn(recipes).when(dedicated).getRecipeManager();
@@ -842,30 +954,45 @@ public final class PluginProbe {
             var craft = org.bukkit.craftbukkit.inventory.CraftRecipe.fromBukkitRecipe(recipe);
             if (craft == null) return false;
             synchronized (recipes) {
+                refresh.run();
                 var holder = craft.toMinecraftRecipe();
                 if (recipes.byKey(holder.id()).isPresent()) return false;
-                recipes.recipes.addRecipe(holder.asRuntimeAddedRecipe());
-                customRecipes.put(org.bukkit.craftbukkit.util.CraftNamespacedKey.fromMinecraft(holder.id().identifier()), recipe);
-                recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+                var key = org.bukkit.craftbukkit.util.CraftNamespacedKey.fromMinecraft(holder.id().identifier());
+                if (nativeRevision.get() >= 0) {
+                    var json = net.minecraft.world.item.crafting.Recipe.DIRECT_CODEC.encodeStart(ops, holder.value()).result();
+                    if (json.isEmpty() || !encodeExactChoices(recipe, holder, json.get().getAsJsonObject(), ops)) return false;
+                    int revision = recipeStorage(RustApiBridge.ServerRecipeAction.ADD, holder.id().identifier() + "\n" + json.get());
+                    if (revision <= 0) return false;
+                    customRecipes.put(key, new RegisteredRecipe(recipe, holder, json.get()));
+                    refresh.run();
+                } else {
+                    recipes.recipes.addRecipe(holder.asRuntimeAddedRecipe());
+                    customRecipes.put(key, new RegisteredRecipe(recipe, holder, null));
+                    recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+                }
                 return true;
             }
         }).when(server).addRecipe(nullable(Recipe.class), anyBoolean());
         doAnswer(call -> {
             NamespacedKey key = call.getArgument(0);
             synchronized (recipes) {
-                Recipe custom = key == null ? null : customRecipes.get(key);
-                return custom == null ? call.callRealMethod() : custom;
+                refresh.run();
+                var custom = key == null ? null : customRecipes.get(key);
+                return custom == null ? call.callRealMethod() : custom.bukkit();
             }
         }).when(server).getRecipe(nullable(NamespacedKey.class));
-        doAnswer(call -> { synchronized (recipes) { return call.callRealMethod(); } })
+        doAnswer(call -> { synchronized (recipes) { refresh.run(); return call.callRealMethod(); } })
             .when(server).hasRecipe(nullable(NamespacedKey.class));
-        doAnswer(call -> { synchronized (recipes) { return call.callRealMethod(); } })
+        doAnswer(call -> { synchronized (recipes) { refresh.run(); return call.callRealMethod(); } })
             .when(server).getRecipesFor(nullable(ItemStack.class));
-        doAnswer(call -> { synchronized (recipes) { return call.callRealMethod(); } })
+        doAnswer(call -> { synchronized (recipes) { refresh.run(); return call.callRealMethod(); } })
             .when(server).getCraftingRecipe(nullable(ItemStack[].class), nullable(World.class));
-        doAnswer(call -> { synchronized (recipes) { return call.callRealMethod(); } })
+        doAnswer(call -> { synchronized (recipes) { refresh.run(); return call.callRealMethod(); } })
             .when(server).craftItemResult(nullable(ItemStack[].class), nullable(World.class));
-        doAnswer(call -> craftForPlayer(recipes, createResult, call.getArgument(0), call.getArgument(1), call.getArgument(2)))
+        doAnswer(call -> {
+            synchronized (recipes) { refresh.run(); }
+            return craftForPlayer(recipes, createResult, call.getArgument(0), call.getArgument(1), call.getArgument(2));
+        })
             .when(server).craftItemResult(nullable(ItemStack[].class), nullable(World.class), nullable(Player.class));
         doCallRealMethod().when(server).craftItem(nullable(ItemStack[].class), nullable(World.class));
         doCallRealMethod().when(server).craftItem(nullable(ItemStack[].class), nullable(World.class), nullable(Player.class));
@@ -887,12 +1014,15 @@ public final class PluginProbe {
         }).when(server).removeRecipes(nullable(Iterable.class));
         doAnswer(call -> {
             synchronized (recipes) {
+                refresh.run();
+                recipeStorage(RustApiBridge.ServerRecipeAction.SYNCHRONIZE, "");
                 recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
             }
             return null;
         }).when(server).updateRecipes();
         doAnswer(call -> {
             synchronized (recipes) {
+                refresh.run();
                 var snapshot = List.copyOf(recipes.getRecipes()).iterator();
                 return new java.util.Iterator<Recipe>() {
                     private net.minecraft.world.item.crafting.RecipeHolder<?> current;
@@ -916,6 +1046,14 @@ public final class PluginProbe {
             synchronized (recipes) {
                 var id = org.bukkit.craftbukkit.util.CraftNamespacedKey.toResourceKey(
                     net.minecraft.core.registries.Registries.RECIPE, key);
+                refresh.run();
+                if (nativeRevision.get() >= 0) {
+                    int revision = recipeStorage(RustApiBridge.ServerRecipeAction.REMOVE, key.asString());
+                    if (revision <= 0) return false;
+                    customRecipes.remove(key);
+                    refresh.run();
+                    return true;
+                }
                 boolean removed = recipes.recipes.removeRecipe(id);
                 if (removed) {
                     customRecipes.remove(key);
@@ -926,13 +1064,74 @@ public final class PluginProbe {
         }).when(server).removeRecipe(nullable(NamespacedKey.class), anyBoolean());
         doAnswer(call -> {
             synchronized (recipes) {
+                if (recipeStorage(RustApiBridge.ServerRecipeAction.CLEAR, "") > 0) {
+                    refresh.run();
+                    return null;
+                }
                 recipes.recipes = net.minecraft.world.item.crafting.RecipeMap.createEmpty();
                 customRecipes.clear();
                 recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
             }
             return null;
         }).when(server).clearRecipes();
-        doAnswer(call -> { synchronized (recipes) { reset.run(); } return null; }).when(server).resetRecipes();
+        doAnswer(call -> {
+            synchronized (recipes) {
+                if (recipeStorage(RustApiBridge.ServerRecipeAction.RESET, "") > 0) refresh.run();
+                else reset.run();
+            }
+            return null;
+        }).when(server).resetRecipes();
+    }
+
+    private static boolean encodeExactChoices(
+            Recipe recipe, net.minecraft.world.item.crafting.RecipeHolder<?> holder,
+            com.google.gson.JsonObject json, com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops) {
+        json.addProperty("rustolia_runtime", true);
+        var ingredients = holder.value().placementInfo().ingredients();
+        if (ingredients.stream().anyMatch(ingredient -> ingredient.stackPredicate != null)) return false;
+        if (ingredients.stream().noneMatch(net.minecraft.world.item.crafting.Ingredient::isExact)) return true;
+
+        if (recipe instanceof org.bukkit.inventory.ShapedRecipe shaped) {
+            var keys = json.getAsJsonObject("key");
+            for (var entry : shaped.getChoiceMap().entrySet()) {
+                if (entry.getValue() instanceof org.bukkit.inventory.RecipeChoice.ExactChoice exact) {
+                    var encoded = exactChoice(exact, ops);
+                    if (encoded == null) return false;
+                    keys.add(entry.getKey().toString(), encoded);
+                }
+            }
+            return true;
+        }
+        if (recipe instanceof org.bukkit.inventory.ShapelessRecipe shapeless) {
+            var values = json.getAsJsonArray("ingredients");
+            var choices = shapeless.getChoiceList();
+            for (int index = 0; index < choices.size(); index++) {
+                if (choices.get(index) instanceof org.bukkit.inventory.RecipeChoice.ExactChoice exact) {
+                    var encoded = exactChoice(exact, ops);
+                    if (encoded == null) return false;
+                    values.set(index, encoded);
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static com.google.gson.JsonObject exactChoice(org.bukkit.inventory.RecipeChoice.ExactChoice choice,
+            com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops) {
+        var stacks = new com.google.gson.JsonArray();
+        for (var stack : choice.getChoices()) {
+            var json = net.minecraft.world.item.ItemStack.CODEC.encodeStart(ops, CraftItemStack.asNMSCopy(stack)).result();
+            if (json.isEmpty()) return null;
+            stacks.add(json.get());
+        }
+        var encoded = new com.google.gson.JsonObject();
+        encoded.add("rustolia_exact", stacks);
+        return encoded;
+    }
+
+    private int recipeStorage(RustApiBridge.ServerRecipeAction action, String input) {
+        return live == null ? -1 : live.api.serverRecipeAction(action, input);
     }
 
     private ItemCraftResult craftForPlayer(RecipeManager recipes, MethodHandle createResult, ItemStack[] matrix,

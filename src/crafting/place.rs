@@ -7,12 +7,13 @@ struct Stock {
     id: u32,
     count: usize,
     max: u8,
+    exact: Option<Item>,
     // A bit for each compatible nonempty ingredient in placement order.
     accepts: u16,
 }
 
-// Inventory.isUsableForCrafting. The shipped ingredients have no exact
-// Bukkit item predicates. Other component patches stay on the moved stack.
+// Inventory.isUsableForCrafting applies to material choices. Exact
+// choices may deliberately require otherwise excluded component patches.
 fn usable(item: &Item) -> bool {
     item.damage() == 0
         && item.components().get("minecraft:custom_name").is_none()
@@ -23,6 +24,7 @@ fn stock(
     grid: &[Option<Item>],
     inventory: &Inventory,
     registry: &RegistrySnapshot,
+    exact: bool,
     accepted: impl Fn(&Item, u32) -> u16,
 ) -> io::Result<Vec<Stock>> {
     let mut types = Vec::<Stock>::new();
@@ -32,10 +34,12 @@ fn stock(
         .iter()
         .chain(grid)
         .flatten()
-        .filter(|s| usable(s))
+        .filter(|item| exact || usable(item))
     {
         let (id, meta) = metadata(registry, item)?;
-        if let Some(entry) = types.iter_mut().find(|entry| entry.id == id) {
+        if let Some(entry) = types.iter_mut().find(|entry| {
+            entry.id == id && entry.exact.as_ref().is_none_or(|key| same(key, item))
+        }) {
             entry.count += usize::from(item.count);
             continue;
         }
@@ -45,6 +49,7 @@ fn stock(
                 id,
                 count: usize::from(item.count),
                 max: meta.max_stack_size,
+                exact: exact.then(|| item.clone()),
                 accepts,
             });
         }
@@ -79,6 +84,19 @@ fn pick(types: &[Stock], size: usize, amount: usize) -> Option<Vec<usize>> {
         }
     }
     slots[..size].iter().copied().collect()
+}
+
+pub(super) fn matches_shapeless(input: &Input<'_>, ingredients: &[Ingredient]) -> bool {
+    let types = input.occupied().map(|(id, stack)| {
+        let mut accepts = 0;
+        for (index, ingredient) in ingredients.iter().enumerate() {
+            if ingredient.test_stack(id, stack) {
+                accepts |= 1 << index;
+            }
+        }
+        Stock { id, count: 1, max: 1, exact: None, accepts }
+    }).collect::<Vec<_>>();
+    pick(&types, ingredients.len(), 1).is_some()
 }
 
 impl Rule {
@@ -129,13 +147,14 @@ impl Rule {
     }
 }
 
-fn extract(inventory: &mut Inventory, id: &str, amount: u8) -> Option<Item> {
+fn extract(inventory: &mut Inventory, id: &str, amount: u8, exact: Option<&Item>) -> Option<Item> {
     let mut moved: Option<Item> = None;
     for slot in &mut inventory[..36] {
         let Some(item) = slot else {
             continue;
         };
-        if item.id != id || !usable(item) || moved.as_ref().is_some_and(|first| !same(first, item))
+        if item.id != id || !exact.map_or_else(|| usable(item), |key| same(key, item))
+            || moved.as_ref().is_some_and(|first| !same(first, item))
         {
             continue;
         }
@@ -169,7 +188,7 @@ pub(crate) fn arrange_cooking(
     accepts: impl Fn(&Item) -> bool,
 ) -> io::Result<bool> {
     let grid = [slots[0].clone(), slots[2].clone()];
-    let types = stock(&grid, inventory, registry, |item, _| {
+    let types = stock(&grid, inventory, registry, false, |item, _| {
         u16::from(accepts(item))
     })?;
     let biggest = types.iter().map(|item| item.count).max().unwrap_or(0);
@@ -202,7 +221,7 @@ pub(crate) fn arrange_cooking(
             .find(|item| item.count >= amount)
             .expect("available cooking input");
         let id = registry.name(ITEMS, kind.id).expect("validated stock");
-        let Some(stack) = extract(&mut next, id, amount.min(usize::from(kind.max)) as u8) else {
+        let Some(stack) = extract(&mut next, id, amount.min(usize::from(kind.max)) as u8, None) else {
             return Ok(false);
         };
         Some(stack)
@@ -237,10 +256,11 @@ impl RecipeBook {
         let Some(cells) = recipe.rule.cells(input.side) else {
             return Ok(None);
         };
-        let types = stock(grid, inventory, registry, |_, id| {
+        let exact = cells.iter().any(|(_, ingredient)| !ingredient.0.exact.is_empty());
+        let types = stock(grid, inventory, registry, exact, |stack, id| {
             let mut accepts = 0;
             for (i, (_, ingredient)) in cells.iter().enumerate() {
-                if ingredient.test(id) {
+                if (usable(stack) || !ingredient.0.exact.is_empty()) && ingredient.test_stack(id, stack) {
                     accepts |= 1 << i;
                 }
             }
@@ -301,7 +321,7 @@ impl RecipeBook {
                 let id = registry
                     .name(ITEMS, types[index].id)
                     .expect("validated stock");
-                let Some(item) = extract(&mut next, id, limit as u8) else {
+                let Some(item) = extract(&mut next, id, limit as u8, types[index].exact.as_ref()) else {
                     // Different component patches cannot share one grid stack.
                     return Ok(None);
                 };

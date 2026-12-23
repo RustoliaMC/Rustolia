@@ -95,11 +95,14 @@ impl LiveBook {
     }
 
     pub(in crate::play) fn contains(&self, key: &str) -> bool {
-        self.state.lock().unwrap().saved.known.contains(key)
+        !self.current().displays(key).is_empty()
+            && self.state.lock().unwrap().saved.known.contains(key)
     }
 
     pub(in crate::play) fn keys(&self) -> BTreeSet<String> {
-        self.state.lock().unwrap().saved.known.clone()
+        let tables = self.current();
+        self.state.lock().unwrap().saved.known.iter()
+            .filter(|key| !tables.displays(key).is_empty()).cloned().collect()
     }
 
     pub(in crate::play) fn discover<E>(
@@ -122,6 +125,11 @@ impl LiveBook {
         let Some(notify) = decide(first.show_notification)? else {
             return Ok(0);
         };
+        let current = self.current();
+        let count = current.displays(key).len();
+        if count == 0 {
+            return Ok(0);
+        }
         let mut state = self.state.lock().unwrap();
         state.saved.known.insert(key.to_owned());
         state.saved.highlight.insert(key.to_owned());
@@ -129,7 +137,7 @@ impl LiveBook {
             key: key.to_owned(),
             notify: Some(notify),
         });
-        Ok(displays.len())
+        Ok(count)
     }
 
     pub(in crate::play) fn undiscover(&self, key: &str) -> usize {

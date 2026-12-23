@@ -21,7 +21,7 @@ pub mod services;
 pub(crate) mod tiles;
 pub(crate) mod world;
 
-fn visit_bytes(bytes: &[u8], visit: containers::VisitWord) -> Option<i32> {
+pub(crate) fn visit_bytes(bytes: &[u8], visit: containers::VisitWord) -> Option<i32> {
     let length = i32::try_from(bytes.len()).ok()?;
     for (index, chunk) in bytes.chunks(8).enumerate() {
         let mut word = [0; 8];

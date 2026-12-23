@@ -1,11 +1,11 @@
 //! World runtimes share player identity, maps, the player list and scores.
 //! Terrain, entities and rules are local. Paper can share the clock manager.
 use super::*;
+use super::roster::{Pose, Slot};
 use crate::climate::BiomePreset;
 use crate::generation::{CustomGenerator, DataPackWorldgen, Generator};
 use crate::level::BuiltinDimension;
 use crate::player_data::PlayerData;
-use std::collections::HashSet;
 use std::path::PathBuf;
 mod pearls;
 mod unload;
@@ -77,15 +77,92 @@ pub(super) struct Worlds {
     pub executors: Vec<Mutex<Option<Executor>>>,
     unloads: Mutex<unload::Unloads>,
     pub command_storage: command_storage::Storage,
-    logins: Mutex<HashSet<[u8; 16]>>,
+    logins: LoginClaims,
 }
 
-pub(super) struct Claim<'a>(&'a Worlds, [u8; 16]);
+#[derive(Default)]
+struct LoginClaims {
+    owners: Mutex<Vec<LoginOwner>>,
+    released: Condvar,
+}
+
+struct LoginOwner {
+    uuid: [u8; 16],
+    name: String,
+    socket: Option<TcpStream>,
+    slot: Option<i32>,
+    closed: bool,
+}
+
+impl LoginOwner {
+    fn conflicts(&self, profile: &Profile) -> bool {
+        self.uuid == profile.id || self.name.eq_ignore_ascii_case(&profile.name)
+    }
+}
+
+pub(super) struct Claim<'a>(&'a LoginClaims, [u8; 16]);
+
+impl Claim<'_> {
+    pub(super) fn set_play_slot(&self, slot: Option<i32>) -> bool {
+        let mut owners = self.0.owners.lock().unwrap();
+        let owner = owners.iter_mut().find(|owner| owner.uuid == self.1)
+            .expect("active login claim");
+        owner.slot = slot;
+        !owner.closed
+    }
+}
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        self.0.logins.lock().unwrap().remove(&self.1);
+        self.0.owners.lock().unwrap().retain(|owner| owner.uuid != self.1);
+        self.0.released.notify_all();
     }
+}
+
+impl LoginClaims {
+    fn acquire(
+        &self,
+        profile: &Profile,
+        socket: TcpStream,
+        roster: &Roster,
+        timeout: Duration,
+    ) -> Option<Claim<'_>> {
+        let deadline = Instant::now() + timeout;
+        let mut owners = self.owners.lock().unwrap();
+        loop {
+            let mut conflict = false;
+            for owner in owners.iter_mut().filter(|owner| owner.conflicts(profile)) {
+                conflict = true;
+                if let Some(id) = owner.slot {
+                    roster.request_duplicate_disconnect(id);
+                } else if !owner.closed && let Some(socket) = &owner.socket {
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                    owner.closed = true;
+                }
+            }
+            if !conflict {
+                owners.push(LoginOwner {
+                    uuid: profile.id,
+                    name: profile.name.clone(),
+                    socket: Some(socket),
+                    slot: None,
+                    closed: false,
+                });
+                return Some(Claim(self, profile.id));
+            }
+            let wait = deadline.checked_duration_since(Instant::now())?;
+            // A listener can veto a kick. Retry while the login is pending.
+            owners = self
+                .released
+                .wait_timeout(owners, wait.min(Duration::from_millis(250)))
+                .unwrap()
+                .0;
+        }
+    }
+}
+
+fn valid_initial_spawn(location: PlayerLocation) -> bool {
+    game::allowed(location.pos) && location.rotation.into_iter().all(f32::is_finite)
 }
 
 impl Mounted {
@@ -164,12 +241,29 @@ impl Worlds {
         &self.levels[0].world
     }
 
+    #[cfg(test)]
     pub fn claim(&self, uuid: [u8; 16]) -> Option<Claim<'_>> {
-        self.logins
-            .lock()
-            .unwrap()
-            .insert(uuid)
-            .then(|| Claim(self, uuid))
+        let mut owners = self.logins.owners.lock().unwrap();
+        if owners.iter().any(|owner| owner.uuid == uuid) {
+            return None;
+        }
+        owners.push(LoginOwner {
+            uuid,
+            name: String::new(),
+            socket: None,
+            slot: None,
+            closed: false,
+        });
+        Some(Claim(&self.logins, uuid))
+    }
+
+    pub(super) fn pending_join(
+        &self,
+        profile: &Profile,
+        socket: TcpStream,
+        roster: &Roster,
+    ) -> Option<Claim<'_>> {
+        self.logins.acquire(profile, socket, roster, Duration::from_secs(30))
     }
 
     pub fn for_player(&self, data: Option<&PlayerData>) -> io::Result<Option<&Mounted>> {
@@ -178,6 +272,49 @@ impl Worlds {
             return Ok(self.get(self.primary().spawn_source().0));
         };
         Ok(self.get_by_key(&data.dimension_key()))
+    }
+
+    pub(super) fn initial_spawn<'a>(
+        &'a self,
+        origin: &'a Mounted,
+        slot: &Slot,
+        saved: Option<&PlayerData>,
+        registry: &RegistrySnapshot,
+        select: &InitialSpawnEvents,
+    ) -> io::Result<(&'a Mounted, Option<Pose>)> {
+        let original = match saved {
+            Some(data) => Pose {
+                pos: game::saved_entity_position(data.pose.pos),
+                rotation: data.pose.rotation,
+                grounded: data.pose.grounded,
+            },
+            None => origin.world.player_spawn(registry)?,
+        };
+        let unchanged = (origin, saved.is_none().then_some(original));
+        let Some((dimension, location)) =
+            select(slot.id, origin.world.dimension(), original.into(), saved.is_none())
+        else {
+            return Ok(unchanged);
+        };
+        if !valid_initial_spawn(location) {
+            return Ok(unchanged);
+        }
+        let Some(target) = self.get(dimension) else {
+            return Ok(unchanged);
+        };
+        if std::ptr::eq(origin, target) && location == PlayerLocation::from(original) {
+            return Ok(unchanged);
+        }
+        let pose = Pose {
+            pos: location.pos,
+            rotation: location.rotation,
+            grounded: false,
+        };
+        if !std::ptr::eq(origin, target) {
+            let detached = slot.detach_for_respawn(&origin.world.live)?;
+            slot.handoff(&detached, &target.world, pose)?;
+        }
+        Ok((target, Some(pose)))
     }
 
     pub fn get(&self, id: BuiltinDimension) -> Option<&Mounted> {
@@ -401,7 +538,7 @@ impl Worlds {
                 .map(|executor| Mutex::new(Some(executor)))
                 .collect(),
             unloads: Mutex::default(),
-            logins: Mutex::default(),
+            logins: LoginClaims::default(),
             command_storage: command_storage::Storage::default(),
         }))
     }
@@ -663,5 +800,80 @@ fn unexplored_java_dimensions_follow_saved_stems_and_server_settings() -> io::Re
         server.shutdown()?;
         assert!(!SessionLock::is_locked(&world)?);
     }
+    Ok(())
+}
+
+#[test]
+fn duplicate_name_waits_for_profile_save_and_claim_release() -> io::Result<()> {
+    use crate::player_data::PlayerPose;
+    use std::sync::mpsc;
+
+    let directory = tempfile::tempdir()?;
+    let (world, executor) = World::open(directory.path(), TickRate::default())?;
+    let roster = Roster::default();
+    let claims = LoginClaims::default();
+    let old = Profile {
+        id: [1; 16],
+        name: "Alex".into(),
+        properties: Vec::new(),
+    };
+    let replacement = Profile {
+        id: [2; 16],
+        name: "ALEX".into(),
+        properties: Vec::new(),
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let first = TcpStream::connect(listener.local_addr()?)?;
+    let (old_socket, _) = listener.accept()?;
+    let next = TcpStream::connect(listener.local_addr()?)?;
+    let (new_socket, _) = listener.accept()?;
+    let owner = claims
+        .acquire(&old, old_socket, &roster, Duration::from_secs(5))
+        .unwrap();
+    let slot = roster.reserve(&world, &old)?.unwrap();
+    assert!(owner.set_play_slot(Some(slot.id)));
+    assert!(roster.login_denial(&replacement).is_none());
+
+    std::thread::scope(|scope| -> io::Result<()> {
+        let (send, ready) = mpsc::channel();
+        let claims = &claims;
+        let roster = &roster;
+        let world = &world;
+        let old_id = old.id;
+        scope.spawn(move || {
+            let claim = claims
+                .acquire(&replacement, new_socket, roster, Duration::from_secs(5))
+                .unwrap();
+            let saved = world.players.load(old_id).unwrap().unwrap();
+            send.send(saved.pose.pos).unwrap();
+            drop(claim);
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while slot.kick_message().is_none() {
+            assert!(Instant::now() < deadline, "duplicate connection did not request a kick");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(slot.kick_message().unwrap().cause, "DUPLICATE_LOGIN");
+        let final_pos = [126., 65., -70.];
+        let data = PlayerData::new_creative(
+            &old.name,
+            old.id,
+            PlayerPose {
+                pos: final_pos,
+                ..Default::default()
+            },
+        )?;
+        world.players.save(&data)?;
+        drop(slot);
+        assert!(matches!(
+            ready.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(owner);
+        assert_eq!(ready.recv_timeout(Duration::from_secs(3)).unwrap(), final_pos);
+        Ok(())
+    })?;
+    drop((first, next));
+    executor.shutdown().unwrap();
     Ok(())
 }

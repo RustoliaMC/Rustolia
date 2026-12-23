@@ -140,6 +140,7 @@ mod limits;
 mod locate;
 mod machines;
 mod maps;
+pub(crate) use maps::{map_operation, map_snapshot};
 pub(crate) mod mob_death;
 mod mob_portals;
 mod operators;
@@ -810,6 +811,7 @@ fn run_live_session(
             chat_events: commands.map(crate::commands::chat_provider),
             controls: commands.map(crate::commands::controls),
             configure_events: commands.map(crate::commands::configure),
+            initial_spawn_events: commands.map(crate::commands::initial_spawn),
             player_details: commands.is_some(),
             bucket_events: buckets.map(buckets::provider),
             fish_bucket_events: commands.map(buckets::fish),
@@ -930,6 +932,8 @@ fn run_live_session(
             grindstone_events: commands.map(repairs::grindstone),
             inventory_pickup_events: commands.map(hoppers::pickup_provider),
             map_filled_events: commands.map(maps::provider),
+            map_initialize: commands.map(maps::initialize),
+            map_render: commands.map(maps::render),
             note_events: commands.map(environment::note),
             redstone_events: redstone.map(|callback| -> rustolia::play::RedstoneEvents {
                 Arc::new(move |event| {

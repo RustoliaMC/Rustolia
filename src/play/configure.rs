@@ -1,6 +1,7 @@
 //! The login owns a reserved roster slot during configuration. Its plugin
 //! connection is created before brand delivery and adopted by the play join.
-use super::{Profile, World, roster::Slot};
+use super::{PlayerLocation, Profile, World, roster::Slot};
+use crate::level::BuiltinDimension;
 use crate::protocol::{ConfigurationRequest, Packet, invalid};
 use std::{io, sync::Arc};
 
@@ -14,6 +15,11 @@ pub enum ConfigureEvent {
 }
 pub type ConfigureEvents = Arc<dyn Fn(i32, ConfigureEvent) -> bool + Send + Sync>;
 
+pub type InitialSpawnEvents = Arc<
+    dyn Fn(i32, BuiltinDimension, PlayerLocation, bool) -> Option<(BuiltinDimension, PlayerLocation)>
+        + Send + Sync,
+>;
+
 pub(super) struct Login<'a> {
     pub world: &'a World,
     pub slot: &'a Slot,
@@ -24,6 +30,7 @@ pub(super) struct Login<'a> {
 impl Login<'_> {
     pub(super) fn handle(&self, request: ConfigurationRequest) -> io::Result<Vec<Packet>> {
         let action = match request {
+            ConfigurationRequest::PrepareSpawn => return Ok(self.slot.take_configuration_packets()),
             ConfigurationRequest::Open => ConfigureEvent::Open(self.profile.clone()),
             ConfigurationRequest::Links(link) => ConfigureEvent::Links(link),
             ConfigurationRequest::Client(info) => {

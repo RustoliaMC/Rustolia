@@ -178,10 +178,19 @@ impl Parser<'_> {
             ids,
             sorted,
             tag: tag.map(str::to_owned),
+            exact: Vec::new(),
         })))
     }
 
     fn ingredient(&self, value: &Value) -> io::Result<Ingredient> {
+        if let Some(stacks) = value.get("rustolia_exact") {
+            let exact = array(stacks)?.iter()
+                .map(|stack| datapack::recipe_result(stack, self.registry))
+                .collect::<io::Result<Vec<_>>>()?;
+            let mut ingredient = self.choices(exact.iter().map(|stack| stack.id.as_str()), None)?;
+            Arc::make_mut(&mut ingredient.0).exact = exact;
+            return Ok(ingredient);
+        }
         if let Some(overlay) = self.overlay {
             let names = datapack::ingredient_names(value, overlay, self.registry)?;
             let tag = datapack::ingredient_tag(value)?;
@@ -416,6 +425,7 @@ impl Parser<'_> {
                         .map(|entry| self.ingredient(entry))
                         .collect::<io::Result<_>>()?,
                     result,
+                    runtime: raw["rustolia_runtime"].as_bool().unwrap_or(false),
                 }
             }
             "minecraft:crafting_dye" => Rule::Dye {

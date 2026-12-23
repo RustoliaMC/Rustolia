@@ -2393,15 +2393,21 @@ impl Roster {
 
     pub(super) fn login_denial(&self, profile: &Profile) -> Option<super::LoginDenial> {
         let peers = self.peers.lock().unwrap();
-        if Self::duplicate(&peers, profile) {
-            Some(super::LoginDenial::text(
-                super::LoginDenialKind::Other,
-                super::RESERVATION_DENIED,
-            ))
-        } else if self.capacity_state(&peers, profile.id).1 {
+        if !Self::duplicate(&peers, profile) && self.capacity_state(&peers, profile.id).1 {
             Some(Self::full_denial())
         } else {
             None
+        }
+    }
+
+    pub(super) fn request_duplicate_disconnect(&self, id: i32) {
+        let mut component = crate::nbt::Compound::new();
+        component.insert(
+            "translate",
+            crate::nbt::Tag::String("multiplayer.disconnect.duplicate_login".into()),
+        );
+        if let Ok(reason) = crate::nbt::write_network(&crate::nbt::Tag::Compound(component)) {
+            self.entities().request_kick(id, reason, "DUPLICATE_LOGIN".into());
         }
     }
 

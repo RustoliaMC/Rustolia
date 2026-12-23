@@ -62,13 +62,14 @@ pub struct RecipeBook {
 #[derive(Debug, Clone)]
 struct Ingredient(Arc<Choices>);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Choices {
     // Preserve HolderSet order for display and transmutation. Matching uses
     // the same sorted index as before, including for named tags.
     ids: Vec<u32>,
     sorted: Vec<u32>,
     tag: Option<String>,
+    exact: Vec<Item>,
 }
 
 /// An omitted result ID keeps the input type, including in the composite
@@ -99,6 +100,14 @@ impl TransmuteResult {
 impl Ingredient {
     fn test(&self, id: u32) -> bool {
         self.0.sorted.binary_search(&id).is_ok()
+    }
+
+    fn test_stack(&self, id: u32, stack: &Item) -> bool {
+        if self.0.exact.is_empty() {
+            self.test(id)
+        } else {
+            self.0.exact.iter().any(|choice| same(choice, stack))
+        }
     }
 }
 
@@ -153,6 +162,7 @@ enum Rule {
     Shapeless {
         ingredients: Vec<Ingredient>,
         result: Item,
+        runtime: bool,
     },
     Imbue {
         source: Ingredient,
@@ -322,7 +332,8 @@ impl Pattern {
             let col = if mirror { self.width - 1 - x } else { x };
             let at = input.origin + col + index / self.width * input.side;
             match (slot, input.ids[at]) {
-                (Some(ingredient), Some(id)) => ingredient.test(id),
+                (Some(ingredient), Some(id)) => input.grid[at].as_ref()
+                    .is_some_and(|stack| ingredient.test_stack(id, stack)),
                 (None, None) => true,
                 _ => false,
             }
@@ -476,7 +487,11 @@ impl Rule {
             Self::Shapeless {
                 ingredients,
                 result,
+                runtime,
             } => {
+                if *runtime || ingredients.iter().any(|ingredient| !ingredient.0.exact.is_empty()) {
+                    return place::matches_shapeless(grid, ingredients).then(|| result.clone());
+                }
                 // Canvas's Pufferfish path removes the first matching
                 // ingredient in recipe order for each occupied input.
                 let mut used = 0u16;

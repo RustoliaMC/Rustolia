@@ -108,6 +108,7 @@ final class WorldLifecycleEvents {
     }
 
     static boolean listeningSupplemental(int sub) {
+        if (sub == 6) return true; // Native only calls this for maps with changed renderers.
         if (sub == 4) return true; // Commands and help reload even when no plugin listens.
         var handlers = switch (sub) {
             case 0 -> ServerTickStartEvent.getHandlerList();
@@ -120,16 +121,52 @@ final class WorldLifecycleEvents {
         return handlers != null && PaperExtraEvents.listening(handlers);
     }
 
+    private static String renderMap(LiveHost host, int id, ByteBuffer data) {
+        int mapId = data.getInt();
+        var map = net.minecraft.server.MinecraftServer.getServer().mapDataCache.get(
+            new net.minecraft.world.level.saveddata.maps.MapId(mapId));
+        if (map == null) return "allow";
+        for (Player player : host.onlinePlayers()) {
+            if (player.getEntityId() != id || !(player instanceof org.bukkit.craftbukkit.entity.CraftPlayer craft)) continue;
+            byte[] pixels = new byte[128 * 128];
+            data.get(pixels);
+            byte[] colors;
+            List<org.bukkit.map.MapCursor> visible;
+            boolean includeNative;
+            synchronized (map) {
+                map.colors = pixels;
+                var output = map.mapView.render(craft);
+                colors = output.buffer.clone();
+                visible = output.cursors.stream().filter(org.bukkit.map.MapCursor::isVisible).limit(256).toList();
+                includeNative = map.mapView.getRenderers().stream()
+                    .anyMatch(renderer -> renderer instanceof org.bukkit.craftbukkit.map.CraftMapRenderer);
+            }
+            var encoder = java.util.HexFormat.of();
+            var reply = new StringBuilder("map ").append(includeNative ? '1' : '0')
+                .append(' ').append(encoder.formatHex(colors)).append(' ').append(visible.size());
+            for (var cursor : visible) {
+                String caption = "-";
+                if (cursor.caption() != null) {
+                    var component = net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().serialize(cursor.caption());
+                    byte[] json = component.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    if (json.length <= 4096 && reply.length() + 2 * json.length < 192 * 1024) {
+                        caption = encoder.formatHex(json);
+                    }
+                }
+                reply.append(' ').append(cursor.getType().getKey()).append(' ').append(cursor.getX())
+                    .append(' ').append(cursor.getY()).append(' ').append(cursor.getDirection()).append(' ').append(caption);
+            }
+            return reply.toString();
+        }
+        return "allow";
+    }
+
     @SuppressWarnings("deprecation")
     static String dispatchSupplemental(LiveHost host, RustWorld level, int id, int sub, ByteBuffer data) {
         switch (sub) {
             case 0 -> host.manager.callEvent(new ServerTickStartEvent(data.getInt()));
             case 1 -> host.manager.callEvent(new ServerTickEndEvent(data.getInt(), data.getDouble(), data.getLong()));
-            case 2 -> {
-                var map = org.bukkit.Bukkit.getMap(data.getInt());
-                if (map == null) return null;
-                host.manager.callEvent(new MapInitializeEvent(map));
-            }
+            case 2 -> org.bukkit.Bukkit.getMap(data.getInt());
             case 3 -> {
                 var connection = host.commands.channels.configuration(id);
                 if (connection == null || !connection.isConnected()) return null;
@@ -142,11 +179,15 @@ final class WorldLifecycleEvents {
                     host.leaveEvent(previous);
                 }
                 var destination = event.getSpawnLocation();
-                destination.checkFinite();
-                if (destination.getWorld() == level.world) return PlayerLocations.destination(destination);
-                if (destination.getWorld() == null) return null;
-                return "world " + host.worlds.index(destination.getWorld()) + " "
-                    + PlayerLocations.destination(destination).substring(3);
+                try {
+                    if (destination.getWorld() == null) return "allow";
+                    destination.checkFinite();
+                    if (destination.getWorld() == level.world) return PlayerLocations.destination(destination);
+                    return "world " + host.worlds.index(destination.getWorld()) + " "
+                        + PlayerLocations.destination(destination).substring(3);
+                } catch (IllegalArgumentException invalid) {
+                    return "allow";
+                }
             }
             case 4 -> {
                 int cause = Byte.toUnsignedInt(data.get());
@@ -164,6 +205,7 @@ final class WorldLifecycleEvents {
                     host.leaveEvent(previous);
                 }
             }
+            case 6 -> { return renderMap(host, id, data); }
             default -> { return null; }
         }
         return "allow";

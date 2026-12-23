@@ -46,6 +46,7 @@ impl Player {
             world
                 .players
                 .load_login(profile.id, &profile.name, settings.verifier.is_some())?,
+            None,
         )
     }
 
@@ -55,12 +56,16 @@ impl Player {
         settings: &PlaySettings,
         registry: &RegistrySnapshot,
         saved: Option<PlayerData>,
+        initial_pose: Option<Pose>,
     ) -> io::Result<(Self, PlayerData)> {
         let default_mode = *world.default_mode.lock().unwrap();
         let mut data = match saved {
             Some(data) => data,
             None => {
-                let spawn = world.player_spawn(registry)?;
+                let spawn = match initial_pose {
+                    Some(pose) => pose,
+                    None => world.player_spawn(registry)?,
+                };
                 let mut data = PlayerData::new_creative(&profile.name, profile.id, spawn.into())?;
                 data.set_dimension_key(world.dimension_key())?;
                 data.set_abilities(PlayerAbilities::new(default_mode))?;
@@ -77,7 +82,9 @@ impl Player {
             &profile.name,
             registry,
         )?;
-        if data.uuid != profile.id || data.dimension_key() != world.dimension_key() {
+        if data.uuid != profile.id
+            || (initial_pose.is_none() && data.dimension_key() != world.dimension_key())
+        {
             return Err(invalid(
                 "saved player is incompatible with this login or world",
             ));
@@ -95,11 +102,15 @@ impl Player {
             return Err(invalid("saved player requires component-aware inventory"));
         }
         data.set_name(&profile.name)?;
-        let pose = Pose {
+        if let Some(pose) = initial_pose {
+            data.set_dimension_key(world.dimension_key())?;
+            data.set_pose(pose.into())?;
+        }
+        let pose = initial_pose.unwrap_or_else(|| Pose {
             pos: saved_entity_position(data.pose.pos),
             rotation: data.pose.rotation,
             grounded: data.pose.grounded,
-        };
+        });
         let mut abilities = data.abilities()?;
         if settings.force_mode && !(world.hardcore() && abilities.mode == GameMode::Spectator) {
             abilities.change_mode(default_mode, pose.grounded);
@@ -342,6 +353,7 @@ fn profile_login_preserves_valid_heights_and_clamps_outlying_entity_coordinates(
             &PlaySettings::default(),
             &registry,
             Some(saved),
+            None,
         )?;
         assert_eq!(player.pose.pos, expected);
     }
@@ -376,7 +388,7 @@ fn spigot_player_saving_switch_preserves_profiles_and_allows_statistics() -> io:
     };
     let saved = PlayerData::new_creative(&profile.name, profile.id, world.spawn().into())?;
     let (mut player, mut data) =
-        Player::load_from(&world, &profile, &settings, &registry, Some(saved.clone()))?;
+        Player::load_from(&world, &profile, &settings, &registry, Some(saved.clone()), None)?;
     player.pose.pos[1] += 1.;
     player.confirm_pose(&world);
     player.save_plugin_profile(&world.players, &mut data, &registry)?;
@@ -464,7 +476,7 @@ fn pending_transfer_preserves_the_confirmed_world_and_pose() -> io::Result<()> {
     assert_eq!(saved.builtin_dimension()?, BuiltinDimension::Nether);
     assert_eq!(saved.pose.pos, origin.pos);
     assert_eq!(saved.last_death()?, player.life.previous_death);
-    assert!(Player::load_from(&world, &profile, &settings, &registry, Some(saved)).is_err());
+    assert!(Player::load_from(&world, &profile, &settings, &registry, Some(saved), None).is_err());
     player.confirm_pose(&world);
     player.save(&world.players, &mut data, &registry)?;
     let (restored, _) = Player::load(&world, &profile, &settings, &registry)?;

@@ -315,7 +315,7 @@ impl<T> ActivePackTable<T> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct RecipeTables {
     pub crafting: Option<Arc<crate::crafting::RecipeBook>>,
     pub cooking: Option<Arc<crate::furnace::Furnaces>>,
@@ -341,9 +341,51 @@ impl PackTables {
         registry: &Arc<RegistrySnapshot>,
         custom: bool,
     ) -> io::Result<Self> {
-        let original = &base.recipes;
-        let (recipes, campfire) = if custom {
-            let mut active = crate::crafting::ActiveRecipes::build(overlay, registry);
+        let (recipes, campfire) = Self::build_recipes(&base.recipes, overlay, registry, custom, None);
+        let loot = Arc::new(
+            base.loot
+                .as_deref()
+                .unwrap_or(&crate::loot::LootTables::default())
+                .with_datapack_cooking(overlay, registry, recipes.cooking.clone()),
+        );
+        let trading = Some(Arc::new(crate::trading::Trading::with_datapacks(
+            overlay,
+            registry,
+            loot.clone(),
+        )?));
+        let advancements = if custom {
+            Some(Arc::new(
+                base.advancements
+                    .as_deref()
+                    .unwrap_or(&crate::advancements::Advancements::default())
+                    .with_datapacks(overlay, registry),
+            ))
+        } else {
+            base.advancements.clone()
+        };
+        Ok(Self {
+            recipes: Arc::new(recipes),
+            campfire,
+            trading,
+            loot: Some(loot),
+            advancements,
+        })
+    }
+
+    fn build_recipes(
+        original: &RecipeTables,
+        overlay: &DataPackOverlay,
+        registry: &Arc<RegistrySnapshot>,
+        custom: bool,
+        definitions: Option<&RecipeDefinitions>,
+    ) -> (RecipeTables, Arc<HashMap<String, crate::furnace::Recipe>>) {
+        if custom || definitions.is_some() {
+            let mut active = match definitions {
+                Some(definitions) => crate::crafting::ActiveRecipes::with_definitions(
+                    overlay, registry, definitions.iter().map(|(id, recipe)| (id, recipe)),
+                ),
+                None => crate::crafting::ActiveRecipes::build(overlay, registry),
+            };
             let providers = crate::furnace::FuelProviders::load(overlay);
             let stonecutting = original.stonecutting.as_ref()
                 .map(|base| Arc::new(base.with_recipes(&active, registry)));
@@ -379,39 +421,25 @@ impl PackTables {
                 registry: Some(registry.clone()),
             };
             (recipes, campfire)
-        };
-        let loot = Arc::new(
-            base.loot
-                .as_deref()
-                .unwrap_or(&crate::loot::LootTables::default())
-                .with_datapack_cooking(overlay, registry, recipes.cooking.clone()),
-        );
-        let trading = Some(Arc::new(crate::trading::Trading::with_datapacks(
-            overlay,
-            registry,
-            loot.clone(),
-        )?));
-        let advancements = if custom {
-            Some(Arc::new(
-                base.advancements
-                    .as_deref()
-                    .unwrap_or(&crate::advancements::Advancements::default())
-                    .with_datapacks(overlay, registry),
-            ))
-        } else {
-            base.advancements.clone()
-        };
-        Ok(Self {
-            recipes: Arc::new(recipes),
-            campfire,
-            trading,
-            loot: Some(loot),
-            advancements,
-        })
+        }
     }
 }
 
+type RecipeDefinitions = Vec<(crate::data_core::Identifier, serde_json::Value)>;
+static RECIPE_REVISIONS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+
+pub enum RuntimeRecipeEdit<'a> {
+    Add(&'a str, serde_json::Value),
+    Remove(&'a str),
+    Clear,
+    Reset,
+    Synchronize,
+    SynchronizeResources,
+}
+
 struct DataPacks {
+    recipe_definitions: Option<RecipeDefinitions>,
+    recipe_revision: i32,
     tables: PackTables,
     functions: Arc<Library>,
     function_loads: VecDeque<Arc<Library>>,
@@ -479,6 +507,8 @@ impl DataPacks {
         client: Option<Arc<PackConfiguration>>,
     ) -> Self {
         Self {
+            recipe_definitions: None,
+            recipe_revision: RECIPE_REVISIONS.fetch_add(1, Ordering::Relaxed),
             tables: PackTables::default(),
             function_loads: VecDeque::new(),
             functions: Arc::new(Library::from_datapacks(
@@ -620,6 +650,95 @@ impl WorldAccess {
                 "region checkpoint queue is closed",
             ),
         })
+    }
+
+    pub fn map_store(&self) -> Option<Arc<crate::maps::MapStore>> {
+        self.world.upgrade()?.maps.clone()
+    }
+
+    pub fn dimension_key(&self) -> Option<String> {
+        Some(self.world.upgrade()?.dimension_key().to_owned())
+    }
+
+    pub fn runtime_recipe_revision(&self) -> Option<i32> {
+        Some(self.world.upgrade()?.current_datapacks().read().ok()?.recipe_revision)
+    }
+
+    pub fn runtime_recipe_snapshot(&self) -> io::Result<Vec<u8>> {
+        let world = self.world.upgrade().ok_or_else(|| invalid("world is unavailable"))?;
+        let packs = world.current_datapacks().read().unwrap();
+        let definitions: Vec<_> = match &packs.recipe_definitions {
+            Some(definitions) => definitions.iter().map(|(id, value)| (id, value)).collect(),
+            None => packs.overlay.active_recipes().into_iter().collect(),
+        };
+        let mut bytes = packs.recipe_revision.to_be_bytes().to_vec();
+        // Keys are serialized explicitly because Identifier's internal fields
+        // are not part of the host protocol.
+        let entries: Vec<_> = definitions
+            .into_iter()
+            .map(|(id, value)| (id.to_string(), value))
+            .collect();
+        serde_json::to_writer(&mut bytes, &entries)?;
+        Ok(bytes)
+    }
+
+    pub fn edit_runtime_recipes(&self, edit: RuntimeRecipeEdit<'_>) -> io::Result<i32> {
+        let world = self.world.upgrade().ok_or_else(|| invalid("world is unavailable"))?;
+        let runtime = world.datapack_runtime.get()
+            .ok_or_else(|| invalid("world data pack configuration unavailable"))?;
+        let mut packs = world.current_datapacks().write().unwrap();
+        let current = &packs.tables.recipes;
+        let registry = current.registry.as_ref().ok_or_else(|| invalid("missing recipe registry"))?;
+        if matches!(edit, RuntimeRecipeEdit::Synchronize | RuntimeRecipeEdit::SynchronizeResources) {
+            // The game loops resend the published data on a new table identity.
+            packs.tables.recipes = Arc::new((**current).clone());
+            if matches!(edit, RuntimeRecipeEdit::SynchronizeResources)
+                && let Some(tree) = &mut packs.tables.advancements
+            {
+                *tree = Arc::new((**tree).clone());
+            }
+            return Ok(packs.recipe_revision);
+        }
+        let mut definitions = if matches!(edit, RuntimeRecipeEdit::Clear | RuntimeRecipeEdit::Reset) {
+            RecipeDefinitions::new()
+        } else {
+            packs.recipe_definitions.clone().unwrap_or_else(|| {
+                packs.overlay.active_recipes().into_iter()
+                    .map(|(id, recipe)| (id.clone(), recipe.clone())).collect()
+            })
+        };
+        let reset = matches!(edit, RuntimeRecipeEdit::Reset);
+        match edit {
+            RuntimeRecipeEdit::Add(key, mut recipe) => {
+                let id = crate::data_core::Identifier::parse(key)?;
+                if definitions.iter().any(|(key, _)| *key == id) {
+                    return Ok(0);
+                }
+                let definition = recipe.as_object_mut().ok_or_else(|| invalid("invalid runtime recipe"))?;
+                definition.insert("rustolia_runtime".into(), serde_json::Value::Bool(true));
+                crate::crafting::ActiveRecipes::validate_runtime(&packs.overlay, registry, &id, &recipe)?;
+                definitions.push((id, recipe));
+            }
+            RuntimeRecipeEdit::Remove(key) => {
+                let id = crate::data_core::Identifier::parse(key)?;
+                let Some(index) = definitions.iter().position(|(key, _)| *key == id) else {
+                    return Ok(0);
+                };
+                definitions.remove(index);
+            }
+            RuntimeRecipeEdit::Clear | RuntimeRecipeEdit::Reset => {}
+            RuntimeRecipeEdit::Synchronize | RuntimeRecipeEdit::SynchronizeResources => unreachable!(),
+        }
+        let definitions = (!reset).then_some(definitions);
+        let (recipes, campfire) = PackTables::build_recipes(
+            &runtime.tables.recipes, &packs.overlay, registry,
+            packs.selection.enabled.len() > 1, definitions.as_ref(),
+        );
+        packs.recipe_definitions = definitions;
+        packs.recipe_revision = RECIPE_REVISIONS.fetch_add(1, Ordering::Relaxed);
+        packs.tables.recipes = Arc::new(recipes);
+        packs.tables.campfire = campfire;
+        Ok(packs.recipe_revision)
     }
 
     pub fn world_spawn(&self) -> Option<PlayerLocation> {
@@ -6203,6 +6322,74 @@ impl World {
         }
         Ok(reply)
     }
+}
+
+#[test]
+fn runtime_recipe_generations_change_an_existing_crafting_book() -> io::Result<()> {
+    use crate::{crafting::RecipeBook, player_data::Item};
+    use serde_json::json;
+
+    let directory = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let mut settings = PlaySettings {
+        recipes: Some(Arc::new(RecipeBook::load(crate::crafting::VANILLA_RECIPES, &registry)?)),
+        ..Default::default()
+    };
+    let (world, executor) = World::configured(directory.path(), &settings)?;
+    world.configure_datapacks(registry.clone(), &mut settings)?;
+    let world = Arc::new(world);
+    world.weak.set(Arc::downgrade(&world)).unwrap();
+    let access = world.access();
+    let book = settings.recipes.as_ref().unwrap();
+    let live = world.live_recipes();
+    let original = live.get().unwrap();
+    let key = "fixture:working_recipe";
+    let grid = [Some(Item::new("bedrock", 1)?), None, None, None];
+    let recipe = |result| json!({
+        "type": "minecraft:crafting_shapeless",
+        "ingredients": ["minecraft:bedrock"],
+        "result": {"id": result}
+    });
+    assert!(book.resolve(&grid, &registry)?.is_none());
+    let revision = access.edit_runtime_recipes(RuntimeRecipeEdit::Add(key, recipe("minecraft:diamond")))?;
+    assert!(revision > 0);
+    let added = live.get().unwrap();
+    assert!(!Arc::ptr_eq(&original, &added));
+    assert_eq!(added.crafting.as_ref().unwrap().displays_for(key).len(), 1);
+    assert_eq!(book.resolve(&grid, &registry)?.unwrap().result.id, "minecraft:diamond");
+    assert_eq!(access.edit_runtime_recipes(RuntimeRecipeEdit::Add(key, recipe("minecraft:emerald")))?, 0);
+    let preferred = "fixture:second_recipe";
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Add(preferred, recipe("minecraft:gold_ingot")))? > 0);
+    assert_eq!(book.resolve(&grid, &registry)?.unwrap().recipe, preferred);
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Remove(preferred))? > 0);
+    assert_eq!(book.resolve(&grid, &registry)?.unwrap().recipe, key);
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Remove(key))? > revision);
+    assert!(book.resolve(&grid, &registry)?.is_none());
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Add(key, recipe("minecraft:emerald")))? > 0);
+    assert_eq!(book.resolve(&grid, &registry)?.unwrap().result.id, "minecraft:emerald");
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Reset)? > 0);
+    assert!(book.resolve(&grid, &registry)?.is_none());
+    let exact = json!({
+        "type": "minecraft:crafting_shapeless",
+        "ingredients": [{"rustolia_exact": [
+            {"id": "minecraft:bedrock", "components": {"minecraft:repair_cost": 3}}
+        ]}],
+        "result": {"id": "minecraft:diamond"}
+    });
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Add(key, exact))? > 0);
+    assert!(book.resolve(&grid, &registry)?.is_none());
+    let mut exact_grid = grid.clone();
+    exact_grid[0] = Some(crate::crafting::recipe_result(&json!({
+        "id": "minecraft:bedrock", "components": {"minecraft:repair_cost": 3}
+    }), &registry)?);
+    assert_eq!(book.resolve(&exact_grid, &registry)?.unwrap().result.id, "minecraft:diamond");
+    let before_sync = live.get().unwrap();
+    access.edit_runtime_recipes(RuntimeRecipeEdit::Synchronize)?;
+    assert!(!Arc::ptr_eq(&before_sync, &live.get().unwrap()));
+    assert!(access.edit_runtime_recipes(RuntimeRecipeEdit::Clear)? > 0);
+    assert!(book.resolve(&exact_grid, &registry)?.is_none());
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 #[test]

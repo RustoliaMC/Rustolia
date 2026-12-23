@@ -17,7 +17,7 @@ pub use data::MapData;
 use crate::level::{LevelSave, LevelSource, saved::lab_is_copy};
 use crate::nbt::Compound;
 use crate::protocol::invalid;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -37,6 +37,7 @@ struct Cached {
     original: Option<Arc<Compound>>,
     raw_original: Option<Arc<Compound>>,
     dirty: bool,
+    metadata_dirty: bool,
     used: bool,
 }
 
@@ -50,6 +51,7 @@ struct State {
     discovered: Option<Arc<explorer::Discovered>>,
     files: HashMap<i32, Location>,
     loaded: HashMap<i32, Cached>,
+    rendered: HashSet<i32>,
 }
 
 impl State {
@@ -60,17 +62,49 @@ impl State {
     }
 }
 
-#[derive(Debug)]
+pub type InitializeMap = Arc<dyn Fn(i32, &str) + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginMapCursor {
+    pub kind: String,
+    pub x: i8,
+    pub y: i8,
+    pub rotation: u8,
+    pub caption: Option<String>,
+}
+
+pub struct PluginMapRender {
+    pub colors: Vec<u8>,
+    pub cursors: Vec<PluginMapCursor>,
+    pub include_native: bool,
+}
+
+pub type RenderMap = Arc<
+    dyn Fn(crate::level::BuiltinDimension, i32, i32, &MapData) -> Option<PluginMapRender>
+        + Send + Sync,
+>;
+
 pub struct MapStore {
     directory: PathBuf,
     state: Mutex<State>,
     // Serialize cold reads with saves so a read cannot publish a stale
     // disk revision after the corresponding cache entry was evicted.
     disk: Mutex<()>,
+    initialize: Option<InitializeMap>,
+}
+
+impl std::fmt::Debug for MapStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("MapStore").finish_non_exhaustive()
+    }
 }
 
 impl MapStore {
     pub fn open(root: &Path) -> io::Result<Self> {
+        Self::open_with_events(root, None)
+    }
+
+    pub(crate) fn open_with_events(root: &Path, initialize: Option<InitializeMap>) -> io::Result<Self> {
         let copy = lab_is_copy(root)?;
         let directory = root.canonicalize()?;
         let mut files = HashMap::new();
@@ -114,8 +148,10 @@ impl MapStore {
                 index_dirty: false,
                 files,
                 loaded: HashMap::new(),
+                rendered: HashSet::new(),
             }),
             disk: Mutex::new(()),
+            initialize,
         })
     }
 
@@ -131,7 +167,16 @@ impl MapStore {
         original: Option<Arc<Compound>>,
         banners: banners::Banners,
     ) -> io::Result<i32> {
-        Self::insert_locked(&mut self.state.lock().unwrap(), map, original, banners)
+        let dimension = map.dimension.clone();
+        let id = Self::insert_locked(&mut self.state.lock().unwrap(), map, original, banners)?;
+        self.notify_initialized(id, &dimension);
+        Ok(id)
+    }
+
+    fn notify_initialized(&self, id: i32, dimension: &str) {
+        if let Some(initialize) = &self.initialize {
+            initialize(id, dimension);
+        }
     }
 
     fn insert_locked(
@@ -156,6 +201,7 @@ impl MapStore {
                 original,
                 raw_original: None,
                 dirty: true,
+                metadata_dirty: false,
                 used: true,
             },
         );
@@ -173,6 +219,53 @@ impl MapStore {
         dimension: crate::level::BuiltinDimension,
     ) -> io::Result<i32> {
         self.insert(MapData::fresh(x, z, 0, true, false, dimension.id().into()))
+    }
+
+    pub fn create_configured(
+        &self,
+        center: [i32; 2],
+        dimension: &str,
+        scale: u8,
+        tracking: bool,
+        unlimited: bool,
+    ) -> io::Result<i32> {
+        if scale > 4 {
+            return Err(invalid("invalid map scale"));
+        }
+        self.insert(MapData::fresh(center[0], center[1], scale, tracking, unlimited, dimension.into()))
+    }
+
+    pub fn edit_metadata(&self, id: i32, edit: impl FnOnce(&mut MapData)) -> io::Result<bool> {
+        let Some(mut state) = self.resident(id)? else {
+            return Ok(false);
+        };
+        let entry = state.loaded.get_mut(&id).unwrap();
+        let mut next = (*entry.map).clone();
+        edit(&mut next);
+        if next.scale > 4 || next.colors != entry.map.colors {
+            return Err(invalid("invalid map metadata update"));
+        }
+        if next != *entry.map {
+            entry.map = Arc::new(next);
+            entry.metadata_dirty = true;
+            entry.dirty = true;
+        }
+        Ok(true)
+    }
+
+    pub fn set_plugin_renderer(&self, id: i32, enabled: bool) {
+        let mut state = self.state.lock().unwrap();
+        if enabled {
+            if state.loaded.contains_key(&id) || state.files.contains_key(&id) {
+                state.rendered.insert(id);
+            }
+        } else {
+            state.rendered.remove(&id);
+        }
+    }
+
+    pub(crate) fn has_plugin_renderer(&self, id: i32) -> bool {
+        self.state.lock().unwrap().rendered.contains(&id)
     }
 
     /// MapExtendingRecipe checks scale < 4 before assembly. The later
@@ -222,6 +315,16 @@ impl MapStore {
     }
 
     pub fn get(&self, id: i32) -> io::Result<Option<Arc<MapData>>> {
+        self.load(id, true)
+    }
+
+    /// The plugin cache dispatches its initialization event after publishing
+    /// the Java view, so a lookup from that event can reuse the same view.
+    pub fn get_for_plugin(&self, id: i32) -> io::Result<Option<Arc<MapData>>> {
+        self.load(id, false)
+    }
+
+    fn load(&self, id: i32, notify: bool) -> io::Result<Option<Arc<MapData>>> {
         {
             let mut state = self.state.lock().unwrap();
             if let Some(map) = state.loaded(id) {
@@ -268,9 +371,14 @@ impl MapStore {
                 original: Some(Arc::new(original)),
                 raw_original: raw.map(Arc::new),
                 dirty: false,
+                metadata_dirty: false,
                 used: true,
             },
         );
+        drop(_read);
+        if notify {
+            self.notify_initialized(id, &map.dimension);
+        }
         Ok(Some(map))
     }
 
@@ -350,6 +458,9 @@ impl MapStore {
         for (id, mut entry, location) in dirty {
             self.render_preview(id, &mut entry);
             let mut root = entry.map.encode(entry.original.as_deref());
+            if entry.metadata_dirty {
+                entry.map.write_metadata(&mut root);
+            }
             entry.frames.save(&mut root);
             entry.banners.save(&mut root);
             let previous = if location == Some(Location::Outer) {
@@ -363,6 +474,9 @@ impl MapStore {
             let current = state.loaded.get_mut(&id).unwrap();
             current.original = Some(Arc::new(root));
             current.raw_original = None;
+            if Arc::ptr_eq(&current.map, &entry.map) {
+                current.metadata_dirty = false;
+            }
             // An edit during the write created a different Arc.
             current.frames.dirty = !Arc::ptr_eq(&current.frames.rows, &entry.frames.rows);
             current.banners.dirty = !Arc::ptr_eq(&current.banners.rows, &entry.banners.rows);
@@ -389,6 +503,41 @@ impl MapStore {
         }
         Ok(())
     }
+}
+
+#[test]
+fn plugin_maps_share_allocation_and_persist_metadata() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    std::fs::write(directory.path().join("rustolia.terrain"), crate::generation::MARKER)?;
+    let (send, events) = std::sync::mpsc::channel();
+    let maps = MapStore::open_with_events(
+        directory.path(),
+        Some(Arc::new(move |id, dimension| send.send((id, dimension.to_owned())).unwrap())),
+    )?;
+    let native = maps.create(4, 5)?;
+    let plugin = maps.create_configured([-12, 37], "minecraft:the_nether", 3, false, false)?;
+    assert_eq!(plugin, native + 1);
+    assert_eq!(events.try_recv().unwrap(), (native, "minecraft:overworld".into()));
+    assert_eq!(events.try_recv().unwrap(), (plugin, "minecraft:the_nether".into()));
+    let view = maps.get(plugin)?.unwrap();
+    assert_eq!((view.x, view.z, view.scale), (448, 448, 3));
+    assert!(!view.tracking && !view.unlimited);
+    maps.save()?;
+    assert!(maps.edit_metadata(plugin, |data| {
+        data.x = -120;
+        data.locked = true;
+        data.tracking = true;
+    })?);
+    assert_eq!(view.x, 448);
+    maps.save()?;
+    drop(maps);
+    let reopened = MapStore::open(directory.path())?;
+    let view = reopened.get(plugin)?.unwrap();
+    assert_eq!(view.x, -120);
+    assert_eq!(view.dimension, "minecraft:the_nether");
+    assert!(view.locked && view.tracking);
+    assert_eq!(reopened.create(0, 0)?, plugin + 1);
+    Ok(())
 }
 
 #[test]

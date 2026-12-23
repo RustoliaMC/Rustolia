@@ -870,6 +870,14 @@ pub extern "C" fn rustolia_plugin_api_player_recipe(
     decide: Option<extern "C" fn(i32) -> i32>,
 ) -> i32 {
     plugins::ffi(|| {
+        if id < 0 {
+            if decide.is_some() {
+                return None;
+            }
+            let read = read?;
+            let input = plugins::bridge_text(length, 256 * 1024, |at| read(at))?;
+            return api_bridge::player_storage::server_storage(id, op, &input);
+        }
         if (op == 1) != decide.is_some() {
             return None;
         }

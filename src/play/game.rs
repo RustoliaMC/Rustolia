@@ -603,6 +603,7 @@ struct Session<'a> {
     packet_diagnostics: PacketDiagnostics,
     interaction_swings: Option<[Swing; 2]>,
     recipe_watch: recipe_book::Watch,
+    map_render: Option<&'a crate::maps::RenderMap>,
     client_rules: rules::ClientFlags,
     sent_simulation_distance: u8,
     view: View,
@@ -675,6 +676,7 @@ impl<'a> Session<'a> {
             packet_diagnostics: PacketDiagnostics::default(),
             interaction_swings: None,
             recipe_watch: Default::default(),
+            map_render: settings.map_render.as_ref(),
             client_rules: rules::ClientFlags::from(level_time.rules()),
             sent_simulation_distance: slot.simulation_distance(world),
             armor: settings.armor.as_deref(),
@@ -866,7 +868,7 @@ fn clamp_entity_position([x, y, z]: [f64; 3], horizontal: f64) -> [f64; 3] {
     ]
 }
 
-fn saved_entity_position(pos: [f64; 3]) -> [f64; 3] {
+pub(super) fn saved_entity_position(pos: [f64; 3]) -> [f64; 3] {
     clamp_entity_position(pos, 30_000_512.)
 }
 
@@ -1522,6 +1524,16 @@ impl Prewarm {
         slot: &Slot,
         saved: Option<&crate::player_data::PlayerData>,
     ) -> Option<Self> {
+        Self::start_at(world, settings, slot, saved, None)
+    }
+
+    pub(super) fn start_at(
+        world: &Arc<World>,
+        settings: &PlaySettings,
+        slot: &Slot,
+        saved: Option<&crate::player_data::PlayerData>,
+        spawn: Option<Pose>,
+    ) -> Option<Self> {
         if saved.is_some_and(|data| GameMode::from_id(data.game_type) == Some(GameMode::Spectator))
             || ((saved.is_none() || settings.force_mode)
                 && *world.default_mode.lock().unwrap() == GameMode::Spectator)
@@ -1529,16 +1541,16 @@ impl Prewarm {
             return None;
         }
         let dimension = world.dimension_key();
-        let center = saved
-            .filter(|data| {
-                data.dimension_key() == dimension
-                    && data.pose.pos.iter().all(|v| v.is_finite())
-            })
-            .map(|data| {
-                let [x, _, z] = saved_entity_position(data.pose.pos);
-                ChunkPos::new((x.floor() as i32) >> 4, (z.floor() as i32) >> 4)
-            })
-            .unwrap_or_else(|| world.spawn().chunk());
+        let center = spawn.map(|pose| pose.chunk()).or_else(|| {
+            saved
+                .filter(|data| {
+                    data.dimension_key() == dimension && data.pose.pos.iter().all(|v| v.is_finite())
+                })
+                .map(|data| {
+                    let [x, _, z] = saved_entity_position(data.pose.pos);
+                    ChunkPos::new((x.floor() as i32) >> 4, (z.floor() as i32) >> 4)
+                })
+        }).unwrap_or_else(|| world.spawn().chunk());
         let distances = slot.distances_for(world, settings.chunk_delivery.auto_distance);
         let budget = Arc::new(world::streaming::Budget::new(settings.chunk_delivery));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1586,7 +1598,7 @@ pub(super) fn run(
     registry: &RegistrySnapshot,
     slot: &Slot,
     runtime: (&dimensions::Worlds, &command::vanilla::Runtime),
-    saved: Option<crate::player_data::PlayerData>,
+    initial: (Option<crate::player_data::PlayerData>, Option<Pose>),
     prewarm: Option<Prewarm>,
     runtime_connection: &Mutex<paper_connection::Connection>,
 ) -> io::Result<bool> {
@@ -1597,7 +1609,7 @@ pub(super) fn run(
         registry,
         slot,
         runtime,
-        saved,
+        initial,
         prewarm,
         runtime_connection,
     );
@@ -1626,7 +1638,7 @@ fn run_session(
     registry: &RegistrySnapshot,
     slot: &Slot,
     runtime: (&dimensions::Worlds, &command::vanilla::Runtime),
-    saved: Option<crate::player_data::PlayerData>,
+    initial: (Option<crate::player_data::PlayerData>, Option<Pose>),
     prewarm: Option<Prewarm>,
     runtime_connection: &Mutex<paper_connection::Connection>,
 ) -> io::Result<bool> {
@@ -1660,7 +1672,8 @@ fn run_session(
     let keepalive = &mut client.state.keepalive;
     slot.set_latency(keepalive.latency_ms());
     let mut last_action = Instant::now();
-    let (mut player, mut data) = Player::load_from(world, profile, settings, registry, saved)?;
+    let (saved, spawn) = initial;
+    let (mut player, mut data) = Player::load_from(world, profile, settings, registry, saved, spawn)?;
     player.refresh_effect_invisibility();
     if let Some(progress) = &player.advancements {
         slot.attach_advancements(progress.live.clone());
@@ -2899,6 +2912,42 @@ mod dense_join {
             }
         }
         Ok((client, ack))
+    }
+
+    #[test]
+    fn async_initial_spawn_changes_join_position_and_rotation() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (send, selected) = mpsc::channel();
+        let target = PlayerLocation {
+            pos: [230.25, 72., -90.5],
+            rotation: [135., -25.],
+        };
+        let settings = PlaySettings {
+            threshold: -1,
+            configure_events: Some(Arc::new(|_, _| true)),
+            initial_spawn_events: Some(Arc::new(move |id, dimension, original, first| {
+                send.send((id, dimension, original, first)).unwrap();
+                Some((dimension, target))
+            })),
+            ..Default::default()
+        };
+        let server = LocalServer::with_settings(directory.path(), 0, registry, settings)?;
+        let (mut client, ack) = login(&server)?;
+        let (_, dimension, original, first) = selected.try_recv().unwrap();
+        assert_eq!(dimension, BuiltinDimension::Overworld);
+        assert!(first);
+        assert_ne!(original, target);
+        let mut data = ack.as_slice();
+        varint(&mut data, 5)?;
+        let mut expected = target.pos.into_iter().flat_map(f64::to_be_bytes).collect::<Vec<_>>();
+        expected.extend(target.rotation.into_iter().flat_map(f32::to_be_bytes));
+        assert_eq!(data, expected);
+        client.send(0, &ack)?;
+        client.stream().shutdown(std::net::Shutdown::Write)?;
+        io::copy(&mut client.stream(), &mut io::sink())?;
+        server.shutdown()?;
+        Ok(())
     }
 
     #[test]

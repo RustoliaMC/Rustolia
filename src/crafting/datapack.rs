@@ -129,7 +129,11 @@ pub(crate) struct ActiveRecipes {
 
 impl ActiveRecipes {
     pub(crate) fn build(overlay: &DataPackOverlay, registry: &RegistrySnapshot) -> Self {
-        let mut active = Self {
+        Self::with_definitions(overlay, registry, overlay.active_recipes())
+    }
+
+    fn empty() -> Self {
+        Self {
             book: RecipeBook {
                 generation: GENERATIONS.fetch_add(1, Ordering::Relaxed),
                 ..Default::default()
@@ -143,7 +147,30 @@ impl ActiveRecipes {
                 "minecraft:furnace_input", "minecraft:blast_furnace_input", "minecraft:smoker_input",
                 "minecraft:campfire_input", "minecraft:brewing_input", "minecraft:brewing_reagent",
             ].into_iter().map(|key| (key, BTreeSet::new())).collect(),
-        };
+        }
+    }
+
+    pub(crate) fn validate_runtime(
+        overlay: &DataPackOverlay,
+        registry: &RegistrySnapshot,
+        id: &Identifier,
+        recipe: &Value,
+    ) -> io::Result<()> {
+        let parser = read::Parser { registry, overlay: Some(overlay), tags: Default::default() };
+        let mut active = Self::empty();
+        active.add(&parser, overlay, id, recipe, 0, None)?;
+        if !active.book.unavailable.is_empty() {
+            return Err(invalid("unsupported runtime recipe"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_definitions<'a>(
+        overlay: &DataPackOverlay,
+        registry: &RegistrySnapshot,
+        definitions: impl IntoIterator<Item = (&'a Identifier, &'a Value)>,
+    ) -> Self {
+        let mut active = Self::empty();
         let parser = read::Parser {
             registry,
             overlay: Some(overlay),
@@ -151,7 +178,7 @@ impl ActiveRecipes {
         };
         let mut groups = HashMap::new();
         let mut next = 0;
-        for (id, raw) in overlay.active_recipes() {
+        for (id, raw) in definitions {
             let group = raw["group"].as_str().filter(|g| !g.is_empty());
             let group_id = group.map(|g| groups.get(g).copied().unwrap_or(groups.len() as u32));
             match active.add(&parser, overlay, id, raw, next, group_id) {
@@ -266,7 +293,13 @@ impl ActiveRecipes {
                 let count = self.book.displays
                     .add_active(registry, &name, &rule, &raw, next, group)?;
                 for size in rule.counts() {
-                    self.book.by_count[size].push(self.book.recipes.len());
+                    let candidates = &mut self.book.by_count[size];
+                    let index = self.book.recipes.len();
+                    if raw["rustolia_runtime"].as_bool() == Some(true) {
+                        candidates.insert(0, index);
+                    } else {
+                        candidates.push(index);
+                    }
                 }
                 self.book.recipes.push(Recipe { name, rule });
                 Ok(count)

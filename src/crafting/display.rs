@@ -264,8 +264,16 @@ impl Payload<'_> {
     }
 
     fn input(&mut self, ingredient: &Ingredient) -> io::Result<()> {
-        self.slot("minecraft:tag")?;
-        self.holders(ingredient);
+        if ingredient.0.exact.is_empty() {
+            self.slot("minecraft:tag")?;
+            self.holders(ingredient);
+        } else {
+            self.slot("minecraft:composite")?;
+            put_varint(&mut self.bytes, ingredient.0.exact.len());
+            for item in &ingredient.0.exact {
+                self.result(item)?;
+            }
+        }
         Ok(())
     }
 
@@ -314,6 +322,7 @@ impl Payload<'_> {
             Rule::Shapeless {
                 ingredients,
                 result,
+                ..
             } => {
                 self.shapeless(ingredients.len())?;
                 for ingredient in ingredients {

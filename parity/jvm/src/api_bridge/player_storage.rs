@@ -1,6 +1,9 @@
 use super::{containers::VisitWord, visit_bytes};
 use rustolia::{
-    play::PluginBlockError::{self, Unavailable, WrongOwner},
+    play::{
+        PluginBlockError::{self, Unavailable, WrongOwner},
+        RuntimeRecipeEdit,
+    },
     player_data::RespawnConfig,
 };
 
@@ -17,6 +20,9 @@ fn result<T>(
 
 pub(crate) fn recipe_keys(id: i32, visit: VisitWord) -> Option<i32> {
     let live = crate::plugins::live_access()?;
+    if id == -1 {
+        return visit_bytes(&live.world.runtime_recipe_snapshot().ok()?, visit);
+    }
     result(live.players.plugin_discovered_recipes(id), |keys| {
         let mut bytes = Vec::new();
         for key in keys {
@@ -43,8 +49,36 @@ pub(crate) fn recipe(id: i32, op: i32, key: &str, decide: impl FnOnce(bool) -> i
     result(value, |changed| Some(i32::from(changed)))
 }
 
+// Negative actors reuse the existing synchronous storage ABI for server data.
+pub(crate) fn server_storage(id: i32, op: i32, input: &str) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    if id == -2 {
+        return crate::live::map_operation(&live, op, input);
+    }
+    if id != -1 {
+        return None;
+    }
+    let edit = match op {
+        3 => {
+            let (key, json) = input.split_once('\n')?;
+            RuntimeRecipeEdit::Add(key, serde_json::from_str(json).ok()?)
+        }
+        4 => RuntimeRecipeEdit::Remove(input),
+        5 => RuntimeRecipeEdit::Clear,
+        6 => RuntimeRecipeEdit::Reset,
+        7 => RuntimeRecipeEdit::Synchronize,
+        8 => return live.world.runtime_recipe_revision(),
+        12 => RuntimeRecipeEdit::SynchronizeResources,
+        _ => return None,
+    };
+    Some(live.world.edit_runtime_recipes(edit).unwrap_or(0))
+}
+
 pub(crate) fn respawn(id: i32, visit: VisitWord) -> Option<i32> {
     let live = crate::plugins::live_access()?;
+    if id < 0 {
+        return crate::live::map_snapshot(&live, !id, visit);
+    }
     result(live.players.plugin_respawn_config(id), |point| {
         let Some((dimension, point)) = point.and_then(|point| {
             let dimension = (0..3).find(|&index| {
