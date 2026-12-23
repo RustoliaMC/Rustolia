@@ -213,6 +213,13 @@ final class LiveGame extends LiveHost {
         return player;
     }
 
+    static RustWorld entitySource(LiveHost host, Player player) {
+        if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
+        var level = RustWorld.liveLevel(player.getWorld());
+        if (level == null) throw new IllegalStateException("Player world is unavailable");
+        return level;
+    }
+
     private static void bindMovement(LiveHost host, Player player) {
         int id = player.getEntityId();
         doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1).when(player).getAllowFlight();
@@ -717,7 +724,15 @@ final class LiveGame extends LiveHost {
         }).when(player).setLastDeathLocation(nullable(Location.class));
         doAnswer(call -> !player.isOnGround() && player.getFallDistance() > 0 && !player.isInWater()
             && !player.isClimbing() && !player.isInsideVehicle()).when(player).canCriticalAttack(nullable(Entity.class));
-        doAnswer(call -> null).when(player).fireworkBoost(nullable(org.bukkit.inventory.ItemStack.class));
+        doCallRealMethod().when(player).launchProjectile(nullable(Class.class));
+        doCallRealMethod().when(player).launchProjectile(nullable(Class.class), nullable(org.bukkit.util.Vector.class));
+        doAnswer(call -> entitySource(host, player).launchFromPlayer(player, call.getArgument(0),
+            call.getArgument(1), call.getArgument(2)))
+            .when(player).launchProjectile(nullable(Class.class), nullable(org.bukkit.util.Vector.class),
+                nullable(java.util.function.Consumer.class));
+        doCallRealMethod().when(player).fireworkBoost();
+        doAnswer(call -> entitySource(host, player).playerFirework(player, call.getArgument(0), true, null, null))
+            .when(player).fireworkBoost(nullable(org.bukkit.inventory.ItemStack.class));
         doAnswer(call -> player.getCooledAttackStrength(0F)).when(player).getAttackCooldown();
         attachSleep(host, player);
         doAnswer(call -> player.getRespawnLocation()).when(player).getPotentialBedLocation();

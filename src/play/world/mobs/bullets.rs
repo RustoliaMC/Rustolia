@@ -33,6 +33,33 @@ pub(in crate::play) struct Bullet {
 }
 
 impl Bullet {
+    pub(super) fn from_source(
+        id: i32,
+        uuid: [u8; 16],
+        owner: i32,
+        shooter: [u8; 16],
+        pose: EntityPose,
+    ) -> Self {
+        Self {
+            id,
+            uuid,
+            owner,
+            shooter,
+            pose,
+            ticks: 0,
+            portal_cooldown: 0,
+            impulse_revision: 0,
+            last_deflector: None,
+            redirected_contact: None,
+            target: None,
+            left_owner: false,
+            direction: None,
+            steps: 0,
+            delta: [0.; 3],
+            random: LegacyRandomSource::new(i64::from_be_bytes(uuid[..8].try_into().unwrap())),
+        }
+    }
+
     pub(super) fn portal_actor(&self) -> crate::play::PortalActor {
         crate::play::PortalActor::Bullet {
             shooter: self.shooter,
@@ -126,24 +153,8 @@ impl Simulation {
         getrandom::fill(&mut uuid).map_err(io::Error::other)?;
         uuid[6] = (uuid[6] & 15) | 64;
         uuid[8] = (uuid[8] & 63) | 128;
-        let mut bullet = Bullet {
-            id: self.allocate()?,
-            uuid,
-            owner: mob.id,
-            pose,
-            ticks: 0,
-            portal_cooldown: 0,
-            impulse_revision: 0,
-            last_deflector: None,
-            redirected_contact: None,
-            shooter: mob.uuid,
-            target: Some(target_uuid),
-            left_owner: false,
-            direction: None,
-            steps: 0,
-            delta: [0.; 3],
-            random: LegacyRandomSource::new(i64::from_be_bytes(uuid[..8].try_into().unwrap())),
-        };
+        let mut bullet = Bullet::from_source(self.allocate()?, uuid, mob.id, mob.uuid, pose);
+        bullet.target = Some(target_uuid);
         bullet.select(Some(mob.brain.shulker_face), target, &self.registry, chunks);
         self.bullets
             .lock()

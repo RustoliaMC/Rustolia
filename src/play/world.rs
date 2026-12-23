@@ -1479,6 +1479,19 @@ impl WorldAccess {
             &[Option<crate::player_data::Item>],
         ) -> io::Result<Option<crate::nbt::Compound>>,
     ) -> Result<i32, PluginBlockError> {
+        self.plugin_drop_initialized_by(pose, item, None, initialize)
+    }
+
+    pub fn plugin_drop_initialized_by(
+        &self,
+        pose: EntityPose,
+        item: crate::player_data::Item,
+        player: Option<([u8; 16], bool)>,
+        initialize: impl FnOnce(
+            &PluginEntityView,
+            &[Option<crate::player_data::Item>],
+        ) -> io::Result<Option<crate::nbt::Compound>>,
+    ) -> Result<i32, PluginBlockError> {
         use PluginBlockError::Unavailable;
         let store = self.plugin_spawn_store(pose)?;
         {
@@ -1490,9 +1503,11 @@ impl WorldAccess {
         if !ground.writable_entities(pose.chunk()) {
             return Err(Unavailable);
         }
-        let mut drop = ground
-            .prepare_plugin_drop(pose.pos, item, false)
-            .map_err(|_| Unavailable)?;
+        let mut drop = match player {
+            Some((owner, random)) => ground.prepare_plugin_player_drop(pose, item, owner, random),
+            None => ground.prepare_plugin_drop(pose.pos, item, false),
+        }
+        .map_err(|_| Unavailable)?;
         let Some(edits) =
             initialize(&ground::plugin_drop_view(&drop), &[]).map_err(|_| Unavailable)?
         else {
@@ -1565,35 +1580,33 @@ impl WorldAccess {
         if (id != 0 && !views.is_empty()) || id < 0 {
             return views;
         }
-        let ground = self.ground.upgrade();
-        let ground = ground.as_ref().and_then(|ground| ground.get());
         for candidate in self.plugin_ground_candidates(id) {
+            if id != 0 && candidate.kind == "minecraft:item" {
+                if let Some(item) = self.plugin_ground_item(id, candidate.uuid, candidate.pos) {
+                    views.push(ground::plugin_drop_view(&item));
+                }
+                continue;
+            }
             let pose = EntityPose {
                 pos: candidate.pos,
                 ..Default::default()
             };
-            let is_item = candidate.kind == "minecraft:item";
-            let size = if is_item { [0.25; 2] } else { [0.5; 2] };
-            let mut view =
-                PluginEntityView::new(candidate.id, candidate.uuid, candidate.kind, pose, size);
-            if id != 0
-                && is_item
-                && let Some(ground) = ground
-            {
-                let Some(item) = ground
-                    .hook_items(pose.chunk())
-                    .iter()
-                    .flat_map(|items| items.iter())
-                    .find(|item| item.id() == id && item.uuid() == candidate.uuid)
-                    .and_then(|item| item.item().cloned())
-                else {
-                    continue;
-                };
-                view.item = Some(item);
-            }
-            views.push(view);
+            let size = if candidate.kind == "minecraft:item" { [0.25; 2] } else { [0.5; 2] };
+            views.push(PluginEntityView::new(candidate.id, candidate.uuid, candidate.kind, pose, size));
         }
         views
+    }
+
+    fn plugin_ground_item(&self, id: i32, uuid: [u8; 16], pos: [f64; 3]) -> Option<crate::drops::GroundItem> {
+        let pose = EntityPose { pos, ..Default::default() };
+        let ground = self.ground.upgrade()?;
+        ground.get()?.hook_items(pose.chunk()).iter().flat_map(|items| items.iter())
+            .find(|item| item.id() == id && item.uuid() == uuid && item.item().is_some()).cloned()
+    }
+
+    pub fn plugin_item_pickup_delay(&self, id: i32) -> Option<i16> {
+        let candidate = self.plugin_ground_candidates(id).into_iter().find(|c| c.kind == "minecraft:item")?;
+        Some(self.plugin_ground_item(id, candidate.uuid, candidate.pos)?.pickup_delay())
     }
 
     /// Discard a live simulation entity on the worker that owns its column.

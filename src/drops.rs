@@ -203,6 +203,24 @@ impl GroundItem {
         Ok(drop)
     }
 
+    pub(crate) fn player_scatter(&mut self, random: &mut impl RandomSource) {
+        let speed = random.next_float() * 0.5;
+        let angle = random.next_float() * std::f32::consts::TAU;
+        self.pose.motion = [
+            f64::from(-crate::terrain::trig::sin(angle) * speed),
+            0.2,
+            f64::from(crate::terrain::trig::cos(angle) * speed),
+        ];
+    }
+
+    pub(crate) fn set_drop_motion(&mut self, motion: [f64; 3]) -> io::Result<()> {
+        if motion.iter().any(|v| !v.is_finite() || v.abs() > self::motion::MAX_COMPONENT) {
+            return Err(invalid("invalid drop motion"));
+        }
+        self.pose.motion = motion;
+        Ok(())
+    }
+
     /// LivingEntity.createItemStackToDrop replaces the random scatter on
     /// death. Both inventory drops and event replacements pass through it.
     pub fn player_death(

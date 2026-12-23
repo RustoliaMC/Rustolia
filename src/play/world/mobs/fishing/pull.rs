@@ -205,9 +205,7 @@ impl Hook {
         let Some(hit) = hit else { return false };
         // A vetoed entity contact still prevents the block behind it being
         // hit during the same projected step.
-        if sim.fishing_events.is_none()
-            || self.event(sim, chunks, None, hit.action(false)).is_some()
-        {
+        if let Some((_, false)) = self.event(sim, chunks, ground, None, hit.action(false)) {
             if let Caught::Mob(group, index) = &hit
                 && group[*index].kind == Kind::Breeze
             {
@@ -219,7 +217,7 @@ impl Hook {
                     &mut self.random,
                 );
             } else {
-                self.bobber.hooked = hit.id();
+                self.set_target(hit.id());
             }
         }
         true
@@ -256,8 +254,19 @@ impl Hook {
         true
     }
 
-    pub(super) fn pull(
+    pub(super) fn has_target(
         &self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        target: i32,
+    ) -> bool {
+        self.target(sim, chunks, live, ground, |id, _| id == target).is_some()
+    }
+
+    pub(super) fn pull(
+        &mut self,
         sim: &Simulation,
         chunks: &Chunks,
         ground: &ground::Ground,
@@ -274,21 +283,39 @@ impl Hook {
             return Some(0);
         };
         if sim.fishing_events.is_some() {
-            self.event(sim, chunks, Some(hand), hit.action(true))?;
+            let action = hit.action(true);
+            drop(hit);
+            self.event(sim, chunks, ground, Some(hand), action)?;
         }
+        if self.bobber.hooked == 0 {
+            return Some(0);
+        }
+        self.pull_target(sim, chunks, &live, ground, player, self.bobber.hooked)
+    }
+
+    pub(super) fn pull_target(
+        &self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        player: Point,
+        target: i32,
+    ) -> Option<u32> {
+        let hit = self.target(sim, chunks, live, ground, |id, _| id == target)?;
         let impulse = std::array::from_fn(|i| (player[i] - self.bobber.pose.pos[i]) * 0.1);
         let id = hit.id();
         let wear = match hit {
             // The local client simulates its own pull on receipt of event 31.
             // FishingHook.pullEntity does not set syncVelocity.
             Caught::Player(_) => {
-                sim.players.shot_player(id, &live)?;
+                sim.players.shot_player(id, live)?;
                 if sim
                     .reload
                     .get(sim.vanilla_fixes.mc100991, |s| s.vanilla_fixes.mc100991)
                 {
                     sim.players
-                        .reeled_by(&live, id, self.bobber.pose.chunk(), self.player);
+                        .reeled_by(live, id, self.bobber.pose.chunk(), self.player);
                 }
                 5
             }
@@ -364,10 +391,10 @@ fn fishing_vehicle_attachment_and_owner_separation() {
         );
     }
     let hook = [0.; 3];
-    assert!(active_cast(Some([32., 0., 0.]), hook, true));
-    assert!(!active_cast(Some([32., 0.1, 0.]), hook, true));
-    assert!(!active_cast(Some(hook), hook, false));
-    assert!(!active_cast(None, hook, true));
+    assert!(active_cast(Some([32., 0., 0.]), hook, true, 32.));
+    assert!(!active_cast(Some([32., 0.1, 0.]), hook, true, 32.));
+    assert!(!active_cast(Some(hook), hook, false, 32.));
+    assert!(!active_cast(None, hook, true, 32.));
 }
 
 #[test]
@@ -418,8 +445,7 @@ fn fishing_intercepts_a_minecart_and_discards_a_disconnected_cast() -> io::Resul
             life: 0,
             open_water: true,
             dry: 0,
-            wait: 0,
-            approach: 0,
+            fishing: Default::default(),
             angle: 0.,
             nibble: 0,
         };

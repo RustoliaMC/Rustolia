@@ -29,6 +29,7 @@ final class BlockContainers {
     private final InventoryType type;
     private final SimpleContainer snapshot;
     private final BlockTileData tile;
+    private final InventoryStackMirror[] mirrors;
 
     BlockContainers(RustApiBridge api, int dimension, Block block, BlockState initial, boolean detached) {
         this.api = api;
@@ -44,6 +45,7 @@ final class BlockContainers {
             default -> throw new IllegalArgumentException("Unsupported storage block");
         };
         size = type.getDefaultSize();
+        mirrors = new InventoryStackMirror[size];
         snapshot = detached ? read() : null;
         tile = new BlockTileData(api, dimension, block, stateId, detached);
     }
@@ -114,6 +116,22 @@ final class BlockContainers {
         return bytes.toByteArray();
     }
 
+    private ItemStack mirror(int slot, ItemStack stack) {
+        InventoryStackMirror.Commit commit = (expected, replacement) -> {
+            if (!net.minecraft.world.item.ItemStack.matches(expected, read().getItem(slot))) return false;
+            if (!write(slot, INVENTORY_EDIT, PlayerInventoryView.stackPayload(replacement))) {
+                throw new IllegalStateException("Block inventory edit was rejected");
+            }
+            return true;
+        };
+        var level = RustWorld.liveLevel(block.getWorld());
+        var host = level == null ? null : level.host();
+        if (host != null && host.owns(block.getWorld(), block.getX() >> 4, block.getZ() >> 4)) {
+            return InventoryStackMirror.bind(mirrors, slot, stack, commit);
+        }
+        return stack == null ? null : new InventoryStackMirror(stack, commit);
+    }
+
     private final class View extends CraftInventory {
         private final Container holder;
         private final boolean live;
@@ -142,25 +160,30 @@ final class BlockContainers {
         @Override
         public ItemStack getItem(int slot) {
             Objects.checkIndex(slot, size);
-            return live ? new CraftInventory(read()).getItem(slot) : super.getItem(slot);
+            return live ? mirror(slot, new CraftInventory(read()).getItem(slot)) : super.getItem(slot);
         }
 
         @Override
         public void setItem(int slot, ItemStack item) {
             Objects.checkIndex(slot, size);
-            if (live) write(slot, INVENTORY_EDIT, stack(item));
-            else super.setItem(slot, item);
+            if (!live) super.setItem(slot, item);
+            else if (write(slot, INVENTORY_EDIT, stack(item))) InventoryStackMirror.invalidate(mirrors, slot);
         }
 
         @Override
         public ItemStack[] getContents() {
-            return live ? new CraftInventory(read()).getContents() : super.getContents();
+            if (!live) return super.getContents();
+            var contents = new CraftInventory(read()).getContents();
+            for (int slot = 0; slot < size; slot++) contents[slot] = mirror(slot, contents[slot]);
+            return contents;
         }
 
         @Override
         public void setContents(ItemStack[] items) {
-            if (live) write(ALL_SLOTS, INVENTORY_EDIT, payload(items));
-            else super.setContents(items);
+            if (!live) super.setContents(items);
+            else if (write(ALL_SLOTS, INVENTORY_EDIT, payload(items))) {
+                for (int slot = 0; slot < size; slot++) InventoryStackMirror.invalidate(mirrors, slot);
+            }
         }
 
         @Override

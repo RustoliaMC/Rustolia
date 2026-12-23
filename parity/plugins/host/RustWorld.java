@@ -91,6 +91,9 @@ import org.bukkit.entity.AbstractArrow;
 import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.FallingBlock;
+import org.bukkit.entity.Firework;
+import org.bukkit.entity.Projectile;
+import org.bukkit.entity.TippedArrow;
 import org.bukkit.entity.SpectralArrow;
 import org.bukkit.entity.Trident;
 import org.bukkit.event.entity.CreatureSpawnEvent;
@@ -966,6 +969,125 @@ final class RustWorld {
         return nearest;
     }
 
+    private static byte[] playerSpawnRequest(Player player, boolean flag, byte[] payload) {
+        return java.nio.ByteBuffer.allocate(5 + payload.length).putInt(player.getEntityId())
+            .put((byte) (flag ? 1 : 0)).put(payload).array();
+    }
+
+    Item dropFromPlayer(Player player, ItemStack stack, boolean random, boolean fromInventory,
+            Consumer<Entity> initialize) {
+        var at = player.getEyeLocation().subtract(0, 0.3F, 0);
+        checkSpawnOwner(at);
+        var spawn = new PendingSpawn(EntityType.ITEM, at, SpawnReason.CUSTOM);
+        spawn.playerDrop = player;
+        spawn.callPlayerDrop = fromInventory;
+        spawn.pickupDelay = 40;
+        var payload = PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(stack));
+        var result = (Item) spawn.initializeNative(3, playerSpawnRequest(player, random, payload), initialize);
+        return spawn.playerDropCancelled ? null : result;
+    }
+
+    Projectile launchFromPlayer(Player player, Class<?> projectile, Vector velocity, Consumer<Entity> initialize) {
+        Preconditions.checkArgument(projectile != null, "Projectile class is required");
+        var type = projectileType(projectile);
+        if (type == EntityType.FIREWORK_ROCKET)
+            return playerFirework(player, ItemStack.empty(), false, velocity, initialize);
+        var at = player.getEyeLocation();
+        float speed = switch (type) {
+            case ARROW, SPECTRAL_ARROW -> 3.0F;
+            case TRIDENT -> 2.5F;
+            case SPLASH_POTION, LINGERING_POTION -> 0.5F;
+            case EXPERIENCE_BOTTLE -> 0.7F;
+            case FIREBALL, SMALL_FIREBALL, WITHER_SKULL, DRAGON_FIREBALL -> 0.1F;
+            default -> 1.5F;
+        };
+        boolean thrown = switch (type) {
+            case ARROW, SPECTRAL_ARROW, TRIDENT, SNOWBALL, EGG, ENDER_PEARL,
+                 SPLASH_POTION, LINGERING_POTION, EXPERIENCE_BOTTLE -> true;
+            default -> false;
+        };
+        if (thrown) at.subtract(0, 0.1F, 0);
+        checkSpawnOwner(at);
+        var spawn = new PendingSpawn(type, at, SpawnReason.DEFAULT, projectile == TippedArrow.class ? TippedArrow.class : type.getEntityClass());
+        spawn.shooter = player;
+        var motion = velocity != null ? velocity.clone()
+            : type == EntityType.FISHING_BOBBER ? null : type == EntityType.SHULKER_BULLET ? new Vector()
+            : projectileMotion(player, at, type, speed);
+        if (motion != null) motion.checkFinite();
+        String name = projectile == TippedArrow.class ? "minecraft:tipped_arrow" : type.getKey().toString();
+        var payload = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return (Projectile) spawn.initializeNative(4, playerSpawnRequest(player, false, payload), entity -> {
+            if (motion != null) entity.setVelocity(motion);
+            if (initialize != null) initialize.accept(entity);
+        });
+    }
+
+    private static EntityType projectileType(Class<?> type) {
+        if (type == AbstractArrow.class || type == TippedArrow.class) return EntityType.ARROW;
+        if (type == org.bukkit.entity.ThrownPotion.class) return EntityType.SPLASH_POTION;
+        if (type == org.bukkit.entity.Fireball.class) return EntityType.FIREBALL;
+        if (type == org.bukkit.entity.AbstractWindCharge.class) return EntityType.WIND_CHARGE;
+        for (var candidate : EntityType.values()) {
+            if (candidate.getEntityClass() != type) continue;
+            switch (candidate) {
+                case ARROW, SPECTRAL_ARROW, TRIDENT, SNOWBALL, EGG, ENDER_PEARL, SPLASH_POTION,
+                     LINGERING_POTION, EXPERIENCE_BOTTLE, FIREBALL, SMALL_FIREBALL, WITHER_SKULL,
+                     DRAGON_FIREBALL, LLAMA_SPIT, WIND_CHARGE, BREEZE_WIND_CHARGE, FIREWORK_ROCKET,
+                     FISHING_BOBBER, SHULKER_BULLET -> {
+                    return candidate;
+                }
+                default -> { }
+            }
+        }
+        throw new IllegalArgumentException("Unsupported projectile class " + type.getName());
+    }
+
+    private static Vector projectileMotion(Player player, Location at, EntityType type, float speed) {
+        var aim = at.getDirection();
+        if (type == EntityType.FIREBALL || type == EntityType.SMALL_FIREBALL
+                || type == EntityType.WITHER_SKULL || type == EntityType.DRAGON_FIREBALL)
+            return aim.multiply(speed);
+        if (type == EntityType.SPLASH_POTION || type == EntityType.LINGERING_POTION
+                || type == EntityType.EXPERIENCE_BOTTLE) {
+            aim.setY(-Math.sin(Math.toRadians(at.getPitch() - 20)));
+            aim.normalize();
+        }
+        var random = java.util.concurrent.ThreadLocalRandom.current();
+        var spread = new Vector(random.nextDouble() - random.nextDouble(),
+            random.nextDouble() - random.nextDouble(), random.nextDouble() - random.nextDouble());
+        var motion = aim.add(spread.multiply(type == EntityType.LLAMA_SPIT ? 0.172275 : 0.0172275))
+            .multiply(speed);
+        if (type != EntityType.LLAMA_SPIT && type != EntityType.FIREWORK_ROCKET) {
+            var inherited = player.getVelocity();
+            if (player.isOnGround()) inherited.setY(0);
+            motion.add(inherited);
+        }
+        return motion;
+    }
+
+    Firework playerFirework(Player player, ItemStack booster, boolean attached, Vector velocity,
+            Consumer<Entity> initialize) {
+        Preconditions.checkArgument(booster != null, "boosterItem cannot be null");
+        var at = attached ? player.getLocation() : player.getEyeLocation().subtract(0, 0.15F, 0);
+        checkSpawnOwner(at);
+        var stack = new ItemStack(Material.FIREWORK_ROCKET);
+        if (!booster.isEmpty()) {
+            stack.copyDataFrom(booster, type -> type == io.papermc.paper.datacomponent.DataComponentTypes.FIREWORKS);
+            if (booster.getType() == Material.FIREWORK_ROCKET) stack = booster.clone();
+        }
+        var spawn = new PendingSpawn(EntityType.FIREWORK_ROCKET, at, attached ? SpawnReason.CUSTOM : SpawnReason.DEFAULT);
+        spawn.shooter = player;
+        spawn.attached = attached;
+        spawn.stack = stack.asOne();
+        var payload = PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(spawn.stack));
+        var rocket = (Firework) spawn.initializeNative(5, playerSpawnRequest(player, attached, payload), entity -> {
+            if (velocity != null) entity.setVelocity(velocity);
+            else if (!attached) entity.setVelocity(projectileMotion(player, at, EntityType.FIREWORK_ROCKET, 1.6F));
+            if (initialize != null) initialize.accept(entity);
+        });
+        return attached && !rocket.isValid() ? null : rocket;
+    }
+
     private AbstractArrow spawnArrow(Location location, Vector direction, float speed, float spread, Class<?> type) {
         Preconditions.checkArgument(direction != null && type != null, "Direction and arrow class are required");
         direction.checkFinite();
@@ -1447,6 +1569,10 @@ final class RustWorld {
         int id = -1;
         volatile InvocationHandler liveHandler;
         boolean removed;
+        boolean attached, callPlayerDrop, playerDropCancelled;
+        Player shooter, playerDrop;
+        final Vector dropMotion = new Vector();
+        boolean dropMotionEdited;
         ItemStack stack;
         Component name;
         final boolean[] flags = new boolean[5];
@@ -1455,6 +1581,7 @@ final class RustWorld {
         Boolean gravity, ai, removeWhenFarAway, aware, aggressive;
         LivingEntity target;
         LaunchEvents.Edits launch;
+        FishingEvents.HookSettings fishing;
         Integer pickupDelay;
         boolean visible = true;
         Double health;
@@ -1465,10 +1592,15 @@ final class RustWorld {
         LivePersistentData dataHandle;
 
         PendingSpawn(EntityType type, Location at, SpawnReason reason) {
+            this(type, at, reason, type.getEntityClass());
+        }
+
+        PendingSpawn(EntityType type, Location at, SpawnReason reason, Class<? extends Entity> entityClass) {
             this.type = type;
             this.at = at;
             this.reason = reason;
-            this.entity = adapter(type.getEntityClass(), this);
+            this.entity = adapter(entityClass, this);
+            if (type == EntityType.FISHING_BOBBER) fishing = FishingEvents.HookSettings.pending();
             if (entity instanceof org.bukkit.entity.Projectile) {
                 launch = new LaunchEvents.Edits(new Vector());
                 launch.pickup = 0;
@@ -1506,12 +1638,32 @@ final class RustWorld {
 
         @Override public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
             if (method.getName().equals("getEntitySpawnReason")) return reason;
+            if (fishing != null) {
+                var eventView = FishingEvents.eventView(proxy);
+                if (eventView != null) return FishingEvents.invoke(eventView, method, args);
+            }
+            if (shooter != null) {
+                switch (method.getName()) {
+                    case "getShooter": return shooter;
+                    case "getOwnerUniqueId": return shooter.getUniqueId();
+                    case "getAttachedTo": return attached ? shooter : null;
+                    case "getFireworkMeta": return stack.getItemMeta();
+                    case "getBasePotionType":
+                        if (entity instanceof TippedArrow) return org.bukkit.potion.PotionType.WATER;
+                        break;
+                    case "getItem": if (stack != null) return stack.clone(); break;
+                    default: break;
+                }
+            }
+            if (playerDrop != null && method.getName().equals("getThrower")) return playerDrop.getUniqueId();
             var handler = liveHandler;
             if (handler != null && !((method.getName().equals("getPersistentDataContainer")
                     || method.getName().equals("getPersistentDataView"))
                     && !EntityAdapterDefaults.hasNativePersistentData(entity))) {
                 return handler.invoke(proxy, method, args);
             }
+            if (fishing != null && FishingEvents.HookSettings.supports(method.getName()))
+                return fishing.access(method.getName(), args, world, RustWorld.this::fishingEntity);
             if (launch != null && LaunchEvents.Edits.handles(method.getName()))
                 return launch.property(method.getName(), args);
             return switch (method.getName()) {
@@ -1535,6 +1687,14 @@ final class RustWorld {
                 case "isDead" -> removed;
                 case "isEffect" -> false;
                 case "remove" -> { removed = true; yield null; }
+                case "getVelocity" -> dropMotion.clone();
+                case "setVelocity" -> {
+                    var motion = (Vector) Objects.requireNonNull(args[0], "velocity");
+                    motion.checkFinite();
+                    dropMotion.copy(motion);
+                    dropMotionEdited = true;
+                    yield null;
+                }
                 case "getItemStack" -> stack;
                 case "getPickupDelay" -> pickupDelay == null ? 10 : pickupDelay;
                 case "setPickupDelay" -> {
@@ -1632,7 +1792,14 @@ final class RustWorld {
                     at.setYaw(draft.yaw());
                     at.setPitch(draft.pitch());
                     if (Float.isFinite(draft.health())) health = (double) draft.health();
-                    if (type == EntityType.ITEM) stack = decodeStack(draft.item());
+                    if (type == EntityType.ITEM) {
+                        stack = decodeStack(draft.item());
+                        dropMotion.copy(new Vector(draft.vx(), draft.vy(), draft.vz()));
+                    } else if (launch != null && mode >= 4) {
+                        launch.motion.copy(new Vector(draft.vx(), draft.vy(), draft.vz()));
+                        stack = decodeStack(draft.item());
+                        if (entity instanceof AbstractArrow) launch.pickup = 1;
+                    }
                     if (!draft.equipment().isEmpty() && entity instanceof LivingEntity living) {
                         var initial = living.getEquipment();
                         int index = 0;
@@ -1642,17 +1809,32 @@ final class RustWorld {
                         }
                         editedEquipment.clear();
                     }
-                    if (initialize != null) initialize.accept(entity);
-                    if (removed) return null;
-                    org.bukkit.event.Event event = switch (entity) {
-                        case Item item -> new org.bukkit.event.entity.ItemSpawnEvent(item);
-                        case LivingEntity living -> new CreatureSpawnEvent(living, reason);
-                        case org.bukkit.entity.Projectile shot -> new org.bukkit.event.entity.ProjectileLaunchEvent(shot);
-                        case org.bukkit.entity.Vehicle vehicle -> new org.bukkit.event.vehicle.VehicleCreateEvent(vehicle);
-                        default -> new org.bukkit.event.entity.EntitySpawnEvent(entity);
-                    };
-                    Bukkit.getPluginManager().callEvent(event);
-                    return ((org.bukkit.event.Cancellable) event).isCancelled() || removed ? null : spawnEdits();
+                    var outerHook = FishingEvents.current.get();
+                    if (entity instanceof org.bukkit.entity.FishHook hook) FishingEvents.current.set(hook);
+                    try {
+                        if (initialize != null) initialize.accept(entity);
+                        if (removed) return null;
+                        if (callPlayerDrop) {
+                            var drop = new org.bukkit.event.player.PlayerDropItemEvent(playerDrop, (Item) entity);
+                            Bukkit.getPluginManager().callEvent(drop);
+                            playerDropCancelled = drop.isCancelled();
+                            if (playerDropCancelled || removed) return null;
+                        }
+                        org.bukkit.event.Event event = switch (entity) {
+                            case Item item -> new org.bukkit.event.entity.ItemSpawnEvent(item);
+                            case LivingEntity living -> new CreatureSpawnEvent(living, reason);
+                            case Projectile shot -> new org.bukkit.event.entity.ProjectileLaunchEvent(shot);
+                            case org.bukkit.entity.Vehicle vehicle -> new org.bukkit.event.vehicle.VehicleCreateEvent(vehicle);
+                            default -> new org.bukkit.event.entity.EntitySpawnEvent(entity);
+                        };
+                        Bukkit.getPluginManager().callEvent(event);
+                        return ((org.bukkit.event.Cancellable) event).isCancelled() || removed ? null : spawnEdits();
+                    } finally {
+                        if (entity instanceof org.bukkit.entity.FishHook) {
+                            if (outerHook == null) FishingEvents.current.remove();
+                            else FishingEvents.current.set(outerHook);
+                        }
+                    }
                 });
             } catch (RuntimeException | Error failure) {
                 removed = true;
@@ -1684,13 +1866,12 @@ final class RustWorld {
                 Preconditions.checkArgument(!stack.isEmpty() && stack.getAmount() > 0, "A non-empty item stack is required");
                 edits.put("Item", savedStack(stack));
                 if (pickupDelay != null) edits.putShort("PickupDelay", pickupDelay.shortValue());
+                if (dropMotionEdited) edits.put("Motion", savedMotion(dropMotion));
                 return LivePersistentData.encode(edits);
             }
+            if (fishing != null && fishing.changed) edits.putString("Fishing", fishing.edits());
             if (launch != null) {
-                var motion = new net.minecraft.nbt.ListTag();
-                for (double value : new double[] {launch.motion.getX(), launch.motion.getY(), launch.motion.getZ()})
-                    motion.add(net.minecraft.nbt.DoubleTag.valueOf(value));
-                edits.put("Motion", motion);
+                edits.put("Motion", savedMotion(launch.motion));
                 if (launch.arrowEdited) {
                     edits.putDouble("damage", launch.damage);
                     edits.putBoolean("crit", launch.critical);
@@ -1734,6 +1915,14 @@ final class RustWorld {
             return LivePersistentData.encode(edits);
         }
 
+        private net.minecraft.nbt.ListTag savedMotion(Vector motion) {
+            var list = new net.minecraft.nbt.ListTag();
+            list.add(net.minecraft.nbt.DoubleTag.valueOf(motion.getX()));
+            list.add(net.minecraft.nbt.DoubleTag.valueOf(motion.getY()));
+            list.add(net.minecraft.nbt.DoubleTag.valueOf(motion.getZ()));
+            return list;
+        }
+
         private net.minecraft.nbt.Tag savedStack(ItemStack item) {
             var ops = CraftRegistry.getMinecraftRegistry().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
             return net.minecraft.world.item.ItemStack.OPTIONAL_CODEC.encodeStart(ops,
@@ -1756,6 +1945,54 @@ final class RustWorld {
             }
             entityHandles.put(uuid, new EntityReference(uuid, entity, collectedEntities));
         }
+    }
+
+    org.bukkit.entity.FishHook fishingHook(int id, UUID uuid, Location at, Vector motion) {
+        double x = at.getX(), y = at.getY(), z = at.getZ();
+        var view = new RustApiBridge.EntityView(id, uuid, "minecraft:fishing_bobber", 0,
+            Float.NaN, Float.NaN, Double.NaN, x, y, z, at.getYaw(), at.getPitch(), x - 0.125, y, z - 0.125,
+            x + 0.125, y + 0.25, z + 0.125, motion.getX(), motion.getY(), motion.getZ(), null, new byte[0]);
+        return (org.bukkit.entity.FishHook) entityHandle(view);
+    }
+
+    Entity fishingEntity(int id) {
+        var host = host();
+        if (host != null) {
+            for (var player : host.onlinePlayers()) {
+                if (player.getEntityId() == id && player.getWorld() == world) return player;
+            }
+        }
+        var views = api.entityViews(dimension, id);
+        return views.isEmpty() ? null : entityHandle(views.getFirst());
+    }
+
+    private Object liveFishing(Entity hook, java.lang.reflect.Method method, Object[] args) throws Throwable {
+        String name = method.getName();
+        int id = hook.getEntityId();
+        var row = api.livingView(dimension, id, RustApiBridge.FISHING_STATE);
+        if (row == null) throw new IllegalStateException("Fishing hook is no longer available");
+        int owner = row.getInt(), flags = row.getInt(), target = row.getInt();
+        if (name.equals("getShooter")) return fishingEntity(owner);
+        if (name.equals("getOwnerUniqueId")) {
+            var shooter = fishingEntity(owner);
+            return shooter == null ? null : shooter.getUniqueId();
+        }
+        if (name.equals("remove")) {
+            checkEntityWrite(api.editEntity(dimension, id, RustApiBridge.FISHING_EDIT, 0, "remove"));
+            return null;
+        }
+        if (name.equals("retrieve")) {
+            var slot = args[0];
+            Preconditions.checkArgument(slot == EquipmentSlot.HAND || slot == EquipmentSlot.OFF_HAND,
+                "Equipment slot must be HAND or OFF_HAND");
+            int status = api.editEntity(dimension, id, RustApiBridge.FISHING_EDIT, 0, "retrieve " + (slot == EquipmentSlot.HAND ? 0 : 1));
+            checkEntityWrite(status);
+            return status - 1;
+        }
+        var settings = new FishingEvents.HookSettings(target, flags, row);
+        var result = settings.access(name, args, world, this::fishingEntity);
+        if (settings.changed) checkEntityWrite(api.editEntity(dimension, id, RustApiBridge.FISHING_EDIT, 0, "edit " + settings.edits()));
+        return result;
     }
 
     private Entity entityHandle(RustApiBridge.EntityView initial) {
@@ -1851,6 +2088,16 @@ final class RustWorld {
             var level = currentBinding.level();
             var view = currentBinding.view();
             int dimension = level.dimension;
+            String methodName = method.getName();
+            if (entityType == EntityType.FISHING_BOBBER) {
+                var eventView = FishingEvents.eventView(proxy);
+                if (eventView != null) return FishingEvents.invoke(eventView, method, args);
+            }
+            if (entityType == EntityType.FISHING_BOBBER && (FishingEvents.HookSettings.supports(methodName)
+                    || methodName.equals("getShooter") || methodName.equals("getOwnerUniqueId")
+                    || methodName.equals("retrieve") || methodName.equals("remove"))) {
+                return level.liveFishing((Entity) proxy, method, args);
+            }
             return switch (method.getName()) {
                 case "getEntityId" -> view.id();
                 case "getUniqueId" -> view.uuid();
@@ -2012,6 +2259,11 @@ final class RustWorld {
                         }
                     }
                     yield null;
+                }
+                case "getPickupDelay" -> {
+                    var row = api.livingView(dimension, view.id(), RustApiBridge.ITEM_PICKUP_DELAY);
+                    if (row == null) throw new IllegalStateException("Item is unavailable");
+                    yield (int) row.getShort();
                 }
                 case "getItemStack" -> {
                     var payload = level.currentOrInitial(view).item();

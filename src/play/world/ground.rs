@@ -46,6 +46,7 @@ const FORMAT: &str = "Rustolia ground items v1";
 #[derive(Clone, Copy)]
 pub(in crate::play) enum Source {
     Player(Thrower),
+    PluginPlayer(Thrower, bool),
     Give(Thrower),
     PlayerDeath(Thrower),
     Mob([f64; 3]),
@@ -903,9 +904,12 @@ impl Ground {
         let mut rng = XoroshiroRandomSource::new(i64::from_be_bytes(uuid[..8].try_into().unwrap()));
         let id = self.id()?;
         let drop = match source {
-            Source::Player(player) | Source::Give(player) => {
+            Source::Player(player) | Source::Give(player) | Source::PluginPlayer(player, _) => {
                 let mut drop =
                     GroundItem::player_throw(id, uuid, stack, player, &mut rng, &self.registry)?;
+                if matches!(source, Source::PluginPlayer(_, true)) {
+                    drop.player_scatter(&mut rng);
+                }
                 if matches!(source, Source::Give(_)) {
                     drop.clear_thrower();
                     drop.set_pickup_delay(0);
@@ -953,6 +957,24 @@ impl Ground {
         self.spawn(Source::Plugin(pos, natural), item)
     }
 
+    pub(super) fn prepare_plugin_player_drop(
+        &self,
+        pose: EntityPose,
+        item: Item,
+        uuid: [u8; 16],
+        random: bool,
+    ) -> io::Result<GroundItem> {
+        self.spawn(
+            Source::PluginPlayer(Thrower {
+                uuid,
+                pos: pose.pos,
+                eye_height: f64::from(0.3_f32),
+                rotation: pose.rotation,
+            }, random),
+            item,
+        )
+    }
+
     pub(super) fn apply_plugin_drop(
         &self,
         drop: &mut GroundItem,
@@ -963,6 +985,13 @@ impl Ground {
         }
         if let Some(crate::nbt::Tag::Short(delay)) = edits.get("PickupDelay") {
             drop.set_pickup_delay(*delay);
+        }
+        if let Some(crate::nbt::Tag::List(values)) = edits.get("Motion") {
+            use crate::nbt::Tag;
+            let [Tag::Double(x), Tag::Double(y), Tag::Double(z)] = values.as_slice() else {
+                return Err(invalid("invalid plugin drop motion"));
+            };
+            drop.set_drop_motion([*x, *y, *z].map(f64::from_bits))?;
         }
         Ok(())
     }

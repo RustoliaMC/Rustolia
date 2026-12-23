@@ -69,6 +69,19 @@ impl Thrown {
         Self::rocket_launch(uuid, [0.; 3], duration).1
     }
 
+    pub(crate) fn player_firework(
+        id: i32,
+        uuid: [u8; 16],
+        owner: i32,
+        item: Item,
+        pos: Point,
+    ) -> io::Result<Self> {
+        let duration = item.components().get(FIREWORKS)
+            .and_then(Fireworks::parse).map_or(1, |data| data.flight_duration);
+        let (pose, lifetime) = Self::rocket_launch(uuid, pos, duration);
+        Self::firework(id, uuid, owner, item, pose, lifetime)
+    }
+
     pub(crate) fn firework(
         id: i32,
         uuid: [u8; 16],

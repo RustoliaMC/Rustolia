@@ -837,6 +837,119 @@ pub struct HorseEvent {
 /// None vetoes the action. Only CAUGHT_FISH consumes the returned XP.
 pub type FishingEvents = Arc<dyn Fn(FishingEvent) -> Option<i32> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FishingState {
+    pub wait: i32,
+    pub approach: i32,
+    pub wait_range: [i32; 2],
+    pub lure_range: [i32; 2],
+    pub lure_angle: [f32; 2],
+    pub distance: f32,
+    pub influences: u8,
+    pub bite_chance: f64,
+}
+
+impl Default for FishingState {
+    fn default() -> Self {
+        Self {
+            wait: 0,
+            approach: 0,
+            wait_range: [100, 600],
+            lure_range: [20, 80],
+            lure_angle: [0., 360.],
+            distance: 32.,
+            influences: 7,
+            bite_chance: -1.,
+        }
+    }
+}
+
+impl FishingState {
+    pub fn words(self) -> [i32; 12] {
+        let chance = self.bite_chance.to_bits();
+        [
+            self.wait,
+            self.approach,
+            self.wait_range[0],
+            self.wait_range[1],
+            self.lure_range[0],
+            self.lure_range[1],
+            self.lure_angle[0].to_bits() as i32,
+            self.lure_angle[1].to_bits() as i32,
+            self.distance.to_bits() as i32,
+            i32::from(self.influences),
+            (chance >> 32) as i32,
+            chance as i32,
+        ]
+    }
+
+    pub fn parse(fields: &mut std::str::SplitWhitespace<'_>) -> Option<Self> {
+        let mut next = || fields.next()?.parse::<i32>().ok();
+        let wait = next()?;
+        let approach = next()?;
+        let wait_range = [next()?, next()?];
+        let lure_range = [next()?, next()?];
+        let lure_angle = [next()?, next()?].map(|bits| f32::from_bits(bits as u32));
+        let distance = f32::from_bits(next()? as u32);
+        let influences = u8::try_from(next()?).ok()?;
+        let bite_chance = f64::from_bits((u64::from(next()? as u32) << 32) | u64::from(next()? as u32));
+        (wait_range[0] >= 0
+            && wait_range[0] <= wait_range[1]
+            && lure_range[0] >= 0
+            && lure_range[0] <= lure_range[1]
+            && lure_angle.iter().all(|n| n.is_finite())
+            && lure_angle[0] <= lure_angle[1]
+            && distance.is_finite()
+            && distance > 0.
+            && influences <= 7
+            && (bite_chance == -1. || (0. ..=1.).contains(&bite_chance)))
+            .then_some(Self {
+                wait,
+                approach,
+                wait_range,
+                lure_range,
+                lure_angle,
+                distance,
+                influences,
+                bite_chance,
+            })
+    }
+}
+
+#[derive(Default)]
+pub struct FishingReply {
+    pub state: Option<FishingState>,
+    pub target: Option<i32>,
+    pub pulls: Vec<i32>,
+    pub reset: bool,
+    pub enter_lure: bool,
+}
+
+impl FishingReply {
+    pub fn read_edits(&mut self, mut fields: std::str::SplitWhitespace<'_>) -> Option<()> {
+        let target = fields.next()?.parse::<i32>().ok()?;
+        if target < -1 {
+            return None;
+        }
+        self.target = (target >= 0).then_some(target);
+        match fields.next()? {
+            "0" => {}
+            "1" => self.reset = true,
+            "2" => self.enter_lure = true,
+            _ => return None,
+        }
+        self.state = Some(FishingState::parse(&mut fields)?);
+        for field in fields {
+            let target = field.parse::<i32>().ok()?;
+            if target <= 0 || self.pulls.len() >= 32 {
+                return None;
+            }
+            self.pulls.push(target);
+        }
+        Some(())
+    }
+}
+
 pub struct FishingEvent {
     pub player: [u8; 16],
     pub hand: Option<u32>,
@@ -848,10 +961,19 @@ pub struct FishingEvent {
     pub bobbing: bool,
     pub wait: i32,
     pub approach: i32,
+    pub state: FishingState,
+    pub hooked: i32,
     pub nibble: i32,
     pub action: FishingAction,
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,
+    pub(crate) edits: Arc<std::sync::Mutex<FishingReply>>,
+}
+
+impl FishingEvent {
+    pub fn edit(&self, reply: FishingReply) {
+        *self.edits.lock().unwrap() = reply;
+    }
 }
 
 pub enum FishingAction {

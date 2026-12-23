@@ -103,7 +103,7 @@ impl Hook {
                 vy - force * f64::from(self.random.next_float()) * 0.2,
                 vz * 0.9,
             ];
-            if self.nibble <= 0 && self.approach <= 0 {
+            if self.nibble <= 0 && self.fishing.approach <= 0 {
                 self.open_water = true;
             } else if self.open_water {
                 self.open_water =
@@ -118,7 +118,7 @@ impl Hook {
                     self.bobber.pose.motion[1] -=
                         0.1 * f64::from(synced.next_float()) * f64::from(synced.next_float());
                 }
-                self.catch_tick(sim, chunks, &terrain, [x, y, z]);
+                self.catch_tick(sim, chunks, ground, &terrain, [x, y, z]);
                 if self.nibble > 0 && !self.bobber.biting {
                     self.bobber.biting = true;
                     self.bobber.pose.motion[1] =

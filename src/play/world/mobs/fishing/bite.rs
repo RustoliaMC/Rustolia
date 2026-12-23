@@ -8,14 +8,15 @@ impl Hook {
         &mut self,
         sim: &Simulation,
         chunks: &Chunks,
+        ground: &ground::Ground,
         terrain: &HashMap<ChunkPos, Arc<ChunkData>>,
         [x, y, z]: Pos,
     ) {
         let mut speed = 1;
-        if self.random.next_float() < 0.25 && sim.raining_at(terrain, [x, y + 1, z]) {
+        if self.fishing.influences & 2 != 0 && self.random.next_float() < 0.25 && sim.raining_at(terrain, [x, y + 1, z]) {
             speed += 1;
         }
-        if self.random.next_float() < 0.5 {
+        if self.fishing.influences & 4 != 0 && self.random.next_float() < 0.5 {
             let sky = sim.dimension != crate::level::BuiltinDimension::Nether
                 && terrain.get(&self.bobber.pose.chunk()).is_some_and(|chunk| {
                     chunk.sky_light(x, y + 1, z).map_or_else(
@@ -45,18 +46,18 @@ impl Hook {
         if self.nibble > 0 {
             self.nibble -= 1;
             if self.nibble == 0 {
-                self.wait = 0;
-                self.approach = 0;
+                self.fishing.wait = 0;
+                self.fishing.approach = 0;
                 self.bobber.biting = false;
-                let _ = self.event(sim, chunks, None, FishingAction::FailedAttempt);
+                let _ = self.event(sim, chunks, ground, None, FishingAction::FailedAttempt);
             }
-        } else if self.approach > 0 {
-            self.approach -= speed;
-            if self.approach > 0 {
+        } else if self.fishing.approach > 0 {
+            self.fishing.approach -= speed;
+            if self.fishing.approach > 0 {
                 self.angle += self.random.triangle(0., 9.188) as f32;
                 let (sin, cos) = sin_cos_degrees(self.angle);
-                let fish_x = px + f64::from(sin * self.approach as f32 * 0.1);
-                let fish_z = pz + f64::from(cos * self.approach as f32 * 0.1);
+                let fish_x = px + f64::from(sin * self.fishing.approach as f32 * 0.1);
+                let fish_z = pz + f64::from(cos * self.fishing.approach as f32 * 0.1);
                 if water(fish_x, fish_z) {
                     if self.random.next_float() < 0.15 {
                         emit(
@@ -75,7 +76,7 @@ impl Hook {
                         );
                     }
                 }
-            } else if self.event(sim, chunks, None, FishingAction::Bite).is_some() {
+            } else if self.event(sim, chunks, ground, None, FishingAction::Bite).is_some() {
                 let pitch = 1. + (self.random.next_float() - self.random.next_float()) * 0.4;
                 sim.play_sound(
                     "minecraft:entity.fishing_bobber.splash",
@@ -89,13 +90,13 @@ impl Hook {
                 }
                 self.nibble = 20 + self.random.next_bounded(21);
             }
-        } else if self.wait > 0 {
-            self.wait -= speed;
+        } else if self.fishing.wait > 0 {
+            self.fishing.wait -= speed;
             let tease = 0.15
-                + match self.wait {
-                    ..20 => (20 - self.wait) as f32 * 0.05,
-                    20..40 => (40 - self.wait) as f32 * 0.02,
-                    40..60 => (60 - self.wait) as f32 * 0.01,
+                + match self.fishing.wait {
+                    ..20 => (20 - self.fishing.wait) as f32 * 0.05,
+                    20..40 => (40 - self.fishing.wait) as f32 * 0.02,
+                    40..60 => (60 - self.fishing.wait) as f32 * 0.01,
                     _ => 0.,
                 };
             if self.random.next_float() < tease {
@@ -112,23 +113,43 @@ impl Hook {
                     );
                 }
             }
-            if self.wait <= 0 {
-                self.angle = self.random.next_float() * 360.;
-                self.approach = 20 + self.random.next_bounded(61);
+            if self.fishing.wait <= 0 {
+                self.angle = self.lure_angle();
+                self.fishing.approach = roll_ticks(&mut self.random, self.fishing.lure_range);
                 if self
-                    .event(sim, chunks, None, FishingAction::Lured)
+                    .event(sim, chunks, ground, None, FishingAction::Lured)
                     .is_none()
                 {
-                    self.approach = 0;
+                    self.fishing.approach = 0;
                 }
             }
         } else {
-            let wait = 100 + self.random.next_bounded(501);
-            self.wait = if self.lure >= 600 {
-                1
-            } else {
-                wait - self.lure
-            };
+            self.reset_wait();
         }
     }
+
+    pub(super) fn lure_angle(&mut self) -> f32 {
+        let [min, max] = self.fishing.lure_angle;
+        if min == max { return min; }
+        let roll = f64::from(self.random.next_float());
+        (f64::from(min) + (f64::from(max) - f64::from(min)) * roll) as f32
+    }
+
+    pub(super) fn reset_wait(&mut self) {
+        let range = self.fishing.wait_range;
+        let wait = roll_ticks(&mut self.random, range);
+        self.fishing.wait = if self.fishing.influences & 1 == 0 {
+            wait
+        } else if self.lure >= range[1] {
+            1
+        } else {
+            wait.saturating_sub(self.lure)
+        };
+    }
+}
+
+fn roll_ticks(random: &mut impl RandomSource, [min, max]: [i32; 2]) -> i32 {
+    if min == max { min }
+    else if max - min == i32::MAX { random.next_bits(31) as i32 }
+    else { min + random.next_bounded(max - min + 1) }
 }

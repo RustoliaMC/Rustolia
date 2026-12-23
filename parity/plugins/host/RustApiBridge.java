@@ -1220,7 +1220,8 @@ final class RustApiBridge {
         ABSORPTION = 14, MOTION = 15, ROTATION = 16, ATTRIBUTE = 17, DAMAGE = 18, SAVE = 19, LOAD = 20, HEALTH = 21,
         FRESH_HIT = 22, STRONGER_HIT = 23, TARGET = 24, AWARE = 25, AGGRESSIVE = 26;
     static final int RIDE_MOB = 27, RIDE_PLAYER = 28, LEAVE_PLAYER = 29;
-    static final int PLAYER_RIDERS = 0x7ffc, MOUNTS = 0x7ffd;
+    static final int FISHING_EDIT = 30;
+    static final int ITEM_PICKUP_DELAY = 0x7ff9, FISHING_STATE = 0x7ffb, PLAYER_RIDERS = 0x7ffc, MOUNTS = 0x7ffd;
     static final int PROJECTILE_PROPERTIES = 0x7ffe, MOB_AI = 0x7fff;
 
     ByteBuffer livingView(int target, int id, int selector) {
@@ -1276,19 +1277,20 @@ final class RustApiBridge {
     }
 
     record SpawnPreview(int id, UUID uuid, double x, double y, double z, float yaw, float pitch,
-                        float health, float maxHealth, byte[] item, List<byte[]> equipment) {
+                        double vx, double vy, double vz, float health, float maxHealth, byte[] item, List<byte[]> equipment) {
         static SpawnPreview read(ByteBuffer input) {
             int id = input.getInt();
             var uuid = new UUID(input.getLong(), input.getLong());
             double x = input.getDouble(), y = input.getDouble(), z = input.getDouble();
             float yaw = input.getFloat(), pitch = input.getFloat();
+            double vx = input.getDouble(), vy = input.getDouble(), vz = input.getDouble();
             float health = input.getFloat(), maxHealth = input.getFloat();
             int slots = Byte.toUnsignedInt(input.get());
             byte[] item = stack(input);
             var equipment = new ArrayList<byte[]>(slots);
             for (int i = 0; i < slots; i++) equipment.add(stack(input));
             if (input.hasRemaining()) throw new IllegalStateException("Extra spawn preview bytes");
-            return new SpawnPreview(id, uuid, x, y, z, yaw, pitch, health, maxHealth, item, equipment);
+            return new SpawnPreview(id, uuid, x, y, z, yaw, pitch, vx, vy, vz, health, maxHealth, item, equipment);
         }
 
         private static byte[] stack(ByteBuffer input) {

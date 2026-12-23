@@ -1910,6 +1910,7 @@ final class LiveApiProbe {
             throw new AssertionError("Barrel snapshot did not commit correctly");
         }
 
+        LaneCRegression.blockStack(inventory, ((org.bukkit.block.Barrel) block.getState(false)).getInventory());
         inventory.setContents(new ItemStack[] { emeralds });
         if (inventory.getItem(4) != null
             || !inventory.addItem(new ItemStack(Material.EMERALD, 2)).isEmpty()
@@ -4555,6 +4556,14 @@ final class LiveApiProbe {
                     verifyVelocityAndSwing(host, plugin, player);
                     return true;
                 }
+                if (args.length == 1 && args[0].equals("lanec")) {
+                    LaneCRegression.playerStack(player);
+                    LaneCRegression.inventoryOperations(player, plugin);
+                    LaneCRegression.projectileOperations(player, plugin);
+                    LaneCRegression.fishingOperations(player, plugin);
+                    player.sendMessage("Player API regressions passed");
+                    return true;
+                }
                 if (args.length == 1 && args[0].equals("liveitems")) {
                     verifyBiomes(player);
                     startLiveItemApis(host, plugin, player);
@@ -5001,6 +5010,12 @@ final class LiveApiProbe {
             client.command(PLAYER_STATE_COMMAND + " velocityswing");
             verifyVelocityAndSwingPackets(client, playerId);
             verifyVelocityAndSwingPackets(observer, playerId);
+            client.command(PLAYER_STATE_COMMAND + " lanec");
+            while (true) {
+                var result = client.next(ClientboundSystemChatPacket.class).content().getString();
+                if (result.equals("Player API regressions passed")) break;
+                if (result.equals(COMMAND_ERROR)) throw new AssertionError("Player API regression failed");
+            }
             verifyLiveItemApiPackets(client);
             MenuProbe.verifyPackets(client);
             verifyDamagePackets(client, observer, playerId);

@@ -730,7 +730,7 @@ pub(crate) fn spawn_initialized(
     use rustolia::{menu, nbt, player_data::Item};
 
     let length = usize::try_from(length).ok()?;
-    if !(1..=super::menus::LIMIT).contains(&length) || crate::live::in_event_frame() {
+    if !(1..=super::menus::LIMIT).contains(&length) || (mode < 3 && crate::live::in_event_frame()) {
         return None;
     }
     let live = crate::plugins::live_access()?;
@@ -749,6 +749,9 @@ pub(crate) fn spawn_initialized(
             bytes.extend(value.to_be_bytes());
         }
         for value in pose.rotation {
+            bytes.extend(value.to_be_bytes());
+        }
+        for value in pose.motion {
             bytes.extend(value.to_be_bytes());
         }
         bytes.extend(health.unwrap_or(f32::NAN).to_be_bytes());
@@ -810,6 +813,42 @@ pub(crate) fn spawn_initialized(
                 )
             },
         ),
+        3..=5 => {
+            let (player, payload) = payload.split_at_checked(4)?;
+            let player = i32::from_be_bytes(player.try_into().ok()?);
+            if live.players.dimension(player)? != world.dimension() {
+                return None;
+            }
+            if let Err(error) = live.players.check_plugin_owner(player) {
+                return matches!(error, WrongOwner).then_some(-2);
+            }
+            let owner = live.players.plugin_player_uuid(player)?;
+            let (flags, payload) = payload.split_first()?;
+            let preview = |view: &rustolia::play::PluginEntityView, equipment: &[Option<Item>]| {
+                initialize(view.id, view.uuid, view.pose, view.health, view.max_health,
+                           view.item.as_ref(), equipment)
+            };
+            if mode == 3 && *flags <= 1 {
+                world.plugin_drop_initialized_by(
+                    pose,
+                    menu::read_plugin_stacks(payload, 1, &live.registry).ok()?.pop()??,
+                    Some((owner, *flags != 0)),
+                    preview,
+                )
+            } else if mode == 4 && *flags == 0 {
+                world.plugin_spawn_player_projectile(
+                    std::str::from_utf8(payload).ok()?, pose, player, owner, None, preview,
+                )
+            } else if mode == 5 && *flags <= 1 {
+                world.plugin_spawn_player_projectile(
+                    "minecraft:firework_rocket", pose, player, owner,
+                    Some((menu::read_plugin_stacks(payload, 1, &live.registry).ok()?.pop()??, *flags != 0)),
+                    preview,
+                )
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     };
     match result {

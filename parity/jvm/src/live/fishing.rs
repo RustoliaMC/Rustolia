@@ -1,7 +1,7 @@
 //! A cast, bite or retrieval stays on the hook owner's mounted world.
 use super::{Frame, drops, entity_pose, live_access};
 use crate::commands::Dispatch;
-use rustolia::play::{FishingAction, FishingEvents};
+use rustolia::play::{FishingAction, FishingEvents, FishingReply};
 use std::sync::Arc;
 
 pub(super) fn provider(callback: Dispatch) -> FishingEvents {
@@ -10,8 +10,8 @@ pub(super) fn provider(callback: Dispatch) -> FishingEvents {
         if !event.owner.owns(event.pose.chunk()) {
             return None;
         }
-        let (id, frame) = Frame::player(&live, event.player, &event.owner, event.chunk)?;
-        let mut data = Vec::with_capacity(87);
+        let (id, frame) = Frame::player(&live, event.player, &event.owner, event.chunk.clone())?;
+        let mut data = Vec::with_capacity(128);
         entity_pose(&mut data, (event.id, event.uuid, event.pose));
         data.push(match event.hand {
             Some(0) => 0,
@@ -20,8 +20,10 @@ pub(super) fn provider(callback: Dispatch) -> FishingEvents {
             _ => return None,
         });
         data.push(u8::from(event.open_water) | (u8::from(event.bobbing) << 1));
-        data.extend(event.wait.to_be_bytes());
-        data.extend(event.approach.to_be_bytes());
+        data.extend(event.hooked.to_be_bytes());
+        for value in event.state.words() {
+            data.extend(value.to_be_bytes());
+        }
         let base = if matches!(
             &event.action,
             FishingAction::HitItem(_) | FishingAction::HitPlayer(_) | FishingAction::HitMob(..)
@@ -30,7 +32,7 @@ pub(super) fn provider(callback: Dispatch) -> FishingEvents {
         } else {
             8
         };
-        match event.action {
+        match &event.action {
             FishingAction::Fishing => data.push(0),
             FishingAction::Launch => data.push(1),
             FishingAction::Lured => data.push(2),
@@ -39,17 +41,17 @@ pub(super) fn provider(callback: Dispatch) -> FishingEvents {
             FishingAction::CaughtFish { item, xp } => {
                 data.push(5);
                 data.extend(xp.to_be_bytes());
-                drops::encode(&mut data, &item, &live.registry)?;
+                drops::encode(&mut data, item, &live.registry)?;
             }
             FishingAction::InGround => data.push(6),
             FishingAction::ReelIn => data.push(7),
             FishingAction::HitItem(item) | FishingAction::CaughtItem(item) => {
                 data.push(base);
-                drops::encode(&mut data, &item, &live.registry)?;
+                drops::encode(&mut data, item, &live.registry)?;
             }
             FishingAction::HitPlayer(target) | FishingAction::CaughtPlayer(target) => {
-                if !live.players.owns_entity(target)
-                    || live.players.dimension(target)? != live.players.dimension(id)?
+                if !live.players.owns_entity(*target)
+                    || live.players.dimension(*target)? != live.players.dimension(id)?
                 {
                     return None;
                 }
@@ -66,6 +68,18 @@ pub(super) fn provider(callback: Dispatch) -> FishingEvents {
             }
         }
         let result = frame.event_reply(&live.players, callback, id, 137, data)?;
-        result.strip_prefix("allow ")?.parse().ok()
+        let mut fields = result.split_whitespace();
+        let allowed = match fields.next()? {
+            "allow" => true,
+            "cancel" => false,
+            _ => return None,
+        };
+        let experience = fields.next().map_or(Some(0), |xp| xp.parse().ok())?;
+        if fields.clone().next().is_some() {
+            let mut reply = FishingReply::default();
+            reply.read_edits(fields)?;
+            event.edit(reply);
+        }
+        allowed.then_some(experience)
     })
 }

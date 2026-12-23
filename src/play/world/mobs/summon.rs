@@ -1002,11 +1002,17 @@ impl Simulation {
     }
 }
 
+pub(super) fn fishing_identity() -> io::Result<[u8; 16]> {
+    identity::fresh()
+}
+
 enum PluginActor {
     Mob(Box<Mob>),
     Stand(ArmorStand),
     Boat(Boat),
     Shot(Thrown),
+    Bullet(Bullet),
+    Hook(fishing::Hook),
     Display(Display),
     Dragon(Box<crate::play::world::dragon::Actor>),
     Tree {
@@ -1038,7 +1044,16 @@ impl PluginActor {
                 PluginEntityView::new(boat.id, boat.uuid, boat.kind, boat.pose, [1.375, 0.5625])
             }
             Self::Shot(shot) => {
-                PluginEntityView::new(shot.id, shot.uuid, shot.kind.id(), shot.pose, [0.25; 2])
+                let mut view = PluginEntityView::new(shot.id, shot.uuid, shot.kind.id(), shot.pose, [0.25; 2]);
+                view.item = Some(shot.item.clone());
+                view
+            }
+            Self::Bullet(bullet) => PluginEntityView::new(
+                bullet.id, bullet.uuid, "minecraft:shulker_bullet", bullet.pose, [0.3125; 2],
+            ),
+            Self::Hook(hook) => {
+                let bobber = hook.draft();
+                PluginEntityView::new(bobber.id, bobber.uuid, "minecraft:fishing_bobber", bobber.pose, [0.25; 2])
             }
             Self::Display(display) => PluginEntityView::new(
                 display.id,
@@ -1184,6 +1199,30 @@ impl PluginActor {
                     shot.pose.validate()?;
                 }
             }
+            Self::Bullet(bullet) => {
+                let motion = vector::<3>(&mut edits, "Motion")?;
+                if motion.iter().any(|v| v.abs() > crate::drops::motion::MAX_COMPONENT) {
+                    return Err(invalid("invalid shulker bullet motion"));
+                }
+                bullet.pose.motion = motion;
+                if let Some(rotation) = rotation {
+                    bullet.pose.rotation = rotation;
+                }
+                bullet.pose.validate()?;
+            }
+            Self::Hook(hook) => {
+                let motion = vector::<3>(&mut edits, "Motion")?;
+                let fishing = match edits.remove("Fishing") {
+                    Some(Tag::String(value)) => {
+                        let mut reply = events::FishingReply::default();
+                        reply.read_edits(value.to_string_lossy().split_whitespace())
+                            .ok_or_else(|| invalid("invalid fishing launch edits"))?;
+                        Some(reply)
+                    }
+                    _ => None,
+                };
+                hook.edit_launch(motion, rotation, fishing)?;
+            }
             Self::Display(display) => {
                 if let Some(rotation) = rotation {
                     display.pose.rotation = rotation;
@@ -1224,10 +1263,21 @@ impl PluginActor {
             Self::Boat(boat) => {
                 mounts::publish_vehicle(&sim.boats, || sim.state.lock().unwrap(), boat, None)
             }
-            Self::Shot(shot) => {
+            Self::Shot(mut shot) => {
+                let shooter = if shot.owner != 0 {
+                    shot.explicit_owner.take().unwrap_or_default()
+                } else {
+                    [0; 16]
+                };
                 let mut flights = sim.shots.lock().unwrap();
                 Arc::make_mut(flights.entry(shot.pose.chunk()).or_default())
-                    .push(thrown::Flight::new(shot, [0; 16]));
+                    .push(thrown::Flight::new(shot, shooter));
+            }
+            Self::Bullet(bullet) => sim.bullets.lock().unwrap().entry(bullet.pose.chunk())
+                .or_default().push(bullet),
+            Self::Hook(hook) => {
+                let bobber = hook.draft();
+                sim.hooks.lock().unwrap().insert(bobber.owner, bobber.pose.chunk(), hook);
             }
             Self::Display(display) => sim.insert_display(display),
             Self::Dragon(actor) => sim
@@ -1367,21 +1417,88 @@ impl WorldAccess {
         randomize: bool,
         initialize: impl FnOnce(&PluginEntityView, &[Option<Item>]) -> io::Result<Option<Compound>>,
     ) -> Result<i32, PluginBlockError> {
+        self.plugin_spawn_actor(name, pose, randomize, None, initialize)
+    }
+
+    pub fn plugin_spawn_player_projectile(
+        &self,
+        name: &str,
+        pose: EntityPose,
+        player: i32,
+        owner: [u8; 16],
+        rocket: Option<(Item, bool)>,
+        initialize: impl FnOnce(&PluginEntityView, &[Option<Item>]) -> io::Result<Option<Compound>>,
+    ) -> Result<i32, PluginBlockError> {
+        self.plugin_spawn_actor(name, pose, false, Some((player, owner, rocket)), initialize)
+    }
+
+    fn plugin_spawn_actor(
+        &self,
+        name: &str,
+        pose: EntityPose,
+        randomize: bool,
+        source: Option<(i32, [u8; 16], Option<(Item, bool)>)>,
+        initialize: impl FnOnce(&PluginEntityView, &[Option<Item>]) -> io::Result<Option<Compound>>,
+    ) -> Result<i32, PluginBlockError> {
         use PluginBlockError::Unavailable;
         let store = self.plugin_spawn_store(pose)?;
         let simulation = self.mobs.upgrade().ok_or(Unavailable)?;
         let sim = simulation.get().ok_or(Unavailable)?;
         let ground = self.ground.upgrade();
         let ground = ground.as_ref().and_then(|ground| ground.get());
+        let shooter = source.as_ref().map(|&(player, owner, _)| (player, owner));
         let (mut actor, base) = {
             let chunks = store.try_lock().map_err(|_| Unavailable)?;
             Self::validate_plugin_spawn_column(&chunks, pose.chunk())?;
-            let actor = sim
-                .prepare_plugin_actor(&chunks, ground, name, pose, randomize)
-                .map_err(|_| Unavailable)?;
+            let actor = match (shooter, name) {
+                (Some((player, owner)), "minecraft:fishing_bobber") => {
+                    PluginActor::Hook(fishing::Hook::from_source(sim, &chunks, pose, player, owner)
+                        .map_err(|_| Unavailable)?)
+                }
+                (Some((player, owner)), "minecraft:shulker_bullet") => {
+                    PluginActor::Bullet(Bullet::from_source(sim.allocate().map_err(|_| Unavailable)?,
+                        identity::fresh().map_err(|_| Unavailable)?, player, owner, pose))
+                }
+                (Some(_), "minecraft:tipped_arrow") => sim.prepare_plugin_actor(&chunks, ground,
+                    "minecraft:arrow", pose, randomize).map_err(|_| Unavailable)?,
+                _ => sim.prepare_plugin_actor(&chunks, ground, name, pose, randomize)
+                    .map_err(|_| Unavailable)?,
+            };
             let base = chunks[&pose.chunk()].chunk.read().unwrap().clone();
             (actor, base)
         };
+        if let Some((player, owner, rocket)) = source {
+            let live = sim.owner.upgrade().ok_or(Unavailable)?;
+            if sim.players.shot_player(player, &live) != Some(owner) {
+                return Err(Unavailable);
+            }
+            match &mut actor {
+                PluginActor::Shot(shot) => {
+                    if let Some((item, attached)) = rocket {
+                        *shot = Thrown::player_firework(shot.id, shot.uuid, player, item, pose.pos)
+                            .map_err(|_| Unavailable)?;
+                        shot.shot_at_angle = !attached;
+                        if attached {
+                            shot.attached_to = Some(owner);
+                            shot.attached_id = player;
+                        }
+                    }
+                    if let Projectile::Arrow(arrow) = &mut shot.kind {
+                        arrow.pickup = 1;
+                    }
+                    if name == "minecraft:tipped_arrow" {
+                        shot.item = Item::new("minecraft:tipped_arrow", 1).map_err(|_| Unavailable)?;
+                        shot.item.set_potion("minecraft:water", &sim.registry).map_err(|_| Unavailable)?;
+                    }
+                    shot.dimension = sim.dimension;
+                    shot.explicit_owner = Some(owner);
+                    shot.owner = player;
+                    shot.left_owner = false;
+                }
+                PluginActor::Hook(_) | PluginActor::Bullet(_) => {}
+                _ => return Err(Unavailable),
+            }
+        }
         // Companion approval can call back into this column. Hold no chunk
         // or simulation locks across it or either primary callback.
         let jockey = match &mut actor {
@@ -1411,6 +1528,16 @@ impl WorldAccess {
             Some(PluginJockey::New(other)) => Some(other.uuid),
             _ => None,
         };
+        if let Some((player, owner)) = shooter {
+            let live = sim.owner.upgrade().ok_or(Unavailable)?;
+            if sim.players.shot_player(player, &live) != Some(owner) {
+                return Err(Unavailable);
+            }
+            // A player launch has a fresh runtime ID and UUID, like launch_shot.
+            // It can run from a callback on the reward read section.
+            actor.publish(sim, None).map_err(|_| Unavailable)?;
+            return Ok(draft.id);
+        }
         sim.publish_summon(ground, Some(draft.uuid), companion, || {
             actor.publish(sim, jockey)
         })

@@ -652,7 +652,7 @@ impl Simulation {
                                     .map(|m| (m.id, m.pose.pos))
                             });
                         if let Some((id, position)) = target {
-                            let pose = EntityPose {
+                            let mut pose = EntityPose {
                                 pos: position,
                                 grounded: false,
                                 ..shot.pose
@@ -662,6 +662,33 @@ impl Simulation {
                                     .get(&pose.chunk())
                                     .is_some_and(|c| self.gameplay_editable(c))
                             {
+                                if let Some(motion) = self.players.plugin_player_velocity(id)
+                                    && self.players.shot_player(id, live) == Some(uuid)
+                                {
+                                    pose.motion = motion;
+                                    if self
+                                        .players
+                                        .plugin_player_state(id, 11)
+                                        .is_some_and(|flags| flags & 0x80 != 0)
+                                        && self
+                                            .players
+                                            .plugin_player_health(id)
+                                            .is_some_and(|hp| hp > 0.)
+                                        && let Some(state) = self.players.state(id)
+                                        && state.mode != GameMode::Spectator
+                                    {
+                                        let look = crate::targeting::view_vector(state.location.rotation);
+                                        let boost = std::array::from_fn(|axis| {
+                                            motion[axis]
+                                                + (look[axis] * 0.1
+                                                    + (look[axis] * 1.5 - motion[axis]) * 0.5)
+                                        });
+                                        if self.players.plugin_set_player_velocity(id, boost).is_ok()
+                                        {
+                                            pose.motion = boost;
+                                        }
+                                    }
+                                }
                                 shot.attached_id = id;
                                 shot.pose = pose;
                                 shot.ticks = shot.ticks.saturating_add(1);

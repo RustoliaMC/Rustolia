@@ -105,7 +105,7 @@ pub use events::{EntityTeleportEvent, EntityTeleportEvents};
 pub use events::{FangSpawnEvent, FangSpawnEvents};
 pub use events::{FireworkEvent, FireworkEvents};
 pub use events::{FishBucketEvent, FishBucketEvents, PufferStateEvent, PufferStateEvents};
-pub use events::{FishingAction, FishingEvent, FishingEvents};
+pub use events::{FishingAction, FishingEvent, FishingEvents, FishingReply, FishingState};
 pub use events::{FlowerPotEvent, FlowerPotEvents};
 pub use events::{GameEvent, GameEvents, PlateEntity, PlateEvent, PlateEvents};
 pub use events::{GeyserEvent, GeyserEvents};
@@ -207,7 +207,7 @@ use std::time::{Duration, Instant};
 use world::World;
 pub use world::border::{BorderEdit, BorderEvent, BorderEvents};
 pub use world::{
-    ArrowSource, FireballHit, PluginBlockError, RuntimeRecipeEdit, WorldAccess, import_player,
+    ArrowSource, FireballHit, PluginBlockError, PluginEntityView, RuntimeRecipeEdit, WorldAccess, import_player,
     migrate_ground,
 };
 

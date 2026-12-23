@@ -144,7 +144,13 @@ fn living_view(
 ) -> Option<i32> {
     let live = crate::plugins::live_access()?;
     let mut bytes = Vec::new();
-    if selector == 0x7ffc {
+    if selector == 0x7ff9 {
+        bytes.extend(live.dimension(target)?.plugin_item_pickup_delay(id)?.to_be_bytes());
+    } else if selector == 0x7ffb {
+        for value in live.dimension(target)?.plugin_fishing_view(id)? {
+            bytes.extend(value.to_be_bytes());
+        }
+    } else if selector == 0x7ffc {
         for value in live.dimension(target)?.plugin_player_riders(id)? {
             bytes.extend(value.to_be_bytes());
         }
@@ -555,6 +561,16 @@ pub(crate) fn edit_entity(
 ) -> Option<i32> {
     if id <= 0 {
         return None;
+    }
+    if field == 30 {
+        let read = read?;
+        let request = crate::plugins::bridge_text(value, 1024, |offset| read(offset))?;
+        let live = crate::plugins::live_access()?;
+        return match live.dimension(dimension)?.plugin_fishing_edit(id, &request) {
+            Ok(result) => Some(result),
+            Err(PluginBlockError::WrongOwner) => Some(-2),
+            Err(PluginBlockError::Unavailable) => None,
+        };
     }
     if (28..=29).contains(&field) && value > 0 && read.is_none() {
         let live = crate::plugins::live_access()?;

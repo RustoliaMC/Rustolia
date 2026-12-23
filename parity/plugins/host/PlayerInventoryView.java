@@ -18,6 +18,12 @@ import java.util.ListIterator;
 import java.util.NoSuchElementException;
 import java.util.List;
 import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.function.Consumer;
+import io.papermc.paper.entity.PaperPlayerGiveResult;
+import io.papermc.paper.entity.PlayerGiveResult;
+import org.bukkit.entity.Entity;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -43,8 +49,7 @@ import org.bukkit.inventory.PlayerInventory;
 import static java.lang.foreign.ValueLayout.*;
 import static org.mockito.Mockito.*;
 
-/** Each read uses a single immutable native snapshot. Only detached item
- * copies cross into Java. Mutators cannot implicitly discard game state. */
+/** Owner-scoped inventory edits and snapshot reads from the native player. */
 final class PlayerInventoryView {
     private final MethodHandle query, read, word, edit, mend;
     private final RustApiBridge api;
@@ -198,7 +203,8 @@ final class PlayerInventoryView {
         };
     }
 
-    private Object editContents(int id, java.lang.reflect.Method method, Object[] args, int maxStackSize) throws Throwable {
+    private Object editContents(int id, java.lang.reflect.Method method, Object[] args, int maxStackSize,
+            InventoryStackMirror[] mirrors) throws Throwable {
         if (method.getName().equals("setContents")) {
             var items = (org.bukkit.inventory.ItemStack[]) args[0];
             Preconditions.checkArgument(items != null && items.length <= SIZE, "Expected at most %s items", SIZE);
@@ -233,11 +239,42 @@ final class PlayerInventoryView {
             slots |= 1L << slot;
             payload.writeBytes(stackPayload(after));
         }
-        if (slots != 0) api.setStacks(id, slots, false, payload.toByteArray());
+        if (slots != 0) {
+            api.setStacks(id, slots, false, payload.toByteArray());
+            for (int slot = 0; slot < SIZE; slot++) {
+                if ((slots & (1L << slot)) != 0) InventoryStackMirror.invalidate(mirrors, slot);
+            }
+        }
         return result;
     }
 
+    private org.bukkit.inventory.ItemStack mirror(LiveHost host, Player player, InventoryStackMirror[] mirrors,
+            int slot, org.bukkit.inventory.ItemStack stack) {
+        InventoryStackMirror.Commit commit = (expected, replacement) -> {
+            requireOwner(host, player);
+            int id = player.getEntityId();
+            try {
+                if (!ItemStack.matches(expected, fetch(id, slot, 1).getInventory().getItem(slot))) return false;
+            } catch (RuntimeException | Error failure) {
+                throw failure;
+            } catch (Throwable failure) {
+                throw new IllegalStateException("Cannot read player inventory slot", failure);
+            }
+            api.setStacks(id, 1L << slot, false, stackPayload(replacement));
+            return true;
+        };
+        if (host.ownsEntity(player)) return InventoryStackMirror.bind(mirrors, slot, stack, commit);
+        return stack == null || stack.isEmpty() ? stack : new InventoryStackMirror(stack, commit);
+    }
+
+    private org.bukkit.inventory.ItemStack[] mirrors(LiveHost host, Player player, InventoryStackMirror[] mirrors,
+            int start, org.bukkit.inventory.ItemStack[] stacks) {
+        for (int i = 0; i < stacks.length; i++) stacks[i] = mirror(host, player, mirrors, start + i, stacks[i]);
+        return stacks;
+    }
+
     private PlayerInventory view(Player player, LiveHost host, int id) {
+        var mirrors = new InventoryStackMirror[SIZE];
         var maxStackSize = new java.util.concurrent.atomic.AtomicInteger(net.minecraft.world.Container.MAX_STACK);
         return (PlayerInventory) Proxy.newProxyInstance(PlayerInventory.class.getClassLoader(),
             new Class<?>[]{PlayerInventory.class, org.bukkit.inventory.EntityEquipment.class},
@@ -269,20 +306,25 @@ final class PlayerInventoryView {
                     api.selectSlot(id, slot);
                     yield null;
                 }
-                case "getItemInMainHand", "getItemInHand" -> fetch(id, -1, 1).getItemInMainHand();
-                case "getItemInOffHand" -> fetch(id, 40, 1).getItemInOffHand();
-                case "getBoots" -> fetch(id, 36, 1).getBoots();
-                case "getLeggings" -> fetch(id, 37, 1).getLeggings();
-                case "getChestplate" -> fetch(id, 38, 1).getChestplate();
-                case "getHelmet" -> fetch(id, 39, 1).getHelmet();
-                case "getItem" -> {
-                    if (args[0] instanceof Integer slot) {
-                        if (slot >= SIZE) yield null;
-                        if (slot < 0) throw new IndexOutOfBoundsException(slot);
-                        yield fetch(id, slot, 1).getItem(slot);
-                    }
-                    var slot = (EquipmentSlot) args[0];
-                    yield fetch(id, writeSlot(-1, slot), 1).getItem(slot);
+                case "getItemInMainHand", "getItemInHand", "getItemInOffHand",
+                     "getBoots", "getLeggings", "getChestplate", "getHelmet", "getItem" -> {
+                    var name = method.getName();
+                    boolean indexed = name.equals("getItem") && args[0] instanceof Integer;
+                    int slot = switch (name) {
+                        case "getItemInMainHand", "getItemInHand" -> status(id).selected();
+                        case "getItemInOffHand" -> 40;
+                        case "getBoots" -> 36;
+                        case "getLeggings" -> 37;
+                        case "getChestplate" -> 38;
+                        case "getHelmet" -> 39;
+                        default -> indexed ? (int) args[0] : writeSlot(
+                            args[0] == EquipmentSlot.HAND ? status(id).selected() : -1, args[0]);
+                    };
+                    if (slot >= SIZE) yield null;
+                    if (slot < 0) throw new IndexOutOfBoundsException(slot);
+                    var stack = fetch(id, slot, 1).getInventory().getItem(slot);
+                    yield mirror(host, player, mirrors, slot, indexed && stack.isEmpty()
+                        ? null : CraftItemStack.asBukkitMirror(stack));
                 }
                 case "setItem", "clear", "setItemInMainHand", "setItemInHand", "setItemInOffHand",
                      "setBoots", "setLeggings", "setChestplate", "setHelmet" -> {
@@ -290,7 +332,7 @@ final class PlayerInventoryView {
                     int supportedArgs = name.equals("setItem") ? 2 : 1;
                     requireOwner(host, player);
                     if (name.equals("clear") && args == null) {
-                        yield editContents(id, method, args, maxStackSize.get());
+                        yield editContents(id, method, args, maxStackSize.get(), mirrors);
                     }
                     boolean silent = args.length > supportedArgs && (boolean) args[supportedArgs];
                     int slot = switch (name) {
@@ -305,20 +347,23 @@ final class PlayerInventoryView {
                     };
                     var stack = name.equals("clear") ? null : (org.bukkit.inventory.ItemStack) args[supportedArgs - 1];
                     api.setStacks(id, 1L << slot, silent, stackPayload(CraftItemStack.asNMSCopy(stack)));
+                    InventoryStackMirror.invalidate(mirrors, slot);
                     yield null;
                 }
                 case "setContents", "setStorageContents", "setArmorContents", "setExtraContents", "addItem",
                      "remove", "removeItem", "removeItemAnySlot" -> {
                     requireOwner(host, player);
-                    yield editContents(id, method, args, maxStackSize.get());
+                    yield editContents(id, method, args, maxStackSize.get(), mirrors);
                 }
-                case "getContents" -> fetch(id, 0, SIZE).getContents();
-                case "getArmorContents" -> fetch(id, 36, 4).getArmorContents();
-                case "getExtraContents" -> fetch(id, 40, 3).getExtraContents();
+                case "getContents" -> mirrors(host, player, mirrors, 0, fetch(id, 0, SIZE).getContents());
+                case "getArmorContents" -> mirrors(host, player, mirrors, 36, fetch(id, 36, 4).getArmorContents());
+                case "getExtraContents" -> mirrors(host, player, mirrors, 40, fetch(id, 40, 3).getExtraContents());
                 case "isEmpty" -> fetch(id, 0, SIZE).isEmpty();
                 case "iterator" -> iterator((PlayerInventory) proxy, args == null ? 0 : (int) args[0]);
                 case "forEach", "spliterator" -> java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
-                case "getStorageContents", "contains", "containsAtLeast", "first", "firstEmpty", "all" -> {
+                case "getStorageContents" -> mirrors(host, player, mirrors, 0,
+                    fetch(id, 0, Inventory.INVENTORY_SIZE).getStorageContents());
+                case "contains", "containsAtLeast", "first", "firstEmpty", "all" -> {
                     try {
                         yield method.invoke(fetch(id, 0, Inventory.INVENTORY_SIZE), args);
                     } catch (InvocationTargetException e) {
@@ -333,6 +378,80 @@ final class PlayerInventoryView {
                     throw new UnsupportedOperationException(method.toString());
                 }
             });
+    }
+
+    private PlayerGiveResult give(LiveHost host, Player player,
+            Collection<org.bukkit.inventory.ItemStack> items, boolean dropIfFull) throws Throwable {
+        Preconditions.checkArgument(items != null, "items cannot be null");
+        if (items.isEmpty()) return PaperPlayerGiveResult.EMPTY;
+        requireOwner(host, player);
+        var copies = new ArrayList<ItemStack>(items.size());
+        for (var item : items) {
+            Preconditions.checkArgument(item != null && !item.isEmpty(), "A non-empty item is required");
+            Preconditions.checkArgument(item.getAmount() <= item.getMaxStackSize(), "Item exceeds its max stack size");
+            copies.add(CraftItemStack.asNMSCopy(item));
+        }
+        var leftovers = new ArrayList<org.bukkit.inventory.ItemStack>();
+        var drops = new ArrayList<org.bukkit.entity.Item>();
+        for (var stack : copies) {
+            int id = player.getEntityId();
+            var inventory = fetch(id, 0, SIZE).getInventory();
+            inventory.setSelectedSlot(status(id).selected());
+            long slots = 0;
+            while (!stack.isEmpty()) {
+                int slot = stack.isDamaged() ? -1 : inventory.getSlotWithRemainingSpace(stack);
+                if (slot < 0) slot = inventory.getFreeSlot();
+                if (slot < 0) break;
+                var current = inventory.getItem(slot);
+                int transfer = Math.min(stack.getCount(), inventory.getMaxStackSize(stack) - current.getCount());
+                inventory.setItem(slot, current.isEmpty() ? stack.copyWithCount(transfer)
+                    : current.copyWithCount(current.getCount() + transfer));
+                stack.shrink(transfer);
+                slots |= 1L << slot;
+            }
+            if (slots != 0) {
+                var payload = new ByteArrayOutputStream();
+                for (int slot = 0; slot < SIZE; slot++) {
+                    if ((slots & (1L << slot)) != 0) payload.writeBytes(stackPayload(inventory.getItem(slot)));
+                }
+                api.setStacks(id, slots, false, payload.toByteArray());
+            }
+            if (stack.isEmpty() || player.getGameMode() == org.bukkit.GameMode.CREATIVE) continue;
+            var overflow = CraftItemStack.asBukkitCopy(stack);
+            leftovers.add(overflow.clone());
+            if (dropIfFull) {
+                var drop = LiveGame.entitySource(host, player).dropFromPlayer(player, overflow, false, true, null);
+                if (drop != null && drop.isValid()) drops.add(drop);
+            }
+        }
+        return new PaperPlayerGiveResult(List.copyOf(leftovers), List.copyOf(drops));
+    }
+
+    private org.bukkit.entity.Item dropSlot(LiveHost host, Player player, PlayerInventory inventory, int slot,
+            int amount, boolean random, Consumer<Entity> initialize) {
+        Preconditions.checkArgument(slot >= 0 && slot < SIZE, "Slot %s is not a valid inventory slot", slot);
+        var level = LiveGame.entitySource(host, player);
+        var original = inventory.getItem(slot);
+        if (amount <= 0 || original == null || original.isEmpty()) return null;
+        var stack = original.asQuantity(Math.min(amount, original.getAmount()));
+        var remainder = original.asQuantity(original.getAmount() - stack.getAmount());
+        inventory.setItem(slot, remainder);
+        org.bukkit.entity.Item dropped = null;
+        try {
+            dropped = level.dropFromPlayer(player, stack, random, true, initialize);
+            return dropped;
+        } finally {
+            if (dropped == null) {
+                var current = inventory.getItem(slot);
+                if (current == null || current.isEmpty()) inventory.setItem(slot, stack);
+                else if (current.isSimilar(stack) && current.getAmount() + stack.getAmount() <= current.getMaxStackSize())
+                    inventory.setItem(slot, current.asQuantity(current.getAmount() + stack.getAmount()));
+                else {
+                    var remaining = inventory.addItem(stack);
+                    if (!remaining.isEmpty()) level.dropFromPlayer(player, remaining.get(0), false, false, null);
+                }
+            }
+        }
     }
 
     private static void requireOwner(LiveHost host, Player player) {
@@ -461,6 +580,34 @@ final class PlayerInventoryView {
         doReturn(items).when(player).getInventory();
         doReturn(items).when(player).getEquipment();
         doAnswer(call -> items.getItemInMainHand()).when(player).getItemInHand();
+        doAnswer(call -> { items.setItemInMainHand(call.getArgument(0)); return null; })
+            .when(player).setItemInHand(nullable(org.bukkit.inventory.ItemStack.class));
+        doCallRealMethod().when(player).give(any(org.bukkit.inventory.ItemStack[].class));
+        doCallRealMethod().when(player).give(nullable(Collection.class));
+        doAnswer(call -> give(host, player, call.getArgument(0), call.getArgument(1)))
+            .when(player).give(nullable(Collection.class), anyBoolean());
+        doAnswer(call -> dropSlot(host, player, items, items.getHeldItemSlot(),
+            (boolean) call.getArgument(0) ? Integer.MAX_VALUE : 1, false, null) != null)
+            .when(player).dropItem(anyBoolean());
+        doCallRealMethod().when(player).dropItem(anyInt());
+        doCallRealMethod().when(player).dropItem(anyInt(), anyInt());
+        doCallRealMethod().when(player).dropItem(nullable(EquipmentSlot.class));
+        doCallRealMethod().when(player).dropItem(nullable(EquipmentSlot.class), anyInt());
+        doCallRealMethod().when(player).dropItem(nullable(org.bukkit.inventory.ItemStack.class));
+        doAnswer(call -> dropSlot(host, player, items, call.getArgument(0), call.getArgument(1),
+            call.getArgument(2), call.getArgument(3)))
+            .when(player).dropItem(anyInt(), anyInt(), anyBoolean(), nullable(Consumer.class));
+        doAnswer(call -> {
+            EquipmentSlot slot = call.getArgument(0);
+            return dropSlot(host, player, items, writeSlot(slot == EquipmentSlot.HAND ? items.getHeldItemSlot() : -1, slot),
+                call.getArgument(1), call.getArgument(2), call.getArgument(3));
+        }).when(player).dropItem(nullable(EquipmentSlot.class), anyInt(), anyBoolean(), nullable(Consumer.class));
+        doAnswer(call -> {
+            org.bukkit.inventory.ItemStack stack = call.getArgument(0);
+            Preconditions.checkArgument(stack != null, "Cannot drop a null item stack");
+            return stack.isEmpty() ? null : LiveGame.entitySource(host, player)
+                .dropFromPlayer(player, stack, call.getArgument(1), false, call.getArgument(2));
+        }).when(player).dropItem(nullable(org.bukkit.inventory.ItemStack.class), anyBoolean(), nullable(Consumer.class));
         CommandBridge.attachDamage(host, player);
         doAnswer(call -> {
             var row = api.livingView(RustApiBridge.PLAYER, id, 1);
