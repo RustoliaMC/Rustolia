@@ -730,6 +730,8 @@ pub struct TradeReply {
     pub increase_uses: bool,
     pub reward_exp: bool,
     pub selection_cancelled: bool,
+    /// The callback's transaction recipe. A replacement purchase recipe is detached from stock.
+    pub recipe: Option<(crate::trading::Offer, bool)>,
     pub menu: crate::menu::EventMenuEdits,
     pub offers: Option<Vec<crate::trading::Offer>>,
 }
@@ -755,6 +757,7 @@ pub(super) enum TradeAction {
     Buy {
         merchant: Box<crate::menu::Merchant>,
         indices: Vec<usize>,
+        payment: [Option<Item>; 2],
         hero: i32,
     },
 }
@@ -764,7 +767,8 @@ pub(super) enum TradeOutcome {
     Unhappy,
     Selected,
     Selection(Box<crate::menu::Merchant>, bool, crate::menu::EventMenuEdits),
-    Stock(Box<crate::menu::Merchant>, usize),
+    Stock(Box<crate::menu::Merchant>),
+    Purchased(Box<crate::menu::Merchant>, usize, [Option<Item>; 2]),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -790,6 +794,11 @@ pub enum StandCause<'a> {
     },
 }
 
+pub struct StandDeath {
+    pub drops: Vec<Item>,
+    pub experience: i32,
+}
+
 pub struct ArmorStandEvent<'a> {
     pub entity: i32,
     pub uuid: [u8; 16],
@@ -813,7 +822,7 @@ pub struct ArmorStandEvent<'a> {
     pub face: u8,
     pub pos: [i32; 3],
     pub damage: f32,
-    pub drops: Vec<Item>,
+    pub death: Option<&'a mut StandDeath>,
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,
 }

@@ -15,8 +15,7 @@ import org.bukkit.entity.ExperienceOrb.SpawnReason;
 import org.bukkit.event.player.PlayerExpCooldownChangeEvent.ChangeReason;
 import static org.mockito.Mockito.*;
 
-/** The native owner retains the orb. Each event gets a read-only snapshot
- * with its persistent UUID, value, count and original Paper provenance. */
+/** Orb callbacks snapshot identity and provenance, and return value and count edits to the owner. */
 final class ExperienceEvents {
     static CraftExperienceOrb snapshot(int id, net.minecraft.nbt.CompoundTag tag, org.bukkit.World world) {
         var paper = tag.getCompoundOrEmpty("Paper.ExpData");
@@ -30,8 +29,7 @@ final class ExperienceEvents {
         var orb = mock(CraftExperienceOrb.class, EntityAdapterDefaults.mockSettings());
         doReturn(id).when(orb).getEntityId();
         doReturn(tag.read("UUID", UUIDUtil.CODEC).orElseThrow()).when(orb).getUniqueId();
-        doReturn(tag.getIntOr("Value", 0)).when(orb).getExperience();
-        doReturn(tag.getIntOr("Count", 1)).when(orb).getCount();
+        bindReward(orb, tag.getIntOr("Value", 0), tag.getIntOr("Count", 1));
         doReturn(EntityType.EXPERIENCE_ORB).when(orb).getType();
         doReturn(reason).when(orb).getSpawnReason();
         doReturn(paper.read("source", UUIDUtil.CODEC).orElse(null)).when(orb).getSourceEntityId();
@@ -42,20 +40,32 @@ final class ExperienceEvents {
         doReturn(pos.y).when(orb).getY();
         doReturn(pos.z).when(orb).getZ();
         doReturn(true).when(orb).isValid();
-        doThrow(new UnsupportedOperationException("Detached orb")).when(orb).setExperience(anyInt());
-        doThrow(new UnsupportedOperationException("Detached orb")).when(orb).setCount(anyInt());
         return orb;
+    }
+
+    static void bindReward(CraftExperienceOrb orb, int value, int count) {
+        int[] reward = {value, count};
+        doAnswer(call -> reward[0]).when(orb).getExperience();
+        doAnswer(call -> reward[1]).when(orb).getCount();
+        doAnswer(call -> { reward[0] = call.getArgument(0); return null; }).when(orb).setExperience(anyInt());
+        doAnswer(call -> { reward[1] = call.getArgument(0); return null; }).when(orb).setCount(anyInt());
+    }
+
+    record Mend(boolean cancelled, int repair, ItemStack item) {}
+
+    static Mend mending(org.bukkit.event.player.PlayerItemMendEvent event, ItemStack original) {
+        var item = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(event.getItem());
+        return new Mend(event.isCancelled(), event.getRepairAmount(), ItemStack.matches(original, item) ? null : item);
     }
 
     private static final java.util.concurrent.atomic.AtomicInteger virtualId = new java.util.concurrent.atomic.AtomicInteger(-1);
 
-    static Integer pluginMend(org.bukkit.entity.Player player, ItemStack stack, int slot, int amount, int repair, int cost) {
+    static Mend pluginMend(org.bukkit.entity.Player player, ItemStack stack, int slot, int amount, int repair, int cost) {
         var at = player.getLocation();
         var orb = mock(CraftExperienceOrb.class, EntityAdapterDefaults.mockSettings());
         doReturn(virtualId.decrementAndGet()).when(orb).getEntityId();
         doReturn(java.util.UUID.randomUUID()).when(orb).getUniqueId();
-        doReturn(amount).when(orb).getExperience();
-        doReturn(1).when(orb).getCount();
+        bindReward(orb, amount, 1);
         doReturn(SpawnReason.CUSTOM).when(orb).getSpawnReason();
         doReturn(EntityType.EXPERIENCE_ORB).when(orb).getType();
         doReturn(at.getWorld()).when(orb).getWorld();
@@ -69,7 +79,7 @@ final class ExperienceEvents {
             org.bukkit.craftbukkit.CraftEquipmentSlot.getSlot(equipment(slot)), orb, repair, cost);
         try {
             org.bukkit.Bukkit.getPluginManager().callEvent(event);
-            return event.isCancelled() || !ItemStack.matches(before, stack) ? null : event.getRepairAmount();
+            return mending(event, before);
         } finally {
             doReturn(true).when(orb).isDead();
         }
@@ -98,10 +108,10 @@ final class ExperienceEvents {
             var orb = snapshot(id, tag, player.getWorld());
             if (action == 21) {
                 var pickup = new PlayerPickupExperienceEvent(player, orb);
-                if (!pickup.callEvent()) return "cancel";
+                if (!pickup.callEvent()) return "pickup_cancel" + reward(orb);
                 var delay = CraftEventFactory.callPlayerXpCooldownEvent(player.getHandle(),
                     input, ChangeReason.PICKUP_ORB);
-                return "cooldown " + delay.getNewCooldown();
+                return "cooldown " + delay.getNewCooldown() + reward(orb);
             }
             var handle = mock(net.minecraft.world.entity.ExperienceOrb.class, withSettings().stubOnly());
             doReturn(orb).when(handle).getBukkitEntity();
@@ -114,13 +124,21 @@ final class ExperienceEvents {
                 var original = stack.copy();
                 var mend = CraftEventFactory.callPlayerItemMendEvent(player.getHandle(), handle,
                     stack, slot, input, cost);
-                if (mend.isCancelled() || !ItemStack.matches(original, stack)) return "cancel";
-                return "repair " + mend.getRepairAmount();
+                return mendReply(mending(mend, original), orb);
             }
             var event = CraftEventFactory.callPlayerExpChangeEvent(player.getHandle(), handle, input);
-            return "experience " + event.getAmount();
+            return "experience " + event.getAmount() + reward(orb);
         } finally {
             bytes.release();
         }
     }
+    private static String reward(CraftExperienceOrb orb) {
+        return " " + orb.getExperience() + " " + orb.getCount();
+    }
+
+    static String mendReply(Mend mend, CraftExperienceOrb orb) {
+        return (mend.cancelled() ? "repair_cancel" : "repair " + mend.repair()) + reward(orb)
+            + (mend.item() == null ? "" : " " + java.util.HexFormat.of().formatHex(PlayerInventoryView.stackPayload(mend.item())));
+    }
+
 }

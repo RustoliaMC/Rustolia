@@ -120,14 +120,30 @@ final class StandEvents {
             }
             if (action == 2) return CraftEventFactory.handleNonLivingEntityDamageEvent(
                 stand.getHandle(), source, damage, true, cause != 5 && !stand.isVisible()) ? "cancel" : "allow";
-            var before = drops.stream().map(ItemStack::clone).toList();
             var event = new EntityDeathEvent(stand, new CraftDamageSource(source), drops);
             event.setReviveHealth(20);
             host.manager.callEvent(event);
-            return event.isCancelled() || !before.equals(drops) || event.getDroppedExp() != 0 ? "cancel" : "allow";
+            return deathReply(event);
         } finally {
             current.remove();
             input.release();
+        }
+    }
+
+    static String deathReply(EntityDeathEvent event) {
+        if (event.isCancelled()) return "cancel";
+        var output = Unpooled.buffer(128, PluginMenus.LIMIT);
+        try {
+            int count = 0;
+            for (var drop : event.getDrops()) {
+                var item = CraftItemStack.asNMSCopy(drop);
+                if (item.isEmpty()) continue;
+                if (++count > 256) throw new IllegalArgumentException("Too many armor stand drops");
+                output.writeBytes(PlayerInventoryView.stackPayload(item));
+            }
+            return "death " + event.getDroppedExp() + " " + count + " " + io.netty.buffer.ByteBufUtil.hexDump(output);
+        } finally {
+            output.release();
         }
     }
 

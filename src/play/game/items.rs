@@ -198,68 +198,96 @@ impl Tracker {
             if session.player_details {
                 session.slot.refresh_details(player.details());
             }
-            let pickup = session.world.pick_up_experience(
+            let id = session.slot.id;
+            let controls = session.controls.cloned();
+            let publish = session.player_details.then(|| session.slot.detail_publisher());
+            let mut inventory = player.inventory.clone();
+            let mut random = player.random.clone();
+            let selected = player.selected;
+            let max_health = player.max_health();
+            let vitals = player.life.state;
+            let experience = player.experience;
+            let sleep_ticks = player.life.sleep_ticks;
+            let pickup = session.world.collect_experience(
                 &session.view,
                 session.slot,
                 area,
                 session.controls,
+                move |orb, delay, messages, registry| {
+                    let refresh = |inventory: &crate::menu::Inventory| {
+                        if let Some(publish) = &publish {
+                            publish(roster::DetailSource {
+                                inventory,
+                                selected,
+                                vitals,
+                                max_health,
+                                experience,
+                                xp_delay: delay,
+                                sleep_ticks,
+                            });
+                        }
+                    };
+                    let repaired = crate::enchantments::mend_with(
+                        &mut inventory,
+                        selected,
+                        orb.value().max(0),
+                        registry,
+                        &mut random,
+                        |items, slot, repair, cost| {
+                            let mut decision = crate::enchantments::MendDecision {
+                                repair: Some(repair),
+                                item: None,
+                            };
+                            if let Some(listener) = &controls {
+                                refresh(items);
+                                let reply = listener(id, PlayerControl::Mend {
+                                    orb: Box::new(orb.clone()),
+                                    item: items[slot].as_ref().unwrap().clone(),
+                                    slot,
+                                    repair,
+                                    cost,
+                                });
+                                messages.extend(reply.messages);
+                                if let Some(reward) = reply.orb_reward {
+                                    orb.set_reward(reward);
+                                }
+                                decision.repair = (!reply.cancelled).then_some(reply.experience.unwrap_or(repair));
+                                decision.item = reply.mend_item;
+                            }
+                            Ok(decision)
+                        },
+                    )?;
+                    let mut amount = repaired.remaining;
+                    if amount > 0 && let Some(listener) = &controls {
+                        refresh(&inventory);
+                        let reply = listener(id, PlayerControl::ExperienceChange {
+                            orb: Box::new(orb.clone()),
+                            amount,
+                        });
+                        messages.extend(reply.messages);
+                        if let Some(reward) = reply.orb_reward {
+                            orb.set_reward(reward);
+                        }
+                        amount = if reply.cancelled { 0 } else { reply.experience.unwrap_or(amount) };
+                    }
+                    Ok((amount, (inventory, random, repaired.changed)))
+                },
             )?;
             for message in pickup.messages {
                 session.message(&message)?;
             }
-            let points = pickup.points;
-            if points > 0 {
+            if let Some((inventory, random, changed)) = pickup.after {
                 player.xp_delay = pickup.delay;
-                let max_health = player.max_health();
-                let repaired = crate::enchantments::mend_with(
-                    &mut player.inventory,
-                    player.selected,
-                    points,
-                    session.registry,
-                    &mut player.random,
-                    |inventory, slot, repair, cost| {
-                        let Some(source) = &pickup.source else {
-                            return Ok(Some(repair));
-                        };
-                        if session.player_details {
-                            session.slot.refresh_details(roster::DetailSource {
-                                inventory,
-                                selected: player.selected,
-                                vitals: player.life.state,
-                                max_health,
-                                experience: player.experience,
-                                xp_delay: player.xp_delay,
-                                sleep_ticks: player.life.sleep_ticks,
-                            });
-                        }
-                        let reply = session.control(PlayerControl::Mend {
-                            orb: source.clone(),
-                            item: inventory[slot].as_ref().unwrap().clone(),
-                            slot,
-                            repair,
-                            cost,
-                        })?;
-                        Ok((!reply.cancelled).then_some(reply.experience.unwrap_or(repair)))
-                    },
-                )?;
-                if !repaired.changed.is_empty() {
-                    for slot in repaired.changed {
-                        player.send_slot(session.conn, session.registry, slot)?;
-                    }
+                player.inventory = inventory;
+                player.random = random;
+                for &slot in &changed {
+                    player.send_slot(session.conn, session.registry, slot)?;
+                }
+                if !changed.is_empty() {
                     session.refresh(player)?;
                 }
-                if repaired.remaining > 0 {
-                    let mut amount = repaired.remaining;
-                    if let Some(orb) = pickup.source {
-                        let reply = player
-                            .life_event(session, PlayerControl::ExperienceChange { orb, amount })?;
-                        amount = if reply.cancelled {
-                            0
-                        } else {
-                            reply.experience.unwrap_or(amount)
-                        };
-                    }
-                    if let Some(level) = player.experience.award(amount) {
+                if pickup.points != 0 {
+                    if let Some(level) = player.experience.award(pickup.points) {
                         player.level_up_sound(session, level)?;
                     }
                     gained = true;

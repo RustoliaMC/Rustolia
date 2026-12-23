@@ -3,6 +3,7 @@
 //! fireball and wind charge damage; these don't use LivingEntity health.
 use super::use_stand::{Actor, Change};
 use super::*;
+use super::use_stand::StandRewards;
 
 impl Simulation {
     pub(in crate::play::world::mobs) fn stand_targets(
@@ -110,20 +111,11 @@ impl Simulation {
                 1.,
             );
         }
-        let remove = stand.event(chunks, self, &actor, Change::Death(damage, &items));
+        let mut rewards = StandRewards::default();
+        let remove = stand.death(chunks, self, ground, &actor, damage, items, !creative, &mut rewards)?;
         stand.breaking(self);
         if !remove {
             return Ok(Some(true));
-        }
-        let mut drops = Vec::new();
-        if self.clock.rules().block_drops {
-            for (slot, item) in items.into_iter().enumerate() {
-                let mut pos = stand.pose.pos.map(|v| v.floor() as i32);
-                if slot != 0 {
-                    pos[1] += 1;
-                }
-                drops.extend(ground.prepare(chunks, ground::Source::Block(pos), vec![item])?);
-            }
         }
         // tick_shots owns the rewards guard for the entire flight update.
         let mut all = self.stands.lock().unwrap();
@@ -141,9 +133,7 @@ impl Simulation {
             all.remove(&key);
         }
         drop(all);
-        if !drops.is_empty() {
-            ground.publish(drops);
-        }
+        rewards.publish(ground);
         Ok(Some(true))
     }
 }

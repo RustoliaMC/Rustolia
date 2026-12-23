@@ -3,7 +3,7 @@
 //! only its subsequent on_fire ticks can consume health.
 use super::use_stand::{Actor, Change};
 use super::*;
-use crate::drops::GroundItem;
+use super::use_stand::StandRewards;
 use crate::drops::motion::Blocks;
 use crate::play::world::farming::blast::BlastSource;
 use crate::random::RandomSource;
@@ -151,7 +151,7 @@ impl ArmorStand {
         ground: &ground::Ground,
         cause: StandCause<'_>,
         amount: f32,
-        drops: &mut Vec<GroundItem>,
+        drops: &mut StandRewards,
     ) -> io::Result<bool> {
         if (self.appearance.marker() || self.invulnerable) && !matches!(cause, StandCause::Void) {
             return Ok(false);
@@ -162,7 +162,7 @@ impl ArmorStand {
         }
         let cost = match cause {
             StandCause::Void => {
-                return Ok(self.event(chunks, sim, &actor, Change::Death(amount, &[])));
+                return self.death(chunks, sim, ground, &actor, amount, Vec::new(), false, drops);
             }
             StandCause::Lava(_) => return Ok(false),
             StandCause::Fire(_) | StandCause::Campfire(_) if self.fire_ticks <= 0 => {
@@ -188,13 +188,8 @@ impl ArmorStand {
             );
         }
         let items = self.equipment_drops();
-        if !self.event(chunks, sim, &actor, Change::Death(amount, &items)) {
+        if !self.death(chunks, sim, ground, &actor, amount, items, false, drops)? {
             return Ok(false);
-        }
-        if sim.clock.rules().block_drops && !items.is_empty() {
-            let mut above = self.pose.pos.map(|v| v.floor() as i32);
-            above[1] += 1;
-            drops.extend(ground.prepare(chunks, ground::Source::Block(above), items)?);
         }
         if sim
             .reload
@@ -211,7 +206,7 @@ impl ArmorStand {
         chunks: &Chunks,
         ground: &ground::Ground,
         contact: &Contact,
-        drops: &mut Vec<GroundItem>,
+        drops: &mut StandRewards,
     ) -> io::Result<bool> {
         // Campfire damage runs inline; deferred fire/lava ignition is
         // followed by the block's damage call, then extinguishing effects.
@@ -290,7 +285,7 @@ impl ArmorStand {
 
 #[derive(Default)]
 pub(in crate::play::world::mobs) struct Shattered {
-    losses: Vec<(ChunkPos, i32, [u8; 16], Vec<GroundItem>)>,
+    losses: Vec<(ChunkPos, i32, [u8; 16], StandRewards)>,
 }
 
 impl Simulation {
@@ -373,7 +368,7 @@ impl Simulation {
                 1.7775f32
             });
             if let Some((damage, _)) = gust.impact(stand.pose.pos, eye, stand.body(), 1.) {
-                let mut drops = Vec::new();
+                let mut drops = StandRewards::default();
                 if stand.hurt_by(self, chunks, ground, cause, damage, &mut drops)? {
                     result
                         .losses
@@ -394,7 +389,7 @@ impl Simulation {
         if shattered.losses.is_empty() {
             return;
         }
-        let mut items = Vec::new();
+        let mut rewards = StandRewards::default();
         let mut all = self.stands.lock().unwrap();
         for (key, id, uuid, drops) in shattered.losses {
             if let Some(group) = all.get_mut(&key)
@@ -404,13 +399,11 @@ impl Simulation {
                 if group.is_empty() {
                     all.remove(&key);
                 }
-                items.extend(drops);
+                rewards.extend(drops);
             }
         }
         drop(all);
-        if !items.is_empty() {
-            ground.publish(items);
-        }
+        rewards.publish(ground);
     }
 }
 
@@ -442,7 +435,7 @@ impl Simulation {
         {
             return Ok(Some(false));
         }
-        let mut drops = Vec::new();
+        let mut drops = StandRewards::default();
         let pos = stand.pose.pos.map(|x| x.floor() as i32);
         let cause = match hit.kind {
             _ if crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
@@ -490,20 +483,7 @@ impl Simulation {
             } else {
                 let mut items = vec![stand.stack()?];
                 items.extend(stand.equipment_drops());
-                let remove = stand.event(chunks, self, &actor, Change::Death(hit.amount, &items));
-                if remove && self.clock.rules().block_drops {
-                    for (i, item) in items.into_iter().enumerate() {
-                        let mut cell = pos;
-                        if i > 0 {
-                            cell[1] += 1;
-                        }
-                        drops.extend(ground.prepare(
-                            chunks,
-                            ground::Source::Block(cell),
-                            vec![item],
-                        )?);
-                    }
-                }
+                let remove = stand.death(chunks, self, ground, &actor, hit.amount, items, true, &mut drops)?;
                 stand.breaking(self);
                 (remove, true)
             }
@@ -525,7 +505,7 @@ impl Simulation {
             group[index] = stand;
         }
         drop(actors);
-        ground.publish(drops);
+        drops.publish(ground);
         Ok(Some(result))
     }
 }

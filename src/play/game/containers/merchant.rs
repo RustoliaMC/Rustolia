@@ -78,7 +78,7 @@ impl Player {
             .world
             .trade_villager(&session.view, session.slot, action)?
         {
-            TradeOutcome::Stock(merchant, _) => {
+            TradeOutcome::Stock(merchant) => {
                 // The wandering trader returns SUCCESS_SERVER. A villager
                 // predicts the swing on its owning client with SUCCESS.
                 let predicted = !merchant.wandering;
@@ -422,12 +422,13 @@ impl Player {
         let action = TradeAction::Buy {
             merchant: Box::new(shop.clone()),
             indices: changes.traded.clone(),
+            payment: std::array::from_fn(|i| self.menus.active.container()[i].clone()),
             hero: self
                 .life
                 .effects
                 .level(crate::effects::Kind::HeroOfTheVillage),
         };
-        let TradeOutcome::Stock(updated, count) =
+        let TradeOutcome::Purchased(updated, count, payment) =
             session
                 .world
                 .trade_villager(&session.view, session.slot, action)?
@@ -437,6 +438,12 @@ impl Player {
         if count < changes.traded.len() {
             (*active, *inventory, *changes) = replay(count)?;
             changes.resync = true;
+        }
+        for (slot, item) in payment.into_iter().enumerate() {
+            if active.container()[slot] != item {
+                active.set_container_slot(slot, item)?;
+                changes.resync = true;
+            }
         }
         let before = active.container()[2].clone();
         active.update_merchant(*updated, session.registry)?;

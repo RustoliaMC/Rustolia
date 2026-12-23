@@ -1352,7 +1352,9 @@ public final class PluginProbe {
         field(server, "pluginManager", wrapper);
         field(server, "paperPluginManager", manager);
         var console = server.getConsoleSender();
-        bindField(ServerCommandSender.class, console, "perm", new PermissibleBase(console));
+        var permissions = new ConsolePermissions(console);
+        bindField(ServerCommandSender.class, console, "perm", permissions);
+        bindConsolePermissions(console, permissions);
     }
 
     private void setupManager() throws Exception {
@@ -1394,14 +1396,55 @@ public final class PluginProbe {
         return map;
     }
 
+    private static final class ConsolePermissions extends PermissibleBase {
+        private final org.bukkit.command.ConsoleCommandSender console;
+
+        ConsolePermissions(org.bukkit.command.ConsoleCommandSender console) {
+            super(console);
+            this.console = console;
+        }
+
+        @Override public org.bukkit.permissions.PermissionAttachment addAttachment(Plugin plugin, int ticks) {
+            return expire(super.addAttachment(plugin), ticks);
+        }
+
+        @Override public org.bukkit.permissions.PermissionAttachment addAttachment(
+            Plugin plugin, String name, boolean value, int ticks
+        ) {
+            return expire(super.addAttachment(plugin, name, value), ticks);
+        }
+
+        private org.bukkit.permissions.PermissionAttachment expire(org.bukkit.permissions.PermissionAttachment attachment, int ticks) {
+            try {
+                console.getServer().getGlobalRegionScheduler().runDelayed(
+                    attachment.getPlugin(), task -> attachment.remove(), Math.max(1, ticks));
+                return attachment;
+            } catch (RuntimeException failure) {
+                attachment.remove();
+                throw failure;
+            }
+        }
+    }
+
+    private static void bindConsolePermissions(org.bukkit.command.ConsoleCommandSender console, PermissibleBase permissions) {
+        doAnswer(call -> permissions.hasPermission((String) call.getArgument(0)))
+            .when(console).hasPermission(nullable(String.class));
+        doAnswer(call -> permissions.hasPermission((Permission) call.getArgument(0)))
+            .when(console).hasPermission(nullable(Permission.class));
+        doCallRealMethod().when(console).isPermissionSet(nullable(String.class));
+        doCallRealMethod().when(console).isPermissionSet(nullable(Permission.class));
+        doCallRealMethod().when(console).addAttachment(nullable(Plugin.class));
+        doCallRealMethod().when(console).addAttachment(nullable(Plugin.class), anyInt());
+        doCallRealMethod().when(console).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean());
+        doCallRealMethod().when(console).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean(), anyInt());
+        doCallRealMethod().when(console).removeAttachment(nullable(org.bukkit.permissions.PermissionAttachment.class));
+        doCallRealMethod().when(console).getEffectivePermissions();
+        doCallRealMethod().when(console).recalculatePermissions();
+        doCallRealMethod().when(console).setOp(anyBoolean());
+    }
+
     private void broadcastConsole() {
         var console = server.getConsoleSender();
-        var permissions = ((ServerCommandSender) console).perm;
-        doAnswer(call -> permissions.hasPermission((String) call.getArgument(0))).when(console).hasPermission(anyString());
-        doAnswer(call -> {
-            permissions.recalculatePermissions();
-            return null;
-        }).when(console).recalculatePermissions();
         doAnswer(call -> {
             server.getLogger().info(PlainTextComponentSerializer.plainText().serialize(call.getArgument(0)));
             return null;
@@ -1627,6 +1670,13 @@ public final class PluginProbe {
         CraftAliases.install();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        if (args.length == 1 && args[0].equals("--lane-a-regression")) {
+            var probe = new PluginProbe();
+            probe.setupManager();
+            probe.global = new FoliaGlobalRegionScheduler();
+            LaneARegression.run(probe.server.getConsoleSender(), () -> probe.globalTicks(2));
+            return;
+        }
         if (args.length == 3 && args[0].equals("--live")) {
             new PluginProbe().runLive(Path.of(args[1]), Path.of(args[2]));
             Bootstrap.realStdoutPrintln("TRACE LiveEdits verified 5 network actions, 2 visits, 75 chunks, 25 forgotten");

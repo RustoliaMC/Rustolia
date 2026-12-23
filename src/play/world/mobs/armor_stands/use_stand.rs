@@ -1,5 +1,5 @@
 use super::*;
-use crate::play::ArmorStandEvent;
+use crate::play::{ArmorStandEvent, StandDeath};
 use crate::protocol::{Packet, put_varint};
 
 impl ArmorStand {
@@ -112,18 +112,18 @@ impl ArmorStand {
         let mut duration = None;
         let mut copy = self.appearance;
         let mut appearance = &mut copy;
-        let (action, face, slot, damage, drops) = match change {
+        let (action, face, slot, damage, death) = match change {
             Change::Place(clicked, face, placed) => {
                 pos = clicked;
                 appearance = placed;
-                (0, face, 0, 0., Vec::new())
+                (0, face, 0, 0., None)
             }
-            Change::Equip(slot) => (1, 0, slot as u8, 0., Vec::new()),
-            Change::Damage(amount) => (2, 0, 0, amount, Vec::new()),
-            Change::Death(amount, drops) => (3, 0, 0, amount, drops.to_vec()),
+            Change::Equip(slot) => (1, 0, slot as u8, 0., None),
+            Change::Damage(amount) => (2, 0, 0, amount, None),
+            Change::Death(amount, death) => (3, 0, 0, amount, Some(death)),
             Change::Ignite(seconds, by_block) => {
                 duration = Some(seconds);
-                (if by_block { 4 } else { 5 }, 0, 0, 0., Vec::new())
+                (if by_block { 4 } else { 5 }, 0, 0, 0., None)
             }
         };
         if let StandCause::Fire(contact)
@@ -155,10 +155,41 @@ impl ArmorStand {
             slot,
             pos,
             damage,
-            drops,
+            death,
             chunk,
             owner,
         })
+    }
+
+    pub(super) fn death(
+        &self,
+        chunks: &Chunks,
+        sim: &Simulation,
+        ground: &ground::Ground,
+        actor: &Actor<'_>,
+        damage: f32,
+        items: Vec<Item>,
+        drop_stand: bool,
+        rewards: &mut StandRewards,
+    ) -> io::Result<bool> {
+        let mut death = StandDeath { drops: items.clone(), experience: 0 };
+        if !self.event(chunks, sim, actor, Change::Death(damage, &mut death)) {
+            return Ok(false);
+        }
+        if sim.clock.rules().block_drops || death.drops != items {
+            let mut items = death.drops;
+            let mut pos = self.pose.pos.map(|x| x.floor() as i32);
+            if drop_stand && !items.is_empty() {
+                let stand = items.remove(0);
+                rewards.items.extend(ground.prepare(chunks, ground::Source::Block(pos), vec![stand])?);
+            }
+            pos[1] += 1;
+            rewards.items.extend(ground.prepare(chunks, ground::Source::Block(pos), items)?);
+        }
+        rewards.orbs.extend(ground.prepare_stand_experience(
+            chunks, self.pose.pos, death.experience, self.uuid,
+        )?);
+        Ok(true)
     }
 
     pub(super) fn breaking(&self, sim: &Simulation) {
@@ -223,8 +254,28 @@ pub(super) enum Change<'a> {
     Place([i32; 3], u8, &'a mut StandAppearance),
     Equip(usize),
     Damage(f32),
-    Death(f32, &'a [Item]),
+    Death(f32, &'a mut StandDeath),
     Ignite(&'a mut f32, bool),
+}
+
+#[derive(Default)]
+pub(super) struct StandRewards {
+    items: Vec<crate::drops::GroundItem>,
+    orbs: Vec<crate::experience::Orb>,
+}
+
+impl StandRewards {
+    pub(super) fn extend(&mut self, other: Self) {
+        self.items.extend(other.items);
+        self.orbs.extend(other.orbs);
+    }
+
+    pub(super) fn publish(self, ground: &ground::Ground) {
+        if !self.items.is_empty() {
+            ground.publish(self.items);
+        }
+        ground.publish_prepared_orbs(self.orbs);
+    }
 }
 
 pub(in crate::play::world::mobs) fn equip_sound(item: &Item) -> &'static str {
@@ -307,7 +358,7 @@ impl World {
             };
             let mut sound = None;
             let mut remove = false;
-            let mut drops = Vec::new();
+            let mut rewards = StandRewards::default();
             let mut stand = match action {
                 StandAction::Place { clicked, face, yaw } => {
                     let Some(item) = &actor.item else {
@@ -426,20 +477,7 @@ impl World {
                             items.push(stand.stack()?);
                             items.extend(stand.equipment_drops());
                         }
-                        remove = stand.event(chunks, sim, &actor, Change::Death(damage, &items));
-                        if remove && sim.clock.rules().block_drops {
-                            for (i, item) in items.into_iter().enumerate() {
-                                let mut at = cell;
-                                if i > 0 {
-                                    at[1] += 1;
-                                }
-                                drops.extend(ground.prepare(
-                                    chunks,
-                                    ground::Source::Block(at),
-                                    vec![item],
-                                )?);
-                            }
-                        }
+                        remove = stand.death(chunks, sim, ground, &actor, damage, items, !creative, &mut rewards)?;
                         sound = Some(("minecraft:entity.armor_stand.break", 6, 1., 1.));
                     }
                     Handled
@@ -474,8 +512,8 @@ impl World {
                 committed = true;
                 Ok(result)
             })?;
-            if committed && !drops.is_empty() {
-                ground.publish(drops);
+            if committed {
+                rewards.publish(ground);
             }
             drop(guard);
             if committed && let Some((cue, category, volume, pitch)) = sound {

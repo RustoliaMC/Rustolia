@@ -100,10 +100,17 @@ pub extern "C" fn rustolia_live_player_status(id: i32) -> Status {
         })
 }
 
+struct PendingMend {
+    owner: i32,
+    slot: usize,
+    item: rustolia::player_data::Item,
+    replacement: Vec<u8>,
+}
+
 thread_local! {
     // A listener may recursively invoke applyMending. Never hold this
     // borrow or a native owner lock across an upcall.
-    static MENDS: RefCell<Vec<(i32, usize, rustolia::player_data::Item)>> = const { RefCell::new(Vec::new()) };
+    static MENDS: RefCell<Vec<PendingMend>> = const { RefCell::new(Vec::new()) };
     static REPLY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -116,19 +123,40 @@ pub extern "C" fn rustolia_live_mend(id: i32, slot: i32, value: i32) -> i32 {
             let live = live_access()?;
             let index = live.players.mending_slot(id, u32::try_from(value).ok()?)?;
             let item = live.players.details(id)?.inventory[index].clone()?;
-            MENDS.with_borrow_mut(|pending| pending.push((id, index, item)));
+            MENDS.with_borrow_mut(|pending| pending.push(PendingMend { owner: id, slot: index, item, replacement: Vec::new() }));
             return i32::try_from(index).ok();
         }
-        let (owner, index, item) = MENDS.with_borrow_mut(Vec::pop)?;
-        if id != owner || usize::try_from(slot).ok()? != index {
+        // The host streams the length-delimited stack through the existing
+        // primitive ABI. The negative slot records the word's byte count.
+        if (-6..=-3).contains(&slot) {
+            return MENDS.with_borrow_mut(|pending| {
+                let mend = pending.last_mut().filter(|mend| mend.owner == id)?;
+                let bytes = &value.to_be_bytes()[..(-slot - 2) as usize];
+                if mend.replacement.len() + bytes.len() > LIMIT {
+                    return None;
+                }
+                mend.replacement.extend_from_slice(bytes);
+                Some(1)
+            });
+        }
+        let mend = MENDS.with_borrow_mut(|pending| {
+            (pending.last()?.owner == id).then(|| pending.pop()).flatten()
+        })?;
+        if usize::try_from(slot).ok()? != mend.slot {
             return None;
         }
         let live = live_access()?;
+        let replacement = if mend.replacement.is_empty() {
+            None
+        } else {
+            Some(rustolia::menu::read_plugin_stacks(&mend.replacement, 1, &live.registry).ok()?.pop()?)
+        };
         Some(i32::from(live.players.apply_mending(
             id,
-            index,
-            &item,
+            mend.slot,
+            &mend.item,
             value,
+            replacement,
             &live.registry,
         )))
     })

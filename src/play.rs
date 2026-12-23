@@ -51,7 +51,7 @@ pub use events::{
 pub use events::{AdvancementDecision, AdvancementEvents, StatisticEvents, statistic_event_needed};
 pub use events::{AnvilDamageEvent, AnvilDamageEvents};
 pub use events::{
-    ArmorStandEvent, ArmorStandEvents, BellEvent, BellEvents, StandCause, StandTarget,
+    ArmorStandEvent, ArmorStandEvents, StandDeath, BellEvent, BellEvents, StandCause, StandTarget,
 };
 pub use events::{
     ArrowEvent, ArrowEvents, ArrowPickupEvent, ArrowPickupEvents, FireballPrimeEvents,

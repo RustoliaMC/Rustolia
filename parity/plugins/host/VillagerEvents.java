@@ -118,16 +118,27 @@ final class VillagerEvents {
             if (action == 0) {
                 var event = new VillagerAcquireTradeEvent(villager, offer);
                 host.manager.callEvent(event);
-                return event.isCancelled() || !unchanged(before, event.getRecipe()) ? "cancel" : "trade 3";
+                return event.isCancelled() ? "cancel" : tradeReply(3, event.getRecipe(), false);
             }
             if (action != 1 || player == null) return "cancel";
             var event = new PlayerTradeEvent(player, villager, offer, true, true);
             host.manager.callEvent(event);
-            if (event.isCancelled() || !unchanged(before, event.getTrade())) return "cancel";
-            return "trade " + ((event.willIncreaseTradeUses() ? 1 : 0) | (event.isRewardingExp() ? 2 : 0));
+            if (event.isCancelled()) return "cancel";
+            int flags = (event.willIncreaseTradeUses() ? 1 : 0) | (event.isRewardingExp() ? 2 : 0);
+            return tradeReply(flags, event.getTrade(), event.getTrade() != offer);
         } finally {
             MobSnapshot.current.remove();
             input.release();
+        }
+    }
+
+    static String tradeReply(int flags, MerchantRecipe recipe, boolean replacement) {
+        var output = Unpooled.buffer(128, MAX_TRADE_BYTES);
+        try {
+            TradeSelection.writeOffer(output, recipe);
+            return "trade " + (flags | (replacement ? 8 : 0)) + "|" + io.netty.buffer.ByteBufUtil.hexDump(output);
+        } finally {
+            output.release();
         }
     }
 

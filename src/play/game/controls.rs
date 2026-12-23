@@ -788,6 +788,11 @@ pub struct ControlReply {
     pub death: Option<Box<PlayerDeath>>,
     /// Pickup cooldown, repair amount for Mend, or credited points.
     pub experience: Option<i32>,
+    /// Value and count of the orb at the end of the callback.
+    pub orb_reward: Option<(i32, i32)>,
+    /// The callback's item edit, including an explicitly emptied stack.
+    pub mend_item: Option<Option<Item>>,
+
     /// An explicitly replaced item on a player throw or pickup.
     pub ground_item: Option<Item>,
     pub ground_pickup: crate::drops::PickupEdits,

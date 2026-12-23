@@ -295,6 +295,15 @@ impl Orb {
     pub fn value(&self) -> i32 {
         self.value
     }
+    pub(crate) fn set_reward(&mut self, (value, count): (i32, i32)) {
+        self.value = value;
+        self.count = count;
+    }
+
+    pub(crate) fn collect_unit(&mut self) {
+        self.count = self.count.saturating_sub(1);
+    }
+
     pub fn count(&self) -> i32 {
         self.count
     }
@@ -519,7 +528,7 @@ impl Orb {
             return 0;
         }
         *delay = if settings.fast_orbs { 0 } else { 2 };
-        self.count -= 1;
+        self.collect_unit();
         self.value
     }
 
@@ -545,10 +554,11 @@ impl Orb {
         let mut orb = Self::new(
             id,
             record.uuid,
-            value,
+            value.max(1),
             record.pose.pos,
             record.pose.loaded_motion(),
         )?;
+        orb.value = value;
         orb.pose.grounded = record.pose.grounded;
         orb.pose.rotation = record.pose.rotation;
         orb.health = short("Health", 5)?;
@@ -584,6 +594,11 @@ impl Orb {
         if self.is_removed() {
             return Err(invalid("cannot save a removed orb"));
         }
+        self.snapshot_nbt()
+    }
+
+    /// The owner may still be processing a pickup when a plugin sets count to zero.
+    pub fn snapshot_nbt(&self) -> io::Result<Compound> {
         let mut root = self.source.as_deref().cloned().unwrap_or_default();
         self.scoreboard_tags.write(&mut root);
         let base = EntityRecord::create("minecraft:experience_orb", self.uuid, self.pose)?;

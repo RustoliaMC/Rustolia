@@ -180,25 +180,39 @@ pub(super) fn trade(callback: Dispatch) -> rustolia::play::TradeEvents {
             return None;
         }
         let decision = frame.event_reply(&live.players, callback, event.player, 154, data)?;
-        let (decision, offers) = decision.split_once('|').map_or((decision.as_str(), None), |(decision, offers)| {
-            (decision, Some(offers))
-        });
-        let decision = decision.strip_prefix("trade ")?;
-        let (flags, edits) = decision.split_once(' ').unwrap_or((decision, ""));
-        let flags = flags.parse::<u8>().ok()?;
-        if flags > 4 || (event.action != 2 && (flags > 3 || !edits.is_empty() || offers.is_some())) {
-            return None;
+        trade_reply(&decision, event.action, &live.registry)
+    })
+}
+
+fn trade_reply(
+    decision: &str,
+    action: u8,
+    registry: &rustolia::registry::RegistrySnapshot,
+) -> Option<rustolia::play::TradeReply> {
+    let (decision, offers) = decision.split_once('|').map_or((decision, None), |(decision, offers)| {
+        (decision, Some(offers))
+    });
+    let decision = decision.strip_prefix("trade ")?;
+    let (flags, edits) = decision.split_once(' ').unwrap_or((decision, ""));
+    let flags = flags.parse::<u8>().ok()?;
+    let (recipe, offers) = match action {
+        0 | 1 if edits.is_empty() && flags & !11 == 0 && (action == 1 || flags & 8 == 0) => {
+            (Some((read_offer(offers?, registry)?, flags & 8 != 0)), None)
         }
-        let offers = offers.map(|offers| {
-            offers.split_ascii_whitespace().map(|word| read_offer(word, &live.registry)).collect::<Option<Vec<_>>>()
-        });
-        Some(rustolia::play::TradeReply {
-            increase_uses: flags & 1 != 0,
-            reward_exp: flags & 2 != 0,
-            selection_cancelled: flags == 4,
-            menu: super::repairs::menu_edits(&live.registry, edits)?,
-            offers: match offers { Some(offers) => Some(offers?), None => None },
-        })
+        2 if flags <= 4 => (None, offers),
+        3 if flags <= 3 && edits.is_empty() && offers.is_none() => (None, None),
+        _ => return None,
+    };
+    let offers = offers.map(|offers| {
+        offers.split_ascii_whitespace().map(|word| read_offer(word, registry)).collect::<Option<Vec<_>>>()
+    });
+    Some(rustolia::play::TradeReply {
+        increase_uses: flags & 1 != 0,
+        reward_exp: flags & 2 != 0,
+        selection_cancelled: flags == 4,
+        recipe,
+        menu: super::repairs::menu_edits(registry, edits)?,
+        offers: match offers { Some(offers) => Some(offers?), None => None },
     })
 }
 
@@ -284,4 +298,46 @@ pub(super) fn barter(callback: Dispatch) -> rustolia::play::PiglinBarterEvents {
         let reply = frame.event_reply(&live.players, callback, -1, 209, data)?;
         super::trial::item_edits(&live, event.outcome, &reply, 256)
     })
+}
+
+#[test]
+fn acquire_and_purchase_decode_the_final_recipe_independently_of_flags() -> std::io::Result<()> {
+    fn put_varint(output: &mut Vec<u8>, mut value: u32) {
+        while value >= 128 {
+            output.push((value as u8) | 128);
+            value >>= 7;
+        }
+        output.push(value as u8);
+    }
+    let registry = rustolia::registry::RegistrySnapshot::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rustolia::registry::VANILLA_SNAPSHOT),
+    )?;
+    let mut data = Vec::new();
+    for value in [3i32, 11, 17, 2, -4] {
+        data.extend(value.to_be_bytes());
+    }
+    data.extend(0.5f32.to_be_bytes());
+    data.push(2);
+    for (name, count) in [("minecraft:emerald", 4), ("minecraft:gold_ingot", 1), ("minecraft:apple", 3)] {
+        let mut item = vec![count];
+        put_varint(&mut item, registry.id("minecraft:item", name).unwrap());
+        item.extend([0, 0]);
+        put_varint(&mut data, item.len().try_into().unwrap());
+        data.extend(item);
+    }
+    let hex = data.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let acquisition = trade_reply(&format!("trade 3|{hex}"), 0, &registry).unwrap();
+    let purchase = trade_reply(&format!("trade 9|{hex}"), 1, &registry).unwrap();
+    assert!(purchase.increase_uses && !purchase.reward_exp);
+    let (offer, replacement) = purchase.recipe.unwrap();
+    assert!(replacement);
+    assert_eq!(acquisition.recipe, Some((offer.clone(), false)));
+    assert_eq!((offer.uses, offer.max_uses, offer.xp, offer.demand, offer.special), (3, 11, 17, 2, -4));
+    assert_eq!((offer.buy.count, offer.buy_b.as_ref().unwrap().id.as_str(), offer.sell.count), (4, "minecraft:gold_ingot", 3));
+    assert!(offer.ignore_discounts && !offer.reward_exp);
+    assert!(trade_reply("cancel", 0, &registry).is_none());
+    assert!(trade_reply("cancel", 1, &registry).is_none());
+    Ok(())
 }

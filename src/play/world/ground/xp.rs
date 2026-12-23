@@ -11,12 +11,18 @@ pub(in crate::play::world) struct BreedingReward {
     pub breeder: Option<[u8; 16]>,
 }
 
-#[derive(Default)]
-pub(in crate::play) struct CollectedExperience {
+pub(in crate::play) struct CollectedExperience<T> {
     pub points: i32,
     pub delay: i32,
-    pub source: Option<Box<Orb>>,
+    pub collected: bool,
+    pub after: Option<T>,
     pub messages: Vec<String>,
+}
+
+impl<T> Default for CollectedExperience<T> {
+    fn default() -> Self {
+        Self { points: 0, delay: 0, collected: false, after: None, messages: Vec::new() }
+    }
 }
 
 pub(super) fn nearby(chunks: &Chunks, center: ChunkPos) -> impl Iterator<Item = ChunkPos> + '_ {
@@ -55,6 +61,10 @@ impl Ground {
     }
 
     pub(in crate::play::world) fn publish_trade_orbs(&self, batch: Vec<Orb>) {
+        self.publish_prepared_orbs(batch);
+    }
+
+    pub(in crate::play::world) fn publish_prepared_orbs(&self, batch: Vec<Orb>) {
         if batch.is_empty() {
             return;
         }
@@ -62,6 +72,33 @@ impl Ground {
         for orb in batch {
             state.add_orb(orb);
         }
+    }
+
+    pub(in crate::play::world) fn prepare_stand_experience(
+        &self,
+        chunks: &Chunks,
+        pos: [f64; 3],
+        experience: i32,
+        source: [u8; 16],
+    ) -> io::Result<Vec<Orb>> {
+        if experience <= 0 {
+            return Ok(Vec::new());
+        }
+        let mut rng = reward_random()?;
+        let origin = OrbOrigin::EnvironmentalDeath(source);
+        let settings = self.orb_rules();
+        let mut batch = Vec::new();
+        for value in split(experience, &settings) {
+            if Orb::merge_award(&mut batch, pos, value, &settings, &mut rng) {
+                continue;
+            }
+            let orb = self.fresh_orb(chunks, value, pos, [0.; 3], origin, &mut rng)?;
+            if !self.can_store(chunks, orb.chunk()) {
+                return Err(invalid("armor stand XP outside loaded region"));
+            }
+            batch.push(orb);
+        }
+        Ok(batch)
     }
 
     pub(in crate::play::world) fn award(
@@ -481,14 +518,15 @@ impl Ground {
     }
 
     // Player.aiStep chooses one random touching orb each tick.
-    fn collect_orb(
+    fn collect_orb<T>(
         &self,
         chunks: &Chunks,
         center: ChunkPos,
         player: i32,
         area: PickupArea,
         controls: Option<&PlayerControls>,
-        claim: &Claim<CollectedExperience>,
+        finish: impl FnOnce(&mut Orb, i32, &mut Vec<String>, &RegistrySnapshot) -> io::Result<(i32, T)>,
+        claim: &Claim<CollectedExperience<T>>,
     ) -> io::Result<()> {
         use crate::random::RandomSource;
         let mut result = CollectedExperience::default();
@@ -513,20 +551,31 @@ impl Ground {
         let candidate = touching[rng.next_bounded(touching.len() as i32) as usize].clone();
         let cell = candidate.chunk();
         drop(lists);
-        let mut cooldown = None;
+        let mut orb = candidate.clone();
+        let mut cancelled = false;
+        let mut cooldown = if self.orb_rules().fast_orbs { 0 } else { 2 };
         if let Some(listener) = controls {
             let reply = listener(
                 player,
                 PlayerControl::PickupExperience {
                     orb: Box::new(candidate.clone()),
-                    cooldown: if self.orb_rules().fast_orbs { 0 } else { 2 },
+                    cooldown,
                 },
             );
             result.messages = reply.messages;
-            if reply.cancelled {
-                return claim.respond(result);
+            cancelled = reply.cancelled;
+            cooldown = reply.experience.unwrap_or(cooldown).max(0);
+            if let Some(reward) = reply.orb_reward {
+                orb.set_reward(reward);
             }
-            cooldown = reply.experience;
+        }
+        if !cancelled {
+            let (points, after) = finish(&mut orb, cooldown, &mut result.messages, &self.registry)?;
+            result.points = points;
+            result.delay = cooldown;
+            result.collected = true;
+            result.after = Some(after);
+            orb.collect_unit();
         }
         claim.commit(|| {
             let mut state = self.state.lock().unwrap();
@@ -534,28 +583,22 @@ impl Ground {
                 let index = list.iter().position(|orb| orb == &candidate)?;
                 Some((list, index))
             }) else {
-                return Ok(result);
+                return Ok(CollectedExperience { messages: result.messages, ..Default::default() });
             };
             let list = Arc::make_mut(list);
-            let orb = &mut list[index];
             let id = orb.id();
-            let mut delay = 0;
-            let points = orb.pickup_in(area, &mut delay, &self.orb_rules());
             if orb.is_removed() {
                 list.remove(index);
                 if list.is_empty() {
                     state.orbs.remove(&cell);
                 }
                 state.slices.remove(id);
+            } else {
+                list[index] = orb;
             }
-            if points > 0 {
+            if result.collected {
                 state.take(id, player, 1);
-                if controls.is_some() {
-                    result.source = Some(Box::new(candidate));
-                }
             }
-            result.points = points;
-            result.delay = cooldown.unwrap_or(delay).max(0);
             Ok(result)
         })
     }
@@ -609,18 +652,30 @@ impl World {
             pos: None,
         }
     }
+    #[cfg(test)]
     pub(in crate::play) fn pick_up_experience(
         &self,
         view: &View,
         slot: &roster::Slot,
         area: PickupArea,
         controls: Option<&PlayerControls>,
-    ) -> io::Result<CollectedExperience> {
+    ) -> io::Result<CollectedExperience<()>> {
+        self.collect_experience(view, slot, area, controls, |orb, _, _, _| Ok((orb.value(), ())))
+    }
+
+    pub(in crate::play) fn collect_experience<T: Send + 'static>(
+        &self,
+        view: &View,
+        slot: &roster::Slot,
+        area: PickupArea,
+        controls: Option<&PlayerControls>,
+        finish: impl FnOnce(&mut Orb, i32, &mut Vec<String>, &RegistrySnapshot) -> io::Result<(i32, T)> + Send + 'static,
+    ) -> io::Result<CollectedExperience<T>> {
         let id = slot.id;
         let center = view.center;
         let controls = controls.cloned();
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
-            ground.collect_orb(chunks, center, id, area, controls.as_ref(), claim)
+            ground.collect_orb(chunks, center, id, area, controls.as_ref(), finish, claim)
         })
     }
 }
@@ -692,7 +747,7 @@ mod tests {
                             }
                         }
                     }
-                    ground.publish_trade_orbs(orbs);
+                    ground.publish_prepared_orbs(orbs);
                     if fast_orbs {
                         tick()?;
                     }
@@ -898,13 +953,13 @@ mod tests {
                 let area = PickupArea::new(crate::registry::CollisionBox::standing(pos));
                 let collect = |controls| {
                     let claim = Claim::new(None);
-                    let status = ground.collect_orb(chunks, CENTER, 7, area, controls, &claim);
+                    let status = ground.collect_orb(chunks, CENTER, 7, area, controls, |orb, _, _, _| Ok((orb.value(), ())), &claim);
                     claim.finish(status).unwrap()
                 };
                 let rejected = collect(Some(&veto));
                 assert_eq!((rejected.points, rejected.delay), (0, 0));
                 assert_eq!(rejected.messages, ["denied"]);
-                assert!(rejected.source.is_none());
+                assert!(!rejected.collected);
                 let unchanged = ground.snapshot(CENTER, 0);
                 assert_eq!(unchanged.orbs, before.orbs);
                 assert_eq!(unchanged.sequence, before.sequence);
@@ -1028,6 +1083,47 @@ fn ground_seam_arrivals_append_and_then_sleep() -> io::Result<()> {
         let state = ground.state.lock().unwrap();
         assert!(Arc::ptr_eq(&drops, &state.items[&east]));
         assert!(Arc::ptr_eq(&orbs, &state.orbs[&east]));
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn pickup_uses_the_edited_value_and_decrements_the_final_count() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (world, executor) = World::open(root.path(), TickRate::default())?;
+    world.install_ground(root.path(), registry, DropSettings::default(), OrbSettings::default())?;
+    let center = ChunkPos::new(2, 2);
+    let (_view, _) = world.watch(center)?;
+    let ground = world.ground.clone();
+    world.call(center, move |chunks| -> io::Result<()> {
+        let ground = ground.get().unwrap();
+        let pos = [40.5, 64., 40.5];
+        ground.award(chunks, pos, &[7], OrbOrigin::Furnace(None))?;
+        let listener: PlayerControls = Arc::new(|_, event| {
+            let PlayerControl::PickupExperience { orb, .. } = event else { panic!("expected orb pickup") };
+            assert_eq!((orb.value(), orb.count()), (7, 1));
+            ControlReply { experience: Some(4), orb_reward: Some((12, 3)), ..Default::default() }
+        });
+        let claim = Claim::new(None);
+        let status = ground.collect_orb(
+            chunks, center, 42, PickupArea::new(crate::registry::CollisionBox::standing(pos)), Some(&listener),
+            |orb, delay, _, _| {
+                assert_eq!((orb.value(), orb.count(), delay), (12, 3, 4));
+                orb.set_reward((21, 5));
+                Ok((12, ()))
+            },
+            &claim,
+        );
+        let result = claim.finish(status)?;
+        assert_eq!((result.points, result.delay), (12, 4));
+        let after = ground.snapshot(center, 0);
+        let orb = after.orbs.values().next().unwrap();
+        assert_eq!((orb.value(), orb.count()), (21, 4));
+        assert_eq!(after.collected, [(orb.id(), 42, 1)]);
         Ok(())
     })??;
     executor.shutdown().unwrap();

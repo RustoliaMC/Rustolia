@@ -642,7 +642,7 @@ pub(super) fn exchange_bytes(
         2 | 5 => COMMAND_BYTES,
         27 => 8192,
         16
-        | 24
+        | 23..=24
         | 28
         | 31
         | 39
@@ -708,7 +708,7 @@ pub(super) fn exchange_bytes(
         121 => crate::live::explosion::MAX_INPUT + 66, // Creeper, radius, decay and bounded cells.
         156 => 89 + 6 * 257,
         65 => 9 + 195 + 6 * 257, // Source, proposal and up to 256 suspended/visible layers.
-        18 | 23 | 25 | 26 | 36 | 44 | 45 | 61 | 158 => 8192,
+        18 | 25 | 26 | 36 | 44 | 45 | 61 | 158 => 8192,
         _ => 1024,
     };
     // A plugin can revoke an advancement from another synchronous event.
@@ -735,8 +735,8 @@ pub(super) fn exchange_bytes(
                 },
         menu_reply_limit: if matches!(kind, 12 | 19 | 39 | 139 | 212) {
             4 * crate::api_bridge::menus::LIMIT + 32 // Two hex-encoded stacks and decision tokens.
-        } else if matches!(kind, 93 | 154 | 187) {
-            524288
+        } else if matches!(kind, 23 | 93 | 150 | 154 | 187) {
+            2 * 256 * 1024 + 64
         } else if kind == 265 && input.first() == Some(&6) {
             256 * 1024
         } else {

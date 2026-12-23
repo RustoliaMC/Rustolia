@@ -474,9 +474,19 @@ final class PlayerInventoryView {
             int repair = Math.min(possible, stack.getDamageValue());
             int cost = repair > 0 ? repair * amount / possible : possible;
             var change = ExperienceEvents.pluginMend(player, stack, slot, amount, repair, cost);
-            if (change == null) return amount;
+            if (change.cancelled() && change.item() == null) return amount;
+            if (change.item() != null) {
+                var bytes = ByteBuffer.wrap(stackPayload(change.item()));
+                while (bytes.remaining() >= Integer.BYTES) {
+                    if ((int) mend.invokeExact(id, -6, bytes.getInt()) != 1) return amount;
+                }
+                int tail = bytes.remaining(), word = 0;
+                for (int i = 0; i < tail; i++) word |= Byte.toUnsignedInt(bytes.get()) << (24 - 8 * i);
+                if (tail != 0 && (int) mend.invokeExact(id, -2 - tail, word) != 1) return amount;
+            }
             finish = true;
-            return (int) mend.invokeExact(id, slot, change.intValue()) == 1 ? amount - cost : amount;
+            int applied = (int) mend.invokeExact(id, slot, change.cancelled() ? 0 : change.repair());
+            return applied == 1 && !change.cancelled() ? amount - cost : amount;
         } finally {
             if (!finish) {
                 int discarded = (int) mend.invokeExact(id, -2, 0);

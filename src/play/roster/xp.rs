@@ -62,7 +62,7 @@ impl ExperienceEdit {
 pub(super) struct Mend {
     slot: usize,
     before: Item,
-    after: Item,
+    after: Option<Item>,
 }
 
 impl Mend {
@@ -71,7 +71,7 @@ impl Mend {
         if slot.as_ref() != Some(&self.before) {
             return false;
         }
-        *slot = Some(self.after.clone());
+        *slot = self.after.clone();
         true
     }
 }
@@ -115,6 +115,7 @@ impl PlayerEntities {
         index: usize,
         expected: &Item,
         repair: i32,
+        replacement: Option<Option<Item>>,
         registry: &RegistrySnapshot,
     ) -> bool {
         if !self.owns_entity(id)
@@ -130,11 +131,10 @@ impl PlayerEntities {
         if !meta.enabled || expected.count != 1 || expected.damage() > meta.max_damage {
             return false;
         }
-        let after = (expected.damage() as i32)
-            .wrapping_sub(repair)
-            .clamp(0, meta.max_damage as i32);
-        let mut updated = expected.clone();
-        if updated.set_damage(after as u32).is_err() {
+        let mut updated = replacement.unwrap_or_else(|| Some(expected.clone()));
+        if let Some(item) = &mut updated
+            && crate::enchantments::repair_stack(item, repair, registry).is_err()
+        {
             return false;
         }
         let Some(staged) = self.staged(id) else {

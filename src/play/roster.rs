@@ -3409,7 +3409,16 @@ impl Slot {
     }
 
     pub fn refresh_details(&self, source: DetailSource<'_>) {
-        let mut staged = self.staged.lock().unwrap();
+        Self::project_details(&self.staged, source);
+    }
+
+    pub fn detail_publisher(&self) -> impl for<'a> Fn(DetailSource<'a>) + Send + use<> {
+        let staged = self.staged.clone();
+        move |source| Self::project_details(&staged, source)
+    }
+
+    fn project_details(staged: &Mutex<Option<Staged>>, source: DetailSource<'_>) {
+        let mut staged = staged.lock().unwrap();
         if let Some(current) = staged.as_mut() {
             let mut details = source.snapshot(current.details.take());
             for batch in &current.inventory_batches {

@@ -1,6 +1,7 @@
 //! ArmorStandItem uses the unadjusted destination for the collision test,
 //! then EntityType.getYOffset sweeps from one block up to one block down.
 use super::*;
+use super::use_stand::StandRewards;
 use crate::drops::motion::{Blocks, bounded_motion};
 use crate::physics::collide;
 
@@ -197,7 +198,7 @@ impl Simulation {
             {
                 continue;
             }
-            let mut drops = Vec::new();
+            let mut drops = StandRewards::default();
             let mut departures = Vec::new();
             let residents = stands.len();
             for stand in &mut stands {
@@ -276,9 +277,7 @@ impl Simulation {
                 all.insert(key, stands);
             }
             drop(all);
-            if !drops.is_empty() {
-                ground.publish(drops);
-            }
+            drops.publish(ground);
         }
         Ok(())
     }
@@ -310,5 +309,49 @@ fn armor_stand_honey_slide_uses_post_travel_velocity() -> io::Result<()> {
     assert_eq!(motion[1], -0.13 * f64::from(0.98_f32));
     assert!(motion[2] > 0. && motion[2] < 0.02);
     drop(view);
+    host.shutdown()
+}
+
+#[test]
+fn armor_stand_destruction_commits_replacement_drops_and_experience() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = crate::play::PlaySettings {
+        armor_stand_events: Some(Arc::new(|event| {
+            if let Some(death) = event.death {
+                death.drops = vec![Item::new("diamond", 2).unwrap()];
+                death.experience = 7;
+            }
+            true
+        })),
+        ..Default::default()
+    };
+    let host = crate::play::LocalServer::with_settings(root.path(), 0, registry, settings)?;
+    let key = ChunkPos::new(2, 2);
+    let (_view, _) = host.world.watch(key)?;
+    let simulation = host.world.mobs.clone();
+    let ground = host.world.ground.clone();
+    let live = host.world.live.clone();
+    let stand_id = host.world.call(key, move |chunks| -> io::Result<i32> {
+        let sim = simulation.get().unwrap();
+        let mut stand = ArmorStand::new(
+            sim.allocate()?,
+            EntityPose { pos: [40.5, 80., 40.5], ..Default::default() },
+        )?;
+        stand.health = 1.;
+        stand.fire_ticks = 20;
+        stand.appearance.no_gravity = true;
+        Arc::make_mut(&mut stand.equipment)[0] = Some(Item::new("iron_pickaxe", 1)?);
+        let id = stand.id;
+        sim.stands.lock().unwrap().entry(key).or_default().push(stand);
+        sim.tick_stands(chunks, &live, ground.get().unwrap())?;
+        assert!(sim.stand(key, id).is_none());
+        Ok(id)
+    })??;
+    let drops = host.world.drops(key, 0);
+    let items = drops.items.values().filter_map(|drop| drop.item()).cloned().collect::<Vec<_>>();
+    assert_eq!(items, [Item::new("diamond", 2)?]);
+    assert_eq!(drops.orbs.values().map(|orb| orb.value() * orb.count()).sum::<i32>(), 7);
+    assert!(!drops.orbs.contains_key(&stand_id));
     host.shutdown()
 }

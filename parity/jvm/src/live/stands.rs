@@ -5,7 +5,7 @@ use rustolia::player_data::StandAppearance;
 use std::sync::Arc;
 
 pub(super) fn provider(callback: Dispatch) -> ArmorStandEvents {
-    Arc::new(move |event| {
+    Arc::new(move |mut event| {
         let Some(reply) = dispatch(callback, &event) else {
             return false;
         };
@@ -29,8 +29,28 @@ pub(super) fn provider(callback: Dispatch) -> ArmorStandEvents {
             *duration = value;
             return true;
         }
+        if let Some(death) = event.death.take() {
+            let Some(live) = live_access() else {
+                return false;
+            };
+            let Some(result) = death_reply(&reply, &live.registry) else {
+                return false;
+            };
+            *death = result;
+            return true;
+        }
         reply == "allow"
     })
+}
+
+fn death_reply(reply: &str, registry: &rustolia::registry::RegistrySnapshot) -> Option<rustolia::play::StandDeath> {
+    let mut fields = reply.strip_prefix("death ")?.splitn(3, ' ');
+    let experience = fields.next()?.parse().ok()?;
+    let count = fields.next()?.parse::<usize>().ok().filter(|&count| count <= 256)?;
+    let data = crate::commands::decode_hex_bounded(fields.next()?, 256 * 1024)?;
+    let drops = rustolia::menu::read_plugin_stacks(&data, count, registry).ok()?
+        .into_iter().collect::<Option<Vec<_>>>()?;
+    Some(rustolia::play::StandDeath { drops, experience })
 }
 
 fn read_appearance(payload: &str) -> Option<StandAppearance> {
@@ -73,7 +93,8 @@ pub(super) fn write_appearance(data: &mut Vec<u8>, appearance: &StandAppearance)
 fn dispatch(callback: Dispatch, event: &ArmorStandEvent<'_>) -> Option<String> {
     let live = live_access()?;
     let frame = Frame::local(&live, &event.owner, event.chunk.clone())?;
-    if !event.owner.owns(event.pose.chunk()) || event.drops.len() > 7 {
+    let drops = event.death.as_deref().map_or(&[][..], |death| death.drops.as_slice());
+    if !event.owner.owns(event.pose.chunk()) || drops.len() > 7 {
         return None;
     }
     if matches!(event.cause, StandCause::Player) {
@@ -172,9 +193,25 @@ fn dispatch(callback: Dispatch, event: &ArmorStandEvent<'_>) -> Option<String> {
     {
         rustolia::menu::write_stack(&mut data, &live.registry, item.as_ref()).ok()?;
     }
-    data.push(event.drops.len() as u8);
-    for item in &event.drops {
+    data.push(drops.len() as u8);
+    for item in drops {
         rustolia::menu::write_stack(&mut data, &live.registry, Some(item)).ok()?;
     }
     frame.event_reply(&live.players, callback, event.player, 150, data)
+}
+
+#[test]
+fn stand_death_reply_preserves_empty_drops_replacements_and_xp() -> std::io::Result<()> {
+    let registry = rustolia::registry::RegistrySnapshot::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rustolia::registry::VANILLA_SNAPSHOT),
+    )?;
+    assert!(death_reply("cancel", &registry).is_none());
+    let empty = death_reply("death 17 0 ", &registry).unwrap();
+    assert!(empty.drops.is_empty());
+    assert_eq!(empty.experience, 17);
+    assert!(death_reply("death 17 1 ", &registry).is_none());
+    assert!(death_reply("death 17 0 00", &registry).is_none());
+    Ok(())
 }

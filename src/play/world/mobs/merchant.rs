@@ -7,7 +7,7 @@ use crate::play::events::{TradeAction, TradeOutcome};
 use crate::play::{TradeEvent, TradeReply};
 use crate::random::RandomSource;
 use crate::trading::{Customer, Offer};
-use TradeOutcome::{Rejected, Selected, Stock, Unhappy};
+use TradeOutcome::{Purchased, Rejected, Selected, Stock, Unhappy};
 
 fn reaches_next(level: i32, xp: i32) -> bool {
     [0, 10, 70, 150, 250]
@@ -142,11 +142,13 @@ impl Simulation {
         })
     }
 
-    fn add_trades(&self, mob: &mut Mob, chunks: &Chunks, player: i32, mut offers: Vec<Offer>) {
+    fn add_trades(&self, mob: &mut Mob, chunks: &Chunks, player: i32, offers: Vec<Offer>) {
         // A veto doesn't cause another draw from the remaining holders.
-        offers.retain(|offer| {
-            self.trade_event(mob, chunks, player, 0, offer, None)
-                .is_some()
+        let offers = offers.into_iter().filter_map(|offer| {
+            let reply = self.trade_event(mob, chunks, player, 0, &offer, None)?;
+            let offer = reply.recipe.map_or(offer, |(recipe, _)| recipe);
+            offer.validate(&self.registry).ok()?;
+            Some(offer)
         });
         let mut all = mob
             .villager
@@ -273,25 +275,22 @@ impl World {
                             mob.villager.reputation(profile)
                         };
                         let stock = mob.villager.trades.offers.clone().unwrap();
-                        Stock(
-                            Box::new(Merchant {
-                                entity: id,
-                                uuid: mob.uuid,
-                                wandering,
+                        Stock(Box::new(Merchant {
+                            entity: id,
+                            uuid: mob.uuid,
+                            wandering,
+                            reputation,
+                            profession: mob.villager.profession,
+                            level: mob.villager.level,
+                            xp: mob.villager.xp,
+                            offers: Merchant::prices(
+                                &stock,
                                 reputation,
-                                profession: mob.villager.profession,
-                                level: mob.villager.level,
-                                xp: mob.villager.xp,
-                                offers: Merchant::prices(
-                                    &stock,
-                                    reputation,
-                                    if wandering { 0 } else { hero },
-                                ),
-                                stock,
-                                customer,
-                            }),
-                            0,
-                        )
+                                if wandering { 0 } else { hero },
+                            ),
+                            stock,
+                            customer,
+                        }))
                     }
                 }
                 TradeAction::Feedback { merchant, ready } => {
@@ -339,6 +338,7 @@ impl World {
                 TradeAction::Buy {
                     mut merchant,
                     indices,
+                    mut payment,
                     hero,
                 } => {
                     if !current(&merchant, &mob, player, profile)
@@ -362,35 +362,40 @@ impl World {
                         else {
                             break;
                         };
-                        if offer.exhausted() {
+                        let mut priced = offer.clone();
+                        let current_price = &customer_prices[index];
+                        priced.special = current_price.special;
+                        if offer.exhausted() || priced.sell != shown.sell
+                            || priced.buy_b != current_price.buy_b
+                            || priced.cost(&sim.registry)? != current_price.cost(&sim.registry)?
+                        {
                             break;
                         }
-                        let mut priced = offer.clone();
-                        priced.special = customer_prices[index].special;
-                        if priced.special != shown.special
-                            && priced.cost(&sim.registry)?.count != shown.cost(&sim.registry)?.count
-                        {
-                            // A career change refreshed this price. Commit
-                            // only payments staged at their displayed cost.
+                        // A preceding purchase or career change can invalidate the staged input.
+                        let mut available = payment.clone();
+                        if !priced.take_payment(&mut available, &sim.registry)? {
                             break;
                         }
                         let Some(event) = sim.trade_event(&mob, chunks, player, 1, &priced, None)
                         else {
                             break;
                         };
-                        if event.increase_uses {
-                            Arc::make_mut(mob.villager.trades.offers.as_mut().unwrap())[index]
-                                .uses += 1;
+                        let Some((recipe, stock)) = settle_purchase(&priced, offer, &event, &mut payment, &sim.registry)? else {
+                            break;
+                        };
+                        if let Some(stock) = stock {
+                            Arc::make_mut(mob.villager.trades.offers.as_mut().unwrap())[index] = stock;
+                            Arc::make_mut(&mut customer_prices)[index] = recipe.clone();
                         }
                         if event.reward_exp && wandering {
                             // WanderingTrader.rewardTradeXp has no gossip,
                             // merchant XP, regeneration or profession levels.
-                            if priced.reward_exp {
+                            if recipe.reward_exp {
                                 awards.push(3 + rng.next_bounded(4));
                             }
                         } else if event.reward_exp {
                             let mut points = 3 + rng.next_bounded(4);
-                            mob.villager.xp = mob.villager.xp.wrapping_add(priced.xp);
+                            mob.villager.xp = mob.villager.xp.wrapping_add(recipe.xp);
                             mob.villager.trade_gossip(profile);
                             if reaches_next(mob.villager.level, mob.villager.xp) {
                                 mob.villager.level += 1;
@@ -413,7 +418,7 @@ impl World {
                                 )?;
                                 points += 5;
                             }
-                            if priced.reward_exp {
+                            if recipe.reward_exp {
                                 awards.push(points);
                             }
                         }
@@ -431,7 +436,7 @@ impl World {
                         new.special = old.special;
                     }
                     merchant.offers = visible.into();
-                    Stock(merchant, count)
+                    Purchased(merchant, count, payment)
                 }
             };
             let sound = cue.map(|cue| {
@@ -468,6 +473,78 @@ impl World {
             Ok(())
         })
     }
+}
+
+fn settle_purchase(
+    shown: &Offer,
+    stock: &Offer,
+    event: &TradeReply,
+    payment: &mut [Option<crate::player_data::Item>; 2],
+    registry: &RegistrySnapshot,
+) -> io::Result<Option<(Offer, Option<Offer>)>> {
+    let (mut recipe, replacement) = event.recipe.clone().unwrap_or_else(|| (shown.clone(), false));
+    if recipe.validate(registry).is_err() || !recipe.take_payment(payment, registry)? {
+        return Ok(None);
+    }
+    if event.increase_uses {
+        recipe.uses = recipe.uses.saturating_add(1);
+    }
+    // In-place edits update the live offer. A replacement from setTrade is
+    // used for this purchase only. The already-carried result stays as shown.
+    let stock = (!replacement).then(|| {
+        let mut updated = recipe.clone();
+        updated.special = recipe.special.wrapping_sub(shown.special.wrapping_sub(stock.special));
+        updated
+    });
+    Ok(Some((recipe, stock)))
+}
+
+#[test]
+fn purchase_uses_the_edited_recipe_and_keeps_flags_independent() -> io::Result<()> {
+    use crate::player_data::Item;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let stock = Offer {
+        buy: Item::new("emerald", 5)?,
+        buy_b: None,
+        sell: Item::new("apple", 1)?,
+        uses: 1,
+        max_uses: 9,
+        xp: 2,
+        multiplier: 0.,
+        demand: 0,
+        special: 0,
+        reward_exp: true,
+        ignore_discounts: false,
+    };
+    let mut shown = stock.clone();
+    shown.special = -1;
+    let mut edited = shown.clone();
+    edited.uses = 6;
+    edited.special = -3;
+    edited.xp = 15;
+    edited.sell = Item::new("gold_ingot", 2)?;
+    let mut inputs = [Some(Item::new("emerald", 6)?), None];
+    let reply = TradeReply {
+        recipe: Some((edited.clone(), false)),
+        reward_exp: true,
+        ..Default::default()
+    };
+    let (used, new_stock) = settle_purchase(&shown, &stock, &reply, &mut inputs, &registry)?.unwrap();
+    assert_eq!(inputs[0].as_ref().unwrap().count, 4);
+    assert_eq!(used, edited);
+    let new_stock = new_stock.unwrap();
+    assert_eq!((new_stock.uses, new_stock.special, new_stock.xp), (6, -2, 15));
+
+    let reply = TradeReply {
+        recipe: Some((edited, true)),
+        increase_uses: true,
+        ..Default::default()
+    };
+    let (used, replacement_stock) = settle_purchase(&shown, &stock, &reply, &mut inputs, &registry)?.unwrap();
+    assert_eq!(used.uses, 7);
+    assert!(replacement_stock.is_none());
+    assert_eq!(inputs[0].as_ref().unwrap().count, 2);
+    Ok(())
 }
 
 #[test]

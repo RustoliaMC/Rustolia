@@ -2,7 +2,7 @@
 //! and the separate, inactive enchantments on an enchanted book.
 pub mod command;
 mod mending;
-pub(crate) use mending::mend_with;
+pub(crate) use mending::{MendDecision, mend_with, repair_stack};
 pub use mending::{Mending, mend};
 mod passives;
 use crate::enchantment_system::{

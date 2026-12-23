@@ -164,27 +164,12 @@ impl Menu {
                 if hint > 0 && hint < offers.len() && hint != index {
                     continue;
                 }
-                if !matches_cost(&offer.buy, input) {
+                let Some(counts) = payment_counts(offer, input, self.top[1 - a].as_ref(), a, registry)? else {
                     continue;
-                }
-                let price = offer.cost(registry)?.count;
-                if input.count < price {
-                    continue;
-                }
-                let extra = match (&offer.buy_b, &self.top[1 - a]) {
-                    (None, None) => 0,
-                    (Some(cost), Some(held))
-                        if matches_cost(cost, held) && held.count >= cost.count =>
-                    {
-                        cost.count
-                    }
-                    _ => continue,
                 };
                 if offer.exhausted() {
                     break;
                 }
-                let mut counts = [price, extra];
-                counts.rotate_left(a);
                 return Ok(Some(Payment { index, counts }));
             }
         }
@@ -227,15 +212,7 @@ impl Menu {
             if !self.move_combined_output(output.clone(), inventory, click, registry, changes)? {
                 break;
             }
-            for (slot, cost) in self.top[..2].iter_mut().zip(payment.counts) {
-                if cost != 0 {
-                    let input = slot.as_mut().expect("checked payment");
-                    input.count -= cost;
-                    if input.count == 0 {
-                        *slot = None;
-                    }
-                }
-            }
+            debit(&mut self.top[..2], payment.counts);
             let shown = &mut self.merchant.as_mut().unwrap().merchant.offers;
             Arc::make_mut(shown)[payment.index].uses += 1;
             changes.traded.push(payment.index);
@@ -316,6 +293,56 @@ impl Menu {
             .filter(|&i| self.slot(i, inventory) != old.slot(i, &previous))
             .collect())
     }
+}
+
+impl Offer {
+    pub(crate) fn take_payment(&self, inputs: &mut [Option<Item>; 2], registry: &RegistrySnapshot) -> io::Result<bool> {
+        for a in 0..2 {
+            if let Some(first) = &inputs[a]
+                && let Some(counts) = payment_counts(self, first, inputs[1 - a].as_ref(), a, registry)?
+            {
+                debit(inputs, counts);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn debit(inputs: &mut [Option<Item>], counts: [u8; 2]) {
+    for (slot, cost) in inputs.iter_mut().zip(counts) {
+        if cost != 0 {
+            let input = slot.as_mut().expect("checked payment");
+            input.count -= cost;
+            if input.count == 0 {
+                *slot = None;
+            }
+        }
+    }
+}
+
+fn payment_counts(
+    offer: &Offer,
+    first: &Item,
+    second: Option<&Item>,
+    first_slot: usize,
+    registry: &RegistrySnapshot,
+) -> io::Result<Option<[u8; 2]>> {
+    if !matches_cost(&offer.buy, first) {
+        return Ok(None);
+    }
+    let price = offer.cost(registry)?.count;
+    if first.count < price {
+        return Ok(None);
+    }
+    let extra = match (&offer.buy_b, second) {
+        (None, None) => 0,
+        (Some(cost), Some(held)) if matches_cost(cost, held) && held.count >= cost.count => cost.count,
+        _ => return Ok(None),
+    };
+    let mut counts = [price, extra];
+    counts.rotate_left(first_slot);
+    Ok(Some(counts))
 }
 
 // ItemCost.test only checks the listed components. A renamed water bottle
