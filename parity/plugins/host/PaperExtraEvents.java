@@ -110,6 +110,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.DyeColor;
 import org.bukkit.GameRule;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.PortalType;
 import org.bukkit.World;
@@ -209,6 +210,9 @@ final class PaperExtraEvents {
                 case 14 -> listening(ExperienceOrbMergeEvent.getHandlerList());
                 case 15 -> listening(SheepDyeWoolEvent.getHandlerList());
                 case 16 -> listening(SheepRegrowWoolEvent.getHandlerList());
+                case 17 -> listening(PlayerToggleEntityAgeLockEvent.getHandlerList());
+                case 18 -> listening(EnderDragonChangePhaseEvent.getHandlerList());
+                case 19 -> listening(EnderDragonFireballHitEvent.getHandlerList());
                 default -> WorldLifecycleEvents.listeningSupplemental(subtype);
             };
             default -> false;
@@ -252,6 +256,9 @@ final class PaperExtraEvents {
                 case 9, 10, 11, 12, 13 -> dispatchPlayerDecision(host, level, id, subtype, input);
                 case 14 -> dispatchOrbMerge(host, level, input);
                 case 15, 16 -> dispatchSheepWool(host, level, id, subtype == 15, input);
+                case 17 -> dispatchAgeLock(host, level, id, input);
+                case 18 -> dispatchDragonPhase(host, level, input);
+                case 19 -> dispatchDragonFireballHit(host, level, input);
                 default -> WorldLifecycleEvents.dispatchSupplemental(host, level, id, subtype, input);
             };
             default -> null;
@@ -384,6 +391,115 @@ final class PaperExtraEvents {
             return event == null ? "allow" : decision(event);
         } finally {
             MobSnapshot.current.remove();
+            input.release();
+        }
+    }
+
+    private static String dispatchAgeLock(LiveHost host, RustWorld level, int id, ByteBuffer data) {
+        if (data.remaining() <= 6 + Integer.BYTES + MobSnapshot.LENGTH || MobSnapshot.current.get() != null
+                || !(level.liveEntity(id) instanceof Player player) || !host.ownsEntity(player)) return "cancel";
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data));
+        try {
+            int hand = input.readUnsignedByte(), proposed = input.readUnsignedByte(), age = input.readInt();
+            if (hand > 1 || proposed > 1) return "cancel";
+            var mob = MobSnapshot.effectActor(host, input, name -> switch (name) {
+                case "getAge" -> age;
+                case "getAgeLock" -> proposed == 0;
+                case "isAdult" -> age >= 0;
+                case "isBaby" -> age < 0;
+                default -> throw new UnsupportedOperationException(name);
+            });
+            if (mob.isDead() || mob.getWorld() != level.world) return "cancel";
+            byte[] stack = new byte[input.readableBytes()];
+            input.readBytes(stack);
+            var item = RustWorld.decodeStack(stack);
+            if (item.getType() != Material.GOLDEN_DANDELION) return "cancel";
+            if (mob instanceof org.bukkit.entity.Mob snapshot) MobSnapshot.current.set(snapshot);
+            var event = playerToggleEntityAgeLock(host.manager, player, mob, item,
+                hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND, proposed != 0);
+            return decision(event);
+        } finally {
+            MobSnapshot.current.remove();
+            input.release();
+        }
+    }
+
+    private static String dispatchDragonPhase(LiveHost host, RustWorld level, ByteBuffer data) {
+        if (data.remaining() != 2 + 3 * Integer.BYTES + MobSnapshot.LENGTH || MobSnapshot.current.get() != null) return null;
+        var phases = EnderDragon.Phase.values();
+        int previous = Byte.toUnsignedInt(data.get()), proposed = Byte.toUnsignedInt(data.get());
+        if (previous >= phases.length || proposed >= phases.length) return null;
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data));
+        try {
+            int chunkX = input.readInt(), chunkZ = input.readInt(), id = input.readInt();
+            var owned = new Location(level.world, (double) chunkX * 16, 0, (double) chunkZ * 16);
+            var dragon = MobSnapshot.dragonSnapshot(host, id, input, owned, phases[previous]);
+            if (dragon == null) return null;
+            MobSnapshot.current.set(dragon);
+            var event = enderDragonChangePhase(host.manager, dragon, phases[previous], phases[proposed]);
+            return event == null ? "allow" : event.isCancelled() ? "cancel" : "phase " + event.getNewPhase().ordinal();
+        } finally {
+            MobSnapshot.current.remove();
+            input.release();
+        }
+    }
+
+    private static String dispatchDragonFireballHit(LiveHost host, RustWorld level, ByteBuffer data) {
+        int minimum = 3 * Integer.BYTES + 6 * Long.BYTES + 9 * Double.BYTES + 2 * Float.BYTES
+            + Byte.BYTES + 2 * Short.BYTES;
+        if (data.remaining() < minimum || MobSnapshot.current.get() != null || CloudEvents.current.get() != null) return null;
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data));
+        try {
+            int id = input.readInt();
+            var uuid = input.readUUID();
+            int shooterId = input.readInt();
+            var owner = input.readUUID();
+            var at = new Location(level.world, input.readDouble(), input.readDouble(), input.readDouble());
+            var velocity = new Vector(input.readDouble(), input.readDouble(), input.readDouble());
+            at.setYaw(input.readFloat());
+            at.setPitch(input.readFloat());
+            int cloudId = input.readInt();
+            var cloudUuid = input.readUUID();
+            var cloudAt = new Location(level.world, input.readDouble(), input.readDouble(), input.readDouble());
+            at.checkFinite();
+            velocity.checkFinite();
+            cloudAt.checkFinite();
+            if (id <= 0 || cloudId <= 0 || cloudId == id
+                    || !host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)
+                    || !host.owns(level.world, cloudAt.getBlockX() >> 4, cloudAt.getBlockZ() >> 4)) return null;
+            int hasSource = input.readUnsignedByte();
+            if (hasSource > 1 || input.readableBytes() < 2 * Short.BYTES
+                    + hasSource * (Integer.BYTES + MobSnapshot.LENGTH)) return null;
+            LivingEntity source = hasSource == 1 ? MobSnapshot.effectActor(host, input, null) : null;
+            if (source != null && (source.getEntityId() != shooterId || !owner.equals(source.getUniqueId()))) return null;
+            int players = input.readUnsignedShort();
+            if (input.readableBytes() < players * Integer.BYTES + Short.BYTES) return null;
+            var targets = new ArrayList<LivingEntity>();
+            for (int i = 0; i < players; i++) {
+                if (level.liveEntity(input.readInt()) instanceof Player player && host.ownsEntity(player)) {
+                    targets.add(player);
+                }
+            }
+            int mobs = input.readUnsignedShort();
+            if (input.readableBytes() != mobs * (Integer.BYTES + MobSnapshot.LENGTH)) return null;
+            for (int i = 0; i < mobs; i++) {
+                targets.add(MobSnapshot.effectActor(host, input, null));
+            }
+            for (var target : targets) {
+                if (target.getEntityId() == shooterId && target.getUniqueId().equals(owner)) {
+                    source = target;
+                    break;
+                }
+            }
+            if (source == null && level.liveEntity(shooterId) instanceof LivingEntity living
+                    && owner.equals(living.getUniqueId())) source = living;
+            var fireball = dragonFireball(id, uuid, at, velocity, source, owner, true);
+            var cloud = CloudEvents.fireballImpact(cloudId, cloudUuid, cloudAt, source, owner);
+            CloudEvents.current.set(cloud);
+            var event = enderDragonFireballHit(host.manager, fireball, targets, cloud);
+            return cloud.isDead() ? "cancel" : decision(event);
+        } finally {
+            CloudEvents.current.remove();
             input.release();
         }
     }
@@ -801,31 +917,7 @@ final class PaperExtraEvents {
             velocity.checkFinite();
             var dragon = MobSnapshot.dragonLaunch(host, dragonId, input, location);
             if (dragon == null) return "allow";
-            var fireball = RustWorld.adapter(DragonFireball.class, (proxy, method, args) -> switch (method.getName()) {
-                case "getEntityId" -> fireballId;
-                case "getUniqueId" -> uuid;
-                case "getType" -> org.bukkit.entity.EntityType.DRAGON_FIREBALL;
-                case "getWorld" -> world;
-                case "getShooter" -> dragon;
-                case "getOwnerUniqueId" -> dragon.getUniqueId();
-                case "getVelocity", "getDirection", "getAcceleration", "getPower" -> velocity.clone();
-                case "getX" -> location.getX();
-                case "getY" -> location.getY();
-                case "getZ" -> location.getZ();
-                case "getYaw" -> location.getYaw();
-                case "getPitch" -> location.getPitch();
-                case "getLocation" -> {
-                    if (args == null) yield location.clone();
-                    var destination = (Location) args[0];
-                    if (destination == null) yield null;
-                    destination.setWorld(world);
-                    destination.setYaw(location.getYaw());
-                    destination.setPitch(location.getPitch());
-                    yield destination.set(location.getX(), location.getY(), location.getZ());
-                }
-                case "isDead", "isValid", "isInWorld" -> false;
-                default -> EntityAdapterDefaults.read(proxy, method, args);
-            });
+            var fireball = dragonFireball(fireballId, uuid, location, velocity, dragon, dragon.getUniqueId(), false);
             MobSnapshot.current.set(dragon);
             var event = enderDragonShootFireball(manager, dragon, fireball);
             return event != null && event.isCancelled() ? "cancel" : "allow";
@@ -833,6 +925,37 @@ final class PaperExtraEvents {
             MobSnapshot.current.remove();
             input.release();
         }
+    }
+
+    private static DragonFireball dragonFireball(int fireballId, java.util.UUID uuid, Location location,
+            Vector velocity, org.bukkit.projectiles.ProjectileSource shooter, java.util.UUID owner, boolean inWorld) {
+        var world = location.getWorld();
+        return RustWorld.adapter(DragonFireball.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getEntityId" -> fireballId;
+            case "getUniqueId" -> uuid;
+            case "getType" -> org.bukkit.entity.EntityType.DRAGON_FIREBALL;
+            case "getWorld" -> world;
+            case "getShooter" -> shooter;
+            case "getOwnerUniqueId" -> owner;
+            case "getVelocity", "getDirection", "getAcceleration", "getPower" -> velocity.clone();
+            case "getX" -> location.getX();
+            case "getY" -> location.getY();
+            case "getZ" -> location.getZ();
+            case "getYaw" -> location.getYaw();
+            case "getPitch" -> location.getPitch();
+            case "getLocation" -> {
+                if (args == null) yield location.clone();
+                var destination = (Location) args[0];
+                if (destination == null) yield null;
+                destination.setWorld(world);
+                destination.setYaw(location.getYaw());
+                destination.setPitch(location.getPitch());
+                yield destination.set(location.getX(), location.getY(), location.getZ());
+            }
+            case "isValid", "isInWorld" -> inWorld;
+            case "isDead" -> false;
+            default -> EntityAdapterDefaults.read(proxy, method, args);
+        });
     }
 
     static EntityPathfindEvent entityPathfind(PluginManager manager, Entity entity, Location location,

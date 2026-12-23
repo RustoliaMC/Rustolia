@@ -156,6 +156,95 @@ mod interaction_tests {
     }
 
     #[test]
+    fn golden_dandelion_age_lock_veto_preserves_mob_and_offhand() -> io::Result<()> {
+        use crate::commands::{Command, CommandSet};
+
+        let (send, events) = std::sync::mpsc::channel();
+        let first = AtomicBool::new(true);
+        let settings = PlaySettings {
+            paper_events: crate::play::PaperEvents {
+                age_lock: Some(Arc::new(move |event| {
+                    send.send((
+                        event.player,
+                        event.entity,
+                        event.mob.kind,
+                        event.age,
+                        event.proposed,
+                        event.offhand,
+                        event.item.clone(),
+                    ))
+                    .unwrap();
+                    !first.swap(false, Ordering::Relaxed)
+                })),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        with_animals(settings, |player, session| {
+            let pos = [40.5, 64., 42.5];
+            let Command::Summon { entity, .. } = CommandSet::all()
+                .parse("summon cow ~ ~ ~ {Age:-100}", pos, session.registry)
+                .unwrap()
+            else {
+                panic!("expected summon");
+            };
+            let id = session.world.summon_command(&session.view, &entity, pos)?;
+            let stack = Item::new("golden_dandelion", 2)?;
+            player.inventory[40] = Some(stack.clone());
+            let mut packet = Vec::new();
+            put_varint(&mut packet, id as usize);
+            packet.extend([1, 0, 0]);
+            let world = session.world;
+            let snapshot = || {
+                world
+                    .mob_snapshot(CENTER)
+                    .into_iter()
+                    .find_map(|group| group.iter().find(|mob| mob.id == id).cloned())
+                    .expect("summoned calf")
+            };
+            let before = snapshot();
+            assert_eq!(before.age, -100);
+            assert!(!before.age_locked);
+
+            player.interact_animal(session, &packet)?;
+            assert_eq!(
+                events.try_recv().unwrap(),
+                (
+                    session.slot.id,
+                    id,
+                    "minecraft:cow",
+                    -100,
+                    true,
+                    true,
+                    stack.clone()
+                )
+            );
+            let denied = snapshot();
+            assert_eq!(denied.age, before.age);
+            assert_eq!(denied.age_locked, before.age_locked);
+            assert_eq!(denied.brain.age_lock_timer, before.brain.age_lock_timer);
+            assert_eq!(player.inventory[40], Some(stack.clone()));
+
+            player.interact_animal(session, &packet)?;
+            assert_eq!(
+                events.try_recv().unwrap(),
+                (
+                    session.slot.id,
+                    id,
+                    "minecraft:cow",
+                    -100,
+                    true,
+                    true,
+                    stack
+                )
+            );
+            assert!(snapshot().age_locked);
+            assert_eq!(player.inventory[40].as_ref().unwrap().count, 1);
+            Ok(())
+        })
+    }
+
+    #[test]
     #[ignore = "requires the Canvas registry snapshot"]
     fn precise_offhand_veto_prevents_dyeing() -> io::Result<()> {
         let (send, events) = std::sync::mpsc::channel();
@@ -839,6 +928,30 @@ impl Player {
             return self.force_held_slot(session, index);
         };
         let result = match reply {
+            BucketReply::Cancel if matches!(action, Action::ToggleAgeLock) => {
+                if let Some(age_locked) = session
+                    .world
+                    .mob_snapshot(session.view.center)
+                    .iter()
+                    .find_map(|group| {
+                        group
+                            .iter()
+                            .find(|mob| mob.id == entity)
+                            .map(|mob| mob.age_locked)
+                    })
+                {
+                    let mut metadata = crate::drops::wire::header(entity);
+                    metadata.extend([17, 8, u8::from(age_locked), 0xff]);
+                    session
+                        .conn
+                        .send(crate::drops::wire::SET_ENTITY_DATA, &metadata)?;
+                }
+                return if self.abilities.mode == GameMode::Creative {
+                    Ok(())
+                } else {
+                    self.force_held_slot(session, index)
+                };
+            }
             BucketReply::Cancel => return self.sync_contents(session),
             BucketReply::Replace(stack) => stack,
             BucketReply::Allow

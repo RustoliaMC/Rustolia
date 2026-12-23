@@ -264,11 +264,6 @@ impl Simulation {
         Ok(())
     }
 
-    fn breath(&self, pos: Point, owner: [u8; 16], kind: Breath) -> io::Result<()> {
-        let proposal = self.cloud_proposal(pos)?;
-        self.add_cloud(dragon_breath(proposal, owner, kind))
-    }
-
     pub(in crate::play::world) fn dragon_flame(
         &self,
         chunks: &Chunks,
@@ -334,42 +329,187 @@ impl Simulation {
         if shot.hit == Some(Hit::Entity(shot.owner)) || !available(chunks, live, point) {
             return Ok(());
         }
-        let [x, y, z] = point;
+        let body = shot.body();
+        let reach = [4., 2., 4.];
         let area = crate::registry::CollisionBox {
-            min: [x - 4.5, y - 2., z - 4.5],
-            max: [x + 4.5, y + 3., z + 4.5],
+            min: std::array::from_fn(|i| body.min[i] - reach[i]),
+            max: std::array::from_fn(|i| body.max[i] + reach[i]),
         };
-        let eligible = |p: Point, body| {
-            (x - p[0]).powi(2) + (y - p[1]).powi(2) + (z - p[2]).powi(2) < 16.
-                && area.intersects_entity(&body)
-                && available(chunks, live, p)
+        let mut found = None;
+        let mut consider = |pos: Point, body| {
+            if !area.intersects_entity(&body) || !available(chunks, live, pos) {
+                return false;
+            }
+            if found.is_none() && (0..3).map(|i| (pos[i] - point[i]).powi(2)).sum::<f64>() < 16. {
+                found = Some(pos);
+            }
+            true
         };
-        // Use the first eligible entity, not the nearest. Independent
-        // snapshots have stable player order followed by local residents.
-        let mut found = self
+        let players: Vec<_> = self
             .players
-            .mob_targets()
+            .dragon_fireball_targets()
             .into_iter()
-            .find(|p| eligible(p.pos, p.body))
-            .map(|p| p.pos);
-        if found.is_none() {
-            self.area_targets(chunks, live, shot.pose.chunk(), |_, _, mob| {
-                let p = mob.pose.pos;
-                if found.is_none() && eligible(p, mob.body(p)) {
-                    found = Some(p);
+            .filter_map(|(id, pos, body)| consider(pos, body).then_some(id))
+            .collect();
+        let mut mobs = Vec::new();
+        let listening = self.dragon_fireball_hit.is_some();
+        self.area_targets(chunks, live, shot.pose.chunk(), |_, _, mob| {
+            let pos = mob.pose.pos;
+            if consider(pos, mob.body(pos)) && listening {
+                mobs.push((mob.id, mob.contact_actor()));
+            }
+        });
+        {
+            let stands = self.stands.lock().unwrap();
+            for stand in grid(shot.pose.chunk())
+                .filter_map(|key| stands.get(&key))
+                .flatten()
+            {
+                if stand.health > 0. && consider(stand.pose.pos, stand.body()) && listening {
+                    mobs.push((
+                        stand.id,
+                        events::HitMob {
+                            uuid: stand.uuid,
+                            kind: "minecraft:armor_stand",
+                            pose: stand.pose,
+                            health: stand.health,
+                        },
+                    ));
                 }
-            });
+            }
+        }
+        let mut source = None;
+        if let Some(runtime) = self.dragon.upgrade() {
+            for dragon in runtime.local_bodies(live) {
+                if !available(chunks, live, dragon.pose.pos) {
+                    continue;
+                }
+                let eligible = consider(dragon.pose.pos, dragon.body_box());
+                if listening && (eligible || dragon.uuid == shooter) {
+                    let snapshot = events::HitMob {
+                        uuid: dragon.uuid,
+                        kind: "minecraft:ender_dragon",
+                        pose: dragon.pose,
+                        health: dragon.health,
+                    };
+                    if dragon.uuid == shooter {
+                        source = Some((dragon.id, snapshot.clone()));
+                    }
+                    if eligible {
+                        mobs.push((dragon.id, snapshot));
+                    }
+                }
+            }
+        }
+
+        let proposal = self.cloud_proposal(found.unwrap_or(point))?;
+        if let Some(hook) = &self.dragon_fireball_hit
+            && let Some(owner) = self.owner.upgrade()
+        {
+            let snapshots = [cell(point), cell(proposal.pos)]
+                .into_iter()
+                .chain(mobs.iter().map(|(_, mob)| mob.pose.chunk()))
+                .chain(source.iter().map(|(_, mob)| mob.pose.chunk()))
+                .map(|key| (key, chunks[&key].chunk.read().unwrap().clone()))
+                .collect();
+            let (shooter_id, shooter_snapshot) = match source {
+                Some((id, snapshot)) => (id, Some(snapshot)),
+                None => (shot.owner, None),
+            };
+            if !hook(crate::play::DragonFireballHit {
+                fireball_id: shot.id,
+                fireball_uuid: shot.uuid,
+                fireball_pose: shot.pose,
+                shooter_id,
+                shooter_snapshot,
+                shooter,
+                cloud: &proposal,
+                players: &players,
+                mobs: &mobs,
+                owner: &owner,
+                chunks: snapshots,
+            }) {
+                return Ok(());
+            }
         }
         chunks[&cell(point)]
             .effects
             .level_event_data(point.map(|v| v.floor() as i32), 2006, 1);
-        self.breath(found.unwrap_or(point), shooter, Breath::Fireball)
+        self.add_cloud(dragon_breath(proposal, shooter, Breath::Fireball))
     }
 }
 
 #[cfg(test)]
 mod hover_tests {
     use super::*;
+
+    #[test]
+    fn dragon_fireball_impact_veto_discards_cloud_and_preserves_target_payload() -> io::Result<()> {
+        let (send, events) = std::sync::mpsc::channel();
+        let settings = crate::play::PlaySettings {
+            paper_events: crate::play::PaperEvents {
+                dragon_fireball_hit: Some(Arc::new(move |event| {
+                    assert_eq!(event.shooter, [1; 16]);
+                    assert_eq!(event.shooter_id, 100);
+                    assert!(event.players.is_empty());
+                    send.send((
+                        event.fireball_uuid,
+                        *event.cloud,
+                        event.mobs.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                    ))
+                    .unwrap();
+                    event.fireball_pose.rotation[0] != 0.
+                })),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        super::super::super::grazing::with_wool_world(&settings, |world, _, _| {
+            let sim = world.mobs.clone();
+            let live = world.live.clone();
+            let close = [42.5, 64., 40.5];
+            let point = [40.5, 64., 40.5];
+            let (targets, shot_ids) = world.call(CENTER, move |chunks| -> io::Result<_> {
+                let sim = sim.get().unwrap();
+                let mut targets = Vec::new();
+                // The second cow overlaps the inflated hitbox, but is
+                // outside the four-block radius for relocating the cloud.
+                for pos in [close, [45., 64., 40.5]] {
+                    let mob = sim.spawn(Kind::Cow, pos, false)?;
+                    targets.push(mob.id);
+                    sim.state.lock().unwrap().insert(mob);
+                }
+                let mut ids = Vec::new();
+                for yaw in [0., 1.] {
+                    let mut shot =
+                        Thrown::dragon_fireball(sim.allocate()?, 100, point, [1., 0., 0.])?;
+                    shot.pose.rotation[0] = yaw;
+                    shot.hit = Some(Hit::Block([40, 64, 40], 1));
+                    ids.push(shot.uuid);
+                    sim.dragon_splash(chunks, &live, &shot, [1; 16])?;
+                }
+                Ok((targets, ids))
+            })??;
+            let [
+                (denied_id, denied, denied_targets),
+                (allowed_id, allowed, allowed_targets),
+            ] = events
+                .try_iter()
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("two impact events");
+            assert_eq!([denied_id, allowed_id].as_slice(), shot_ids);
+            assert_eq!(denied_targets, targets);
+            assert_eq!(allowed_targets, targets);
+            assert_eq!(denied.pos, close);
+            assert_eq!(allowed.pos, close);
+            let clouds = world.cloud_snapshot(CENTER);
+            assert_eq!(clouds.len(), 1);
+            assert_eq!(clouds[0].uuid, allowed.uuid);
+            assert_eq!(clouds[0].radius, 3.);
+            Ok(())
+        })
+    }
 
     #[test]
     fn hover_holds_anchor_until_phase_changes() {

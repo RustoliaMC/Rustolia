@@ -56,6 +56,11 @@ final class CloudEvents {
             dragon.getUniqueId(), true, false, false, false).cloud;
     }
 
+    static AreaEffectCloud fireballImpact(int id, UUID uuid, Location pos, LivingEntity source, UUID owner) {
+        var contents = PotionContents.EMPTY.withEffectAdded(new MobEffectInstance(MobEffects.INSTANT_DAMAGE, 1, 1));
+        return new CloudEvents(id, uuid, pos, 0, 3F, contents, source, owner, true, true, false, false).cloud;
+    }
+
     private CloudEvents(int id, UUID uuid, Location pos, int age, float radius, PotionContents contents,
                         LivingEntity source, UUID owner, boolean breath, boolean fireball, boolean creeper,
                         boolean partial) {

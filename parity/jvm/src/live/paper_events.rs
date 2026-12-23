@@ -1,7 +1,8 @@
 use super::{Frame, ScopedFrame, live_access};
 use crate::commands::{CRITERION_REVOKE_SUBTYPE, Dispatch, exchange_bytes, menu_exchange};
 use rustolia::play::{
-    DragonFlame, FailMove, FailMoveDecision, GameplayActor, LootGenerate, PaperEvents, SheepWool,
+    AgeLock, DragonFireballHit, DragonFlame, DragonPhaseChange, FailMove, FailMoveDecision,
+    GameplayActor, LootGenerate, PaperEvents, SheepWool,
 };
 use rustolia::player_data::Item;
 use std::sync::Arc;
@@ -69,6 +70,20 @@ pub(super) fn provider(callback: Dispatch) -> PaperEvents {
             };
             dispatch().as_deref() != Some("cancel")
         })),
+        age_lock: Some(Arc::new(move |event| {
+            age_lock(callback, event).as_deref() != Some("cancel")
+        })),
+        dragon_phase: Some(Arc::new(move |event| {
+            let proposed = event.proposed;
+            match dragon_phase(callback, event).as_deref() {
+                Some("cancel") => None,
+                Some(reply) if reply.starts_with("phase ") => reply[6..].parse().ok(),
+                _ => Some(proposed),
+            }
+        })),
+        dragon_fireball_hit: Some(Arc::new(move |event| {
+            dragon_fireball_hit(callback, event).as_deref() != Some("cancel")
+        })),
         sheep_dye: Some(Arc::new(move |sheep, player, color| {
             let reply = sheep_wool(callback, sheep, Some((player, color)))?;
             if reply == "allow" {
@@ -81,6 +96,79 @@ pub(super) fn provider(callback: Dispatch) -> PaperEvents {
             sheep_wool(callback, sheep, None).as_deref() == Some("allow")
         })),
     }
+}
+
+fn age_lock(callback: Dispatch, event: AgeLock<'_>) -> Option<String> {
+    let live = live_access()?;
+    let frame = Frame::local(&live, event.owner, event.chunk)?;
+    let mut data = vec![
+        17,
+        u8::try_from(frame.dimension()).ok()?,
+        u8::from(event.offhand),
+        u8::from(event.proposed),
+    ];
+    data.extend(event.age.to_be_bytes());
+    data.extend(event.entity.to_be_bytes());
+    let mob = event.mob;
+    super::animals::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+    rustolia::menu::write_stack(&mut data, &live.registry, Some(event.item)).ok()?;
+    frame.event_reply(&live.players, callback, event.player, SUPPLEMENTAL, data)
+}
+
+fn dragon_phase(callback: Dispatch, event: DragonPhaseChange) -> Option<String> {
+    let live = live_access()?;
+    let chunk = event.chunk.pos();
+    let frame = Frame::local(&live, &event.owner, event.chunk)?;
+    let mut data = vec![
+        18,
+        u8::try_from(frame.dimension()).ok()?,
+        u8::try_from(event.previous).ok()?,
+        u8::try_from(event.proposed).ok()?,
+    ];
+    data.extend(chunk.x.to_be_bytes());
+    data.extend(chunk.z.to_be_bytes());
+    data.extend(event.id.to_be_bytes());
+    let mob = event.dragon;
+    super::animals::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+    frame.event_reply(&live.players, callback, -1, SUPPLEMENTAL, data)
+}
+
+fn dragon_fireball_hit(callback: Dispatch, event: DragonFireballHit<'_>) -> Option<String> {
+    let live = live_access()?;
+    let dimension = live.world_index(event.owner)?;
+    let frame = Frame::in_world(&live, dimension, event.owner, event.chunks)?;
+    let mut data = vec![19, u8::try_from(dimension).ok()?];
+    data.extend(event.fireball_id.to_be_bytes());
+    data.extend(event.fireball_uuid);
+    data.extend(event.shooter_id.to_be_bytes());
+    data.extend(event.shooter);
+    let pose = event.fireball_pose;
+    for axis in pose.pos.into_iter().chain(pose.motion) {
+        data.extend(axis.to_be_bytes());
+    }
+    for angle in pose.rotation {
+        data.extend(angle.to_be_bytes());
+    }
+    data.extend(event.cloud.id.to_be_bytes());
+    data.extend(event.cloud.uuid);
+    for axis in event.cloud.pos {
+        data.extend(axis.to_be_bytes());
+    }
+    data.push(u8::from(event.shooter_snapshot.is_some()));
+    if let Some(mob) = event.shooter_snapshot {
+        data.extend(event.shooter_id.to_be_bytes());
+        super::animals::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+    }
+    data.extend(u16::try_from(event.players.len()).ok()?.to_be_bytes());
+    for id in event.players {
+        data.extend(id.to_be_bytes());
+    }
+    data.extend(u16::try_from(event.mobs.len()).ok()?.to_be_bytes());
+    for (id, mob) in event.mobs {
+        data.extend(id.to_be_bytes());
+        super::animals::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+    }
+    frame.event_reply(&live.players, callback, -1, SUPPLEMENTAL, data)
 }
 
 fn sheep_wool(

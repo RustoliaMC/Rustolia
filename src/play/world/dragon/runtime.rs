@@ -1,8 +1,25 @@
 use super::*;
 use crate::experience::OrbOrigin;
+use std::cell::RefCell;
 use std::sync::atomic::AtomicUsize;
 
+pub(super) type PhaseHook = Arc<dyn Fn(Dragon, i32) -> Option<i32> + Send + Sync>;
+
 type Handle = Arc<Mutex<Option<Actor>>>;
+
+thread_local! {
+    // Entity queries made by a listener see the current phase without
+    // reacquiring the actor lock held by the transition.
+    static PHASE_SNAPSHOT: RefCell<Option<(Weak<Runtime>, Dragon)>> = const { RefCell::new(None) };
+}
+
+struct PhaseSnapshot(Option<(Weak<Runtime>, Dragon)>);
+
+impl Drop for PhaseSnapshot {
+    fn drop(&mut self) {
+        PHASE_SNAPSHOT.replace(self.0.take());
+    }
+}
 
 #[derive(Default)]
 pub(in crate::play::world) struct Runtime {
@@ -10,6 +27,7 @@ pub(in crate::play::world) struct Runtime {
     independent: Mutex<std::collections::BTreeMap<i32, Handle>>,
     pub(super) ritual: ritual::Ritual,
     viewers: AtomicUsize,
+    phase_events: std::sync::OnceLock<PhaseHook>,
     fireball_events: std::sync::OnceLock<crate::play::DragonFireballEvents>,
 }
 
@@ -25,6 +43,53 @@ impl Drop for DragonTicket {
 }
 
 impl World {
+    pub(in crate::play) fn install_dragon_phase_events(
+        &self,
+        events: Option<crate::play::paper_events::DragonPhaseEvents>,
+    ) {
+        if let Some(events) = events {
+            let owner = Arc::downgrade(&self.live);
+            let runtime = Arc::downgrade(&self.dragon);
+            let index = self.index.clone();
+            let _ = self
+                .dragon
+                .phase_events
+                .set(Arc::new(move |dragon, proposed| {
+                    let Some(owner) = owner.upgrade() else {
+                        return Some(proposed);
+                    };
+                    // The arena actor is ticked from the fight's center even
+                    // when its body lies across a scheduler boundary.
+                    let Some(key) = [dragon.pose.chunk(), CENTER]
+                        .into_iter()
+                        .find(|&key| owner.owns(key))
+                    else {
+                        return Some(proposed);
+                    };
+                    let Some(published) = index.lock().unwrap().get(&key).and_then(Weak::upgrade)
+                    else {
+                        return Some(proposed);
+                    };
+                    let chunk = published.read().unwrap().clone();
+                    let _snapshot =
+                        PhaseSnapshot(PHASE_SNAPSHOT.replace(Some((runtime.clone(), dragon))));
+                    events(crate::play::DragonPhaseChange {
+                        id: dragon.id,
+                        dragon: crate::play::HitMob {
+                            uuid: dragon.uuid,
+                            kind: "minecraft:ender_dragon",
+                            pose: dragon.pose,
+                            health: dragon.health,
+                        },
+                        previous: dragon.phase,
+                        proposed,
+                        owner,
+                        chunk,
+                    })
+                }));
+        }
+    }
+
     pub(in crate::play) fn install_dragon_fireball_events(
         &self,
         events: Option<crate::play::DragonFireballEvents>,
@@ -328,7 +393,12 @@ impl World {
 }
 
 impl Runtime {
-    pub(in crate::play::world) fn insert(&self, actor: Actor) {
+    pub(super) fn phase_hook(&self) -> Option<PhaseHook> {
+        self.phase_events.get().cloned()
+    }
+
+    pub(in crate::play::world) fn insert(&self, mut actor: Actor) {
+        actor.phase_events = self.phase_hook();
         self.independent
             .lock()
             .unwrap()
@@ -422,8 +492,21 @@ impl Runtime {
         let mut loaded = Actor::decode(
             actor.body.id, data, registry, actor.route.clone(), actor.xp, actor.java,
         )?;
-        if loaded.body.pose != actor.body.pose {
-            let delta: [f64; 3] = std::array::from_fn(|i| loaded.body.pose.pos[i] - actor.body.pose.pos[i]);
+        let proposed = loaded.body.phase;
+        let raw_pose = if proposed == 10 && actor.body.phase != proposed {
+            let mut pose = EntityRecord::read(data)?.pose;
+            pose.motion = pose.loaded_motion();
+            Some(pose)
+        } else {
+            None
+        };
+        actor.change(proposed);
+        let mut pose = raw_pose
+            .filter(|_| actor.body.phase != 10)
+            .unwrap_or(loaded.body.pose);
+        pose.hold_dragon_hover(actor.body.phase);
+        if pose != actor.body.pose {
+            let delta: [f64; 3] = std::array::from_fn(|i| pose.pos[i] - actor.body.pose.pos[i]);
             for part in actor.body.parts.iter_mut().chain(&mut actor.body.previous_parts) {
                 for i in 0..3 {
                     part[i] += delta[i];
@@ -431,15 +514,9 @@ impl Runtime {
             }
             for (height, yaw) in &mut actor.history {
                 *height += delta[1];
-                *yaw += loaded.body.pose.rotation[0] - actor.body.pose.rotation[0];
+                *yaw += pose.rotation[0] - actor.body.pose.rotation[0];
             }
-            actor.body.pose = loaded.body.pose;
-        }
-        if actor.body.phase != loaded.body.phase {
-            actor.body.phase = loaded.body.phase;
-            actor.phase_ticks = 0;
-            actor.target = None;
-            actor.path.clear();
+            actor.body.pose = pose;
         }
         actor.body.health = loaded.body.health;
         actor.body.death_ticks = loaded.body.death_ticks;
@@ -543,6 +620,13 @@ impl Runtime {
     }
 
     pub(in crate::play::world) fn active_dragon(&self) -> Option<Dragon> {
+        let snapshot = PHASE_SNAPSHOT.with_borrow(|snapshot| {
+            let (runtime, dragon) = snapshot.as_ref()?;
+            std::ptr::eq(runtime.as_ptr(), self).then_some(*dragon)
+        });
+        if snapshot.is_some() {
+            return snapshot;
+        }
         if let Some(actor) = self.actor.lock().unwrap().as_ref() {
             return Some(actor.body);
         }
@@ -789,8 +873,9 @@ impl Actor {
         if self.body.sitting() {
             self.sitting_damage += previous - self.body.health;
             if self.sitting_damage > 50. {
-                self.sitting_damage = 0.;
-                self.change(4);
+                if self.change(4) {
+                    self.sitting_damage = 0.;
+                }
             }
         } else if self.body.health == 0. {
             self.body.health = 1.;
@@ -910,6 +995,42 @@ mod tests {
     use crate::commands::{Command, CommandSet};
     use crate::level::MountedJava;
     use crate::play::{PlaySettings, Roster};
+
+    #[test]
+    fn phase_listener_reads_old_dragon_before_replacement_is_published() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let settings = PlaySettings::default();
+        let (world, executor) = World::configured(root.path(), &settings)?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let key = world.spawn().chunk();
+        let (_view, _) = world.watch(key)?;
+        let (send, events) = std::sync::mpsc::channel();
+        let runtime = Arc::downgrade(&world.dragon);
+        world.install_dragon_phase_events(Some(Arc::new(move |event| {
+            let body = runtime.upgrade().unwrap().active_dragon().unwrap();
+            send.send((body.id, body.phase, event.previous, event.proposed))
+                .unwrap();
+            Some(5)
+        })));
+
+        let record = EntityRecord::create(
+            "minecraft:ender_dragon",
+            [1; 16],
+            EntityPose {
+                pos: [f64::from(key.x * 16) + 8., 80., f64::from(key.z * 16) + 8.],
+                ..Default::default()
+            },
+        )?;
+        world.dragon.insert(Actor::independent(100, &record, &registry, false)?);
+        let (_, handle) = world.dragon.locate(100).unwrap();
+        world.call(key, move |_| {
+            handle.lock().unwrap().as_mut().unwrap().change(0);
+        })?;
+        assert_eq!(events.try_recv().unwrap(), (100, 10, 10, 0));
+        assert_eq!(world.dragon().unwrap().phase, 5);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn perched_flame_veto_keeps_proposed_cloud_out_of_world() -> io::Result<()> {

@@ -409,6 +409,8 @@ pub(super) struct Simulation {
     pub(super) circuit: Weak<std::sync::OnceLock<circuit::Simulation>>,
     pub(super) targeting: Option<Arc<crate::targeting::Targeting>>,
     forage: grazing::Forage,
+    age_lock: Option<super::super::paper_events::AgeLockEvents>,
+    dragon_fireball_hit: Option<super::super::paper_events::DragonFireballHitEvents>,
     sheep_dye: Option<super::super::paper_events::SheepDyeEvents>,
     sheep_regrow: Option<super::super::paper_events::SheepRegrowEvents>,
     pub(super) spawner: crate::config::Spawner,
@@ -3919,6 +3921,7 @@ impl World {
         if self.copied() && !mounted {
             return Ok(());
         }
+        self.install_dragon_phase_events(settings.paper_events.dragon_phase.clone());
         let dimension = self.dimension();
         let mut sim = Simulation {
             in_place_java: mounted,
@@ -3978,6 +3981,8 @@ impl World {
             phantoms: settings.phantoms,
             targeting: settings.targeting.clone(),
             forage: grazing::Forage::load(&registry)?,
+            age_lock: settings.paper_events.age_lock.clone(),
+            dragon_fireball_hit: settings.paper_events.dragon_fireball_hit.clone(),
             sheep_dye: settings.paper_events.sheep_dye.clone(),
             sheep_regrow: settings.paper_events.sheep_regrow.clone(),
             dirty: self.dirty.clone(),

@@ -1842,6 +1842,21 @@ impl PlayerEntities {
             .collect()
     }
 
+    pub(super) fn dragon_fireball_targets(
+        &self,
+    ) -> Vec<(i32, [f64; 3], crate::registry::CollisionBox)> {
+        let Some(players) = self.peers.upgrade() else {
+            return Vec::new();
+        };
+        self.iter(&players.lock().unwrap())
+            .filter(|(_, peer)| peer.mob_active && !peer.quitting && peer.kick.get().is_none())
+            .filter_map(|(&id, peer)| {
+                let pos = peer.pose?.0.pos;
+                Some((id, pos, peer.metadata.geometry().body(pos)))
+            })
+            .collect()
+    }
+
     pub(super) fn mob_combat_targets(
         &self,
     ) -> (

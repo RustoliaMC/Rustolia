@@ -14,10 +14,18 @@ fn strafe_goal(pos: Point, [x, y, z]: Point) -> Point {
 }
 
 impl Actor {
-    pub(super) fn change(&mut self, phase: i32) {
-        if self.body.phase == phase {
-            return;
+    /// Return whether the requested phase was entered so callers can set its target.
+    pub(super) fn change(&mut self, proposed: i32) -> bool {
+        if self.body.phase == proposed {
+            return false;
         }
+        let phase = match &self.phase_events {
+            Some(event) => event(self.body, proposed),
+            None => Some(proposed),
+        };
+        let Some(phase @ 0..=10) = phase else {
+            return false;
+        };
         self.body.phase = phase;
         self.target = None;
         self.path.clear();
@@ -27,6 +35,7 @@ impl Actor {
         if phase == 5 {
             self.flame_count += 1;
         }
+        phase == proposed
     }
 
     fn advance(&mut self) {
@@ -58,7 +67,9 @@ impl Actor {
     }
 
     pub(super) fn strafe(&mut self, player: Target, crystals: usize) {
-        self.change(1);
+        if !self.change(1) {
+            return;
+        }
         self.prey = Some(player.id);
         let pos = self.body.pose.pos;
         let from = self.route.closest(pos, crystals);
@@ -111,8 +122,9 @@ impl Actor {
             }
         } else if self.phase_ticks >= 100 {
             self.change(4);
-            if let Some(p) = visible(150., f64::INFINITY) {
-                self.change(8);
+            if let Some(p) = visible(150., f64::INFINITY)
+                && self.change(8)
+            {
                 self.target = Some(p.pos);
             }
         }
@@ -168,6 +180,8 @@ impl Actor {
                     self.charge += 1;
                     if self.charge >= 5 && (0.0..10.).contains(&self.angle(p.pos)) {
                         *shot = Some([p.pos[0], (p.body.min[1] + p.body.max[1]) * 0.5, p.pos[2]]);
+                        self.charge = 0;
+                        self.path.clear();
                         self.change(0);
                     }
                 } else {
@@ -195,8 +209,9 @@ impl Actor {
             3 => {
                 self.target = Some(self.route.podium);
                 if distance(pos, self.route.podium) < 1. {
-                    self.flame_count = 0;
-                    self.change(6);
+                    if self.change(6) {
+                        self.flame_count = 0;
+                    }
                 }
             }
             4 if self.target.is_none() => {
@@ -219,10 +234,16 @@ impl Actor {
                     .path(self.route.closest(pos, crystals), to, crystals);
                 self.advance();
             }
-            4 if distance(pos, center) >= 100. => self.change(0),
-            5 if self.phase_ticks >= 200 => self.change(if self.flame_count >= 4 { 4 } else { 6 }),
+            4 if distance(pos, center) >= 100. => {
+                self.change(0);
+            }
+            5 if self.phase_ticks >= 200 => {
+                self.change(if self.flame_count >= 4 { 4 } else { 6 });
+            }
             6 => self.scan(players, sight),
-            7 if self.phase_ticks > 40 => self.change(5),
+            7 if self.phase_ticks > 40 => {
+                self.change(5);
+            }
             8 => {
                 if self.target.is_none() || self.charge >= 10 {
                     self.change(0);
@@ -241,5 +262,57 @@ impl Actor {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_veto_preserves_controller_and_replacement_initializes_accepted_phase() -> io::Result<()>
+    {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let record =
+            EntityRecord::create("minecraft:ender_dragon", [1; 16], EntityPose::default())?;
+        let mut dragon = Actor::independent(100, &record, &registry, false)?;
+        assert!(dragon.change(0));
+        let target = [4., 10., 20.];
+        dragon.target = Some(target);
+        dragon.path.push(target);
+        dragon.prey = Some(5);
+        dragon.phase_ticks = 37;
+        dragon.charge = 4;
+        let (send, events) = std::sync::mpsc::channel();
+        dragon.phase_events = Some(Arc::new(move |body, proposed| {
+            send.send((body.id, body.phase, proposed)).unwrap();
+            match proposed {
+                1 => None,
+                2 => Some(5),
+                _ => panic!("unexpected phase"),
+            }
+        }));
+
+        assert!(!dragon.change(0));
+        assert!(events.try_recv().is_err());
+        assert!(!dragon.change(1));
+        assert_eq!(events.try_recv().unwrap(), (100, 0, 1));
+        assert_eq!(dragon.body.phase, 0);
+        assert_eq!(dragon.target, Some(target));
+        assert_eq!(dragon.path, [target]);
+        assert_eq!(dragon.prey, Some(5));
+        assert_eq!(dragon.phase_ticks, 37);
+        assert_eq!(dragon.charge, 4);
+
+        assert!(!dragon.change(2));
+        assert_eq!(events.try_recv().unwrap(), (100, 0, 2));
+        assert_eq!(dragon.body.phase, 5);
+        assert_eq!(dragon.target, None);
+        assert!(dragon.path.is_empty());
+        assert_eq!(dragon.prey, None);
+        assert_eq!(dragon.phase_ticks, 0);
+        assert_eq!(dragon.charge, 0);
+        assert_eq!(dragon.flame_count, 1);
+        Ok(())
     }
 }

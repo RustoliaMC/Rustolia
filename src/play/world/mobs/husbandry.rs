@@ -494,6 +494,14 @@ impl World {
         if request.stack.count == 0 {
             return Ok(None);
         }
+        if matches!(request.action, AnimalAction::ToggleAgeLock)
+            && request.stack.id != "minecraft:golden_dandelion"
+        {
+            return Ok(None);
+        }
+        let age_lock_item =
+            matches!(request.action, AnimalAction::ToggleAgeLock).then(|| request.stack.clone());
+        let owner = self.live.clone();
         let flower = matches!(
             request.action,
             AnimalAction::Feed | AnimalAction::ToggleAgeLock
@@ -664,9 +672,27 @@ impl World {
                 // AgeableMob.mobInteract returns SUCCESS, predicting the swing.
                 // None of the supported farm species is tagged cannot_be_age_locked.
                 (_, AnimalAction::ToggleAgeLock) => {
-                    let Some(locked) = mob.toggle_age_lock() else {
+                    if !mob.can_toggle_age_lock() {
                         return Ok(None);
-                    };
+                    }
+                    if let (Some(hook), Some(item)) = (&sim.age_lock, &age_lock_item) {
+                        let chunk = chunks[&pos].chunk.read().unwrap().clone();
+                        let event = crate::play::AgeLock {
+                            player: actor_id,
+                            entity: mob.id,
+                            mob: mob.contact_actor(),
+                            age: mob.age,
+                            proposed: !mob.age_locked,
+                            offhand: request.offhand,
+                            item,
+                            owner: &owner,
+                            chunk,
+                        };
+                        if !hook(event) {
+                            return Ok(Some((BucketReply::Cancel, false)));
+                        }
+                    }
+                    let locked = mob.toggle_age_lock().expect("age lock eligibility checked");
                     let sound = if locked {
                         "minecraft:item.golden_dandelion.use"
                     } else {

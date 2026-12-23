@@ -264,6 +264,7 @@ fn uuid() -> io::Result<[u8; 16]> {
 #[derive(Clone)]
 pub(super) struct Actor {
     pub(super) body: Dragon,
+    phase_events: Option<runtime::PhaseHook>,
     java: bool,
     original: Arc<Compound>,
     waypoint: crate::protocol::waypoint::Icon,
@@ -298,7 +299,9 @@ impl Actor {
         let xp = if fight.previously_killed { 500 } else { 12000 };
         let route = Route::load(world)?;
         if let Some(Tag::Compound(s)) = fight.document.as_ref().and_then(|doc| doc.get(ENTITY)) {
-            return Self::decode(id, s, &sim.registry, route, xp, false);
+            let mut actor = Self::decode(id, s, &sim.registry, route, xp, false)?;
+            actor.phase_events = world.dragon.phase_hook();
+            return Ok(actor);
         }
         let pose = EntityPose {
             pos: [0., 128., 0.],
@@ -307,7 +310,9 @@ impl Actor {
         };
         let mut fields = EntityRecord::create("minecraft:ender_dragon", uuid()?, pose)?;
         fields.insert("DragonPhase", Tag::Int(0));
-        Self::decode(id, &fields, &sim.registry, route, xp, false)
+        let mut actor = Self::decode(id, &fields, &sim.registry, route, xp, false)?;
+        actor.phase_events = world.dragon.phase_hook();
+        Ok(actor)
     }
 
     pub(super) fn independent(
@@ -384,6 +389,7 @@ impl Actor {
         Ok(Self {
             history: [(body.pose.pos[1], body.pose.rotation[0]); 17],
             waypoint,
+            phase_events: None,
             body,
             java,
             original: Arc::new(original),
