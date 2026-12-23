@@ -127,7 +127,10 @@ impl<'a> Flight<'a> {
                     };
                     let pos = [a, b, c];
                     let d = distance(center(pos), center(origin));
-                    if d > 400. || !self.sim.can_enter_hive(self.chunks, pos) {
+                    if d > 400.
+                        || !self.sim.can_enter_hive(self.chunks, pos)
+                        || hives::fire_near(self.chunks, pos)
+                    {
                         continue;
                     }
                     let slot = if mob.bee.excluded.contains(&pos) {
@@ -202,6 +205,21 @@ impl<'a> Flight<'a> {
         (!arrived || shuffle).then_some((hover, 0.35))
     }
 
+    fn valid_hive(&self, mob: &Mob, hive: Cell) -> bool {
+        distance(mob.pose.pos, center(hive)) < 48. * 48.
+            && hives::hive_has_space(self.chunks, hive).is_some()
+    }
+
+    fn validate_hive_memory(&self, mob: &mut Mob) {
+        if mob.ticks % 20 == 0
+            && let Some(hive) = mob.bee.hive
+            && !self.valid_hive(mob, hive)
+        {
+            mob.bee.hive = None;
+            mob.bee.travelling = 0;
+        }
+    }
+
     fn goal(
         &self,
         mob: &mut Mob,
@@ -210,31 +228,32 @@ impl<'a> Flight<'a> {
     ) -> Move {
         let rain = *self.rain.get_or_init(|| self.sim.is_raining());
         let stay = *self.stay.get_or_init(|| self.sim.bees_stay_inside());
-        if let Some(hive) = mob.bee.hive
-            && (distance(mob.pose.pos, center(hive)) >= 48. * 48.
-                || mob.ticks % 20 == 0 && !self.sim.can_enter_hive(self.chunks, hive))
-        {
-            mob.bee.hive = None;
-            mob.bee.travelling = 0;
-        }
         let willing = !mob.bee.stung
             && mob.bee.cannot_enter <= 0
             && mob.bee.pollinating == 0
-            && (stay || mob.bee.nectar || mob.bee.ticks_without_nectar > 3600);
+            && (stay || mob.bee.nectar || mob.bee.ticks_without_nectar > 3600)
+            && mob
+                .bee
+                .hive
+                .is_none_or(|hive| !hives::fire_near(self.chunks, hive));
         if willing
+            && !mob.has_leash()
             && let Some(hive) = mob.bee.hive
             && distance(mob.pose.pos, center(hive)) < 4.
         {
-            if self.sim.can_enter_hive(self.chunks, hive) && !mob.has_leash() {
+            if self.sim.can_enter_hive(self.chunks, hive) {
                 mob.bee.request_entry = true;
                 return None;
             }
-            mob.bee.hive = None;
+            if hives::hive_has_space(self.chunks, hive) == Some(false) {
+                mob.bee.hive = None;
+                mob.bee.travelling = 0;
+            }
         }
         if mob.ticks.wrapping_add(mob.id) & 1 == 0
             && mob.bee.nectar
             && mob.bee.crops < 10
-            && mob.bee.hive.is_some()
+            && mob.bee.hive.is_some_and(|hive| self.valid_hive(mob, hive))
             && random.next_float() >= 0.3
             && random.next_bounded(15) == 0
         {
@@ -313,6 +332,7 @@ impl<'a> Flight<'a> {
         live: &TickWorld,
         decisions: &super::targeting::Decisions<'_>,
     ) -> ([f32; 2], bool, Option<Strike>) {
+        self.validate_hive_memory(mob);
         let previous = mob.brain.prey;
         let foe = self.enemy(mob, players, live);
         let foe = decisions.opponent(mob, previous, foe);
@@ -334,4 +354,104 @@ impl<'a> Flight<'a> {
         }
         (input, float, strike)
     }
+}
+
+#[test]
+fn bee_keeps_a_full_or_unsafe_hive_until_the_entry_goal_rejects_it() -> io::Result<()> {
+    use crate::chunk::{Hive, Occupant};
+    use crate::play::{CENTER, Roster, World, time};
+
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), Default::default())?;
+    world.registry = Some(registry.clone());
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(
+        dir.path(),
+        registry,
+        roster.entities(),
+        &Default::default(),
+        false,
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let simulation = world.mobs.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = simulation.get().unwrap();
+        let pos = [40, 75, 40];
+        let mut bee = Mob::new(
+            2,
+            Kind::Bee,
+            EntityPose {
+                pos: [44.5, 75.5, 40.5],
+                ..Default::default()
+            },
+            true,
+        )?;
+        let full = Hive {
+            bees: vec![Occupant::capture(&bee); 3],
+            flower: None,
+        };
+        let data = &chunks[&CENTER].chunk;
+        {
+            let mut chunk = data.write().unwrap();
+            let chunk = Arc::make_mut(&mut chunk);
+            chunk
+                .set_block(40, 75, 40, BlockState::new("minecraft:bee_nest"))
+                .map_err(io::Error::other)?;
+            chunk.set_hive(pos, &full)?;
+        }
+        bee.ticks = 20;
+        bee.bee.hive = Some(pos);
+        bee.bee.hive_delay = 100;
+        bee.bee.nectar = true;
+        let seed = (0..100_000)
+            .find(|&seed| {
+                let mut random = LegacyRandomSource::new(seed);
+                random.next_float() >= 0.3 && random.next_bounded(15) == 0
+            })
+            .unwrap();
+        let run_goal = |bee: &mut Mob| {
+            let terrain = HashMap::from([(CENTER, data.read().unwrap().clone())]);
+            let flight = Flight::new(sim, chunks, &terrain, &|_, _, _| None);
+            flight.validate_hive_memory(bee);
+            flight.goal(bee, None, &mut LegacyRandomSource::new(seed));
+        };
+
+        run_goal(&mut bee);
+        assert_eq!(bee.bee.hive, Some(pos));
+        assert!(bee.bee.grow_crops);
+        assert!(!bee.bee.request_entry);
+
+        bee.pose.pos = [41.5, 75.5, 40.5];
+        Arc::make_mut(&mut data.write().unwrap())
+            .set_block(40, 76, 40, BlockState::new("minecraft:fire"))
+            .map_err(io::Error::other)?;
+        bee.bee.grow_crops = false;
+        run_goal(&mut bee);
+        assert_eq!(bee.bee.hive, Some(pos));
+        assert!(bee.bee.grow_crops);
+        assert!(!bee.bee.request_entry);
+
+        Arc::make_mut(&mut data.write().unwrap())
+            .set_block(40, 76, 40, BlockState::new("minecraft:air"))
+            .map_err(io::Error::other)?;
+        run_goal(&mut bee);
+        assert_eq!(bee.bee.hive, None);
+        assert!(!bee.bee.request_entry);
+
+        Arc::make_mut(&mut data.write().unwrap()).set_hive(pos, &Hive::default())?;
+        bee.bee.hive = Some(pos);
+        run_goal(&mut bee);
+        assert!(bee.bee.request_entry);
+
+        Arc::make_mut(&mut data.write().unwrap()).remove_hive(pos)?;
+        bee.bee.request_entry = false;
+        run_goal(&mut bee);
+        assert_eq!(bee.bee.hive, None);
+        assert!(!bee.bee.request_entry);
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

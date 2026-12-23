@@ -178,6 +178,17 @@ impl Mob {
                 n.equipment(key, self.armor_stats());
                 n
             }
+            Key::Explosion => {
+                let mut n = Native::new(0.);
+                n.passives(
+                    key,
+                    crate::enchantments::Passives {
+                        blast_protection: self.blast_protection_levels(),
+                        ..Default::default()
+                    },
+                );
+                n
+            }
             Key::MovementSpeed => {
                 let base = if let Some(ravager) = &self.ravager {
                     ravager.speed
@@ -332,7 +343,20 @@ impl Mob {
     }
 
     pub(crate) fn explosion_multiplier(&self) -> f64 {
-        1. - self.custom_value(Key::Explosion).unwrap_or(0.)
+        let native = self.native_attribute(Key::Explosion).unwrap();
+        1. - self.attributes.value(Key::Explosion, &native)
+    }
+
+    fn blast_protection_levels(&self) -> [u8; 4] {
+        std::array::from_fn(|slot| {
+            self.equipped_item(slot + 2)
+                .map_or(0, |item| item.enchantment("minecraft:blast_protection"))
+        })
+    }
+
+    pub(crate) fn legacy_explosion_multiplier(&self) -> f64 {
+        let highest = self.blast_protection_levels().into_iter().max().unwrap();
+        (1. - f64::from(highest) * 0.15).max(0.)
     }
 
     pub(crate) fn follow_range(&self) -> f64 {

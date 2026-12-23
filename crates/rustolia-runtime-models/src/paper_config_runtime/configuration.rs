@@ -205,12 +205,78 @@ impl PaperServerConfiguration<'_> {
     }
 }
 
+/// Paper world configuration and resolved values. The despawn, vertical
+/// tracking, arrow lifetime, autosave, entity save limit, unload delay, and
+/// feature seed accessors are available for configuration compatibility.
+/// The native server does not enforce these settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorldConfiguration {
     values: Node,
     world_key: String,
     spigot: SpigotWorldSettings,
     despawn_ranges: BTreeMap<String, (ResolvedDespawnRange, ResolvedDespawnRange)>,
+}
+
+#[test]
+fn compatibility_settings_resolve_per_world_and_preserve_sparse_overrides() {
+    use super::{serializers::RegistryKind, types::DespawnShape};
+
+    let mut registries = Registries::default();
+    let feature = "minecraft:ore".parse::<Identifier>().unwrap();
+    registries.replace(RegistryKind::Feature, [feature.clone()]);
+    let configs = PaperConfigurations::new("config", registries);
+    let defaults = serde_saphyr::from_str(
+        "chunks:\n  auto-save-interval: 120\n  delay-chunk-unloads-by: 3s\n",
+    )
+    .unwrap();
+    let defaults = configs
+        .read_world_defaults(Some(defaults), SpigotWorldSettings::default())
+        .unwrap();
+    let world: Node = serde_saphyr::from_str(
+        "_version: 31
+chunks:
+  entity-per-chunk-save-limit:
+    arrow: 4
+entities:
+  tracking-range-y:
+    monster: 33
+  spawning:
+    creative-arrow-despawn-rate: 30
+    non-player-arrow-despawn-rate: 60
+    despawn-ranges:
+      monster:
+        hard: 96
+feature-seeds:
+  features:
+    ore: 73
+",
+    )
+    .unwrap();
+    let context = WorldContext {
+        directory: PathBuf::from("world"),
+        key: "minecraft:overworld".parse().unwrap(),
+        spigot: SpigotWorldSettings::default(),
+    };
+    let loaded = configs
+        .read_world(Some(world.clone()), &defaults.document, &context, || {
+            panic!("an explicit feature seed requires no random draw")
+        })
+        .unwrap();
+    let config = loaded.configuration;
+    assert_eq!(loaded.document, world);
+    assert_eq!(config.autosave_period(6000).unwrap(), 120);
+    assert_eq!(config.chunk_unload_delay_ticks().unwrap(), 60);
+    assert_eq!(
+        config.entity_per_chunk_save_limit(&"arrow".parse().unwrap()),
+        4
+    );
+    assert_eq!(config.tracking_range_y(TrackingCategory::Monster, 48), 33);
+    assert_eq!(config.arrow_despawn_rate(true).unwrap(), 30);
+    assert_eq!(config.arrow_despawn_rate(false).unwrap(), 60);
+    assert_eq!(config.feature_seed(&feature), 73);
+    let hard = config.despawn_range("monster", true).unwrap();
+    assert!(!hard.should_despawn(DespawnShape::Ellipsoid, 95.0f64.powi(2), 0., 0., 0.));
+    assert!(hard.should_despawn(DespawnShape::Ellipsoid, 97.0f64.powi(2), 0., 0., 0.));
 }
 
 impl Default for WorldConfiguration {

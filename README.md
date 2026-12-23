@@ -38,6 +38,20 @@ For a standalone installation, place the registry, gameplay, and terrain snapsho
 
 A compatible Java 26.3 world opens directly under its configured `level-name`. Rustolia holds its `session.lock` while the server runs and saves supported chunk and player edits in place.
 
+## Paper world settings
+
+Rustolia parses these settings in `paper-world-defaults.yml` and `paper-world.yml` for configuration compatibility. They are currently unenforced by the native server.
+
+| Setting | Unenforced behavior |
+| --- | --- |
+| `entities.spawning.despawn-ranges` | Per-category soft and hard mob despawn distances |
+| `entities.tracking-range-y` | Per-category vertical entity tracking range |
+| `entities.spawning.creative-arrow-despawn-rate` and `entities.spawning.non-player-arrow-despawn-rate` | Arrow despawn timers for creative and non-player arrows |
+| `chunks.auto-save-interval` | Per-world autosave cadence |
+| `chunks.entity-per-chunk-save-limit` | Per-type limits when saving entities in a chunk |
+| `chunks.delay-chunk-unloads-by` | Delay before unloading chunks |
+| `feature-seeds.features` | Per-feature seeds during world generation |
+
 ## Verification
 
 ```sh

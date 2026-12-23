@@ -94,7 +94,13 @@ impl Hives {
     }
 }
 
-fn fire_near(chunks: &Chunks, [x, y, z]: Pos) -> bool {
+/// Missing hives and full hives have different effects on the entry goal.
+pub(super) fn hive_has_space(chunks: &Chunks, pos @ [x, y, z]: Pos) -> Option<bool> {
+    let data = chunks.get(&key(pos))?.chunk.read().unwrap();
+    Some(data.hive(x, y, z).ok()?.bees.len() < 3)
+}
+
+pub(super) fn fire_near(chunks: &Chunks, [x, y, z]: Pos) -> bool {
     for dx in -1..=1 {
         for dz in -1..=1 {
             let Some(loaded) = chunks.get(&key([x + dx, y, z + dz])) else {
@@ -122,17 +128,9 @@ impl Simulation {
         )
     }
 
-    pub(super) fn can_enter_hive(&self, chunks: &Chunks, pos @ [x, y, z]: Pos) -> bool {
-        let Some(loaded) = chunks.get(&key(pos)).filter(|c| writable(self, c)) else {
-            return false;
-        };
-        let room = loaded
-            .chunk
-            .read()
-            .unwrap()
-            .hive(x, y, z)
-            .is_ok_and(|h| h.bees.len() < 3);
-        room && !fire_near(chunks, pos)
+    pub(super) fn can_enter_hive(&self, chunks: &Chunks, pos: Pos) -> bool {
+        chunks.get(&key(pos)).is_some_and(|c| writable(self, c))
+            && hive_has_space(chunks, pos) == Some(true)
     }
 
     fn approve_bee_change(
@@ -188,6 +186,7 @@ impl Simulation {
         if !bee.bee.request_entry
             || bee.has_leash()
             || distance(bee.pose.pos, center(pos)) >= 4.
+            || fire_near(chunks, pos)
             || !self.can_enter_hive(chunks, pos)
         {
             return Ok(());

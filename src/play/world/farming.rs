@@ -42,6 +42,7 @@ pub(in crate::play) use dried_ghast::ID as DRIED_GHAST;
 mod amethyst;
 pub(super) mod dripleaf;
 mod dripstone;
+pub(in crate::play) use dripstone::clay_lift;
 mod effects;
 mod eyeblossom;
 pub(super) use effects::particle;
@@ -328,6 +329,7 @@ struct Batch {
     happy: Vec<Pos>,
     snow_lifts: Vec<(Pos, u8)>,
     dirt_lifts: Vec<Pos>,
+    clay_drips: Vec<(Pos, Pos)>,
     deferred_ice: Vec<Pos>,
 }
 
@@ -456,6 +458,28 @@ impl Batch {
                 );
                 sim.players.raise_dirt(pos);
             }
+        }
+        for (mud, tip) in self.clay_drips {
+            sim.push_entities_up(
+                ground,
+                mud,
+                |key| {
+                    chunks
+                        .get(&key)
+                        .is_some_and(|c| c.editable && (!c.copied || ground.in_place_java))
+                },
+                |body| clay_lift(mud, body),
+            );
+            sim.players.raise_clay(mud);
+            if let Some(power) = receiver {
+                power.game_event(
+                    chunks,
+                    mud.map(|axis| f64::from(axis) + 0.5),
+                    "minecraft:block_change",
+                    None,
+                );
+            }
+            effects::level(&sim.players, tip, 1504, 0);
         }
         if !self.items.is_empty() {
             ground.publish(self.items);

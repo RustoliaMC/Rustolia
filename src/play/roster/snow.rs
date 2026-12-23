@@ -69,6 +69,13 @@ impl PlayerEntities {
         );
     }
 
+    pub(in crate::play) fn raise_clay(&self, pos: [i32; 3]) {
+        self.queue_lift(
+            |body| crate::play::world::farming::clay_lift(pos, body),
+            None,
+        );
+    }
+
     pub(in crate::play) fn raise_end_frame(&self, pos: [i32; 3]) {
         let [x, y, z] = pos.map(f64::from);
         let eye = CollisionBox {

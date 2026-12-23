@@ -75,14 +75,20 @@ fn source(p: &Patch<'_>, root: Pos) -> Option<Fluid> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Drip {
-    tip: Pos,
-    target: Pos,
-    name: &'static str,
-    delay: u8,
+enum Transfer {
+    Cauldron {
+        tip: Pos,
+        target: Pos,
+        name: &'static str,
+        delay: u8,
+    },
+    Clay {
+        tip: Pos,
+        mud: Pos,
+    },
 }
 
-fn transfer(p: &Patch<'_>, pos: Pos, roll: f32) -> Option<Drip> {
+fn transfer(p: &Patch<'_>, pos: Pos, roll: f32) -> Option<Transfer> {
     if roll >= WATER_CHANCE || !down(read(p, pos)?) {
         return None;
     }
@@ -91,8 +97,7 @@ fn transfer(p: &Patch<'_>, pos: Pos, roll: f32) -> Option<Drip> {
         return None;
     }
     let fluid = source(p, root)?;
-    // Mud uses the separate clay formation path, never a cauldron request.
-    if fluid == Fluid::Mud || (fluid == Fluid::Lava && roll >= LAVA_CHANCE) {
+    if fluid == Fluid::Lava && roll >= LAVA_CHANCE {
         return None;
     }
     let mut top = pos;
@@ -106,8 +111,15 @@ fn transfer(p: &Patch<'_>, pos: Pos, roll: f32) -> Option<Drip> {
             return None;
         }
     }
-    if !tip(read(p, top)?) {
+    let state = read(p, top)?;
+    if !tip(state) || !down(state) {
         return None;
+    }
+    if fluid == Fluid::Mud {
+        return Some(Transfer::Clay {
+            tip: top,
+            mud: offset(root, 1),
+        });
     }
     let mut target = top;
     for distance in 1..=DISTANCE {
@@ -122,7 +134,7 @@ fn transfer(p: &Patch<'_>, pos: Pos, roll: f32) -> Option<Drip> {
         } else {
             return None;
         };
-        return Some(Drip {
+        return Some(Transfer::Cauldron {
             tip: top,
             target,
             name,
@@ -132,15 +144,45 @@ fn transfer(p: &Patch<'_>, pos: Pos, roll: f32) -> Option<Drip> {
     None
 }
 
+pub(in crate::play) fn clay_lift(pos: Pos, body: CollisionBox) -> Option<f64> {
+    let [x, y, z] = pos.map(f64::from);
+    // Clay adds the top two pixels to the mud collision shape.
+    let added = CollisionBox {
+        min: [x, y + 14. / 16., z],
+        max: [x + 1., y + 1., z + 1.],
+    };
+    if !body.intersects_entity(&added) {
+        return None;
+    }
+    let raised = body.translated([0., 1., 0.]);
+    let delta = 1. + crate::physics::collide(raised, [0., -1., 0.], &[added])[1];
+    (delta > 0.).then_some(body.min[1] + delta)
+}
+
 pub(super) fn random_tick(
     p: &mut Patch<'_>,
     pos: Pos,
     random: &mut impl RandomSource,
     timers: &mut fire::schedule::Updates,
 ) -> io::Result<()> {
-    if let Some(drip) = transfer(p, pos, random.next_float()) {
-        p.batch.events.push((drip.tip, 1504, 0));
-        timers.drip(drip.target, drip.name, drip.delay);
+    match transfer(p, pos, random.next_float()) {
+        Some(Transfer::Cauldron {
+            tip,
+            target,
+            name,
+            delay,
+        }) => {
+            p.batch.events.push((tip, 1504, 0));
+            timers.drip(target, name, delay);
+        }
+        Some(Transfer::Clay { tip, mud }) => {
+            let old = p.block(mud).expect("transfer found the mud source");
+            if frost::form(p, mud, old, BlockState::new("minecraft:clay"), None)? {
+                p.batch.notify_neighbors.push(p.batch.edits.len() - 1);
+                p.batch.clay_drips.push((mud, tip));
+            }
+        }
+        None => {}
     }
     if random.next_float() < GROWTH_CHANCE
         && let Some(tip) = growth_tip(p, pos)
@@ -266,6 +308,97 @@ pub(super) fn tick(p: &mut Patch<'_>, pos: Pos, state: &BlockState) -> io::Resul
 }
 
 #[test]
+fn mud_forms_clay_without_a_cauldron_and_only_lifts_after_approval() -> io::Result<()> {
+    use crate::mobs::{Kind, Mob};
+    use crate::play::{CENTER, Roster, World, time};
+    use crate::random::LegacyRandomSource;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let tip = [40, 78, 40];
+    let mud = [40, 80, 40];
+    let allow = AtomicBool::new(false);
+    let settings = PlaySettings {
+        form_events: Some(Arc::new(move |event| {
+            assert_eq!(event.pos, mud);
+            assert_eq!(event.old, BlockState::new("minecraft:mud"));
+            assert_eq!(event.new, BlockState::new("minecraft:clay"));
+            assert!(event.owner.owns(cell(mud)));
+            allow.swap(true, Ordering::Relaxed).then_some(event.new)
+        })),
+        ..Default::default()
+    };
+    let (mut world, executor) = World::open(dir.path(), settings.rate)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(dir.path(), registry, roster.entities(), &settings, false)?;
+    let (_view, _) = world.watch(CENTER)?;
+    let simulation = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = simulation.get().unwrap();
+        let ground = ground.get().unwrap();
+        let mut p = Patch::new(sim, chunks, ground);
+        let pointed = BlockState::new(POINTED).with_property("vertical_direction", "down");
+        p.set(tip, pointed.clone().with_property("thickness", "tip_merge"))?;
+        p.set(offset(tip, 1), BlockState::new("minecraft:stone"))?;
+        p.set(mud, BlockState::new("minecraft:mud"))?;
+        assert!(transfer(&p, tip, 0.).is_none());
+        p.set(tip, pointed.with_property("thickness", "tip"))?;
+        assert!(transfer(&p, tip, WATER_CHANCE).is_none());
+        assert_eq!(
+            transfer(&p, tip, WATER_CHANCE.next_down()),
+            Some(Transfer::Clay { tip, mud })
+        );
+
+        let feet = [40.5, 80.875, 40.5];
+        sim.publish_block_spawns(vec![Mob::new(
+            1,
+            Kind::Pig,
+            crate::auxiliary::EntityPose {
+                pos: feet,
+                ..Default::default()
+            },
+            true,
+        )?]);
+        let seed = (0..100_000)
+            .find(|&seed| LegacyRandomSource::new(seed).next_float() < WATER_CHANCE)
+            .unwrap();
+        let mut timers = fire::schedule::Updates::default();
+        random_tick(&mut p, tip, &mut LegacyRandomSource::new(seed), &mut timers)?;
+        assert_eq!(p.block(mud), Some(BlockState::new("minecraft:mud")));
+        assert!(p.batch.clay_drips.is_empty());
+        random_tick(&mut p, tip, &mut LegacyRandomSource::new(seed), &mut timers)?;
+        assert_eq!(p.block(mud), Some(BlockState::new("minecraft:clay")));
+        assert_eq!(p.batch.clay_drips, [(mud, tip)]);
+        let batch = p.finish(chunks)?;
+        batch.publish(sim, chunks, ground, None, None)?;
+        let mobs = sim.mob_snapshot(CENTER);
+        let pig = mobs
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.id == 1)
+            .unwrap();
+        assert_eq!(pig.pose.pos, [40.5, 81., 40.5]);
+        let body = CollisionBox::standing(feet);
+        assert_eq!(clay_lift(mud, body), Some(81.));
+        assert_eq!(clay_lift(mud, body.translated([0., 0.125, 0.])), None);
+        assert_eq!(clay_lift(mud, body.translated([2., 0., 0.])), None);
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn dripstone_cauldron_checks_source_delay_path_and_natural_fill_veto() -> io::Result<()> {
     use crate::fluids::containers::Reason;
@@ -296,7 +429,7 @@ fn dripstone_cauldron_checks_source_delay_path_and_natural_fill_veto() -> io::Re
         assert!(transfer(p, top, LAVA_CHANCE).is_none());
         assert_eq!(
             transfer(p, top, LAVA_CHANCE.next_down()),
-            Some(Drip {
+            Some(Transfer::Cauldron {
                 tip: top,
                 target: base,
                 name: EMPTY,

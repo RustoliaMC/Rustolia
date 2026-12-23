@@ -119,21 +119,38 @@ impl Gust<'_> {
         body: CollisionBox,
         factor: f64,
     ) -> Option<(f32, Point)> {
+        let (power, diameter) = self.blast_exposure(pos, body)?;
+        Some((
+            blast_damage(power, diameter),
+            blast_impulse(self.direction(eye), power, factor),
+        ))
+    }
+
+    fn direction(&self, point: Point) -> Point {
+        std::array::from_fn(|i| point[i] - self.center[i])
+    }
+
+    fn blast_exposure(&self, pos: Point, body: CollisionBox) -> Option<(f64, f64)> {
         if !self.radius.is_finite() || self.radius < 1e-5 {
             return None;
         }
-        let delta = |p: Point| std::array::from_fn(|i| p[i] - self.center[i]);
         // Eligibility is measured at the feet. Only direction uses the eyes.
         let diameter = 2. * f64::from(self.radius);
-        let distance = length(delta(pos)) / diameter;
+        let distance = length(self.direction(pos)) / diameter;
         if !(0.0..=1.).contains(&distance) || !self.loaded(cell(pos.map(|v| v.floor() as i32))) {
             return None;
         }
         let power = (1. - distance) * f64::from(self.exposure(body)?);
-        Some((
-            blast_damage(power, diameter),
-            blast_impulse(delta(eye), power, factor),
-        ))
+        Some((power, diameter))
+    }
+
+    fn mob_blast_impulse(&self, mob: &Mob, power: f64) -> Point {
+        let factor = if self.legacy_blast {
+            mob.legacy_explosion_multiplier()
+        } else {
+            mob.explosion_multiplier()
+        };
+        blast_impulse(self.direction(mob.eyes()), power, factor)
     }
 
     fn dragon_damage(&self, dragon: &crate::play::world::Dragon) -> Option<[Option<f32>; 8]> {
@@ -400,10 +417,10 @@ impl Simulation {
         let mut impacts = Vec::new();
         self.area_targets_in(chunks, live, key, reach, |pos, index, source| {
             let feet = source.pose.pos;
-            let Some((damage, impulse)) = gust.impact(feet, source.eyes(), source.body(feet), 1.)
-            else {
+            let Some((power, diameter)) = gust.blast_exposure(feet, source.body(feet)) else {
                 return;
             };
+            let damage = blast_damage(power, diameter);
             let mut mob = source.clone();
             match blast {
                 BlastSource::Plugin {
@@ -469,11 +486,7 @@ impl Simulation {
             // Immunity to a weaker, repeated hit is not a damage-event veto.
             if mob.kind != Kind::Shulker {
                 mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
-                let impulse = if mob.filled_sulfur_cube() {
-                    impulse.map(|axis| axis * mob.explosion_multiplier())
-                } else {
-                    impulse
-                };
+                let impulse = gust.mob_blast_impulse(&mob, power);
                 push(&mut mob.pose.motion, impulse);
             }
             impacts.push(Impact {
@@ -869,6 +882,57 @@ mod tests {
             legacy_blast: false,
             terrain: HashMap::from([(key, Arc::new(chunk))]),
         }
+    }
+
+    #[test]
+    fn damaging_blast_scales_mob_impulse_using_the_configured_resistance() -> io::Result<()> {
+        use crate::attributes::Key;
+        use crate::nbt::Tag;
+        use crate::player_data::Item;
+
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let mut gust = loaded_fixture(&registry, 0, 4.);
+        let feet = [3., 64.5, 3.];
+        let mut mob = Mob::new(
+            1,
+            Kind::Zombie,
+            EntityPose {
+                pos: feet,
+                ..Default::default()
+            },
+            true,
+        )?;
+        let (power, diameter) = gust.blast_exposure(feet, mob.body(feet)).unwrap();
+        let damage = blast_damage(power, diameter);
+        let unscaled = gust.mob_blast_impulse(&mob, power);
+        let strength = length(unscaled);
+        assert!(strength > 0. && damage > 1.);
+
+        mob.attributes.set(Key::Explosion, 0.25);
+        assert!((length(gust.mob_blast_impulse(&mob, power)) / strength - 0.75).abs() < 1e-7);
+        gust.legacy_blast = true;
+        assert_eq!(gust.mob_blast_impulse(&mob, power), unscaled);
+
+        for (slot, id) in [(2, "minecraft:iron_boots"), (5, "minecraft:iron_helmet")] {
+            let mut armor = Item::new(id, 1)?;
+            armor.set_exact_levels(
+                "minecraft:enchantments",
+                [("minecraft:blast_protection", Tag::Int(3))]
+                    .into_iter()
+                    .collect(),
+            );
+            mob.plugin_equipment.get_or_insert_with(Default::default)[slot] = Some(Some(armor));
+        }
+        // Legacy takes the strongest piece. Modern adds both pieces to the
+        // base attribute and clamps full resistance.
+        assert!((length(gust.mob_blast_impulse(&mob, power)) / strength - 0.55).abs() < 1e-7);
+        gust.legacy_blast = false;
+        assert_eq!(gust.mob_blast_impulse(&mob, power), [0.; 3]);
+        assert_eq!(
+            gust.impact(feet, mob.eyes(), mob.body(feet), mob.explosion_multiplier()),
+            Some((damage, [0.; 3]))
+        );
+        Ok(())
     }
 
     #[test]
