@@ -8,6 +8,7 @@ pub(in crate::play::game) struct Weapon {
     pub cause: Option<&'static str>,
     pub breach: u8,
     pub fire_aspect: u8,
+    pub disable_blocking_seconds: f32,
     pub name: Option<crate::chat::Component>,
 }
 
@@ -79,6 +80,7 @@ impl Player {
             breach: item.enchantment("breach"),
             fire_aspect: item.enchantment("fire_aspect"),
             name: custom_name(item),
+            disable_blocking_seconds: 0.,
         };
         let _offer = Offer::offer(session.world, &hit, weapon, Some(stab));
         let Some(pending) = session.slot.offer_hit(hit, self.pose.pos) else {

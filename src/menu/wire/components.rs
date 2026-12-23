@@ -29,7 +29,7 @@ use crate::enchanting::ENCHANTABLE;
 use crate::enchantment_system::{Enchantable, Repairable};
 use crate::enchantments::{ACTIVE, REGISTRY, STORED, valid_levels};
 use crate::item_behaviors_inventory::charged;
-use crate::item_components_crafting::Identifier;
+use crate::item_components_crafting::{Identifier, component::BlocksAttacks, wire::StreamCodec};
 use crate::nbt::{self, Compound, Tag};
 use crate::player_data::StandAppearance;
 use crate::player_data::{BANNER_PATTERNS, BASE_COLOR, Item, MapPostProcessing};
@@ -899,8 +899,8 @@ pub(super) fn write_patch_view(
         .count();
     let debug_stick = debug_stick_state(item);
     let sword_blocking = view == StackView::SwordBlock
-        && item.components().get("minecraft:blocks_attacks").is_none()
-        && item.components().get("!minecraft:blocks_attacks").is_none();
+        && item.components().get(BlocksAttacks::ID).is_none()
+        && item.components().get(BlocksAttacks::REMOVED).is_none();
     put_varint(
         bytes,
         item.components().len() - removed - usize::from(omit)
@@ -963,7 +963,7 @@ pub(super) fn write_patch_view(
                 super::ITEM_MODEL | super::ATTRIBUTE_MODIFIERS | super::TOOLTIP_STYLE
             )
             || super::UNIT_COMPONENTS.contains(&key.as_str())
-            || key == Item::HIDE_PATTERNS
+            || matches!(key.as_str(), Item::HIDE_PATTERNS | BlocksAttacks::ID)
         {
             super::write_other_component(bytes, Some(registry), &key, tag)?;
         } else {
@@ -979,10 +979,14 @@ pub(super) fn write_patch_view(
     }
     if sword_blocking {
         let id = registry
-            .id(COMPONENTS, "minecraft:blocks_attacks")
+            .id(COMPONENTS, BlocksAttacks::ID)
             .ok_or_else(|| invalid("missing sword blocking component"))?;
         put_varint(bytes, id as usize);
-        sword_block(bytes);
+        bytes.extend(
+            BlocksAttacks::sword()
+                .encode(registry)
+                .map_err(io::Error::other)?,
+        );
     }
     if removed != 0 {
         for (name, _) in item.components().iter() {
@@ -996,23 +1000,6 @@ pub(super) fn write_patch_view(
         }
     }
     Ok(())
-}
-
-// Canvas SwordItem.BLOCKS_ATTACKS via BlocksAttacks.STREAM_CODEC. This
-// component is deliberately absent from the creative and saved-item codecs.
-fn sword_block(bytes: &mut Vec<u8>) {
-    bytes.extend(0f32.to_be_bytes()); // delay
-    bytes.extend(0f32.to_be_bytes()); // disable cooldown scale
-    bytes.push(1); // one reduction
-    bytes.extend(90f32.to_be_bytes());
-    bytes.push(0); // no restriction on damage types
-    bytes.extend(0f32.to_be_bytes());
-    bytes.extend(0.5f32.to_be_bytes());
-    // ItemDamageFunction threshold is a float, even for Integer.MAX_VALUE.
-    bytes.extend((i32::MAX as f32).to_be_bytes());
-    bytes.extend(0f32.to_be_bytes());
-    bytes.extend(1f32.to_be_bytes());
-    bytes.extend([0; 3]); // no bypass tag, block sound or disabled sound
 }
 
 /// DataComponentExactPredicate.STREAM_CODEC is a list of typed values.

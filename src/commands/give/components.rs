@@ -5,6 +5,7 @@ use super::{CommandError, Item, RegistrySnapshot, block::qualified};
 use crate::books::{WRITABLE_CONTENT, WRITTEN_CONTENT};
 use crate::consumption::{custom, drink};
 use crate::crafting::{fireworks, stew};
+use crate::item_components_crafting::component::BlocksAttacks;
 use crate::nbt::{Compound, Tag, snbt};
 use crate::{brewing::CONTENTS, enchantments};
 
@@ -12,6 +13,7 @@ const BAD: CommandError = CommandError("Invalid or unsupported item component");
 
 fn removal(key: &str) -> Option<&'static str> {
     match key {
+        BlocksAttacks::ID => Some(BlocksAttacks::REMOVED),
         crate::anvil::REPAIRABLE => Some("!minecraft:repairable"),
         crate::enchanting::ENCHANTABLE => Some("!minecraft:enchantable"),
         enchantments::ACTIVE => Some("!minecraft:enchantments"),
@@ -75,12 +77,13 @@ pub(crate) fn parse<'a>(
 }
 
 pub(crate) fn supported(name: &str) -> bool {
-    if custom::removal::KEYS.contains(&name) {
+    if name == BlocksAttacks::REMOVED || custom::removal::KEYS.contains(&name) {
         return true;
     }
     matches!(
         name,
-        custom::FOOD
+        BlocksAttacks::ID
+            | custom::FOOD
             | custom::USE
             | custom::REMAINDER
             | custom::COOLDOWN

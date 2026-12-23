@@ -298,15 +298,21 @@ fn rocket(
     rustolia::menu::write_stack(payload, &live.registry, Some(item)).ok()
 }
 
-fn damage_modifiers(payload: &mut Vec<u8>, m: rustolia::armor::Mitigation, cost: f32) {
-    let [hat, _, armor, resistance, magic, absorption] = m.modifiers(cost);
+fn damage_modifiers(
+    payload: &mut Vec<u8>,
+    m: rustolia::armor::Mitigation,
+    cost: f32,
+    blocking: f32,
+    block_reductions: &[[f32; 2]],
+) {
+    let [hat, _, armor, resistance, magic, absorption] =
+        m.modifiers_with_blocking(cost, |_| blocking);
     for value in [
         hat,
         armor,
         resistance,
         magic,
         absorption,
-        m.block_fraction,
         m.armor as f32,
         m.toughness,
         f32::from(m.breach),
@@ -317,6 +323,11 @@ fn damage_modifiers(payload: &mut Vec<u8>, m: rustolia::armor::Mitigation, cost:
         payload.extend(value.to_be_bytes());
     }
     payload.push(u8::from(m.helmet));
+    payload.extend((block_reductions.len() as u32).to_be_bytes());
+    for [base, factor] in block_reductions {
+        payload.extend(base.to_be_bytes());
+        payload.extend(factor.to_be_bytes());
+    }
 }
 
 fn damage_reply(text: &str) -> Option<LifeChange> {
@@ -807,6 +818,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             reduction,
             mitigation,
             blocking,
+            block_reductions,
             ..
         } => {
             // DamageCommand permits an explicit type independent of the actor
@@ -816,7 +828,13 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             payload.extend((-6_i32).to_be_bytes());
             payload.push(11);
             payload.extend(blocking.to_be_bytes());
-            damage_modifiers(&mut payload, mitigation, amount - reduction);
+            damage_modifiers(
+                &mut payload,
+                mitigation,
+                amount - reduction,
+                blocking,
+                &block_reductions,
+            );
             command_damage(&mut payload, source)?;
             payload.extend(cause.as_bytes());
             16
@@ -845,6 +863,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             reduction,
             mitigation,
             blocking,
+            block_reductions,
         } => {
             payload.extend(amount.to_be_bytes());
             payload.extend(reduction.to_be_bytes());
@@ -969,7 +988,13 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             payload.extend(source.to_be_bytes());
             payload.push(kind);
             payload.extend(blocking.to_be_bytes());
-            damage_modifiers(&mut payload, mitigation, amount - reduction);
+            damage_modifiers(
+                &mut payload,
+                mitigation,
+                amount - reduction,
+                blocking,
+                &block_reductions,
+            );
             if let Some((pos, prior)) = anchor {
                 for v in pos {
                     payload.extend(v.to_be_bytes());
@@ -1024,18 +1049,19 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
         }
         PlayerControl::ShieldDisable {
             attacker,
+            item,
             group,
             cooldown,
             warden,
         } => {
             payload.extend(attacker.to_be_bytes());
             payload.extend(cooldown.to_be_bytes());
-            if let Some(group) = &group {
-                if group.is_empty() || group.len() > 32767 || !group.is_ascii() {
+            for key in [item.as_str(), group.as_deref().unwrap_or(&item)] {
+                if key.is_empty() || key.len() > 32767 || !key.is_ascii() {
                     return None;
                 }
-                payload.extend((group.len() as u16).to_be_bytes());
-                payload.extend(group.as_bytes());
+                payload.extend((key.len() as u16).to_be_bytes());
+                payload.extend(key.as_bytes());
             }
             if let Some(mob) = warden {
                 if mob.kind != "minecraft:warden" {
@@ -1051,7 +1077,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
                     mob.health,
                 )?;
             }
-            if group.is_some() { 227 } else { 53 }
+            227
         }
         PlayerControl::ItemDamage {
             slot,

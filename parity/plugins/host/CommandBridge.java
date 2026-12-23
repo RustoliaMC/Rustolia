@@ -1657,7 +1657,7 @@ final class CommandBridge {
             }
             if ((action == 51 || action == 52 || action == 66) && (length <= 0 || length > 256 * 1024)) return 0;
             if (action == 53 && length != 8 && length != 8 + MobSnapshot.LENGTH) return 0;
-            if (action == 227 && (length <= 10 || length > 10 + 32767 + MobSnapshot.LENGTH)) return 0;
+            if (action == 227 && (length < 14 || length > 12 + 2 * 32767 + MobSnapshot.LENGTH)) return 0;
             if (action == 146) {
                 line(BreedEvents.dispatch(host, player, rawInput(length), length));
                 return 1;

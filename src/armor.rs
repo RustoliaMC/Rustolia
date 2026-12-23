@@ -336,8 +336,12 @@ impl Mitigation {
 
     /// HARD_HAT, BLOCKING, ARMOR, RESISTANCE, MAGIC, ABSORPTION in event order.
     pub fn modifiers(self, cost: f32) -> [f32; 6] {
+        self.modifiers_with_blocking(cost, |damage| -damage * self.block_fraction)
+    }
+
+    pub fn modifiers_with_blocking(self, cost: f32, blocking: impl FnOnce(f32) -> f32) -> [f32; 6] {
         let hat = if self.helmet { -cost * 0.25 } else { 0. };
-        let blocking = -(cost + hat) * self.block_fraction;
+        let blocking = blocking(cost + hat);
         let incoming = cost + hat + blocking;
         let stats = ArmorStats {
             armor: self.armor,
@@ -363,8 +367,17 @@ impl Mitigation {
     }
 
     pub fn resolve(self, amount: f32, reduction: f32) -> DamageOutcome {
+        self.resolve_with_blocking(amount, reduction, |damage| -damage * self.block_fraction)
+    }
+
+    pub(crate) fn resolve_with_blocking(
+        self,
+        amount: f32,
+        reduction: f32,
+        blocking: impl FnOnce(f32) -> f32,
+    ) -> DamageOutcome {
         let cost = amount - reduction;
-        let modifiers = self.modifiers(cost);
+        let modifiers = self.modifiers_with_blocking(cost, blocking);
         let [hat, blocking, _, _, _, absorption] = modifiers;
         let damage = modifiers
             .into_iter()

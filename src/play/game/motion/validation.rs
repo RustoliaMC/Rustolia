@@ -52,6 +52,7 @@ impl Movement {
         self.speed.tick(pos);
         self.floating = Floating::default();
         self.collision_below = false;
+        self.landing_collision = None;
     }
 
     pub(in crate::play::game) fn passenger_look(&mut self) {
@@ -118,7 +119,7 @@ impl Player {
     /// Client position deltas must never grant extra speed allowance.
     pub(in crate::play::game) fn tick_impulse_velocity(
         &mut self,
-        session: &Session<'_>,
+        session: &mut Session<'_>,
         mc136249: bool,
     ) -> io::Result<()> {
         if self.gliding() || self.spinning() || self.ride.is_some() {
@@ -128,12 +129,15 @@ impl Player {
             pos: std::array::from_fn(|i| self.pose.pos[i] + self.velocity[i]),
             ..self.pose
         };
-        self.velocity = if !allowed(target.pos) || session.view.chunk(target.chunk()).is_none() {
-            [0.; 3]
+        let step = if !allowed(target.pos) || session.view.chunk(target.chunk()).is_none() {
+            None
         } else {
             self.flight_step(session, self.velocity, mc136249)?
-                .map_or([0.; 3], |step| step.velocity)
         };
+        if let Some(step) = step {
+            step.publish_slime_bounce(session, self.pose.pos)?;
+        }
+        self.velocity = step.map_or([0.; 3], |step| step.velocity);
         Ok(())
     }
 

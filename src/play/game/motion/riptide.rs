@@ -39,6 +39,39 @@ fn impulse([yaw, pitch]: [f32; 2], level: u8) -> [f64; 3] {
     direction.map(|v| f64::from(v * scale))
 }
 
+fn spin_player_contacts(session: &Session<'_>, bounds: CollisionBox) -> Vec<i32> {
+    let contacts = session.slot.spin_contacts(bounds);
+    if contacts.is_empty() || !session.level_time.rules().pvp {
+        return Vec::new();
+    }
+    let peers = session.slot.others();
+    let players = session.slot.roster.entities_for(session.slot.dimension());
+    let teams = session.time.teams();
+    let team = teams.by_member(&session.slot.name);
+    let world = Arc::downgrade(&session.world.live);
+    contacts
+        .into_iter()
+        .filter(|id| {
+            let Some(peer) = peers.get(id) else {
+                return false;
+            };
+            if !std::sync::Weak::ptr_eq(&peer.live, &world) {
+                return false;
+            }
+            let name = &peer.profile.name;
+            let (friendly, teammate) = players
+                .plugin_team_relation(session.slot.id, name)
+                .unwrap_or_else(|| {
+                    (
+                        team.map(|team| team.friendly_fire),
+                        team.is_some_and(|team| team.players.contains(name)),
+                    )
+                });
+            life::players::allowed_by_team(true, friendly, teammate)
+        })
+        .collect()
+}
+
 impl Player {
     pub(in crate::play::game) fn spinning(&self) -> bool {
         self.motion.spin.is_some()
@@ -153,22 +186,13 @@ impl Player {
         let Some(step) = step else {
             return self.end_riptide(session);
         };
+        if !self.gliding() {
+            step.publish_slime_bounce(session, self.pose.pos)?;
+        }
         let expired = self.motion.spin.as_mut().unwrap().advance();
         self.velocity = step.velocity;
         let bounds = self.geometry().body(self.pose.pos).swept(step.displacement);
-        let viewers = session.slot.roster.entities_for(session.slot.dimension());
-        let contacts = if session
-            .world
-            .visual_settings()
-            .dont_track_players_in_entity_tracking
-        {
-            Vec::new()
-        } else {
-            session.slot.spin_contacts(bounds)
-        };
-        let contacts = contacts
-            .into_iter()
-            .filter(|&id| viewers.can_see(session.slot.id, id));
+        let contacts = spin_player_contacts(session, bounds);
         let hidden_mobs = session.slot.visibility.hidden_mobs();
         let mobs = session.world.mob_snapshot(session.view.center);
         let living = mobs
@@ -190,7 +214,7 @@ impl Player {
                     }),
                 )
             });
-        for (id, mob) in contacts.map(|id| (id, None)).chain(living) {
+        for (id, mob) in contacts.into_iter().map(|id| (id, None)).chain(living) {
             if session.controls.is_some()
                 && self
                     .life_event(session, PlayerControl::SpinAttack { id, mob })?
@@ -198,9 +222,8 @@ impl Player {
             {
                 continue;
             }
-            // Reuse the ordinary owner-side reach, PvP, shield, armor,
-            // wear and damage checks. A veto skips just this target.
-            self.attack_entity(session, id)?;
+            // The owner rechecks the swept contact and applies ordinary combat.
+            self.attack_spin_contact(session, id, bounds)?;
             if !self.dead() && !self.waiting {
                 let recoil = self.flight_motion().map(|v| -0.2 * v);
                 self.set_flight_motion(recoil);
@@ -279,5 +302,153 @@ fn riptide_retains_its_weapon_and_damage_after_relocation_or_removal() -> io::Re
         assert!(!spin.advance());
     }
     assert!(spin.advance());
+    Ok(())
+}
+
+#[test]
+fn riptide_contacts_survive_disabled_tracking_and_respect_pvp_visibility_and_veto() -> io::Result<()>
+{
+    use crate::gamerules::{Rule, Value};
+    use std::io::Cursor;
+
+    let dir = tempfile::tempdir()?;
+    let mut registry = crate::registry::heightmap_registry();
+    registry.set_test_clocks();
+    let registry = Arc::new(registry);
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (send, seen) = std::sync::mpsc::channel();
+    let veto = Arc::new(AtomicBool::new(true));
+    let event_veto = veto.clone();
+    let mut settings = PlaySettings {
+        controls: Some(Arc::new(move |_, action| {
+            let mut reply = ControlReply::default();
+            if let PlayerControl::SpinAttack { id, .. } = action {
+                send.send(id).unwrap();
+                reply.cancelled = event_veto.load(Ordering::Relaxed);
+            }
+            reply
+        })),
+        ..Default::default()
+    };
+    settings.visuals.dont_track_players_in_entity_tracking = true;
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    world.visuals = settings.visuals.clone();
+    world.registry = Some(registry.clone());
+    let clock = time::Time::start(dir.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let reserve = |name: &str, n| -> io::Result<_> {
+        Ok(roster
+            .reserve(
+                &world,
+                &Profile {
+                    name: name.into(),
+                    id: [n; 16],
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap())
+    };
+    let attacker = reserve("Spinner", 20)?;
+    let victim = reserve("Victim", 21)?;
+    let other = reserve("Other", 22)?;
+    let pose = Pose {
+        pos: [40.5, 100., 40.5],
+        ..Default::default()
+    };
+    let (view, _) = world.watch(pose.chunk())?;
+    for slot in [&attacker, &victim, &other] {
+        slot.move_to(pose.chunk())?;
+        slot.stage(
+            pose,
+            Default::default(),
+            GameMode::Survival,
+            Default::default(),
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        assert!(slot.entity_handle().execute(
+            2,
+            move |_| {
+                let _ = send.send(());
+            },
+            None
+        ));
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?;
+        slot.set_mob_active(true);
+    }
+    let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+    let mut session = Session::new(
+        &mut conn, &registry, &world, &attacker, &clock, &settings, view,
+    );
+    let mut player = Player {
+        pose,
+        waiting: false,
+        abilities: PlayerAbilities::new(GameMode::Survival),
+        ..Default::default()
+    };
+    player.client_load.confirm();
+    // The standalone item registry contains stone. The live attack reads the
+    // weapon saved on the spin, so the contact can be exercised with that item.
+    player.motion.spin = Some(Spin::start(Item::new("stone", 1)?, None));
+    let viewers = roster.entities_for(attacker.dimension());
+    let bounds = player.geometry().body(pose.pos);
+
+    assert!(
+        world
+            .visual_settings()
+            .dont_track_players_in_entity_tracking
+    );
+    clock.edit_rules(
+        &world,
+        attacker.id,
+        vec![(Rule::Pvp, Value::Bool(false))],
+        false,
+    )?;
+    assert_eq!(attacker.spin_contacts(bounds), [victim.id, other.id]);
+    assert!(spin_player_contacts(&session, bounds).is_empty());
+    clock.edit_rules(
+        &world,
+        attacker.id,
+        vec![(Rule::Pvp, Value::Bool(true))],
+        false,
+    )?;
+    assert_eq!(
+        spin_player_contacts(&session, bounds),
+        [victim.id, other.id]
+    );
+    viewers.set_visibility_inverted(attacker.id, victim.id, true);
+    assert_eq!(spin_player_contacts(&session, bounds), [other.id]);
+    player.tick_riptide(&mut session, false)?;
+    assert_eq!(seen.try_iter().collect::<Vec<_>>(), [other.id]);
+    assert!(player.spinning());
+    viewers.set_visibility_inverted(attacker.id, victim.id, false);
+    player.tick_riptide(&mut session, false)?;
+    assert_eq!(seen.try_iter().collect::<Vec<_>>(), [victim.id, other.id]);
+    assert!(player.spinning());
+
+    veto.store(false, Ordering::Relaxed);
+    let victim_id = victim.id;
+    std::thread::scope(|scope| -> io::Result<()> {
+        let recipient = scope.spawn(move || -> io::Result<()> {
+            let request = victim
+                .incoming_hits
+                .recv_timeout(Duration::from_secs(3))
+                .map_err(io::Error::other)?;
+            assert!(request.hit.damage > 0.);
+            assert!(request.valid(&victim));
+            assert!(request.in_range(pose.pos, &bounds));
+            request.finish(None);
+            Ok(())
+        });
+        player.tick_riptide(&mut session, false)?;
+        recipient.join().unwrap()?;
+        Ok(())
+    })?;
+    assert_eq!(seen.try_iter().collect::<Vec<_>>(), [victim_id]);
+    assert!(!player.spinning());
+    drop(session);
+    drop((attacker, other));
+    executor.shutdown().unwrap();
     Ok(())
 }

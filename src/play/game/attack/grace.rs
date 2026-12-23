@@ -25,18 +25,26 @@ impl Impulse {
         if self.point.is_none_or(|old| pos[1] < old[1]) {
             self.point = Some(pos);
         }
-        self.remaining = self.remaining.max(40);
+        self.grant(40);
     }
 
     pub(in crate::play::game) fn explosion(&mut self, wind_point: Option<[f64; 3]>) {
         if let Some(pos) = wind_point {
             self.point = Some(pos);
-            self.remaining = self.remaining.max(40);
+            self.grant(40);
         } else {
             // LivingEntity.setIgnoreFallDamageFromCurrentImpulse(false)
             // ends grace. Normal movement will clear the old position.
             self.remaining = 0;
         }
+    }
+
+    pub(in crate::play::game) fn grant(&mut self, ticks: i32) {
+        self.remaining = self.remaining.max(ticks);
+    }
+
+    pub(in crate::play::game) fn in_grace(&self) -> bool {
+        self.remaining > 0
     }
 
     pub(in crate::play::game) fn advance(&mut self, elapsed: i64) {

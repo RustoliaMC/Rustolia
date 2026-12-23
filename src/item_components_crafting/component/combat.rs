@@ -169,6 +169,20 @@ fn clamped_damage(amount: f32, dealt: f32) -> f32 {
     }
 }
 impl DamageReduction {
+    pub(crate) fn applies(
+        &self,
+        source: &Identifier,
+        angle: f64,
+        tags: &impl Fn(&Identifier) -> Vec<Identifier>,
+    ) -> bool {
+        let limit = f64::from(std::f32::consts::PI / 180.0 * self.horizontal_blocking_angle);
+        (angle <= limit || angle.is_nan())
+            && self
+                .r#type
+                .as_ref()
+                .is_none_or(|types| types.contains(source, tags))
+    }
+
     pub fn resolve(
         &self,
         source: &Identifier,
@@ -176,15 +190,10 @@ impl DamageReduction {
         angle: f64,
         tags: &impl Fn(&Identifier) -> Vec<Identifier>,
     ) -> f32 {
-        if angle > f64::from(std::f32::consts::PI / 180.0 * self.horizontal_blocking_angle)
-            || self
-                .r#type
-                .as_ref()
-                .is_some_and(|types| !types.contains(source, tags))
-        {
-            0.0
-        } else {
+        if self.applies(source, angle, tags) {
             clamped_damage(self.base + self.factor * dealt, dealt)
+        } else {
+            0.0
         }
     }
 }
@@ -283,6 +292,34 @@ pub trait BlockingUser {
 }
 
 impl BlocksAttacks {
+    pub(crate) const ID: &str = "minecraft:blocks_attacks";
+    pub(crate) const REMOVED: &str = "!minecraft:blocks_attacks";
+
+    pub(crate) fn from_tag(tag: &crate::nbt::Tag) -> Option<Self> {
+        let crate::nbt::Tag::Compound(_) = tag else {
+            return None;
+        };
+        serde_json::from_value(crate::paper_components_moonrise::adventure::tag_as_json(
+            tag,
+        ))
+        .ok()
+    }
+
+    pub(crate) fn sword() -> Self {
+        Self {
+            disable_cooldown_scale: 0.,
+            damage_reductions: vec![DamageReduction {
+                factor: 0.5,
+                ..Default::default()
+            }],
+            item_damage: ItemDamageFunction {
+                threshold: i32::MAX as f32,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     pub fn block_delay_ticks(&self) -> i32 {
         seconds_to_ticks(self.block_delay_seconds)
     }

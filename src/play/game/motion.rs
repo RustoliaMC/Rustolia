@@ -141,6 +141,22 @@ fn block_obstacles(
     boxes
 }
 
+fn has_new_collision(
+    old: CollisionBox,
+    destination: CollisionBox,
+    shapes: &[CollisionBox],
+) -> bool {
+    let deflate = |body: CollisionBox| CollisionBox {
+        min: body.min.map(|v| v + f64::from(1e-5_f32)),
+        max: body.max.map(|v| v - f64::from(1e-5_f32)),
+    };
+    let old = deflate(old);
+    let destination = deflate(destination);
+    shapes
+        .iter()
+        .any(|shape| destination.intersects(shape) && !old.intersects(shape))
+}
+
 impl Player {
     fn movement_context(&self, feet: f64) -> MovementContext {
         MovementContext {
@@ -325,6 +341,17 @@ impl Player {
         Ok(decision.allowed)
     }
 
+    fn moved_wrongly(&self, residual: [f64; 3], threshold: f64) -> bool {
+        residual[0].powi(2) + residual[2].powi(2) > threshold
+            && !matches!(
+                self.abilities.mode,
+                GameMode::Creative | GameMode::Spectator
+            )
+            && self.life.sleeping.is_none()
+            && !self.life.changing_dimension
+            && !self.attack.impulse.in_grace()
+    }
+
     pub(super) fn checked_movement(
         &mut self,
         id: u32,
@@ -333,6 +360,7 @@ impl Player {
     ) -> io::Result<bool> {
         let (view, registry, world) = (&session.view, session.registry, session.world);
         let old = self.pose;
+        self.motion.landing_collision = None;
         if !self.prepare_movement(id, requested) {
             self.motion.collision_below = false;
             return Ok(false);
@@ -374,25 +402,20 @@ impl Player {
         world.border_obstacles(old.pos, query, &mut shapes);
         let moved = move_with_step(body, delta, &shapes, old.grounded, step);
         self.motion.collision_below = delta[1] < 0. && moved[1] > delta[1] + EPSILON;
-        let final_box = body.translated(delta);
-        let error = std::array::from_fn::<_, 3, _>(|i| (moved[i] - delta[i]).abs());
-        let new_collision = error.iter().any(|&axis| axis > EPSILON)
-            && shapes.iter().any(|b| final_box.intersects(b) && !body.intersects(b));
-        let swept_collision = error[0] > EPSILON || error[2] > EPSILON;
-        // Preserve the swept rejection for a path through a wall even if the
-        // destination itself is clear. Paper's moved-wrongly warning is based
-        // on horizontal displacement left over after physics clips the move.
-        let moved_wrongly = swept_collision
-            && error[0].powi(2) + error[2].powi(2) > 0.0625
-            && self.abilities.mode != GameMode::Creative
-            && !self.life.changing_dimension;
-        let wrong_allowed = moved_wrongly
-            && self.fail_move_allowed(session, old, requested, FailMoveReason::MovedWrongly)?;
-        if (new_collision || (swept_collision && !wrong_allowed))
+        let residual = std::array::from_fn(|i| delta[i] - moved[i]);
+        let wrong_rejected = self.moved_wrongly(residual, session.moved_wrongly_threshold)
+            && !self.fail_move_allowed(session, old, requested, FailMoveReason::MovedWrongly)?;
+        if (wrong_rejected || has_new_collision(body, body.translated(delta), &shapes))
             && !self.fail_move_allowed(session, old, requested, FailMoveReason::ClippedIntoBlock)?
         {
             self.begin_teleport(old.pos);
             return Ok(true);
+        }
+        if self.motion.collision_below {
+            self.motion.landing_collision = Some((
+                moved,
+                [residual[0].abs() > EPSILON, residual[2].abs() > EPSILON],
+            ));
         }
         self.pose = requested;
         Ok(false)
@@ -454,6 +477,7 @@ pub(super) struct Movement {
     speed: validation::Speed,
     floating: Floating,
     pub collision_below: bool,
+    pub landing_collision: Option<([f64; 3], [bool; 2])>,
     pub input: u8,
     pub shift: bool,
     pub sprint: bool,
@@ -892,4 +916,58 @@ fn fail_move_override_accepts_the_requested_pose_without_a_correction() -> io::R
         }
         Ok(())
     })
+}
+
+#[test]
+fn movement_tolerates_small_horizontal_residuals_and_checks_new_collisions_independently() {
+    let mut player = Player::default();
+    player.abilities.mode = GameMode::Survival;
+    let threshold = 0.0625;
+    assert!(!player.moved_wrongly([0.25, 90., 0.], threshold));
+    assert!(player.moved_wrongly([0.2, 0., 0.2], threshold));
+    assert!(!player.moved_wrongly([0.2, 0., 0.2], 0.125));
+    for mode in [GameMode::Creative, GameMode::Spectator] {
+        player.abilities.mode = mode;
+        assert!(!player.moved_wrongly([1., 0., 0.], threshold));
+    }
+    player.abilities.mode = GameMode::Survival;
+    player.life.changing_dimension = true;
+    assert!(!player.moved_wrongly([1., 0., 0.], threshold));
+    player.life.changing_dimension = false;
+    player.attack.impulse.explosion(Some([0.; 3]));
+    assert!(!player.moved_wrongly([1., 0., 0.], threshold));
+    player.attack.impulse.advance(40);
+    assert!(player.moved_wrongly([1., 0., 0.], threshold));
+    player.attack.impulse.clear();
+    player.attack.impulse.grant(10);
+    assert!(!player.moved_wrongly([1., 0., 0.], threshold));
+    player.attack.impulse.advance(10);
+    assert!(player.moved_wrongly([1., 0., 0.], threshold));
+
+    let body = CollisionBox {
+        min: [0.; 3],
+        max: [0.6, 1.8, 0.6],
+    };
+    let wall = CollisionBox {
+        min: [0.9, 0., 0.],
+        max: [1., 2., 1.],
+    };
+    let moved = move_with_step(body, [0.5, 0., 0.], &[wall], false, 0.);
+    assert!(!player.moved_wrongly([0.5 - moved[0], 0., 0.], threshold));
+    assert!(has_new_collision(
+        body,
+        body.translated([0.5, 0., 0.]),
+        &[wall]
+    ));
+    assert!(!has_new_collision(
+        body,
+        body.translated([1.1, 0., 0.]),
+        &[wall]
+    ));
+    let overlapping = body.translated([0.5, 0., 0.]);
+    assert!(!has_new_collision(
+        overlapping,
+        overlapping.translated([0.1, 0., 0.]),
+        &[wall]
+    ));
 }

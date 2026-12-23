@@ -564,11 +564,14 @@ pub enum PlayerControl {
         mitigation: crate::armor::Mitigation,
         /// Negative blocked damage after the invulnerability reduction.
         blocking: f32,
+        /// Applicable block damage functions in component order for BASE edits.
+        block_reductions: Vec<[f32; 2]>,
     },
     /// A disable veto keeps the shield raised. A cooldown veto still
     /// lowers the shield and reports the remaining cooldown (zero).
     ShieldDisable {
         attacker: i32,
+        item: String,
         group: Option<String>,
         warden: Option<crate::play::HitMob>,
         cooldown: i32,

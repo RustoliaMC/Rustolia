@@ -10,6 +10,24 @@ pub(super) struct Step {
     pub displacement: [f64; 3],
     pub velocity: [f64; 3],
     pub horizontal: bool,
+    slime_bounced: bool,
+}
+
+impl Step {
+    pub(super) fn publish_slime_bounce(
+        &self,
+        session: &mut Session<'_>,
+        old: [f64; 3],
+    ) -> io::Result<()> {
+        if self.slime_bounced {
+            let origin = std::array::from_fn(|i| old[i] + self.displacement[i]);
+            session
+                .world
+                .player_game_event(session.slot.id, origin, "minecraft:bounce")?;
+            session.tracked_motion(self.velocity, false)?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn shapes(session: &Session<'_>, query: CollisionBox) -> io::Result<Vec<CollisionBox>> {
@@ -262,6 +280,7 @@ impl Player {
                 (portion * gravity - delta[i]) * (1. + portion * (drag - 1.)) * bounce
             }),
             horizontal: blocked[0] || blocked[2],
+            slime_bounced: false,
         };
         // Entity.move scales the remaining horizontal velocity at the new position.
         let moved = Pose {
@@ -273,6 +292,15 @@ impl Player {
             },
             ..self.pose
         };
+        if delta[1] < 0. && blocked[1] && self.slime_surface(session, moved, self.pose) {
+            step.velocity = self.slime_restitution(
+                session.registry,
+                delta,
+                displacement[1],
+                [blocked[0], blocked[2]],
+            );
+            step.slime_bounced = step.velocity[1] > 0.;
+        }
         let speed_factor = self.movement_speed_factor(session, moved);
         step.velocity[0] *= speed_factor;
         step.velocity[2] *= speed_factor;

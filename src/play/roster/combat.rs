@@ -57,11 +57,18 @@ impl Contact {
     }
 }
 
+#[derive(Clone, Copy)]
+enum HitContact {
+    Weapon,
+    Sweep(CollisionBox),
+    Spin(CollisionBox),
+}
+
 pub(in crate::play) struct Request {
     pub hit: world::Hit,
     pub origin: [f64; 3],
     pub attacker: String,
-    sweep_area: Option<CollisionBox>,
+    hit_contact: HitContact,
     source: EntityHandle,
     staged: Weak<Mutex<Option<Staged>>>,
     body_revision: u64,
@@ -90,7 +97,20 @@ impl Slot {
     }
 
     pub(in crate::play) fn offer_hit(&self, hit: world::Hit, origin: [f64; 3]) -> Option<Pending> {
-        if !self.combat.get()
+        self.offer_attack(hit, origin, HitContact::Weapon)
+    }
+
+    pub(in crate::play) fn offer_spin_hit(
+        &self,
+        hit: world::Hit,
+        origin: [f64; 3],
+        area: CollisionBox,
+    ) -> Option<Pending> {
+        self.offer_attack(hit, origin, HitContact::Spin(area))
+    }
+
+    fn offer_attack(&self, hit: world::Hit, origin: [f64; 3], kind: HitContact) -> Option<Pending> {
+        if (!self.combat.get() && !matches!(kind, HitContact::Spin(_)))
             || hit.player != self.id
             || hit.uuid != self.profile_id
             || hit.entity == self.id
@@ -112,7 +132,7 @@ impl Slot {
         let peers = self.roster.peers.lock().unwrap();
         let source = peers.get(&self.id)?;
         let target = peers.get(&hit.entity)?;
-        self.queue_hit(source, target, body, hit, None)
+        self.queue_hit(source, target, body, hit, kind)
     }
 
     fn queue_hit(
@@ -121,7 +141,7 @@ impl Slot {
         target: &Peer,
         body: &Staged,
         hit: world::Hit,
-        sweep_area: Option<CollisionBox>,
+        hit_contact: HitContact,
     ) -> Option<Pending> {
         let contact = Contact::between(source, target)?;
         if contact.chunks[0] != body.pose.chunk() {
@@ -136,7 +156,7 @@ impl Slot {
                 hit,
                 origin: body.pose.pos,
                 attacker: self.name.clone(),
-                sweep_area,
+                hit_contact,
                 source: self.entity.clone(),
                 staged: Arc::downgrade(&self.staged),
                 body_revision: body.body_revision,
@@ -176,7 +196,7 @@ impl Request {
         {
             return false;
         }
-        if !slot.combat.get() {
+        if !slot.combat.get() && !matches!(self.hit_contact, HitContact::Spin(_)) {
             return false;
         }
         let live = slot.live.borrow();

@@ -3,7 +3,7 @@
 use super::*;
 use crate::consumption::{Hand, UseTick, flags_packet};
 use crate::play::EffectCause;
-use crate::play::roster::player_state::{ItemUse, SHIELD_DELAY};
+use crate::play::roster::player_state::ItemUse;
 
 mod boat;
 mod bow;
@@ -124,7 +124,7 @@ impl Active {
 
     /// Release is sent only for the same item. A replacement by another
     /// item in this slot simply stops the previous use.
-    fn elapsed_for(&self, item: &Item) -> Option<i32> {
+    pub(super) fn elapsed_for(&self, item: &Item) -> Option<i32> {
         match self {
             Self::Consume(active) => active.elapsed_for(item),
             Self::Forced { id, elapsed, .. } if item.id == *id => Some(*elapsed),
@@ -190,11 +190,10 @@ impl Player {
             offhand: hand == Hand::Off,
             duration,
             remaining: duration.saturating_sub(elapsed),
-            block_delay: match active {
-                Active::Block { .. } if !self.has_transient_items() => {
-                    Some(if active.sword() { 0 } else { SHIELD_DELAY as i32 })
-                }
-                _ => None,
+            block_delay: if self.has_transient_items() {
+                None
+            } else {
+                shield::blocking_delay(active, held)
             },
         })
     }
@@ -229,8 +228,17 @@ impl Player {
                 table.start_with_brewing(hand, stack, 0, false, session.world.brewing().map(Arc::as_ref))
             }) => Active::Consume(Box::new(used)),
             _ if let Some(guard) = shield::Guard::for_item(
-                &stack.id, session.world.combat_settings().imitate_sword_blocking,
-            ) => Active::Block { hand, elapsed: 0, guard },
+                stack,
+                session.registry,
+                session.world.combat_settings().imitate_sword_blocking,
+            ) =>
+            {
+                Active::Block {
+                    hand,
+                    elapsed: 0,
+                    guard,
+                }
+            }
             _ => Active::Forced {
                 hand,
                 id: stack.id.clone(),
@@ -349,7 +357,8 @@ impl Player {
                         })
                 } else if !custom_use
                     && let Some(guard) = shield::Guard::for_item(
-                        &stack.id,
+                        stack,
+                        session.registry,
                         session.world.combat_settings().imitate_sword_blocking,
                     )
                 {
@@ -945,13 +954,23 @@ mod tests {
         let mut player = Player::default();
         player.inventory[40] = Some(Item::new("minecraft:shield", 1).unwrap());
         player.life.active = Some((
-            Active::Block { hand: Hand::Off, guard: shield::Guard::Shield, elapsed: 0 },
+            Active::Block {
+                hand: Hand::Off,
+                guard: shield::Guard::Native("minecraft:shield".into()),
+                elapsed: 0,
+            },
             Instant::now(),
         ));
+        let registry = crate::registry::component_test_registry();
         for (ticks, blocks) in [(71_996, false), (71_995, true), (72_000, false)] {
             player.plugin_remaining(ticks);
             assert_eq!(player.plugin_item_use().unwrap().remaining, ticks);
-            assert_eq!(player.blocking_item(player.pose.pos, None).is_some(), blocks);
+            assert_eq!(
+                player
+                    .blocking_item(&registry, "player_attack", Some(player.pose.pos), None, 0)
+                    .is_some(),
+                blocks
+            );
         }
         player.inventory[40] = Some(Item::new("minecraft:bow", 1).unwrap());
         assert!(player.plugin_item_use().is_none());

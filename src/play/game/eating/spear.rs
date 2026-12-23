@@ -148,6 +148,7 @@ impl Player {
             self.exhaust(session, "ENCHANTMENT_EFFECT", exhaustion)?;
         }
         session.tracked_motion(std::array::from_fn(|i| movement[i] + impulse[i]), true)?;
+        self.attack.impulse.grant(10);
         let key = format!("minecraft:item.spear.lunge_{sound_level}");
         if let Some(sound) = session.registry.id("minecraft:sound_event", &key) {
             session.world.effects.sound_at(

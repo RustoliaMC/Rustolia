@@ -469,7 +469,16 @@ impl Player {
         session: &mut Session<'_>,
         entity: i32,
     ) -> io::Result<()> {
-        self.strike(session, entity, None)
+        self.strike(session, entity, None, None)
+    }
+
+    pub(super) fn attack_spin_contact(
+        &mut self,
+        session: &mut Session<'_>,
+        entity: i32,
+        bounds: crate::registry::CollisionBox,
+    ) -> io::Result<()> {
+        self.strike(session, entity, None, Some(bounds))
     }
 
     /// Jab targets share the charge sampled before the piercing attack.
@@ -478,6 +487,7 @@ impl Player {
         session: &mut Session<'_>,
         entity: i32,
         jab: Option<AttackCharge>,
+        spin_contact: Option<crate::registry::CollisionBox>,
     ) -> io::Result<()> {
         let stab = jab.is_some();
         if !stab {
@@ -737,7 +747,18 @@ impl Player {
             }
             return Ok(());
         }
+        let disable_blocking_seconds = if self
+            .life
+            .active
+            .as_ref()
+            .is_none_or(|(active, _)| active.hand() == crate::consumption::Hand::Main)
+        {
+            held.map_or(0., shield::weapon_disable_seconds)
+        } else {
+            0.
+        };
         let weapon = Weapon {
+            disable_blocking_seconds,
             cause: if smash {
                 Some("mace_smash")
             } else if stab {
@@ -758,12 +779,7 @@ impl Player {
             damage: base + magic,
             critical: attack.critical,
             cooled: charge_state.cooled,
-            disable_shield: id.ends_with("_axe")
-                && self
-                    .life
-                    .active
-                    .as_ref()
-                    .is_none_or(|(active, _)| active.hand() == crate::consumption::Hand::Main),
+            disable_shield: disable_blocking_seconds > 0.,
             knockback: [-f64::from(sin) * extra, f64::from(cos) * extra],
             sweep: sweep.then(|| {
                 let n = level("sweeping_edge");
@@ -841,7 +857,7 @@ impl Player {
             }
             outcome
         } else if player {
-            self.attack_peer(session, hit, weapon)?
+            self.attack_peer(session, hit, weapon, spin_contact)?
         } else {
             let result = if bane > 0 || weapon.changes_damage() {
                 session.world.hit_mob_with_enchanted_weapon(
@@ -1005,10 +1021,17 @@ impl Player {
         session: &mut Session<'_>,
         hit: world::Hit,
         weapon: Weapon,
+        spin_contact: Option<crate::registry::CollisionBox>,
     ) -> io::Result<Option<world::HitOutcome>> {
-        let _weapon = (weapon.changes_damage() || weapon.name.is_some())
+        let _weapon = (weapon.changes_damage()
+            || weapon.name.is_some()
+            || weapon.disable_blocking_seconds > 0.)
             .then(|| weapon::Offer::new(session.world, &hit, weapon));
-        let Some(pending) = session.slot.offer_hit(hit, self.pose.pos) else {
+        let pending = match spin_contact {
+            Some(area) => session.slot.offer_spin_hit(hit, self.pose.pos, area),
+            None => session.slot.offer_hit(hit, self.pose.pos),
+        };
+        let Some(pending) = pending else {
             return Ok(None);
         };
         self.await_hit(session, pending)

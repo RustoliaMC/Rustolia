@@ -334,13 +334,32 @@ final class LifeEvents {
     // The signed deltas come from Rust. The remaining fields let Bukkit
     // recalculate each stage when setDamage(double) changes the base.
     record Mitigation(float hat, float armor, float resistance, float magic, float absorption,
-            float blockFraction, float points, float toughness, float breach, float resistanceLevel,
-            float magicFactor, float hearts, boolean helmet) {
+            float points, float toughness, float breach, float resistanceLevel,
+            float magicFactor, float hearts, boolean helmet, float[] blockReductions) {
         static Mitigation read(RegistryFriendlyByteBuf input) {
-            return new Mitigation(input.readFloat(), input.readFloat(), input.readFloat(),
-                input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat(),
-                input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat(),
-                input.readFloat(), input.readBoolean());
+            float hat = input.readFloat(), armor = input.readFloat(), resistance = input.readFloat();
+            float magic = input.readFloat(), absorption = input.readFloat();
+            float points = input.readFloat(), toughness = input.readFloat(), breach = input.readFloat();
+            float resistanceLevel = input.readFloat(), magicFactor = input.readFloat(), hearts = input.readFloat();
+            boolean helmet = input.readBoolean();
+            int size = input.readInt();
+            if (size < 0 || size > input.readableBytes() / (2 * Float.BYTES)) {
+                throw new IllegalArgumentException("Invalid block damage functions");
+            }
+            float[] reductions = new float[size * 2];
+            for (int i = 0; i < reductions.length; i++) reductions[i] = input.readFloat();
+            return new Mitigation(hat, armor, resistance, magic, absorption,
+                points, toughness, breach, resistanceLevel, magicFactor, hearts, helmet, reductions);
+        }
+
+        double blockingDelta(double cost) {
+            float dealt = Math.max((float) cost, 0F);
+            if (dealt == 0F) return 0.0;
+            float blocked = 0F;
+            for (int i = 0; i < blockReductions.length; i += 2) {
+                blocked += Math.clamp(blockReductions[i] + blockReductions[i + 1] * dealt, 0F, dealt);
+            }
+            return -Math.clamp(blocked, 0F, dealt);
         }
 
         double magicDelta(double value) {
@@ -374,7 +393,7 @@ final class LifeEvents {
             0, hit.hat, blocked, hit.armor, hit.resistance, hit.magic, hit.absorption,
             ignored -> 0.0,
             value -> hit.helmet ? -value * 0.25 : 0.0,
-            value -> (double) (-Math.max(value.floatValue(), 0F) * hit.blockFraction),
+            hit::blockingDelta,
             hit::armorDelta, hit::resistanceDelta, hit::magicDelta, hit::absorptionDelta,
             (values, functions) -> {
                 values.put(DamageModifier.INVULNERABILITY_REDUCTION, reduction.apply((double) amount));
@@ -397,6 +416,13 @@ final class LifeEvents {
             + " " + Math.max(0F, absorbed) + " " + Math.max(0F, helmetWear) + " " + Math.max(0F, helmetWear + hat);
     }
 
+    private static org.bukkit.NamespacedKey readCooldownKey(RegistryFriendlyByteBuf input) {
+        int size = input.readUnsignedShort();
+        if (size == 0 || size > 32767 || size > input.readableBytes()) return null;
+        var key = Identifier.tryParse(input.readCharSequence(size, StandardCharsets.US_ASCII).toString());
+        return key == null ? null : org.bukkit.craftbukkit.util.CraftNamespacedKey.fromMinecraft(key);
+    }
+
     static String dispatch(LiveHost host, CraftPlayer player,
             int action, byte[] payload, int length) {
         var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(payload, 0, length),
@@ -406,14 +432,14 @@ final class LifeEvents {
                 case 16 -> damage(host, player, input);
                 case 53, 227 -> {
                     int id = input.readInt(), ticks = input.readInt();
+                    var item = org.bukkit.Material.SHIELD;
                     var group = org.bukkit.NamespacedKey.minecraft("shield");
                     if (action == 227) {
-                        int size = input.readUnsignedShort();
-                        if (size == 0 || size > 32767 || size > input.readableBytes()) yield "cancel";
-                        var key = net.minecraft.resources.Identifier.tryParse(
-                            input.readCharSequence(size, java.nio.charset.StandardCharsets.US_ASCII).toString());
-                        if (key == null) yield "cancel";
-                        group = org.bukkit.craftbukkit.util.CraftNamespacedKey.fromMinecraft(key);
+                        var itemKey = readCooldownKey(input);
+                        if (itemKey == null) yield "cancel";
+                        item = org.bukkit.Material.matchMaterial(itemKey.toString());
+                        group = readCooldownKey(input);
+                        if (item == null || group == null) yield "cancel";
                     }
                     var warden = input.isReadable()
                         ? MobSnapshot.read(host, id, input, 0, null, null, player.getWorld()) : null;
@@ -429,7 +455,7 @@ final class LifeEvents {
                     }
                     if (disable.isCancelled()) yield "cancel";
                     var cooldown = new io.papermc.paper.event.player.PlayerItemCooldownEvent(
-                        player, org.bukkit.Material.SHIELD, group, disable.getCooldown());
+                        player, item, group, disable.getCooldown());
                     host.manager.callEvent(cooldown);
                     yield "shield " + (cooldown.isCancelled() ? 0 : cooldown.getCooldown());
                 }

@@ -33,6 +33,7 @@ pub struct ArrowSource {
     pub base_damage: f64,
     pub critical: bool,
     pub knockback: u8,
+    pub(crate) piercing: u8,
     pub burning: bool,
 }
 
@@ -72,6 +73,7 @@ impl ArrowSource {
             player: shot.player_arrow(),
             pickup: arrow.pickup,
             embedded: arrow.embedded,
+            piercing: arrow.pierce,
             shake: arrow.shake,
             ammo: crate::thrown::coating::Ammunition::new(shot.item.clone(), arrow.duration),
             stray: arrow.stray,

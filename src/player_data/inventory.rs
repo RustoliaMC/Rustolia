@@ -321,6 +321,26 @@ impl Item {
             .is_some_and(|(a, b)| std::sync::Arc::ptr_eq(a, b))
     }
 
+    pub(crate) fn blocks_attacks(
+        &self,
+        registry: Option<&crate::registry::RegistrySnapshot>,
+    ) -> Option<crate::item_components_crafting::component::BlocksAttacks> {
+        use crate::item_components_crafting::{component::BlocksAttacks, wire::StreamCodec};
+
+        if self.components.get(BlocksAttacks::REMOVED).is_some() {
+            return None;
+        }
+        match self.components.get(BlocksAttacks::ID) {
+            // Older versions of the creative patch reader persisted the stream payload.
+            Some(Tag::ByteArray(bytes)) => BlocksAttacks::decode(bytes, registry?).ok(),
+            Some(tag) => BlocksAttacks::from_tag(tag),
+            None => {
+                let item = crate::item_behaviors_inventory::ItemId::by_name(&self.id)?.item();
+                serde_json::from_str(item.component(BlocksAttacks::ID)?).ok()
+            }
+        }
+    }
+
     pub fn components(&self) -> &Compound {
         &self.components
     }

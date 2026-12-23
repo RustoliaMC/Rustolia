@@ -217,6 +217,7 @@ impl Player {
         let Some(step) = self.flight_step(session, velocity, mc136249)? else {
             return Ok(());
         };
+        step.publish_slime_bounce(session, self.pose.pos)?;
         self.motion.glide.step = Some(step);
         let next = step.velocity;
         self.velocity = next;

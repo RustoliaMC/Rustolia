@@ -6,7 +6,9 @@ use crate::books::{
 use crate::components::ComponentValueCodec;
 use crate::item_components_crafting::{
     Identifier,
-    component::{GlobalPos, ItemAttributeModifiers, LodestoneTracker, TooltipDisplay},
+    component::{
+        BlocksAttacks, GlobalPos, ItemAttributeModifiers, LodestoneTracker, TooltipDisplay,
+    },
     wire::{Reader as ComponentReader, StreamCodec, Writer as ComponentWriter},
 };
 use crate::nbt::{self, Compound, Tag};
@@ -698,6 +700,15 @@ fn read_other_component(
     name: &str,
     depth: u8,
 ) -> io::Result<Tag> {
+    if name == BlocksAttacks::ID {
+        let mut input = ComponentReader::new(data);
+        let blocking = BlocksAttacks::read(&mut input, registry).map_err(io::Error::other)?;
+        let json = serde_json::to_value(blocking).map_err(io::Error::other)?;
+        let value = registry.decode_json(name, &json)?;
+        BlocksAttacks::from_tag(&value).ok_or_else(|| invalid("invalid blocks_attacks"))?;
+        *data = input.remaining();
+        return Ok(value);
+    }
     let bytes = crate::protocol_game::read_component_payload(
         data,
         name,
@@ -770,6 +781,13 @@ fn write_other_component(
                     .write(&mut writer, registry)
                     .map_err(io::Error::other)?;
                 bytes.extend(writer.into_bytes());
+            }
+        }
+        (BlocksAttacks::ID, Tag::Compound(_)) => {
+            let blocking =
+                BlocksAttacks::from_tag(tag).ok_or_else(|| invalid("invalid blocks_attacks"))?;
+            if let Some(registry) = registry {
+                bytes.extend(blocking.encode(registry).map_err(io::Error::other)?);
             }
         }
         (Item::EQUIPPABLE, Tag::Compound(_)) => {
@@ -1731,5 +1749,40 @@ fn creative_stack_applies_registered_values_and_more_than_twenty_two_entries() -
         &[1],
     );
     assert!(Menu::creative_stack(&registry, item, 1, &unknown_holder).is_none());
+    Ok(())
+}
+
+#[test]
+fn blocks_attacks_round_trips_creative_saved_and_clientbound_stacks() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let component = serde_json::from_value::<BlocksAttacks>(serde_json::json!({
+        "block_delay_seconds": 0.4,
+        "bypassed_by": "#example:bypass",
+        "damage_reductions": [{"type": "generic", "base": 1.0, "factor": 0.25}],
+        "block_sound": {"sound_id": "example:block"}
+    }))
+    .map_err(io::Error::other)?;
+    let payload = component.encode(&registry).map_err(io::Error::other)?;
+    let mut patch = vec![1, 0];
+    append_delimited_component(&mut patch, &registry, BlocksAttacks::ID, &payload);
+    let id = registry.id("minecraft:item", "minecraft:stone").unwrap();
+    let item = Menu::creative_stack(&registry, id, 1, &patch).unwrap();
+    assert!(matches!(
+        item.components().get(BlocksAttacks::ID),
+        Some(Tag::Compound(_))
+    ));
+    assert_eq!(
+        item.blocks_attacks(Some(&registry)),
+        Some(component.clone())
+    );
+    let Tag::Compound(saved) = item.compound(None) else {
+        unreachable!()
+    };
+    let mut saved = Item::parse_template(&saved)?;
+    let mut bytes = Vec::new();
+    write_stack(&mut bytes, &registry, Some(&saved))?;
+    assert!(bytes.ends_with(&payload));
+    saved.insert_patch_component(BlocksAttacks::ID, Tag::ByteArray(payload));
+    assert_eq!(saved.blocks_attacks(Some(&registry)), Some(component));
     Ok(())
 }

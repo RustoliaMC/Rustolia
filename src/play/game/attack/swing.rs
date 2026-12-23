@@ -204,7 +204,7 @@ impl Player {
                 if self.dead() || self.waiting || self.selected_spear().is_none() {
                     break;
                 }
-                self.strike(session, target.id, Some(charge))?;
+                self.strike(session, target.id, Some(charge), None)?;
             }
             if !self.dead() && !self.waiting {
                 self.attack.on_attack(tick);
@@ -425,8 +425,9 @@ impl Player {
                     breach: item.enchantment("breach"),
                     fire_aspect: item.enchantment("fire_aspect"),
                     name: weapon::custom_name(item),
+                    disable_blocking_seconds: 0.,
                 };
-                self.attack_peer(session, hit, weapon)
+                self.attack_peer(session, hit, weapon, None)
             }
             SpearTargetKind::Interaction => {
                 session.world.click_interaction(

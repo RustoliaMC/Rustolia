@@ -72,7 +72,9 @@ impl Slot {
                 disable_shield: false,
                 sweep: None,
             };
-            if let Some(offer) = self.queue_hit(source, target, body, hit, Some(bounds)) {
+            if let Some(offer) =
+                self.queue_hit(source, target, body, hit, HitContact::Sweep(bounds))
+            {
                 pending.push(offer);
             }
         }
@@ -82,15 +84,16 @@ impl Slot {
 
 impl Request {
     pub(in crate::play) fn swept(&self) -> bool {
-        self.sweep_area.is_some()
+        matches!(self.hit_contact, HitContact::Sweep(_))
     }
 
     /// Recheck the victim's live stance and position on the receiving
     /// connection. The primary body's position is fixed at the time of impact.
     pub(in crate::play) fn in_range(&self, pos: [f64; 3], body: &CollisionBox) -> bool {
-        match &self.sweep_area {
-            Some(area) => nearby(area, self.origin, pos, body),
-            None => reachable(self.hit.eye, body, self.hit.reach),
+        match &self.hit_contact {
+            HitContact::Sweep(area) => nearby(area, self.origin, pos, body),
+            HitContact::Spin(area) => area.intersects_entity(body),
+            HitContact::Weapon => reachable(self.hit.eye, body, self.hit.reach),
         }
     }
 }

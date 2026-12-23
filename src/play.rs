@@ -282,6 +282,7 @@ pub struct PlaySettings {
     pub player_idle_timeout: i32,
     pub allow_flight: bool,
     pub moved_too_quickly_multiplier: f64,
+    pub moved_wrongly_threshold: f64,
     pub optimize_suffocation: bool,
     pub combat: crate::config::Combat,
     pub ranged_attack_mob_uncertainty_base_value: i32,
@@ -590,6 +591,7 @@ impl Default for PlaySettings {
             player_idle_timeout: 0,
             allow_flight: false,
             moved_too_quickly_multiplier: 10.,
+            moved_wrongly_threshold: 0.0625,
             optimize_suffocation: false,
             combat: Default::default(),
             ranged_attack_mob_uncertainty_base_value: 14,
@@ -855,7 +857,7 @@ impl Default for PlaySettings {
     }
 }
 
-fn movement_multiplier(root: &Path) -> io::Result<Option<f64>> {
+fn movement_setting(root: &Path, key: &str) -> io::Result<Option<f64>> {
     let source = match std::fs::read_to_string(root.join("spigot.yml")) {
         Ok(source) => source,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -875,9 +877,7 @@ fn movement_multiplier(root: &Path) -> io::Result<Option<f64>> {
     };
     let yaml: serde_json::Value =
         serde_saphyr::from_str_with_options(source, options).map_err(io::Error::other)?;
-    Ok(yaml["settings"]["moved-too-quickly-multiplier"]
-        .as_f64()
-        .filter(|n| n.is_finite()))
+    Ok(yaml["settings"][key].as_f64().filter(|n| n.is_finite()))
 }
 
 impl PlaySettings {
@@ -1211,7 +1211,10 @@ impl PlaySettings {
             max_world_size: properties.max_world_size,
             player_idle_timeout: properties.player_idle_timeout,
             allow_flight: properties.allow_flight,
-            moved_too_quickly_multiplier: movement_multiplier(root)?.unwrap_or(10.),
+            moved_too_quickly_multiplier: movement_setting(root, "moved-too-quickly-multiplier")?
+                .unwrap_or(10.),
+            moved_wrongly_threshold: movement_setting(root, "moved-wrongly-threshold")?
+                .unwrap_or(0.0625),
             effective_online_mode: properties.online_mode || proxy_forwarding.online_mode(root)?,
             proxy_forwarding,
             verifier: properties.online_mode.then(|| verifier.clone()),
@@ -1771,10 +1774,12 @@ impl LocalServer {
         }
         settings.enforce_secure_profile = properties.enforce_secure_profile;
         settings.allow_flight = properties.allow_flight;
-        if let Some(multiplier) =
-            movement_multiplier(settings.config_root.as_deref().unwrap_or(root))?
-        {
+        let config_root = settings.config_root.as_deref().unwrap_or(root);
+        if let Some(multiplier) = movement_setting(config_root, "moved-too-quickly-multiplier")? {
             settings.moved_too_quickly_multiplier = multiplier;
+        }
+        if let Some(threshold) = movement_setting(config_root, "moved-wrongly-threshold")? {
+            settings.moved_wrongly_threshold = threshold;
         }
         settings.operators = Some(Arc::new(Operators::load(
             root,
@@ -3109,19 +3114,21 @@ mod tests {
     }
 
     #[test]
-    fn movement_settings_use_properties_and_spigot_multiplier() -> io::Result<()> {
+    fn movement_settings_use_properties_and_spigot_thresholds() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let config = crate::config::CanvasConfig::default();
         let properties = ServerProperties::from_bytes(b"online-mode=false\nallow-flight=true\n")?;
         let load = || PlaySettings::from_config_at(&properties, &config, root.path());
         assert_eq!(load()?.moved_too_quickly_multiplier, 10.);
+        assert_eq!(load()?.moved_wrongly_threshold, 0.0625);
         std::fs::write(
             root.path().join("spigot.yml"),
-            "settings:\n  moved-too-quickly-multiplier: 3.5\n",
+            "settings:\n  moved-too-quickly-multiplier: 3.5\n  moved-wrongly-threshold: 0.125\n",
         )?;
         let settings = load()?;
         assert!(settings.allow_flight);
         assert_eq!(settings.moved_too_quickly_multiplier, 3.5);
+        assert_eq!(settings.moved_wrongly_threshold, 0.125);
         Ok(())
     }
 

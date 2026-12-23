@@ -54,6 +54,41 @@ pub(crate) fn component_test_registry() -> RegistrySnapshot {
 
 #[cfg(test)]
 impl RegistrySnapshot {
+    pub(crate) fn set_test_clocks(&mut self) {
+        use crate::clocks::{DAY, OVERWORLD, THE_END};
+        use crate::nbt::{self, Compound, Tag};
+        use crate::protocol::{put_string, put_varint};
+
+        let tables = std::sync::Arc::make_mut(&mut self.tables);
+        for (key, entries) in [
+            ("minecraft:world_clock", &[OVERWORLD, THE_END][..]),
+            ("minecraft:timeline", &[DAY][..]),
+        ] {
+            tables.insert(
+                key.into(),
+                Table {
+                    entries: entries.iter().map(|&name| name.to_owned()).collect(),
+                    ids: entries
+                        .iter()
+                        .enumerate()
+                        .map(|(id, &name)| (name.to_owned(), id as u32))
+                        .collect(),
+                },
+            );
+        }
+        let fields: Compound = [
+            ("clock", Tag::String(OVERWORLD.into())),
+            ("period_ticks", Tag::Int(24_000)),
+        ].into_iter().collect();
+        let mut payload = Vec::new();
+        put_string(&mut payload, "minecraft:timeline");
+        put_varint(&mut payload, 1);
+        put_string(&mut payload, DAY);
+        payload.push(1);
+        payload.extend(nbt::write_network(&Tag::Compound(fields)).unwrap());
+        self.packets.push(ConfigPacket { id: 7, payload });
+    }
+
     pub(crate) fn set_test_item_tags(&mut self, key: &str, members: &[u32]) {
         use crate::protocol::{put_string, put_varint};
 

@@ -786,11 +786,18 @@ impl Player {
         }
         self.refresh_enchantments(session)?;
         let pose = self.pose;
+        let collision = self.motion.landing_collision.take();
         let contact = hazards::Contact::at(session, self, false)?;
         self.life
             .combat
             .contact(&session.view, self.pose, contact.water);
         self.fall_on(session, old, &contact)?;
+        if !self.dead()
+            && !self.waiting
+            && let Some((displacement, horizontal)) = collision
+        {
+            self.restitute_slime(session, old, displacement, horizontal)?;
+        }
         if self.pose.grounded {
             self.life.combat.landed();
         }
@@ -816,6 +823,87 @@ impl Player {
             .and_then(|chunk| session.registry.block_id(chunk.block(x, y, z)?))
             .and_then(|id| session.registry.block_state(id));
         (pos, state)
+    }
+
+    pub(super) fn slime_surface(&self, session: &Session<'_>, pose: Pose, old: Pose) -> bool {
+        let support = self.supporting_pos(session, pose, old.pos, 0.2);
+        session
+            .view
+            .block(support)
+            .is_some_and(|state| *state.name() == "minecraft:slime_block")
+    }
+
+    pub(super) fn slime_restitution(
+        &self,
+        registry: &RegistrySnapshot,
+        incoming: [f64; 3],
+        moved_y: f64,
+        [x_collision, z_collision]: [bool; 2],
+    ) -> [f64; 3] {
+        use crate::attributes::Key;
+
+        let gravity = self.command_value(Key::Gravity, 0.08);
+        let gravity = if self.life.effects.level(Kind::SlowFalling) > 0 {
+            gravity.min(0.01)
+        } else {
+            gravity
+        };
+        let entity_bounce = if self.motion.shift {
+            0.
+        } else {
+            self.command_value(Key::Bounce, 0.)
+        };
+        let [x, y, z] = incoming;
+        let suppressed = self.motion.shift
+            || registry
+                .tag_ids("minecraft:block", "minecraft:suppresses_bounce")
+                .ok()
+                .flatten()
+                .is_some_and(|ids| {
+                    registry
+                        .id("minecraft:block", "minecraft:slime_block")
+                        .is_some_and(|id| ids.contains(&id))
+                });
+        let up = if suppressed || -y <= gravity {
+            0.
+        } else {
+            let portion = moved_y / y;
+            let drag = f64::from(self.equipped_friction(Key::Drag, 0.98));
+            (portion * gravity - y) * (1. + portion * (drag - 1.)) * entity_bounce.max(1.)
+        };
+        [
+            if x_collision { -x * entity_bounce } else { x },
+            up,
+            if z_collision { -z * entity_bounce } else { z },
+        ]
+    }
+
+    fn restitute_slime(
+        &mut self,
+        session: &mut Session<'_>,
+        old: Pose,
+        displacement: [f64; 3],
+        horizontal: [bool; 2],
+    ) -> io::Result<()> {
+        let contact = Pose {
+            pos: std::array::from_fn(|axis| old.pos[axis] + displacement[axis]),
+            grounded: true,
+            ..old
+        };
+        let incoming = self.flight_motion();
+        if incoming[1] > 0. || !self.slime_surface(session, contact, old) {
+            return Ok(());
+        }
+        let velocity =
+            self.slime_restitution(session.registry, incoming, displacement[1], horizontal);
+        self.set_flight_motion(velocity);
+        if velocity[1] > 0. {
+            session
+                .world
+                .player_game_event(session.slot.id, contact.pos, "minecraft:bounce")?;
+            session.tracked_motion(velocity, false)?;
+        }
+        Ok(())
     }
 
     fn rebound(&self, dy: f64, restitution: f64) -> Option<f64> {
@@ -1038,8 +1126,11 @@ impl Player {
             }
             return Ok(());
         }
+        if self.motion.shift && block.is_some_and(|state| state.name == "minecraft:slime_block") {
+            return Ok(());
+        }
         if !old.grounded
-            && let Some(state) = block
+            && let Some(state) = block.filter(|state| state.name != "minecraft:slime_block")
             && let Some(up) = self.rebound(dy, state.bounce_restitution())
             && !session
                 .registry
@@ -1081,8 +1172,7 @@ impl Player {
             crate::attributes::Key::SafeFall,
             3. + f64::from(self.life.effects.level(Kind::JumpBoost)),
         );
-        let support = block.filter(|s| !self.motion.shift || s.name != "minecraft:slime_block");
-        let landing = crate::registry::BlockState::landing(effective, support);
+        let landing = crate::registry::BlockState::landing(effective, block);
         let amount = Vitals::fall_damage(
             landing.distance,
             safe,
@@ -1452,38 +1542,58 @@ impl Player {
             return Ok(DamageResult::Ignored);
         }
         self.leave_bed(session, beds::Wake::Forced)?;
-        let block = match strike {
-            _ if tags.has("minecraft:bypasses_shield") => None,
-            Some(Impact::Command(hit)) if !kill => {
-                hit.origin().and_then(|pos| self.blocking_item(pos, None))
-            }
+        let origin = match strike {
+            Some(Impact::Command(hit)) => hit.origin(),
             Some(Impact::BlockBlast(center, _) | Impact::Crystal((_, _, center, _), _)) => {
-                self.blocking_item(center, None)
+                Some(center)
             }
-            Some(Impact::Tnt(source, _)) => self.blocking_item(source.pose.pos, None),
-            Some(Impact::Creeper(source)) => self.blocking_item(source.pose.pos, None),
-            Some(Impact::Falling((_, _, pose, _, _))) => self.blocking_item(pose.pos, None),
-            Some(Impact::Firework(rocket, _)) => self.blocking_item(rocket.pose.pos, None),
-            Some(Impact::Fangs(hit, _)) => self.blocking_item(hit.pose.pos, None),
+            Some(Impact::Tnt(source, _)) => Some(source.pose.pos),
+            Some(Impact::Creeper(source)) => Some(source.pose.pos),
+            Some(Impact::Falling((_, _, pose, _, _))) => Some(pose.pos),
+            Some(Impact::Firework(rocket, _)) => Some(rocket.pose.pos),
+            Some(Impact::Fangs(hit, _)) => Some(hit.pose.pos),
             Some(Impact::Mob(_, roster::MobContact::Spit(_, _, shot))) => {
-                self.blocking_item(std::array::from_fn(|i| shot.pos[i] - shot.motion[i]), None)
+                Some(std::array::from_fn(|i| shot.pos[i] - shot.motion[i]))
             }
-            Some(Impact::Mob(hit, _)) => self.blocking_item(
-                hit.pose.pos,
-                (hit.kind == crate::mobs::Kind::Warden).then_some(hit.source),
-            ),
-            Some(Impact::Bullet(hit)) => self.blocking_item(hit.pose.pos, None),
-            Some(Impact::Fireball(hit)) => self.blocking_item(hit.pose.pos, None),
-            Some(Impact::Wind(hit, _)) => self.blocking_item(hit.pose.pos, None),
-            Some(Impact::Arrow(hit, _)) => self.blocking_item(hit.pose.pos, None),
-            Some(Impact::Dragon(hit)) => self.blocking_item(hit.origin, None),
-            Some(Impact::Player(request, _)) => self.blocking_item(
-                request.origin,
-                request.hit.disable_shield.then_some(request.hit.player),
-            ),
-            Some(Impact::Potion(hit)) => self.blocking_item(hit.point, None),
-            Some(Impact::Command(_) | Impact::Pearl(..) | Impact::Lightning(_)) | None => None,
+            Some(Impact::Mob(hit, _)) => Some(hit.pose.pos),
+            Some(Impact::Bullet(hit)) => Some(hit.pose.pos),
+            Some(Impact::Fireball(hit)) => Some(hit.pose.pos),
+            Some(Impact::Wind(hit, _)) => Some(hit.pose.pos),
+            Some(Impact::Arrow(hit, _)) => Some(hit.pose.pos),
+            Some(Impact::Dragon(hit)) => Some(hit.origin),
+            Some(Impact::Player(request, _)) => Some(request.origin),
+            Some(Impact::Potion(hit)) => Some(hit.point),
+            Some(Impact::Lightning((_, _, pose))) => Some(pose.pos),
+            Some(Impact::Pearl(..)) | None => None,
         };
+        let disable = match strike {
+            _ if tags.has("minecraft:is_projectile") => None,
+            Some(Impact::Mob(hit, _)) if hit.kind == crate::mobs::Kind::Warden => {
+                Some((hit.source, shield::DISABLE_SECONDS))
+            }
+            Some(Impact::Player(request, weapon)) if request.hit.disable_shield => {
+                let seconds = weapon.disable_blocking_seconds;
+                Some((
+                    request.hit.player,
+                    if seconds > 0. {
+                        seconds
+                    } else {
+                        shield::DISABLE_SECONDS
+                    },
+                ))
+            }
+            _ => None,
+        };
+        let piercing = match strike {
+            Some(Impact::Arrow(hit, _)) => hit.piercing,
+            _ => 0,
+        };
+        let block = (!kill && amount > 0.)
+            .then(|| self.blocking_item(session.registry, cause, origin, disable, piercing))
+            .flatten();
+        let blocked = block
+            .as_ref()
+            .is_some_and(|block| block.reduction(amount, session.registry) > 0.);
         let explosion = tags.has("minecraft:is_explosion");
         let warden = bee
             .as_ref()
@@ -1497,11 +1607,15 @@ impl Player {
         let bypass = kill || tags.has("minecraft:bypasses_cooldown");
         let Some((_, animate)) = cooldown.apply_for(amount, bypass) else {
             // Paper still wears and disables the shield during damage immunity.
-            if let Some(block) = block.filter(|_| amount > 0.) {
-                let stopped = block.reduction(amount);
+            if let Some(block) = &block {
+                let stopped = block.reduction(amount, session.registry);
                 self.apply_block_effects(session, block, stopped, false, warden)?;
-                if stopped > 0. && (stopped < amount || ravager) && !explosion {
-                    self.blocked_contact(session, strike, block.origin, false)?;
+                if stopped > 0.
+                    && (stopped < amount || ravager)
+                    && !explosion
+                    && let Some(origin) = block.origin
+                {
+                    self.blocked_contact(session, strike, origin, false)?;
                 }
             }
             // RamTarget applies its impulse independently of hurtServer's result.
@@ -1509,21 +1623,28 @@ impl Player {
                 && hit.kind == crate::mobs::Kind::Goat
                 && level > 0.
             {
-                let shield = block.is_some_and(|b| b.reduction(amount) > 0.);
+                let shield = blocked;
                 self.melee_impulse(session, hit, false, level * if shield { 0.25 } else { 0.5 })?;
             }
             return Ok(DamageResult::Ignored);
         };
         self.refresh_enchantments(session)?;
-        let mitigation = self.mitigation(
-            session,
-            cause,
-            breach,
-            block.map_or(0., |b| b.reduction(1.)),
-            kill,
-        )?;
+        let mut mitigation = self.mitigation(session, cause, breach, 0., kill)?;
         let reduction = if animate { 0. } else { self.life.cooldown.last };
-        let mut outcome = mitigation.resolve(amount, reduction);
+        let mut outcome = mitigation.resolve_with_blocking(amount, reduction, |damage| {
+            -block
+                .as_ref()
+                .map_or(0., |guard| guard.reduction(damage, session.registry))
+        });
+        let cost = amount - reduction;
+        let block_cost = if mitigation.helmet {
+            cost - cost * 0.25
+        } else {
+            cost
+        };
+        if block_cost > 0. {
+            mitigation.block_fraction = -outcome.blocking / block_cost;
+        }
         if session.controls.is_some() {
             let response = self.life_event(
                 session,
@@ -1561,6 +1682,9 @@ impl Player {
                     reduction,
                     mitigation,
                     blocking: outcome.blocking,
+                    block_reductions: block.as_ref().map_or_else(Vec::new, |block| {
+                        block.reduction_terms(session.registry)
+                    }),
                 },
             )?;
             if response.cancelled {
@@ -1639,16 +1763,23 @@ impl Player {
         }
         // If the shield broke, the captured ItemStack no longer supplies
         // BLOCKS_ATTACKS. The server broadcasts damage instead of its sound.
-        let intact = if let Some(block) = block {
-            let stopped = (-blocking).max(0.);
-            let intact = self.apply_block_effects(session, block, stopped, animate, warden)?;
-            if stopped > 0. {
-                self.advance_event(session, crate::advancements::Event::Blocked, cause)?;
+        let intact = if let Some(block) = &block
+            && blocking < 0.
+        {
+            let stopped = -blocking;
+            let intact =
+                self.apply_block_effects(session, block, stopped, animate && blocked, warden)?;
+            self.advance_event(session, crate::advancements::Event::Blocked, cause)?;
+            if (stopped < incoming || ravager)
+                && !explosion
+                && let Some(origin) = block.origin
+            {
+                self.blocked_contact(session, strike, origin, animate && stopped < incoming)?;
             }
-            if stopped > 0. && (stopped < incoming || ravager) && !explosion {
-                self.blocked_contact(session, strike, block.origin, animate && stopped < incoming)?;
-            }
-            intact
+            intact && blocked
+        } else if animate && blocked && let Some(block) = &block {
+            self.play_block_sound(session, block)?;
+            true
         } else {
             false
         };
@@ -1883,7 +2014,7 @@ impl Player {
         }
         .filter(|(id, _)| !no_anger && *id > 0);
         let attack = match strike {
-            Some(Impact::Player(request, _)) if !request.swept() && block.is_none() => {
+            Some(Impact::Player(request, _)) if !request.swept() && !blocked => {
                 Some((request.hit.player, request.hit.uuid))
             }
             Some(Impact::Arrow(hit, Some(_))) => Some((hit.owner, hit.shooter)),
@@ -1902,7 +2033,7 @@ impl Player {
             threat.filter(|_| !self.dead()),
             attack,
             session.level_time.game_time(),
-            block.is_none().then_some(retaliation_excluded),
+            (!blocked).then_some(retaliation_excluded),
         );
         match strike {
             Some(_) if tags.has("minecraft:no_knockback") => {
@@ -1925,7 +2056,7 @@ impl Player {
                     self.impact_sound(session);
                 }
             }
-            Some(_) if block.is_some() => {
+            Some(_) if blocked => {
                 if let Some(Impact::Mob(hit, roster::MobContact::AttackKnockback(level))) = strike
                     && hit.kind == crate::mobs::Kind::Goat
                     && level > 0.
@@ -2069,7 +2200,7 @@ impl Player {
         }
         // LivingEntity calls onMobHurt on successful hits after death handling,
         // including lethal damage and stronger hits during damage immunity.
-        if block.is_none() {
+        if !blocked {
             let angles = self
                 .life
                 .effects
@@ -2087,11 +2218,11 @@ impl Player {
         // Paper queues the health update until hurtServer returns, after
         // any death or revival callbacks have finished.
         self.sync_health(session)?;
-        if block.is_none() || self.dead() {
+        if !blocked || self.dead() {
             self.release_shoulders(session)?;
         }
         // LivingEntity reports false even when only partly blocked.
-        Ok(if block.is_none() {
+        Ok(if !blocked {
             DamageResult::Hurt { fresh: animate }
         } else {
             DamageResult::Ignored
@@ -2535,7 +2666,7 @@ fn datapack_damage_reaches_player_and_mob_armor_and_shields() -> io::Result<()> 
             player.life.active = Some((
                 eating::Active::Block {
                     hand: crate::consumption::Hand::Off,
-                    guard: shield::Guard::Shield,
+                    guard: shield::Guard::Native("minecraft:shield".into()),
                     elapsed: 5,
                 },
                 Instant::now(),
@@ -3131,4 +3262,91 @@ fn live_equipment_refresh_combines_enchantments_with_base_and_resets_on_switch()
         assert_eq!(player.command_value(Key::Efficiency, 0.), 2.);
         Ok(())
     })
+}
+
+#[test]
+fn slime_landing_suppresses_damage_and_rebounds_from_clipped_travel_and_velocity() -> io::Result<()>
+{
+    use crate::registry::CollisionBox;
+    use std::io::Cursor;
+
+    let dir = tempfile::tempdir()?;
+    let mut registry = crate::registry::terrain_registry(&["minecraft:slime_block"]);
+    registry.set_test_clocks();
+    registry.test_block_shape(
+        1,
+        &[CollisionBox {
+            min: [0.; 3],
+            max: [1.; 3],
+        }],
+    );
+    let registry = Arc::new(registry);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    let clock = time::Time::start(dir.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Slime".into(),
+                id: [19; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let (view, _) = world.watch(CENTER)?;
+    let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &clock, &settings, view);
+    assert!(world.set_block(
+        &session.view,
+        [40, 80, 40],
+        BlockState::new("minecraft:slime_block")
+    )?);
+
+    let old = Pose {
+        pos: [40.5, 81.5, 40.5],
+        grounded: false,
+        ..Default::default()
+    };
+    let landing = Pose {
+        pos: [40.5, 81., 40.5],
+        grounded: true,
+        ..old
+    };
+    let mut player = Player {
+        waiting: false,
+        abilities: PlayerAbilities::new(GameMode::Survival),
+        ..Default::default()
+    };
+    player.client_load.confirm();
+    for shift in [false, true] {
+        player.pose = old;
+        player.motion.shift = shift;
+        player.life.state.fall_distance = 18.;
+        player.velocity = [0.1, -1.5, -0.2];
+        let mut packet = landing;
+        packet.pos[1] = 81. - 1e-6;
+        assert!(!player.checked_movement(0, packet, &session)?);
+        assert!(player.motion.collision_below);
+        player.fall(&mut session, old)?;
+        assert_eq!(player.life.state.health, 20.);
+        assert_eq!(player.life.state.fall_distance, 0.);
+        let portion = 0.5 / 1.5;
+        let expected = if shift {
+            0.
+        } else {
+            (1.5 + portion * 0.08) * (1. + portion * (f64::from(0.98f32) - 1.))
+        };
+        assert_eq!(player.velocity, [0.1, expected, -0.2]);
+    }
+    player.motion.shift = false;
+    assert_eq!(
+        player.slime_restitution(&registry, [0.1, -0.05, -0.2], -0.01, [true, false]),
+        [0., 0., -0.2],
+    );
+    drop(session);
+    executor.shutdown().unwrap();
+    Ok(())
 }
