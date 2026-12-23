@@ -43,6 +43,21 @@ impl Pending {
 }
 
 impl PlayerEntities {
+    pub(in crate::play) fn patrol_play_time(&self, id: i32) -> Option<i32> {
+        let (pending, profile) = {
+            let peers = self.peers.upgrade()?;
+            let peers = peers.lock().ok()?;
+            let peer = self.peer(&peers, id)?;
+            (peer.stat_awards.clone(), peer.profile.clone())
+        };
+        pending.live.get()?.access(
+            &profile.name,
+            "minecraft:custom",
+            "minecraft:play_time",
+            None,
+        )
+    }
+
     /// Use ServerStatsCounter's live value, including resets on bed entry
     /// and forced statistics. Release the roster lock before reading it.
     pub(in crate::play) fn phantom_rest(&self, id: i32) -> Option<([u8; 16], i32)> {

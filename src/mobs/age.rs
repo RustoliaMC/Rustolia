@@ -304,11 +304,15 @@ impl Mob {
             return;
         }
         if self.kind == Kind::Villager && self.health > 0. {
-            self.age -= self.age.signum();
+            if self.age > 0 || !self.age_locked {
+                self.age -= self.age.signum();
+            }
             self.villager.unhappy_ticks = (self.villager.unhappy_ticks - 1).max(0);
             return;
         }
-        if !(self.kind.farm_animal() || self.kind.ageable_nonbreeding()) || self.health <= 0. {
+        if !(self.kind.farm_animal() || self.kind.ageable_nonbreeding() || self.kind == Kind::Parrot)
+            || self.health <= 0.
+        {
             return;
         }
         self.brain.forced_age_timer = self.brain.forced_age_timer.saturating_sub(1);
@@ -336,22 +340,19 @@ impl Mob {
     // Only maturation through ageUp applies the accumulated forced time.
     // Natural ageing in aiStep above simply reaches zero.
     pub(crate) fn age_up(&mut self, seconds: i32, forced: bool) -> bool {
-        let next = (self.age + seconds * 20).min(0);
+        let next = self.age.wrapping_add(seconds.wrapping_mul(20)).min(0);
         if forced {
-            // Repeated lock cycles can accumulate more than a single baby
-            // lifetime. Reject an unrepresentable checkpoint before spending.
-            let Some(total) = self.forced_age.checked_add(next - self.age) else {
-                return false;
-            };
-            self.forced_age = total;
+            // AgeableMob uses Java int arithmetic for accumulated growth.
+            self.forced_age = self.forced_age.wrapping_add(next.wrapping_sub(self.age));
             if self.brain.forced_age_timer == 0 {
                 self.brain.forced_age_timer = 40;
             }
         }
-        if self.baby() && next == 0 {
+        let age = if next == 0 { self.forced_age } else { next };
+        if self.baby() && age >= 0 {
             self.resize_sulfur_cube(2);
         }
-        self.age = if next == 0 { self.forced_age } else { next };
+        self.age = age;
         true
     }
 
@@ -501,7 +502,7 @@ mod tests {
         let pig = animal(Kind::Pig).save();
         for (key, bad) in [
             ("Age", Tag::Short(-1)),
-            ("ForcedAge", Tag::Int(-1)),
+            ("ForcedAge", Tag::Short(-1)),
             ("InLove", Tag::Short(601)),
             ("AgeLocked", Tag::Byte(2)),
             ("LoveCause", Tag::IntArray(vec![1; 3])),

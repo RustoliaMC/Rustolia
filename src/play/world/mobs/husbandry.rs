@@ -764,7 +764,7 @@ impl World {
                     predicted = true;
                     sim.play_sound("minecraft:entity.dolphin.eat", 6, mob.pose.pos, 1., 1.);
                     if mob.baby() && !mob.age_locked {
-                        let seconds = ((-mob.age / 20) as f32 * 0.1) as i32;
+                        let seconds = ((mob.age.wrapping_neg() / 20) as f32 * 0.1) as i32;
                         mob.age_up(seconds, true);
                     } else {
                         let dolphin = mob.dolphin.as_mut().unwrap();

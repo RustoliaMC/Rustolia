@@ -97,7 +97,7 @@ impl Occupant {
                 mob.age = (mob.age - self.ticks).max(0);
             }
         }
-        mob.in_love = (mob.in_love - self.ticks).max(0);
+        mob.in_love = mob.in_love.wrapping_sub(self.ticks).max(0);
         Ok(mob)
     }
 }

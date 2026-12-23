@@ -424,6 +424,7 @@ pub(super) struct Peer {
     allow_listing: bool,
     distances: Arc<distances::Distances>,
     stat_awards: Arc<statistics::Pending>,
+    patrol_delay: Arc<Mutex<i32>>,
     messages: mpsc::SyncSender<String>,
     pub chat_session: Option<Arc<crate::protocol::chat::SessionKey>>,
     player_chat: mpsc::SyncSender<crate::protocol::chat::Delivery>,
@@ -554,6 +555,13 @@ pub struct PlayerEntities {
     peers: Weak<Mutex<BTreeMap<i32, Peer>>>,
     tab_roster: Weak<Mutex<Option<Arc<TabRoster>>>>,
     dimension: Option<BuiltinDimension>,
+}
+
+pub(super) struct PatrolPlayer {
+    pub id: i32,
+    pub center: [i32; 3],
+    pub spectator: bool,
+    pub delay: Arc<Mutex<i32>>,
 }
 
 pub(in crate::play) struct VillagePlayer {
@@ -1770,22 +1778,27 @@ impl PlayerEntities {
 
     // PatrolSpawner chooses from local players before the spectator check.
     // Release the roster lock before querying region ownership.
-    pub(super) fn patrol_players(&self, live: &TickWorld, out: &mut Vec<([i32; 3], bool)>) {
+    pub(super) fn patrol_players(&self, live: &TickWorld, out: &mut Vec<PatrolPlayer>) {
         out.clear();
         if let Some(players) = self.peers.upgrade() {
             let peers = players.lock().unwrap();
             out.extend(
                 self.iter(&peers)
                     .filter(|(_, p)| p.mob_active && !p.quitting && p.kick.get().is_none())
-                    .filter_map(|(_, p)| {
-                        Some((
-                            p.pose?.0.pos.map(|v| v.floor() as i32),
-                            p.mode == GameMode::Spectator,
-                        ))
+                    .filter_map(|(&id, p)| {
+                        Some(PatrolPlayer {
+                            id,
+                            center: p.pose?.0.pos.map(|v| v.floor() as i32),
+                            spectator: p.mode == GameMode::Spectator,
+                            delay: p.patrol_delay.clone(),
+                        })
                     }),
             );
         }
-        out.retain(|&([x, _, z], _)| live.owns(ChunkPos::new(x >> 4, z >> 4)));
+        out.retain(|player| {
+            let [x, _, z] = player.center;
+            live.owns(ChunkPos::new(x >> 4, z >> 4))
+        });
     }
 
     pub(in crate::play) fn is_hero(&self, id: i32) -> bool {
@@ -2697,6 +2710,7 @@ impl Roster {
                 distances: distances.clone(),
                 presentation: presentation.clone(),
                 stat_awards: stat_awards.clone(),
+                patrol_delay: Default::default(),
                 messages,
                 chat_session: None,
                 player_chat,

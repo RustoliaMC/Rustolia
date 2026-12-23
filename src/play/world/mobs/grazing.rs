@@ -128,12 +128,9 @@ impl Batch {
         // can finish the animation over a completely different block.
         if matches!(mob.brain.graze_ticks, 0 | 3) {
             let pos = mob.pose.pos.map(|d| d.floor() as i32);
-            let meal = match self.staged.get(&key) {
-                Some(data) => sim.forage.meal(&sim.registry, data, pos),
-                None => sim
-                    .forage
-                    .meal(&sim.registry, &loaded.chunk.read().unwrap(), pos),
-            };
+            let snapshot = self.staged.get(&key).cloned()
+                .unwrap_or_else(|| loaded.chunk.read().unwrap().clone());
+            let meal = sim.forage.meal(&sim.registry, &snapshot, pos);
             if mob.brain.graze_ticks == 0 {
                 if meal.is_none() {
                     return Ok(false);
@@ -147,29 +144,43 @@ impl Batch {
                 mob.brain.looking_around = false;
                 mob.pose.rotation[1] = 0.;
             } else if let Some(meal) = meal {
-                if sim.clock.rules().mob_griefing {
+                let default_cancelled = !sim.clock.rules().mob_griefing;
+                if !default_cancelled || sim.entity_change_block_events.is_some() {
                     // A connection worker still owns this snapshot. Retry on
                     // the next selector tick against the committed terrain.
                     if loaded.writing.strong_count() != 0 {
                         return Ok(true);
                     }
-                    let data = self
-                        .staged
-                        .entry(key)
-                        .or_insert_with(|| loaded.chunk.read().unwrap().clone());
-                    let data = Arc::make_mut(data);
                     let [x, y, z] = meal.pos;
-                    let old = data
-                        .set_block(x, y, z, meal.replacement.clone())
-                        .map_err(io::Error::other)?;
-                    self.edits.push(Edit {
-                        meal,
-                        old,
-                        revision: data.block_revision(),
-                        actor: None,
+                    let approved = sim.entity_change_block_events.as_ref().is_none_or(|hook| {
+                        sim.owner.upgrade().is_some_and(|owner| {
+                            hook(crate::play::EntityChangeBlockEvent {
+                                source: super::powder::source(mob),
+                                default_cancelled,
+                                pos: meal.pos,
+                                old: snapshot.block(x, y, z).unwrap().clone(),
+                                new: meal.replacement.clone(),
+                                chunk: snapshot.clone(),
+                                owner,
+                            })
+                        })
                     });
+                    if approved {
+                        let data = self.staged.entry(key).or_insert(snapshot);
+                        let data = Arc::make_mut(data);
+                        let old = data
+                            .set_block(x, y, z, meal.replacement.clone())
+                            .map_err(io::Error::other)?;
+                        self.edits.push(Edit {
+                            meal,
+                            old,
+                            revision: data.block_revision(),
+                            // Sheep.ate only uses the actor in EntityChangeBlockEvent.
+                            actor: None,
+                        });
+                    }
                 }
-                // Sheep.ate runs even when mob griefing prevents the block edit.
+                // Sheep.ate runs regardless of the block-change callback result.
                 if sim.sheep_regrow.as_ref().is_none_or(|regrow| {
                     sim.owner.upgrade().is_some_and(|owner| {
                         regrow(Simulation::sheep_wool(chunks, mob, &owner))
@@ -292,6 +303,72 @@ fn sheep_regrowth_veto_preserves_coat_and_age_but_consumes_grass() -> io::Result
             grazing.publish(sim, chunks);
             Ok(())
         })??;
+        Ok(())
+    })
+}
+
+#[test]
+fn sheep_block_change_listeners_can_veto_and_allow_grazing_edits() -> io::Result<()> {
+    use crate::gamerules::{Rule, Value};
+    use crate::mobs::Kind;
+    use crate::play::world::*;
+    use crate::play::{EntityChangeSource, PlaySettings};
+
+    let settings = PlaySettings {
+        entity_change_block_events: Some(Arc::new(|event| {
+            let EntityChangeSource::Mob(_, sheep) = event.source else { panic!("expected sheep") };
+            assert_eq!(sheep.kind, "minecraft:sheep");
+            let [x, y, z] = event.pos;
+            assert_eq!(event.chunk.block(x, y, z), Some(&event.old));
+            if y == 64 {
+                assert_eq!(*event.old.name(), "minecraft:short_grass");
+                assert_eq!(*event.new.name(), "minecraft:air");
+            } else {
+                assert_eq!(*event.old.name(), "minecraft:grass_block");
+                assert_eq!(*event.new.name(), "minecraft:dirt");
+            }
+            event.default_cancelled
+        })),
+        ..Default::default()
+    };
+    with_wool_world(&settings, |world, _, roster| {
+        let player = roster.reserve(world, &Profile {
+            id: [9; 16],
+            name: "Grazer".into(),
+            properties: Vec::new(),
+        })?.unwrap();
+        player.stage(Default::default(), Default::default(), GameMode::Creative, Default::default());
+        for griefing in [true, false] {
+            world.time.as_ref().unwrap().edit_rules(
+                world, player.id, vec![(Rule::MobGriefing, Value::Bool(griefing))], true,
+            )?;
+            let simulation = world.mobs.clone();
+            world.call(CENTER, move |chunks| -> io::Result<()> {
+                let sim = simulation.get().unwrap();
+                let plant = BlockState::new("minecraft:short_grass");
+                let loaded = chunks.get_mut(&CENTER).unwrap();
+                let mut data = loaded.chunk.read().unwrap().clone();
+                Arc::make_mut(&mut data).set_block(44, 64, 40, plant).map_err(io::Error::other)?;
+                loaded.replace(data);
+                let mut grazing = Batch::default();
+                for x in [40, 44] {
+                    let mut sheep = sim.spawn(Kind::Sheep, [f64::from(x) + 0.5, 64., 40.5], false)?;
+                    sheep.sheared = true;
+                    sheep.age = -2400;
+                    sheep.brain.graze_ticks = 3;
+                    assert!(grazing.tick(sim, chunks, &mut sheep, &|_, _, _| None)?);
+                    assert!(!sheep.sheared);
+                    assert_eq!(sheep.age, -1200);
+                }
+                grazing.publish(sim, chunks);
+                let data = chunks[&CENTER].chunk.read().unwrap();
+                let grass = if griefing { "minecraft:grass_block" } else { "minecraft:dirt" };
+                let plant = if griefing { "minecraft:short_grass" } else { "minecraft:air" };
+                assert_eq!(*data.block(40, 63, 40).unwrap().name(), grass);
+                assert_eq!(*data.block(44, 64, 40).unwrap().name(), plant);
+                Ok(())
+            })??;
+        }
         Ok(())
     })
 }

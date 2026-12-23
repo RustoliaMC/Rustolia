@@ -22,7 +22,7 @@ mod validate;
 mod validation;
 
 pub use drops::{
-    ChunkDelivery, MapSettings, Phantoms, PortalSettings, StatSettings, TntSettings,
+    ChunkDelivery, MapSettings, Phantoms, PillagerPatrols, PortalSettings, StatSettings, TntSettings,
     WanderingTrader,
 };
 pub(crate) use drops::{

@@ -36,16 +36,18 @@ type Changes = BTreeMap<String, BTreeMap<String, ScoreState>>;
 
 // Score construction and the saved-data codec have different defaults.
 // A new row starts locked, but an omitted Locked field loads as false.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ScoreState {
     value: i32,
     locked: bool,
+    display: Option<Arc<Tag>>,
 }
 impl Default for ScoreState {
     fn default() -> Self {
         Self {
             value: 0,
             locked: true,
+            display: None,
         }
     }
 }
@@ -62,7 +64,7 @@ pub(super) struct Snapshot {
 pub(super) struct Board {
     plugins: PluginBoards,
     has_statistics: bool,
-    objectives: HashMap<ScoreCriterion, Vec<String>>,
+    objectives: HashMap<ScoreCriterion, Vec<(String, bool)>>,
     display: display::Presentation,
     state: Snapshot,
     dirty: bool,
@@ -252,17 +254,18 @@ impl Board {
         let mut objectives = HashMap::<_, Vec<_>>::new();
         for (index, name, row) in table {
             objective_order.push(index);
-            // CraftScoreboard sets display_auto_update on newly registered objectives.
-            if !matches!(row.get("display_auto_update"), None | Some(Tag::Byte(0 | 1))) {
-                continue;
-            }
+            let auto_display = match row.get("display_auto_update") {
+                Some(Tag::Byte(1)) => true,
+                None | Some(Tag::Byte(0)) => false,
+                _ => continue,
+            };
             // Scoreboard.forAllObjectives visits matching rows in the same
             // SWMRHashTable order. Keep that order within each criterion.
             if let Some(Tag::String(id)) = row.get("CriteriaName")
                 && let Some(criterion) = ScoreCriterion::parse(&id.to_string_lossy(), &stats)
                 && criterion != ScoreCriterion::Manual
             {
-                objectives.entry(criterion).or_default().push(name);
+                objectives.entry(criterion).or_default().push((name, auto_display));
             }
         }
         let mut rows = HashMap::<String, HashMap<_, _>>::new();
@@ -284,7 +287,11 @@ impl Board {
             if owner
                 .insert(
                     text(row, "Objective")?,
-                    (index, ScoreState { value, locked }),
+                    (index, ScoreState {
+                        value,
+                        locked,
+                        display: row.get("display").cloned().map(Arc::new),
+                    }),
                 )
                 .is_some()
             {
@@ -320,17 +327,25 @@ impl Board {
         let Some(names) = self.objectives.get(&criterion) else {
             return;
         };
-        for name in names {
+        let mut label = None;
+        for (name, auto_display) in names {
             let previous = self.state.score(owner, name);
-            let old = previous.unwrap_or_default();
-            let next = score.apply(old.value);
-            if previous.is_none() || old.value != next {
+            let mut next = previous.clone().unwrap_or_default();
+            next.value = score.apply(next.value);
+            if *auto_display {
+                next.display = Some(label.get_or_insert_with(|| {
+                    Arc::new(crate::play::game::command::team::player_label(
+                        owner, self.state.teams.by_member(owner),
+                    ).0)
+                }).clone());
+            }
+            if previous.as_ref() != Some(&next) {
+                self.display.changed(owner, name, &next);
                 Arc::make_mut(&mut self.state.changes)
                     .entry(owner.into())
                     .or_default()
-                    .insert(name.clone(), ScoreState { value: next, ..old });
+                    .insert(name.clone(), next);
                 self.plugins.changed();
-                self.display.changed(owner, name, next);
                 self.dirty = true;
             }
         }
@@ -376,13 +391,13 @@ impl Snapshot {
         self.changes
             .get(owner)
             .and_then(|scores| scores.get(name))
-            .copied()
+            .cloned()
             .or_else(|| {
                 self.source
                     .rows
                     .get(owner)?
                     .get(name)
-                    .map(|&(_, score)| score)
+                    .map(|(_, score)| score.clone())
             })
     }
 
@@ -411,14 +426,14 @@ impl Snapshot {
                 unreachable!()
             };
             for (owner, changes) in self.changes.iter() {
-                for (objective, &ScoreState { value, locked }) in changes {
+                for (objective, ScoreState { value, locked, display }) in changes {
                     let entry = self
                         .source
                         .rows
                         .get(owner)
                         .and_then(|rows| rows.get(objective));
-                    let index = if let Some(&(index, _)) = entry {
-                        index
+                    let index = if let Some((index, _)) = entry {
+                        *index
                     } else {
                         let mut row = Compound::new();
                         row.insert("Name", Tag::String(owner.as_str().into()));
@@ -430,15 +445,18 @@ impl Snapshot {
                         unreachable!()
                     };
                     // Preserve explicit false in pre-existing unedited fields.
-                    if locked {
+                    if *locked {
                         row.insert("Locked", Tag::Byte(1));
                     } else if entry.is_some_and(|(_, previous)| previous.locked) {
                         row.remove("Locked");
                     }
-                    if value == 0 {
+                    if *value == 0 {
                         row.remove("Score");
                     } else {
-                        row.insert("Score", Tag::Int(value));
+                        row.insert("Score", Tag::Int(*value));
+                    }
+                    if let Some(display) = display {
+                        row.insert("display", display.as_ref().clone());
                     }
                 }
             }

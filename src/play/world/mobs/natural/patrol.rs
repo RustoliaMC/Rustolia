@@ -1,7 +1,9 @@
-//! PatrolSpawner uses the region's level stream and its own countdown.
-//! It does not use the monster cap, sky darkness or ordinary group rolls.
+//! PatrolSpawner uses the region's level stream and a region or player countdown.
+//! Patrols have their own chance roll and require daylight.
 use super::*;
+use crate::clocks::OVERWORLD;
 use crate::commands::TimeQuery;
+use crate::config::PillagerPatrols;
 use crate::mobs::SpawnOrigin;
 use crate::play::world::farming::precipitation::with_level_random;
 
@@ -13,7 +15,9 @@ impl Simulation {
         chunks: &mut Chunks,
         live: &TickWorld,
     ) -> io::Result<()> {
-        if !self.populate
+        let config = self.pillager_patrols;
+        if !patrols_enabled(config)
+            || !self.populate
             || self.dimension != BuiltinDimension::Overworld
             || self.difficulty() == Difficulty::Peaceful
         {
@@ -28,20 +32,25 @@ impl Simulation {
         if local.is_empty() {
             return Ok(());
         }
-        let (center, spectator) =
-            with_level_random(|rng| Ok(local[rng.next_bounded(local.len() as i32) as usize]))?;
+        let player = with_level_random(|rng| {
+            Ok(local.swap_remove(rng.next_bounded(local.len() as i32) as usize))
+        })?;
         local.clear();
-        if spectator {
+        if player.spectator {
             return Ok(());
         }
-        chunks.patrol_spawn_delay -= 1;
-        if chunks.patrol_spawn_delay > 0 {
+        if !patrol_countdown(config, &mut chunks.patrol_spawn_delay, &player.delay)? {
             return Ok(());
         }
-        chunks.patrol_spawn_delay += with_level_random(|rng| Ok(12000 + rng.next_bounded(1200)))?;
-        if self.clock.query(TimeQuery::DayRepetition) < 5
-            || self.clock.is_dark_outside()
-            || !with_level_random(|rng| Ok(rng.next_double() < 0.2))?
+        let day = patrol_day(
+            config,
+            || self.clock.query_clock(OVERWORLD, TimeQuery::DayRepetition).unwrap_or(0),
+            || self.players.patrol_play_time(player.id).unwrap_or(0),
+        );
+        let center = player.center;
+        if !patrol_roll(config, day, self.clock.is_dark_outside(), || {
+            with_level_random(|rng| Ok(rng.next_double()))
+        })?
             || village::population(self, chunks, center).0
         {
             return Ok(());
@@ -155,4 +164,102 @@ impl Simulation {
         // occurs after construction and does not suppress later members.
         Ok(true)
     }
+}
+
+fn patrols_enabled(config: PillagerPatrols) -> bool {
+    !config.disable && config.spawn_chance != 0.0
+}
+
+fn patrol_day(
+    config: PillagerPatrols,
+    world_day: impl FnOnce() -> i64,
+    play_time: impl FnOnce() -> i32,
+) -> i64 {
+    if config.start_per_player {
+        i64::from(play_time() / 24_000)
+    } else {
+        world_day()
+    }
+}
+
+fn patrol_roll(
+    config: PillagerPatrols,
+    day: i64,
+    dark: bool,
+    roll: impl FnOnce() -> io::Result<f64>,
+) -> io::Result<bool> {
+    Ok(day >= i64::from(config.start_day) && !dark && roll()? < config.spawn_chance)
+}
+
+fn patrol_countdown(config: PillagerPatrols, region: &mut i32, player: &Mutex<i32>) -> io::Result<bool> {
+    let mut personal;
+    let delay = if config.delay_per_player {
+        personal = player.lock().unwrap();
+        &mut *personal
+    } else {
+        region
+    };
+    *delay = delay.wrapping_sub(1);
+    if *delay > 0 {
+        return Ok(false);
+    }
+    let jitter = with_level_random(|rng| Ok(rng.next_bounded(1200)))?;
+    *delay = delay.wrapping_add(config.delay_ticks).wrapping_add(jitter);
+    Ok(true)
+}
+
+#[test]
+fn paper_patrol_settings_control_attempt_timing_and_player_eligibility() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let world = root.join("world");
+    std::fs::create_dir(root.join("config"))?;
+    std::fs::create_dir(&world)?;
+    std::fs::write(root.join("config/paper-world-defaults.yml"), "\
+entities:
+  behavior:
+    pillager-patrols:
+      disable: true
+      spawn-chance: 0.75
+      spawn-delay: {per-player: true, ticks: 2000}
+      start: {per-player: true, day: 2}
+")?;
+    std::fs::write(world.join("paper-world.yml"), "\
+entities:
+  behavior:
+    pillager-patrols:
+      disable: false
+      spawn-chance: 0.5
+")?;
+    let mut settings = crate::play::PlaySettings::default();
+    settings.apply_overworld_settings(root, &world, "world")?;
+    let mut patrols = settings.pillager_patrols;
+    assert!(patrols_enabled(patrols));
+    assert!(!patrols_enabled(PillagerPatrols { disable: true, ..patrols }));
+    assert!(!patrols_enabled(PillagerPatrols { spawn_chance: 0.0, ..patrols }));
+    assert!(patrols.delay_per_player);
+    assert_eq!(patrols.delay_ticks, 2000);
+    let mut region = 50;
+    let first_player = Mutex::new(0);
+    let second_player = Mutex::new(0);
+    assert!(patrol_countdown(patrols, &mut region, &first_player)?);
+    assert!((1999..=3198).contains(&*first_player.lock().unwrap()));
+    assert!(!patrol_countdown(patrols, &mut region, &first_player)?);
+    assert!(patrol_countdown(patrols, &mut region, &second_player)?);
+    assert_eq!(region, 50);
+    let first_remaining = *first_player.lock().unwrap();
+    patrols.delay_per_player = false;
+    assert!(!patrol_countdown(patrols, &mut region, &first_player)?);
+    assert_eq!(region, 49);
+    assert_eq!(*first_player.lock().unwrap(), first_remaining);
+
+    let young = patrol_day(patrols, || panic!("world day"), || 47_999);
+    let eligible = patrol_day(patrols, || panic!("world day"), || 48_000);
+    assert!(!patrol_roll(patrols, young, false, || panic!("too early to roll"))?);
+    assert!(!patrol_roll(patrols, eligible, true, || panic!("too dark to roll"))?);
+    assert!(!patrol_roll(patrols, eligible, false, || Ok(0.5))?);
+    assert!(patrol_roll(patrols, eligible, false, || Ok(0.49))?);
+    patrols.start_per_player = false;
+    assert_eq!(patrol_day(patrols, || 7, || panic!("play time")), 7);
+    Ok(())
 }

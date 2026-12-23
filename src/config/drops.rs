@@ -344,6 +344,64 @@ impl WanderingTrader {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PillagerPatrols {
+    pub disable: bool,
+    pub spawn_chance: f64,
+    pub delay_per_player: bool,
+    pub delay_ticks: i32,
+    pub start_per_player: bool,
+    pub start_day: i32,
+}
+
+impl Default for PillagerPatrols {
+    fn default() -> Self {
+        Self {
+            disable: false,
+            spawn_chance: 0.2,
+            delay_per_player: false,
+            delay_ticks: 12_000,
+            start_per_player: false,
+            start_day: 5,
+        }
+    }
+}
+
+impl PillagerPatrols {
+    fn apply(&mut self, paper: &Value, path: &Path) -> io::Result<()> {
+        let Some(patrols) = paper.pointer("/entities/behavior/pillager-patrols") else {
+            return Ok(());
+        };
+        let expected = |key, kind| invalid(format!(
+            "{}: expected {kind} at entities.behavior.pillager-patrols{key}",
+            path.display()
+        ));
+        for (key, field) in [
+            ("/disable", &mut self.disable),
+            ("/spawn-delay/per-player", &mut self.delay_per_player),
+            ("/start/per-player", &mut self.start_per_player),
+        ] {
+            if let Some(value) = patrols.pointer(key) {
+                *field = value.as_bool().ok_or_else(|| expected(key, "a boolean"))?;
+            }
+        }
+        for (key, field) in [
+            ("/spawn-delay/ticks", &mut self.delay_ticks),
+            ("/start/day", &mut self.start_day),
+        ] {
+            if let Some(value) = patrols.pointer(key) {
+                *field = value.as_i64().and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| expected(key, "an integer"))?;
+            }
+        }
+        if let Some(value) = patrols.get("spawn-chance") {
+            self.spawn_chance = value.as_f64().filter(|n| n.is_finite())
+                .ok_or_else(|| expected("/spawn-chance", "a finite number"))?;
+        }
+        Ok(())
+    }
+}
+
 /// WorldConfiguration.Environment. The destination determines both
 /// radii, but the origin enables the special Nether lookup scaling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -484,6 +542,7 @@ pub(crate) struct LevelSettings {
     pub tnt: TntSettings,
     pub phantoms: Phantoms,
     pub wandering_trader: WanderingTrader,
+    pub pillager_patrols: PillagerPatrols,
     pub hanging_tick_frequency: u32,
     pub maps: MapSettings,
     pub portals: PortalSettings,
@@ -590,6 +649,7 @@ impl DropSettings {
         let mut maps = MapSettings::default();
         let mut portals = PortalSettings::default();
         let mut wandering_trader = WanderingTrader::default();
+        let mut pillager_patrols = PillagerPatrols::default();
         let mut disable_end_credits = false;
         let mut disable_thunder = false;
         let mut baby_zombie_movement_modifier = 0.5;
@@ -609,6 +669,7 @@ impl DropSettings {
             maps.apply(&paper, &path)?;
             portals.apply(&paper, &path)?;
             wandering_trader.apply(&paper, &path)?;
+            pillager_patrols.apply(&paper, &path)?;
             phantoms.apply(&paper, &path)?;
             tracking.paper(&paper, &path)?;
             if let Some(value) = paper.pointer("/fixes/tnt-entity-height-nerf") {
@@ -785,6 +846,7 @@ impl DropSettings {
         Ok(LevelSettings {
             tnt,
             wandering_trader,
+            pillager_patrols,
             hanging_tick_frequency,
             maps,
             portals,

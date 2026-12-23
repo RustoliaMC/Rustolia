@@ -199,9 +199,45 @@ impl super::Leash {
 
 const ANIMAL_TAGS: [&str; 5] = ["Age", "ForcedAge", "AgeLocked", "InLove", "LoveCause"];
 
+#[test]
+fn imported_animal_ages_and_love_round_trip_then_tick() -> io::Result<()> {
+    let cow = Mob::new(1, Kind::Cow, Default::default(), false)?;
+    for (age, forced, love, locked, next_age, next_love) in [
+        (12_000, -500, 120, true, 11_999, 0),
+        (-48_000, 0, 120, false, -47_999, 0),
+        (-1, 0, 120, false, 0, 0),
+        (0, i32::MIN, 120, true, 0, 119),
+        (i32::MIN, i32::MAX, i32::MIN, false, i32::MIN + 1, 0),
+        (i32::MAX, i32::MIN, 0, false, i32::MAX - 1, 0),
+    ] {
+        let mut tag = cow.save();
+        tag.insert("Age", Tag::Int(age));
+        tag.insert("ForcedAge", Tag::Int(forced));
+        tag.insert("InLove", Tag::Int(love));
+        tag.insert("AgeLocked", Tag::Byte(locked.into()));
+        tag.insert("LoveCause", player_tag([3; 16]));
+        let mut loaded = Mob::load(1, &tag)?;
+        let saved = loaded.save();
+        for key in ANIMAL_TAGS {
+            assert_eq!(saved.get(key), tag.get(key), "{key}");
+        }
+        loaded.age_tick();
+        assert_eq!((loaded.age, loaded.in_love), (next_age, next_love));
+        assert_eq!(loaded.love_cause, Some([3; 16]));
+    }
+    let mut cow = cow;
+    cow.age = -20;
+    cow.forced_age = i32::MAX;
+    cow.age_up(1, true);
+    assert_eq!(cow.age, i32::MIN + 19);
+    assert!(cow.baby());
+    assert_eq!(Mob::load(1, &cow.save())?.forced_age, i32::MIN + 19);
+    Ok(())
+}
+
 impl Mob {
-    // Our old checkpoints have none of these tags. Like the other private
-    // entity fields, reject types or combinations our simulation cannot emit.
+    // Older checkpoints omit these fields. Keep imported state until the
+    // age and love ticks advance it.
     fn load_animal(&mut self, tag: &Compound) -> io::Result<()> {
         let integer = |key| match tag.get(key) {
             None => Ok(0),
@@ -217,15 +253,6 @@ impl Mob {
             Some(Tag::Byte(1)) => true,
             _ => return Err(invalid("invalid age lock")),
         };
-        // Golden dandelions restore the full juvenile interval without
-        // clearing forced growth. Mature animals can retain that cooldown.
-        if !(self.kind.baby_start_age()..=self.forced_age.max(6000)).contains(&self.age)
-            || self.forced_age < 0
-            || self.in_love != 0 && self.age != 0
-            || self.age_locked && !self.baby()
-        {
-            return Err(invalid("invalid farm animal age or love state"));
-        }
         self.love_cause = match tag.get("LoveCause") {
             None => None,
             Some(Tag::IntArray(parts)) => Some(player_uuid(parts, self.uuid)?),
@@ -1091,26 +1118,17 @@ impl Mob {
                 return Err(invalid("unexpected farm animal fields"));
             }
             mob.load_animal(tag)?;
-            if kind == Kind::Parrot
-                && (mob.age != 0
-                    || mob.forced_age != 0
-                    || mob.in_love != 0
-                    || mob.love_cause.is_some())
-            {
-                return Err(invalid("unexpected parrot breeding fields"));
+            if kind == Kind::Parrot && (mob.age != 0 || mob.forced_age != 0) {
+                return Err(invalid("unexpected parrot age fields"));
             }
-            if kind == Kind::CamelHusk
-                && (mob.age < 0 || mob.in_love != 0 || mob.love_cause.is_some())
-            {
-                return Err(invalid("invalid camel husk breeding fields"));
+            if kind == Kind::CamelHusk && mob.age < 0 {
+                return Err(invalid("camel husks cannot be babies"));
             }
             if kind == Kind::Frog && mob.age < 0 {
                 return Err(invalid("frogs cannot be babies"));
             }
             if (kind == Kind::Villager || kind.ageable_nonbreeding())
-                && ((kind == Kind::Villager && mob.age_locked)
-                    || tag.get("InLove").is_some()
-                    || tag.get("LoveCause").is_some())
+                && (tag.get("InLove").is_some() || tag.get("LoveCause").is_some())
             {
                 return Err(invalid("unexpected age or love fields"));
             }

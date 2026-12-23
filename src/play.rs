@@ -343,6 +343,7 @@ pub struct PlaySettings {
     pub skeleton_horse_chance: f64,
     pub baby_zombie_movement_modifier: f64,
     pub wandering_trader: crate::config::WanderingTrader,
+    pub pillager_patrols: crate::config::PillagerPatrols,
     pub hanging_tick_frequency: u32,
     pub zombie_villager_infection_chance: Option<f64>,
     pub zombie_aggressive_towards_villager: bool,
@@ -673,6 +674,7 @@ impl Default for PlaySettings {
             skeleton_horse_chance: 0.01,
             baby_zombie_movement_modifier: 0.5,
             wandering_trader: Default::default(),
+            pillager_patrols: Default::default(),
             hanging_tick_frequency: 100,
             zombie_villager_infection_chance: None,
             zombie_aggressive_towards_villager: true,
@@ -1249,6 +1251,7 @@ impl PlaySettings {
         self.skeleton_horse_chance = level.skeleton_horse_chance;
         self.baby_zombie_movement_modifier = level.baby_zombie_movement_modifier;
         self.wandering_trader = level.wandering_trader;
+        self.pillager_patrols = level.pillager_patrols;
         self.hanging_tick_frequency = level.hanging_tick_frequency;
         self.zombie_villager_infection_chance = level.zombie_villager_infection_chance;
         self.zombie_aggressive_towards_villager = level.zombie_aggressive_towards_villager;

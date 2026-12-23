@@ -97,7 +97,7 @@ pub(super) struct Chunks {
     pub(super) patrol_spawn_delay: i32,
     pub(super) phantom_spawn_delay: i32,
     // Scratch for the local-player draw, emptied after each selection.
-    pub(super) patrol_players: Vec<([i32; 3], bool)>,
+    pub(super) patrol_players: Vec<crate::play::roster::PatrolPlayer>,
     pub(super) eye_light: mobs::EyeLight,
     pub(super) sensor_motion: Option<Box<circuit::Movement>>,
     // Transient FIFO while a powered TNT removal is notifying neighbors.

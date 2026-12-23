@@ -162,7 +162,7 @@ pub(super) fn label(team: &Team) -> Arg {
     formatted(&team.name, &team.display, team.color)
 }
 
-pub(in crate::play::game) fn player_label(name: &str, team: Option<&Team>) -> (Tag, String) {
+pub(in crate::play) fn player_label(name: &str, team: Option<&Team>) -> (Tag, String) {
     let Arg(tag, display) = member(name, true, team);
     (tag, display)
 }

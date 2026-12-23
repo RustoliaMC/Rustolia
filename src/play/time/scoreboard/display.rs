@@ -5,7 +5,7 @@
 //! Team notifications share this journal to preserve order with score edits.
 use super::edit::BoardAction;
 use super::teams::TeamChange;
-use super::{ScoreCriterion, Snapshot, StatRegistry, Time, data, entries, text};
+use super::{ScoreCriterion, ScoreState, Snapshot, StatRegistry, Time, data, entries, text};
 use crate::commands::TEAM_COLORS as COLORS;
 use crate::nbt::{Compound, Tag};
 use std::collections::{HashMap, VecDeque};
@@ -136,6 +136,26 @@ pub(in crate::play) fn component(tag: &Tag) -> Option<Tag> {
     }
 }
 
+pub(super) fn score_component(owner: &str, tag: &Tag) -> Option<Tag> {
+    if let Some(label) = component(tag) {
+        return Some(label);
+    }
+    // The native player label adds interactions bound to the score holder.
+    // Validate its presentation with the same codec as other saved labels.
+    let Tag::Compound(fields) = tag else { return None };
+    let Tag::Compound(player) = crate::play::game::command::team::player_label(owner, None).0
+    else { unreachable!() };
+    let mut plain = fields.clone();
+    for key in ["click_event", "hover_event", "insertion"] {
+        if fields.get(key) != player.get(key) {
+            return None;
+        }
+        plain.remove(key);
+    }
+    component(&Tag::Compound(plain))?;
+    Some(tag.clone())
+}
+
 // Outer None means unsupported. Inner None is a valid absent override.
 pub(super) fn format(fields: &Compound) -> Option<Option<ScoreFormat>> {
     let format = match fields.get("format") {
@@ -199,7 +219,7 @@ enum Change {
     Score {
         owner: String,
         objective: String,
-        value: i32,
+        score: ScoreState,
     },
     Packet(ScoreChange),
 }
@@ -350,14 +370,14 @@ impl Presentation {
         }
     }
 
-    pub(super) fn changed(&mut self, owner: &str, name: &str, value: i32) {
+    pub(super) fn changed(&mut self, owner: &str, name: &str, score: &ScoreState) {
         if !self.objectives.iter().any(|o| o.name == name) {
             return;
         };
         self.append(Change::Score {
             owner: owner.into(),
             objective: name.into(),
-            value,
+            score: score.clone(),
         });
     }
 
@@ -458,7 +478,7 @@ pub(super) fn owners(state: &Snapshot) -> Vec<&str> {
         .map(|(name, scores)| {
             let index = scores
                 .values()
-                .map(|&(index, _)| index)
+                .map(|(index, _)| *index)
                 .min()
                 .unwrap_or_default();
             (name.as_str(), index)
@@ -490,38 +510,38 @@ fn render_score(
     state: &Snapshot,
     owner: &str,
     name: &str,
-    update: Option<i32>,
+    update: Option<&ScoreState>,
 ) -> Option<DisplayScore> {
     if owner.encode_utf16().count() > 32767 {
         return None;
     }
     let source = &state.source;
     let saved = source.rows.get(owner).and_then(|row| row.get(name));
-    let value = update.or_else(|| state.score(owner, name).map(|score| score.value))?;
-    let (display, format) = if let Some(&(index, _)) = saved {
+    let score = update.cloned().or_else(|| state.score(owner, name))?;
+    let display = match score.display.as_deref() {
+        None => None,
+        Some(label) => Some(score_component(owner, label)?),
+    };
+    let format = if let Some((index, _)) = saved {
         let scores = entries(data(&source.root).ok()?, "PlayerScores").ok()?;
-        let Tag::Compound(fields) = scores.get(index)? else {
+        let Tag::Compound(fields) = scores.get(*index)? else {
             return None;
         };
-        let display = match fields.get("display") {
-            None => None,
-            Some(tag) => Some(component(tag)?),
-        };
-        (display, format(fields)?)
+        format(fields)?
     } else {
-        (None, None)
+        None
     };
     Some(DisplayScore {
         owner: owner.into(),
         objective: name.into(),
-        value,
+        value: score.value,
         display,
         format,
     })
 }
 
 impl Read {
-    fn score(&self, owner: &str, name: &str, update: Option<i32>) -> Option<DisplayScore> {
+    fn score(&self, owner: &str, name: &str, update: Option<&ScoreState>) -> Option<DisplayScore> {
         render_score(&self.state, owner, name, update)
     }
 
@@ -567,9 +587,9 @@ impl Read {
                     Change::Score {
                         owner,
                         objective,
-                        value,
+                        score,
                     } => self
-                        .score(owner, objective, Some(*value))
+                        .score(owner, objective, Some(score))
                         .map(ScoreChange::Row),
                 }
             }));
@@ -614,6 +634,70 @@ impl Time {
         };
         read.render(cursor)
     }
+}
+
+#[test]
+fn loaded_auto_display_scores_publish_label_only_and_numerical_changes() -> std::io::Result<()> {
+    use super::{Award, Board, FILE, write_saved};
+    use super::teams::{TeamAction, TeamOption};
+
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.flat"), b"Rustolia disposable flat world v1\n")?;
+    let string = |text: &str| Tag::String(text.into());
+    let objective = Tag::Compound([
+        ("Name", string("deaths")),
+        ("DisplayName", string("Deaths")),
+        ("CriteriaName", string("deathCount")),
+        ("display_auto_update", Tag::Byte(1)),
+    ].into_iter().collect());
+    let row = Tag::Compound([
+        ("Name", string("Ada")),
+        ("Objective", string("deaths")),
+        ("Score", Tag::Int(5)),
+        ("Locked", Tag::Byte(1)),
+        ("display", string("Stale")),
+        ("format", Tag::Compound([("type", string("minecraft:blank"))].into_iter().collect())),
+    ].into_iter().collect());
+    let fields = Tag::Compound([
+        ("Objectives", Tag::List(vec![objective])),
+        ("PlayerScores", Tag::List(vec![row])),
+        ("DisplaySlots", Tag::Compound([("sidebar", string("deaths"))].into_iter().collect())),
+    ].into_iter().collect());
+    write_saved(dir.path(), FILE, &[
+        ("DataVersion", Tag::Int(crate::chunk::DATA_VERSION)),
+        ("data", fields),
+    ].into_iter().collect())?;
+
+    let mut board = Board::open(dir.path())?;
+    let mut cursor = ScoreCursor::default();
+    let poll = |board: &Board, cursor: &mut ScoreCursor| {
+        board.display.read(cursor, &board.state)?.render(cursor)
+    };
+    let initial = poll(&board, &mut cursor).unwrap();
+    assert_eq!(initial.objectives[0].scores[0].display, Some(string("Stale")));
+    board.update("Ada", ScoreCriterion::Death, Award::Set(5));
+    let plain = crate::play::game::command::team::player_label("Ada", None).0;
+    let teams = Arc::make_mut(&mut board.state.teams);
+    teams.apply(TeamAction::Add("red".into(), None))?;
+    teams.apply(TeamAction::Modify("red".into(), TeamOption::Color(Some(12))))?;
+    teams.apply(TeamAction::Join("red".into(), "Ada".into()))?;
+    let styled = crate::play::game::command::team::player_label("Ada", teams.by_member("Ada")).0;
+    board.increment("Ada", ScoreCriterion::Death);
+    let changes = poll(&board, &mut cursor).unwrap().changes;
+    let [ScoreChange::Row(first), ScoreChange::Row(second)] = changes.as_slice() else {
+        panic!("expected two score updates");
+    };
+    assert_eq!((first.value, first.display.as_ref()), (5, Some(&plain)));
+    assert_eq!((second.value, second.display.as_ref()), (6, Some(&styled)));
+    assert!(matches!(second.format, Some(ScoreFormat::Blank)));
+
+    board.snapshot().unwrap().save()?;
+    let reopened = Board::open(dir.path())?;
+    let score = reopened.state.score("Ada", "deaths").unwrap();
+    assert_eq!((score.value, score.locked, score.display.as_deref()), (6, true, Some(&styled)));
+    let reopened_display = poll(&reopened, &mut ScoreCursor::default()).unwrap();
+    assert_eq!(reopened_display.objectives[0].scores[0].display.as_ref(), Some(&styled));
+    Ok(())
 }
 
 #[test]

@@ -238,11 +238,11 @@ impl Objectives {
                 return Err(invalid("invalid owner or read-only objective"));
             }
             let previous = self.state.score(owner, name);
-            let mut next = previous.unwrap_or_default();
+            let mut next = previous.clone().unwrap_or_default();
             if let Some(value) = value {
                 next.value = value;
             }
-            if previous == Some(next) {
+            if previous.as_ref() == Some(&next) {
                 continue;
             }
             changes
@@ -276,11 +276,11 @@ impl Objectives {
                 _ => return Err(invalid("invalid plugin score lock")),
             };
             let old = self.state.score(owner, name);
-            if !valid(owner) || !objective.writable && old.unwrap_or_default().value != value {
+            if !valid(owner) || !objective.writable && old.as_ref().map_or(0, |s| s.value) != value {
                 return Err(invalid("invalid owner or read-only objective"));
             }
             if display::format(row).is_none()
-                || row.get("display").is_some_and(|label| display::component(label).is_none())
+                || row.get("display").is_some_and(|label| display::score_component(owner, label).is_none())
             {
                 return Err(invalid("unsupported plugin score presentation"));
             }
@@ -293,11 +293,12 @@ impl Objectives {
                     _ => None,
                 }
             });
-            if ["display", "format"].iter().all(|key| {
-                row.get(key) == metadata.and_then(|fields| fields.get(key))
-            }) {
-                let next = ScoreState { value, locked };
-                if old == Some(next) {
+            let label = old.as_ref().and_then(|score| score.display.clone());
+            if row.get("display") == label.as_deref()
+                && row.get("format") == metadata.and_then(|fields| fields.get("format"))
+            {
+                let next = ScoreState { value, locked, display: label };
+                if old.as_ref() == Some(&next) {
                     return Ok(Prepared::Unchanged);
                 }
                 let mut changes = (*self.state.changes).clone();
@@ -326,7 +327,7 @@ impl Objectives {
                 return Err(invalid("invalid owner or read-only objective"));
             }
             let previous = self.state.score(owner, name);
-            let mut next = previous.unwrap_or_default();
+            let mut next = previous.clone().unwrap_or_default();
             match action {
                 Set(_, _, amount) => next.value = *amount,
                 AddScore(_, _, amount) if *amount >= 0 => {
@@ -350,7 +351,7 @@ impl Objectives {
                 }
                 _ => return Err(invalid("negative scoreboard adjustment")),
             }
-            if previous == Some(next) {
+            if previous.as_ref() == Some(&next) {
                 return Ok(Prepared::Unchanged);
             }
             // Lock-only changes are saved without a score packet. A newly
@@ -583,8 +584,10 @@ impl Board {
             Prepared::Unchanged => (),
             Prepared::Scores(updates, changes) => {
                 self.state.changes = changes;
-                for (owner, name, value) in updates.into_iter().flatten() {
-                    self.display.changed(owner, name, value);
+                for (owner, name, _) in updates.into_iter().flatten() {
+                    if let Some(score) = self.state.score(owner, name) {
+                        self.display.changed(owner, name, &score);
+                    }
                 }
                 self.dirty = true;
             }
