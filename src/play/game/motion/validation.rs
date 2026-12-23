@@ -132,6 +132,8 @@ impl Player {
 
     fn can_float(&self, allow_flight: bool) -> bool {
         !allow_flight
+            && !self.life.controls.no_physics
+            && !self.life.controls.no_gravity
             && !self.waiting
             && !self.dead()
             && self.life.sleeping.is_none()

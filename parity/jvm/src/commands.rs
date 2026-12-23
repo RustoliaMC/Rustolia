@@ -35,6 +35,7 @@ struct Exchange {
     explosion_reply_limit: usize,
     menu_reply_limit: usize,
     menu_reply: Option<Vec<u8>>,
+    binary_limit: usize,
 }
 
 thread_local! {
@@ -46,10 +47,20 @@ thread_local! {
 const COMMAND_BYTES: usize =
     3 * rustolia::protocol_game::ServerboundCommandSuggestionPacket::COMMAND_LIMIT + 1;
 
+const COMMAND_TREE_ACTION: i32 = 273;
+
 pub(super) fn provider(dispatch: Dispatch) -> PluginCommands {
     Arc::new(move |id, action| {
         let (kind, input) = match action {
             PluginCommand::Roots => (0, String::new()),
+            PluginCommand::Tree { packet, response } => {
+                let tree = binary_exchange(dispatch, id, COMMAND_TREE_ACTION, packet.to_vec())?;
+                if tree.is_empty() {
+                    return None;
+                }
+                response.set(tree).ok()?;
+                return Some(Vec::new());
+            }
             PluginCommand::Help => (1, String::new()),
             PluginCommand::Execute(text) => (2, text),
             PluginCommand::Suggest(text) => (3, text),
@@ -1448,13 +1459,19 @@ pub(super) fn mob_death_exchange(dispatch: Dispatch, input: Vec<u8>) -> Option<V
 }
 
 fn binary_exchange(dispatch: Dispatch, id: i32, action: i32, input: Vec<u8>) -> Option<Vec<u8>> {
-    if input.len() > crate::api_bridge::menus::LIMIT {
+    let binary_limit = if action == COMMAND_TREE_ACTION {
+        rustolia::protocol_game::MAX_PACKET_BODY
+    } else {
+        crate::api_bridge::menus::LIMIT
+    };
+    if input.len() > binary_limit {
         return None;
     }
     let length = input.len() as i32;
     let outer = FRAME.replace(Some(Exchange {
         input,
         menu_reply: Some(Vec::new()),
+        binary_limit,
         ..Default::default()
     }));
     let status = rustolia::scheduler::profiler::measure_jvm_bridge(|| dispatch(id, action, length));
@@ -1548,9 +1565,7 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
             let frame = frame.as_mut()?;
             let count = usize::try_from(length).ok()?;
             if let Some(reply) = &mut frame.menu_reply {
-                if !(1..=8).contains(&count)
-                    || reply.len() + count > crate::api_bridge::menus::LIMIT
-                {
+                if !(1..=8).contains(&count) || reply.len() + count > frame.binary_limit {
                     return None;
                 }
                 reply.extend_from_slice(&word.to_be_bytes()[..count]);
@@ -1931,6 +1946,37 @@ mod tests {
             recipients.map(|id| (id, rendered.clone()))
         );
         assert_eq!(exchange(dispatch, 1, 2, "input".into()), None);
+    }
+
+    #[test]
+    fn targeted_command_tree_round_trips_binary_nodes_in_one_frame() {
+        extern "C" fn dispatch(id: i32, action: i32, length: i32) -> i32 {
+            if (id, action) != (37, 273) {
+                return 0;
+            }
+            for offset in (0..length).step_by(8) {
+                let word = rustolia_command_read(offset);
+                if rustolia_command_write(word, (length - offset).min(8)) != 0 {
+                    return 0;
+                }
+            }
+            1
+        }
+
+        let invoke = provider(dispatch);
+        // Root -> literal x -> integer n with signed minimum -1.
+        let packet: Arc<[u8]> = Arc::from([
+            3, 0, 1, 1, 1, 1, 2, 1, b'x', 6, 0, 1, b'n', 3, 1, 255, 255, 255, 255, 0,
+        ]);
+        for id in [37, 38] {
+            let response = Arc::new(std::sync::OnceLock::new());
+            let result = invoke(id, PluginCommand::Tree {
+                packet: packet.clone(),
+                response: response.clone(),
+            });
+            assert_eq!(result.is_some(), id == 37);
+            assert_eq!(response.get().map(Vec::as_slice), (id == 37).then_some(packet.as_ref()));
+        }
     }
 
     #[test]

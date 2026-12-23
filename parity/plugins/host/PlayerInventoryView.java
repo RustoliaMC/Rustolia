@@ -377,23 +377,19 @@ final class PlayerInventoryView {
     private Void setVital(LiveHost host, Player player, int id, int field, double value) throws Throwable {
         if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
         if (!Double.isFinite(value)) throw new IllegalArgumentException("Non-finite player vital");
-        value = switch (field) {
-            case 0 -> {
-                if (value < 0 || (value > 0 && (float) value == 0) || value > player.getMaxHealth()) {
-                    throw new IllegalArgumentException("Health is outside the supported range");
-                }
-                yield value;
+        if (field == 0) {
+            if (value < 0 || (value > 0 && (float) value == 0) || value > player.getMaxHealth()) {
+                throw new IllegalArgumentException("Health is outside the supported range");
             }
-            // The owner applies the food-dependent saturation cap after earlier queued edits.
-            case 1, 2 -> Math.clamp(value, 0, 20);
-            case 3 -> Math.clamp(value, 0, 40);
+            return api.editAmount(RustApiBridge.PLAYER, id, RustApiBridge.HEALTH, value);
+        }
+        // Use the owner projection so subsequent reads see accepted edits in order.
+        return switch (field) {
+            case 1 -> api.editPlayerState(id, RustApiBridge.PlayerState.FOOD, (int) value);
+            case 2 -> api.editPlayerState(id, RustApiBridge.PlayerState.SATURATION, Float.floatToRawIntBits((float) value));
+            case 3 -> api.editPlayerState(id, RustApiBridge.PlayerState.EXHAUSTION, Float.floatToRawIntBits((float) value));
             default -> throw new IllegalArgumentException("Unknown player vital");
         };
-        if (field == 0) return api.editAmount(RustApiBridge.PLAYER, id, RustApiBridge.HEALTH, value);
-        if (api.playerSetVitals(id, field, value) != 1) {
-            throw new UnsupportedOperationException("Player vitals edit is unavailable");
-        }
-        return null;
     }
 
     private static ItemStack cooldownStack(Material material) {
@@ -481,15 +477,13 @@ final class PlayerInventoryView {
         doAnswer(call -> EntityAdapterDefaults.setMaxHealth(player, org.bukkit.attribute.Attribute.MAX_HEALTH.getDefaultValue()))
             .when(player).resetMaxHealth();
         doAnswer(call -> player.getHealth() <= 0).when(player).isDead();
-        doAnswer(call -> status(id).food()).when(player).getFoodLevel();
-        doAnswer(call -> status(id).saturation()).when(player).getSaturation();
-        doAnswer(call -> status(id).exhaustion()).when(player).getExhaustion();
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.FOOD)).when(player).getFoodLevel();
+        doAnswer(call -> Float.intBitsToFloat(api.playerState(id, RustApiBridge.PlayerState.SATURATION))).when(player).getSaturation();
+        doAnswer(call -> Float.intBitsToFloat(api.playerState(id, RustApiBridge.PlayerState.EXHAUSTION))).when(player).getExhaustion();
         doAnswer(call -> setVital(host, player, id, 0, call.<Double>getArgument(0))).when(player).setHealth(anyDouble());
         doAnswer(call -> setVital(host, player, id, 1, call.<Integer>getArgument(0))).when(player).setFoodLevel(anyInt());
         doAnswer(call -> setVital(host, player, id, 2, call.<Float>getArgument(0))).when(player).setSaturation(anyFloat());
         doAnswer(call -> setVital(host, player, id, 3, call.<Float>getArgument(0))).when(player).setExhaustion(anyFloat());
-        doAnswer(call -> EntityAdapterDefaults.playerFallDistance(player, status(id).fallDistance()))
-            .when(player).getFallDistance();
         doAnswer(call -> status(id).progress()).when(player).getExp();
         doAnswer(call -> status(id).level()).when(player).getLevel();
         doAnswer(call -> status(id).total()).when(player).getTotalExperience();

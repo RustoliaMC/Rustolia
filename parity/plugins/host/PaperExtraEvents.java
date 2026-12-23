@@ -38,7 +38,13 @@ import com.destroystokyo.paper.loottable.LootableInventory;
 import com.destroystokyo.paper.loottable.LootableInventoryReplenishEvent;
 import com.destroystokyo.paper.network.StatusClient;
 import com.destroystokyo.paper.profile.PlayerProfile;
+import com.mojang.brigadier.arguments.ArgumentType;
+import com.mojang.brigadier.builder.ArgumentBuilder;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
+import com.mojang.brigadier.tree.CommandNode;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.tree.ArgumentCommandNode;
 import com.mojang.brigadier.tree.LiteralCommandNode;
@@ -82,6 +88,7 @@ import io.papermc.paper.persistence.PersistentDataContainerView;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +98,11 @@ import net.kyori.adventure.chat.SignedMessage;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
+import net.minecraft.commands.CommandBuildContext;
+import net.minecraft.commands.synchronization.SuggestionProviders;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.protocol.game.ClientboundCommandsPacket;
+import net.minecraft.resources.Identifier;
 import org.bukkit.Bukkit;
 import org.bukkit.DyeColor;
 import org.bukkit.GameRule;
@@ -246,27 +258,147 @@ final class PaperExtraEvents {
             || listening(AsyncPlayerSendCommandsEvent.getHandlerList());
     }
 
-    static Set<String> commandLabels(PluginManager manager, Player player) {
-        var map = Bukkit.getCommandMap();
-        if (map == null) return Set.of();
-        Set<String> labels;
-        synchronized (map) {
-            labels = new LinkedHashSet<>(map.getKnownCommands().keySet());
-        }
-        if (listening(AsyncPlayerSendCommandsEvent.getHandlerList())) {
-            var root = new RootCommandNode<CommandSourceStack>();
-            for (String label : labels) {
-                root.addChild(com.mojang.brigadier.builder.LiteralArgumentBuilder.<CommandSourceStack>literal(label).build());
+    // Decode the already permission-filtered native graph. The client packet
+    // codec preserves parser properties, shared nodes and redirect targets.
+    static final class ClientTree implements ClientboundCommandsPacket.NodeBuilder<CommandSourceStack>,
+            ClientboundCommandsPacket.NodeInspector<CommandSourceStack> {
+        private static final java.util.function.Predicate<CommandSourceStack> RESTRICTED = source -> true;
+
+        private record NativeSuggestions(Identifier id) implements SuggestionProvider<CommandSourceStack> {
+            @Override public java.util.concurrent.CompletableFuture<Suggestions> getSuggestions(
+                    com.mojang.brigadier.context.CommandContext<CommandSourceStack> context,
+                    com.mojang.brigadier.suggestion.SuggestionsBuilder builder) {
+                return builder.buildFuture();
             }
-            manager.callEvent(new AsyncPlayerSendCommandsEvent<>(player, root, false));
-            labels.removeIf(label -> root.getChild(label) == null);
         }
-        if (listening(PlayerCommandSendEvent.getHandlerList())) {
-            var advertised = new LinkedHashSet<>(labels);
-            manager.callEvent(new PlayerCommandSendEvent(player, advertised));
-            labels.retainAll(advertised);
+
+        @Override public ArgumentBuilder<CommandSourceStack, ?> createLiteral(String name) {
+            return LiteralArgumentBuilder.literal(name);
         }
-        return labels;
+
+        @Override public ArgumentBuilder<CommandSourceStack, ?> createArgument(String name, ArgumentType<?> type,
+                Identifier suggestions) {
+            RequiredArgumentBuilder<CommandSourceStack, ?> argument = RequiredArgumentBuilder.argument(name, type);
+            if (suggestions != null) argument.suggests(new NativeSuggestions(suggestions));
+            return argument;
+        }
+
+        @Override public ArgumentBuilder<CommandSourceStack, ?> configure(ArgumentBuilder<CommandSourceStack, ?> builder,
+                boolean executable, boolean restricted) {
+            if (executable) builder.executes(context -> 1);
+            if (restricted) builder.requires(RESTRICTED);
+            return builder;
+        }
+
+        @Override public Identifier suggestionId(ArgumentCommandNode<CommandSourceStack, ?> node) {
+            var provider = node.getCustomSuggestions();
+            if (provider instanceof NativeSuggestions nativeProvider) return nativeProvider.id();
+            return provider == null ? null : SuggestionProviders.getName(provider);
+        }
+
+        @Override public boolean isExecutable(CommandNode<CommandSourceStack> node) {
+            return node.getCommand() != null;
+        }
+
+        @Override public boolean isRestricted(CommandNode<CommandSourceStack> node) {
+            var requirement = node.getRequirement();
+            return requirement == RESTRICTED || requirement instanceof net.minecraft.commands.Commands.RestrictedMarker marker
+                && marker.restricted();
+        }
+
+        private final Map<CommandNode<CommandSourceStack>, CommandNode<CommandSourceStack>> copies = new IdentityHashMap<>();
+
+        CommandNode<CommandSourceStack> usable(CommandNode<CommandSourceStack> node, CommandSourceStack source) {
+            if (copies.containsKey(node)) return copies.get(node);
+            // Mark before resolving forward references. A redirect-only cycle
+            // cannot be represented in a client command packet.
+            copies.put(node, null);
+            if (!node.canUse(source)) return null;
+            ArgumentBuilder<CommandSourceStack, ?> builder;
+            if (node instanceof ArgumentCommandNode<CommandSourceStack, ?> argument) {
+                ArgumentType<?> type = argument.getType();
+                var provider = argument.getCustomSuggestions();
+                if (type instanceof io.papermc.paper.command.brigadier.argument.CustomArgumentType<?, ?> custom) {
+                    type = custom.getNativeType();
+                    if (provider == null) provider = custom::listSuggestions;
+                }
+                if (type instanceof io.papermc.paper.command.brigadier.argument.VanillaArgumentProviderImpl.NativeWrapperArgumentType<?, ?> wrapped) {
+                    type = wrapped.nativeNmsArgumentType();
+                }
+                RequiredArgumentBuilder<CommandSourceStack, ?> arg = RequiredArgumentBuilder.argument(argument.getName(), type);
+                if (provider != null) arg.suggests(provider);
+                builder = arg;
+            } else {
+                builder = LiteralArgumentBuilder.literal(node.getName());
+            }
+            builder.requires(node.getRequirement());
+            if (node.getCommand() != null) builder.executes(node.getCommand());
+            if (node.getRedirect() != null) {
+                var target = usable(node.getRedirect(), source);
+                if (target == null) return null;
+                builder.forward(target, node.getRedirectModifier(), node.isFork());
+            }
+            var copy = builder.build();
+            copies.put(node, copy);
+            for (var child : node.getChildren()) {
+                var allowed = usable(child, source);
+                if (allowed != null) copy.addChild(allowed);
+            }
+            return copy;
+        }
+
+        void merge(RootCommandNode<CommandSourceStack> root, RootCommandNode<CommandSourceStack> registered,
+                Map<String, Command> commands, CommandSourceStack source) {
+            copies.put(registered, root);
+            for (var entry : commands.entrySet()) {
+                // Only replace the generic Bukkit argument generated for an
+                // accepted plugin label. Reserved native roots stay intact.
+                String label = entry.getKey();
+                var placeholder = root.getChild(label);
+                if (placeholder == null || placeholder.getChild("args") == null) continue;
+                root.removeCommand(label);
+                var node = registered.getChild(entry.getValue().getName());
+                if (node == null) continue;
+                var allowed = usable(node, source);
+                if (allowed != null) root.addChild(allowed);
+            }
+        }
+    }
+
+    static byte[] commandTree(PluginManager manager, Player player, PaperBrigadierCommands brigadier,
+            Map<String, Command> commands, byte[] packet) {
+        var buffer = new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer(packet.length));
+        try {
+            buffer.writeBytes(packet);
+            var context = CommandBuildContext.simple(((org.bukkit.craftbukkit.CraftServer) Bukkit.getServer())
+                .getServer().registryAccess(), net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+            var codec = new ClientTree();
+            var root = ClientboundCommandsPacket.STREAM_CODEC.decode(buffer).getRoot(context, codec);
+            if (!commands.isEmpty()) {
+                codec.merge(root, brigadier.getDispatcher().getRoot(), commands, brigadier.source(player));
+            }
+            var original = new LinkedHashSet<String>();
+            for (var child : root.getChildren()) original.add(child.getName());
+            if (listening(AsyncPlayerSendCommandsEvent.getHandlerList())) {
+                java.util.concurrent.CompletableFuture.runAsync(() ->
+                    manager.callEvent(new AsyncPlayerSendCommandsEvent<>(player, root, false))).join();
+                manager.callEvent(new AsyncPlayerSendCommandsEvent<>(player, root, true));
+            }
+            if (listening(PlayerCommandSendEvent.getHandlerList())) {
+                var event = new PlayerCommandSendEvent(player, new LinkedHashSet<>(original));
+                manager.callEvent(event);
+                for (String label : original) {
+                    if (!event.getCommands().contains(label)) root.removeCommand(label);
+                }
+            }
+            buffer.clear();
+            ClientboundCommandsPacket.STREAM_CODEC.encode(buffer, new ClientboundCommandsPacket(root, codec));
+            byte[] result = new byte[buffer.readableBytes()];
+            buffer.readBytes(result);
+            return result;
+        } finally {
+            buffer.release();
+        }
     }
 
     static void connectionClosed(PluginManager manager, Player player) {
@@ -973,5 +1105,61 @@ final class PaperExtraEvents {
         @Override public void sendReply(net.kyori.adventure.text.ComponentLike value) { sender.sendMessage(value.asComponent()); }
         @Override public void sendSuccess(net.kyori.adventure.text.ComponentLike value, boolean notifyAdmins) { sendReply(value); }
         @Override public void sendFailure(net.kyori.adventure.text.ComponentLike value) { sendReply(value); }
+    }
+}
+
+// Standalone protocol round trip for a permission-specific command and a forward redirect.
+final class ClientCommandTreeTest {
+    public static void main(String[] args) {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+        var source = org.mockito.Mockito.mock(CommandSourceStack.class);
+        var allowed = new java.util.concurrent.atomic.AtomicBoolean();
+        var target = LiteralArgumentBuilder.<CommandSourceStack>literal("probe")
+            .then(RequiredArgumentBuilder.<CommandSourceStack, Integer>argument("count",
+                com.mojang.brigadier.arguments.IntegerArgumentType.integer(2, 9))
+                .suggests((context, builder) -> builder.suggest(3).buildFuture())
+                .executes(context -> 1))
+            .then(LiteralArgumentBuilder.<CommandSourceStack>literal("restricted").requires(context -> allowed.get()))
+            .build();
+        var alias = LiteralArgumentBuilder.<CommandSourceStack>literal("alias").redirect(target).build();
+        var registered = new RootCommandNode<CommandSourceStack>();
+        registered.addChild(alias);
+        registered.addChild(target);
+        var commands = new java.util.LinkedHashMap<String, Command>();
+        for (String label : List.of("alias", "probe")) {
+            var command = org.mockito.Mockito.mock(Command.class);
+            org.mockito.Mockito.doReturn(label).when(command).getName();
+            commands.put(label, command);
+        }
+        for (boolean granted : new boolean[]{false, true}) {
+            allowed.set(granted);
+            var codec = new PaperExtraEvents.ClientTree();
+            var root = new RootCommandNode<CommandSourceStack>();
+            for (String label : commands.keySet()) {
+                root.addChild(LiteralArgumentBuilder.<CommandSourceStack>literal(label)
+                    .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("args",
+                        com.mojang.brigadier.arguments.StringArgumentType.greedyString())).build());
+            }
+            codec.merge(root, registered, commands, source);
+            var buf = new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+            try {
+                ClientboundCommandsPacket.STREAM_CODEC.encode(buf, new ClientboundCommandsPacket(root, codec));
+                var context = CommandBuildContext.simple(net.minecraft.data.registries.VanillaRegistries.createWorldLookup(),
+                    net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+                var received = ClientboundCommandsPacket.STREAM_CODEC.decode(buf).getRoot(context, codec);
+                var probe = received.getChild("probe");
+                if (probe == null || probe.getChild("args") != null || received.getChild("alias").getRedirect() != probe
+                        || (probe.getChild("restricted") != null) != granted
+                        || !(probe.getChild("count") instanceof ArgumentCommandNode<CommandSourceStack, ?> argument)
+                        || !(argument.getType() instanceof com.mojang.brigadier.arguments.IntegerArgumentType range)
+                        || range.getMinimum() != 2 || range.getMaximum() != 9 || argument.getCommand() == null
+                        || !"minecraft:ask_server".equals(String.valueOf(codec.suggestionId(argument)))) {
+                    throw new AssertionError("Command refresh lost structure or permissions");
+                }
+            } finally {
+                buf.release();
+            }
+        }
     }
 }

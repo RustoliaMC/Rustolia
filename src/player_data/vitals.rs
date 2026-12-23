@@ -41,13 +41,10 @@ impl Vitals {
             20.
         };
         if !(0.0..=max).contains(&self.health)
-            || !(0..=20).contains(&self.food)
-            || !(0.0..=20.).contains(&self.saturation)
+            || !self.saturation.is_finite()
             || !self.exhaustion.is_finite()
-            || self.exhaustion > 40.
             || self.timer < 0
             || !self.fall_distance.is_finite()
-            || self.fall_distance < 0.
         {
             return Err(invalid("unsupported player health or food state"));
         }
@@ -56,7 +53,7 @@ impl Vitals {
 
     pub fn packet(&self) -> Vec<u8> {
         let mut body = self.health.to_be_bytes().to_vec();
-        crate::protocol::put_varint(&mut body, self.food as usize);
+        crate::protocol::put_varint(&mut body, self.food as u32 as usize);
         body.extend(self.saturation.to_be_bytes());
         body
     }
@@ -99,6 +96,25 @@ impl Vitals {
         difficulty: Difficulty,
         natural_regen: bool,
         max_health: f32,
+        notify: impl FnMut(Self, FoodChange) -> io::Result<Option<FoodChange>>,
+    ) -> io::Result<bool> {
+        self.tick_food_at(
+            difficulty,
+            natural_regen,
+            max_health,
+            Self::DEFAULT_RATES,
+            notify,
+        )
+    }
+
+    pub(crate) const DEFAULT_RATES: [i32; 3] = [10, 80, 80];
+
+    pub(crate) fn tick_food_at(
+        &mut self,
+        difficulty: Difficulty,
+        natural_regen: bool,
+        max_health: f32,
+        [fast, slow, starvation]: [i32; 3],
         mut notify: impl FnMut(Self, FoodChange) -> io::Result<Option<FoodChange>>,
     ) -> io::Result<bool> {
         if self.health <= 0. {
@@ -109,16 +125,16 @@ impl Vitals {
             if self.saturation > 0. {
                 self.saturation = (self.saturation - 1.).max(0.);
             } else if difficulty != Difficulty::Peaceful {
-                let next = FoodChange::Level((self.food - 1).max(0));
+                let next = FoodChange::Level(self.food.wrapping_sub(1).max(0));
                 if let Some(FoodChange::Level(level)) = notify(*self, next)? {
-                    self.food = level.clamp(0, 20);
+                    self.food = level;
                 }
             }
         }
         if natural_regen && self.health < max_health && self.food >= 18 {
-            let saturated = self.saturation > 0. && self.food == 20;
+            let saturated = self.saturation > 0. && self.food >= 20;
             self.timer = self.timer.wrapping_add(1);
-            if self.timer >= if saturated { 10 } else { 80 } {
+            if self.timer >= if saturated { fast } else { slow } {
                 let spent = if saturated {
                     self.saturation.min(6.)
                 } else {
@@ -143,9 +159,9 @@ impl Vitals {
                 }
                 self.timer = 0;
             }
-        } else if self.food == 0 {
+        } else if self.food <= 0 {
             self.timer = self.timer.wrapping_add(1);
-            if self.timer >= 80 {
+            if self.timer >= starvation {
                 self.timer = 0;
                 if self.health > 10.
                     || difficulty == Difficulty::Hard
@@ -573,6 +589,31 @@ mod tests {
         assert!(!data.smash_particles());
         data.root.insert(key, Tag::Double((-0.5f64).to_bits()));
         assert!(data.smash_particles());
+    }
+
+    #[test]
+    fn plugin_food_values_survive_a_profile_round_trip() -> io::Result<()> {
+        let mut data = PlayerData::new_creative(
+            "Food",
+            [1; 16],
+            PlayerPose {
+                pos: [0., 64., 0.],
+                rotation: [0.; 2],
+                grounded: true,
+            },
+        )?;
+        for food in [-1, 5, 21] {
+            let state = Vitals {
+                food,
+                saturation: 30.,
+                exhaustion: 50.,
+                ..Default::default()
+            };
+            data.set_vitals(state)?;
+            data = PlayerData::from_nbt(data.into_nbt(), [1; 16])?;
+            assert_eq!(data.vitals()?, state);
+        }
+        Ok(())
     }
 
     #[test]

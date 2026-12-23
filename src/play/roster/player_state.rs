@@ -3,13 +3,41 @@ use std::{collections::VecDeque, sync::Mutex};
 use super::{PlayerEntities, Slot, mailbox};
 use crate::effects::{ActiveEffects, Details, Event, Instance, Kind};
 use crate::play::PluginBlockError::{self, Unavailable, WrongOwner};
+use crate::player_data::Vitals;
 
 pub(in crate::play) const INVISIBLE: u8 = 0x20;
 pub(in crate::play) const GLOWING: u8 = 0x40;
 const MAX_FREEZE_TICKS: i32 = 140;
 
 #[derive(Clone, Copy)]
+pub(in crate::play) struct Controls {
+    pub no_physics: bool,
+    pub no_gravity: bool,
+    pub silent: bool,
+    pub visual_fire: Option<bool>,
+    pub flying_fall_damage: Option<bool>,
+    pub food_rates: [i32; 3],
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            no_physics: false,
+            no_gravity: false,
+            silent: false,
+            visual_fire: None,
+            flying_fall_damage: None,
+            food_rates: Vitals::DEFAULT_RATES,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 pub(in crate::play) struct State {
+    pub controls: Controls,
+    pub vitals: Vitals,
+    pub portal_cooldown: i32,
+    pub freeze_locked: bool,
     pub velocity: [f64; 3],
     pub allow_flight: bool,
     pub flying: bool,
@@ -119,6 +147,18 @@ pub(in crate::play) enum Edit {
     Freeze(i32),
     Glowing(bool),
     Invisible(bool),
+    FallDistance(u32),
+    Gravity(bool),
+    Silent(bool),
+    NoPhysics(bool),
+    PortalCooldown(i32),
+    FreezeLocked(bool),
+    VisualFire(Option<bool>),
+    FlyingFallDamage(Option<bool>),
+    FoodRate(usize, i32),
+    Food(i32),
+    Saturation(u32),
+    Exhaustion(u32),
 }
 
 impl Edit {
@@ -135,12 +175,37 @@ impl Edit {
             (7, 0..) => Self::Freeze(value),
             (9, 0 | 1) => Self::Glowing(value == 1),
             (10, 0 | 1) => Self::Invisible(value == 1),
+            // Extended player fields mirror RustApiBridge.PlayerState.
+            (32, _) if f32::from_bits(bits).is_finite() => Self::FallDistance(bits),
+            (33, 0 | 1) => Self::Gravity(value == 1),
+            (34, 0 | 1) => Self::Silent(value == 1),
+            (35, 0 | 1) => Self::NoPhysics(value == 1),
+            (36, _) => Self::PortalCooldown(value),
+            (37, 0 | 1) => Self::FreezeLocked(value == 1),
+            (38, -1..=1) => Self::VisualFire((value != -1).then_some(value == 1)),
+            (39, -1..=1) => Self::FlyingFallDamage((value != -1).then_some(value == 1)),
+            (40..=42, _) => Self::FoodRate((field - 40) as usize, value),
+            (43, _) => Self::Food(value),
+            (44, _) if f32::from_bits(bits).is_finite() => Self::Saturation(bits),
+            (45, _) if f32::from_bits(bits).is_finite() => Self::Exhaustion(bits),
             _ => return None,
         })
     }
 
     pub(in crate::play) fn apply(self, state: &mut State, effects: &ActiveEffects) -> bool {
         match self {
+            Self::FallDistance(bits) => state.vitals.fall_distance = f64::from(f32::from_bits(bits)),
+            Self::Gravity(enabled) => state.controls.no_gravity = !enabled,
+            Self::Silent(value) => state.controls.silent = value,
+            Self::NoPhysics(value) => state.controls.no_physics = value,
+            Self::PortalCooldown(value) => state.portal_cooldown = value,
+            Self::FreezeLocked(value) => state.freeze_locked = value,
+            Self::VisualFire(value) => state.controls.visual_fire = value,
+            Self::FlyingFallDamage(value) => state.controls.flying_fall_damage = value,
+            Self::FoodRate(index, value) => state.controls.food_rates[index] = value,
+            Self::Food(value) => state.vitals.food = value,
+            Self::Saturation(bits) => state.vitals.saturation = f32::from_bits(bits),
+            Self::Exhaustion(bits) => state.vitals.exhaustion = f32::from_bits(bits),
             Self::Velocity(bits) => state.velocity = bits.map(f64::from_bits),
             Self::AllowFlight(value) => {
                 state.allow_flight = value;
@@ -202,6 +267,13 @@ impl super::Staged {
 }
 
 impl PlayerEntities {
+    pub(in crate::play) fn paired_physics(&self, id: i32) -> Option<(bool, bool)> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        let controls = staged.as_ref()?.plugin_state.as_ref()?.state.controls;
+        Some((controls.silent, controls.no_gravity))
+    }
+
     pub fn plugin_player_health(&self, id: i32) -> Option<f32> {
         let staged = self.staged(id)?;
         let staged = staged.lock().ok()?;
@@ -344,6 +416,18 @@ impl PlayerEntities {
             7 => state.frozen,
             8 => MAX_FREEZE_TICKS,
             11 => i32::from(state.flags),
+            32 => (state.vitals.fall_distance as f32).to_bits() as i32,
+            33 => i32::from(!state.controls.no_gravity),
+            34 => i32::from(state.controls.silent),
+            35 => i32::from(state.controls.no_physics),
+            36 => state.portal_cooldown,
+            37 => i32::from(state.freeze_locked),
+            38 => state.controls.visual_fire.map_or(-1, i32::from),
+            39 => state.controls.flying_fall_damage.map_or(-1, i32::from),
+            40..=42 => state.controls.food_rates[(field - 40) as usize],
+            43 => state.vitals.food,
+            44 => state.vitals.saturation.to_bits() as i32,
+            45 => state.vitals.exhaustion.to_bits() as i32,
             _ => return None,
         })
     }
@@ -355,6 +439,20 @@ impl PlayerEntities {
         field: i32,
         value: i32,
     ) -> Result<bool, PluginBlockError> {
+        // Explicit animation overloads carry the duration separately so the
+        // full non-negative int range survives the two-word state ABI.
+        if (46..=51).contains(&field) && value >= 0 {
+            self.check_plugin_owner(id)?;
+            let swing = crate::commands::view::Swing {
+                offhand: field >= 49,
+                animation: ((field - 46) % 3) as u8,
+                duration: value,
+            };
+            return match self.plugin_command(id, mailbox::Request::PluginAnimation(swing)) {
+                Some(true) => Ok(true),
+                _ => Err(Unavailable),
+            };
+        }
         let edit = Edit::decode(field, value).ok_or(Unavailable)?;
         self.edit_plugin_state(id, edit)
     }
@@ -487,6 +585,64 @@ impl Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physics_projection_resets_the_landing_accumulator_and_preserves_overrides() {
+        let mut state = State::default();
+        state.vitals.fall_distance = 17.;
+        for (key, value) in [(32, 0), (33, 0), (34, 1), (35, 1), (36, 77), (37, 1), (38, 0), (39, 1)] {
+            assert!(Edit::decode(key, value).unwrap().apply(&mut state, &ActiveEffects::default()));
+        }
+        assert_eq!(state.vitals.landing_damage(-1., true, 1.), 0);
+        assert!(state.controls.no_gravity && state.controls.silent && state.controls.no_physics);
+        assert!(state.freeze_locked);
+        assert_eq!(state.portal_cooldown, 77);
+        assert_eq!(state.controls.visual_fire, Some(false));
+        assert_eq!(state.controls.flying_fall_damage, Some(true));
+        assert!(Edit::decode(38, -1).unwrap().apply(&mut state, &ActiveEffects::default()));
+        assert_eq!(state.controls.visual_fire, None);
+        assert!(Edit::decode(32, f32::NAN.to_bits() as i32).is_none());
+        assert!(Edit::decode(39, 2).is_none());
+    }
+
+    #[test]
+    fn food_edits_keep_independent_values_and_use_each_player_clock() -> std::io::Result<()> {
+        use crate::properties::Difficulty;
+        let mut state = State::default();
+        let bits = |value: f32| value.to_bits() as i32;
+        for (key, value) in [
+            (43, 5), (44, bits(10.)), (43, 4), (45, bits(52.)),
+            (40, 2), (41, 3), (42, -1),
+        ] {
+            assert!(Edit::decode(key, value).unwrap().apply(&mut state, &ActiveEffects::default()));
+        }
+        let rates = state.controls.food_rates;
+        assert_eq!(State::default().controls.food_rates, [10, 80, 80]);
+        let food = &mut state.vitals;
+        assert_eq!((food.food, food.saturation, food.exhaustion), (4, 10., 52.));
+        let tick = |food: &mut Vitals| {
+            food.tick_food_at(Difficulty::Hard, true, 20., rates, |_, change| Ok(Some(change)))
+        };
+        food.health = 12.;
+        food.exhaustion = -2.;
+        food.food = 21;
+        assert!(!tick(food)?);
+        assert_eq!(food.health, 12.);
+        assert!(!tick(food)?);
+        assert_eq!(food.health, 13.);
+        food.food = 18;
+        food.saturation = 0.;
+        food.exhaustion = 0.;
+        for expected in [13., 13., 14.] {
+            assert!(!tick(food)?);
+            assert_eq!(food.health, expected);
+        }
+        food.exhaustion = 0.;
+        food.food = -1;
+        assert!(tick(food)?);
+        assert_eq!(&food.packet()[4..9], &[255, 255, 255, 255, 15]);
+        Ok(())
+    }
 
     #[test]
     fn only_lethal_plugin_damage_can_reach_zero() {

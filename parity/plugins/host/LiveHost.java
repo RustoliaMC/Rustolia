@@ -18,9 +18,7 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -54,8 +52,6 @@ import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.event.world.EntitiesUnloadEvent;
-import org.bukkit.command.Command;
-import org.bukkit.command.PluginIdentifiableCommand;
 
 import static java.lang.foreign.ValueLayout.*;
 
@@ -117,7 +113,6 @@ abstract class LiveHost {
     final CommandBridge commands;
     private final MemorySegment commandEvents;
     private final MethodHandle baseCommand, commandRead, commandWrite;
-    private final Set<Command> builtinCommands;
     private final ConcurrentHashMap<Integer, World> respawnOrigins = new ConcurrentHashMap<>();
 
     LiveHost(Arena arena, Path library, PaperPluginManagerImpl manager, org.bukkit.command.SimpleCommandMap map)
@@ -147,7 +142,6 @@ abstract class LiveHost {
         worlds = scheduler.worlds;
         if (map != null) worlds.bindRules(new RuleBridge(this, symbols, arena));
         commands = map == null ? null : new CommandBridge(this, map, symbols, arena);
-        builtinCommands = map == null ? Set.of() : Set.copyOf(map.getKnownCommands().values());
         if (commands != null) commands.bind(org.bukkit.Bukkit.getServer());
         tasks = scheduler.liveTasks();
         run = linker.downcallHandle(symbols.findOrThrow("rustolia_live_run_debug"),
@@ -315,9 +309,6 @@ abstract class LiveHost {
     abstract void onPlayer(String name, UUID uuid, int id, int x, int z, Lifecycle event);
     void onPlayerSave(int id, boolean quit) {}
     abstract List<Player> onlinePlayers();
-    Set<String> commandLabels(Player player) {
-        return PaperExtraEvents.commandLabels(manager, player);
-    }
     abstract void onServer(int port) throws Exception;
     void onStopped() {}
 
@@ -629,9 +620,6 @@ abstract class LiveHost {
     // Extend the existing command exchange without changing any native callback slot.
     private int commandEvent(int id, int action, int length) {
         try {
-            if (action == 0 && length == 0 && PaperExtraEvents.listeningForCommands()) {
-                return sendCommandLabels(id);
-            }
             if (action == 79 && length == 3 && WorldLifecycleEvents.listeningForPortalReady()) {
                 return preparePortal(id);
             }
@@ -693,33 +681,6 @@ abstract class LiveHost {
             if (player.getEntityId() == id) return player;
         }
         return null;
-    }
-
-    private int sendCommandLabels(int id) throws Throwable {
-        if (!scheduler.enter()) return 0;
-        var previous = enterEvent(true);
-        try {
-            var player = eventPlayer(id);
-            if (player == null) return 0;
-            var labels = commandLabels(player);
-            var map = org.bukkit.Bukkit.getCommandMap();
-            LinkedHashMap<String, Command> known;
-            synchronized (map) {
-                known = new LinkedHashMap<>(map.getKnownCommands());
-            }
-            for (var entry : known.entrySet()) {
-                if (!labels.contains(entry.getKey())) continue;
-                var command = entry.getValue();
-                boolean pluginCommand = command instanceof PluginIdentifiableCommand owned
-                    ? owned.getPlugin() != null && owned.getPlugin().isEnabled()
-                    : !builtinCommands.contains(command);
-                if (pluginCommand && command.testPermissionSilent(player)) commandLine(entry.getKey());
-            }
-            return 1;
-        } finally {
-            leaveEvent(previous);
-            scheduler.leave();
-        }
     }
 
     private byte[] commandBytes(int length) throws Throwable {

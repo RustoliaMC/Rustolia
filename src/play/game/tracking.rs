@@ -62,6 +62,12 @@ pub(super) fn mode(conn: &mut Socket, profile: [u8; 16], mode: GameMode) -> io::
     conn.send(71, &info)
 }
 
+pub(super) fn physics_metadata(id: i32, silent: bool, no_gravity: bool) -> Vec<u8> {
+    let mut packet = crate::drops::wire::header(id);
+    packet.extend([4, 8, u8::from(silent), 5, 8, u8::from(no_gravity), 255]);
+    packet
+}
+
 impl Player {
     pub(super) fn metadata(&self, visuals: &Visuals) -> Metadata {
         let invisible = self
@@ -75,7 +81,8 @@ impl Player {
             && self.life.effects.level(Kind::FireResistance) > 0)
             || (visuals.hide_flames_on_entities_with_invisibility
                 && (invisible || self.abilities.mode == GameMode::Spectator));
-        let flames = self.life.exposure.fire > 0 && !hide_flames;
+        let flames = self.life.controls.visual_fire
+            .unwrap_or(self.life.exposure.fire > 0 && !hide_flames);
         let sleeping_pos = self.sleeping_pos();
         Metadata {
             movement: self.attack.known_movement().map(f64::to_bits),
@@ -696,6 +703,11 @@ impl Tracker {
                         pose,
                         peer.metadata.flight_motion.map(f64::from_bits),
                     )?;
+                    if let Some((silent, no_gravity)) = slot.roster.entities().paired_physics(id)
+                        && (silent || no_gravity)
+                    {
+                        conn.send(101, &physics_metadata(id, silent, no_gravity))?;
+                    }
                 }
                 previous
                     .get_or_insert_with(|| movement::Movement::new(pose, peer.pose_tick))
@@ -861,6 +873,21 @@ fn sleeping_metadata_encodes_the_head_and_clears_it_on_wake() {
         asleep.delta(300, awake, None).unwrap(),
         [0xac, 2, 6, 20, 0, 14, 11, 0, 0xff]
     );
+}
+
+#[test]
+fn player_visual_fire_does_not_ignite_and_physics_metadata_can_clear() {
+    let mut player = Player::default();
+    let visuals = Visuals::default();
+    player.life.controls.visual_fire = Some(true);
+    let shown = player.metadata(&visuals);
+    assert!(!shown.on_fire && shown.flags & 1 != 0);
+    player.life.exposure.fire = 20;
+    player.life.controls.visual_fire = Some(false);
+    let hidden = player.metadata(&visuals);
+    assert!(hidden.on_fire && hidden.flags & 1 == 0);
+    assert_eq!(physics_metadata(1, true, true), [1, 4, 8, 1, 5, 8, 1, 255]);
+    assert_eq!(physics_metadata(1, false, false), [1, 4, 8, 0, 5, 8, 0, 255]);
 }
 
 #[test]

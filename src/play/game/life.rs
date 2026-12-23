@@ -168,6 +168,7 @@ impl PlayerCooldown {
 #[derive(Default)]
 pub(super) struct Life {
     pub state: Vitals,
+    pub controls: crate::play::roster::player_state::Controls,
     pub(super) food_saturation: std::cell::Cell<Option<f32>>,
     pub(super) death_component: std::cell::RefCell<Option<(crate::nbt::Tag, bool)>>,
     pub respawn: Option<crate::player_data::RespawnConfig>,
@@ -271,7 +272,7 @@ impl Player {
 
     pub(super) fn sync_health(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         if let Some(saturation) = self.life.food_saturation.take() {
-            self.life.state.saturation = saturation.clamp(0., self.life.state.food as f32);
+            self.life.state.saturation = saturation;
         }
         let v = self.life.state;
         let indicator = (v.health, v.food, v.saturation == 0.);
@@ -343,12 +344,15 @@ impl Player {
         regen: bool,
     ) -> io::Result<bool> {
         let max_health = self.max_health();
+        let rates = self.life.controls.food_rates;
         if session.controls.is_none() {
-            return Ok(self.life.state.tick_food(difficulty, regen, max_health));
+            return self.life.state.tick_food_at(difficulty, regen, max_health, rates, |_, event| {
+                Ok(Some(event))
+            });
         }
         let mut state = self.life.state;
         let mut saturation = None;
-        let starve = state.tick_food_with(difficulty, regen, max_health, |previous, event| {
+        let starve = state.tick_food_at(difficulty, regen, max_health, rates, |previous, event| {
             self.life.state = previous;
             let action = match event {
                 FoodChange::Exhaust(amount) => PlayerControl::Exhaust {
@@ -388,7 +392,7 @@ impl Player {
             })
         })?;
         if let Some(saturation) = saturation {
-            state.saturation = saturation.clamp(0., state.food as f32);
+            state.saturation = saturation;
         }
         self.life.state = state;
         Ok(starve)
@@ -731,7 +735,8 @@ impl Player {
         if self.dead()
             || self.abilities.mode == GameMode::Spectator
             || self.waiting
-            || self.abilities.flying
+            || self.life.controls.no_physics
+            || (self.abilities.flying && self.life.controls.flying_fall_damage != Some(true))
         {
             if self.pose.grounded || self.abilities.mode == GameMode::Spectator {
                 self.attack.impulse.try_reset();
@@ -944,7 +949,8 @@ impl Player {
         let block = self.landing_support(session, old);
         let farmland = self.landing_farmland(session, old, distance);
         if block.is_some_and(|state| state.name == "minecraft:powder_snow") {
-            if let Some(key) = powder_fall_sound(distance)
+            if !self.life.controls.silent
+                && let Some(key) = powder_fall_sound(distance)
                 && let Some(id) = session.registry.id("minecraft:sound_event", key)
             {
                 session.world.effects.sound_at(
@@ -1009,7 +1015,9 @@ impl Player {
             landing.modifier,
             self.command_value(crate::attributes::Key::FallDamage, 1.),
         );
-        if vulnerable && amount > 0 {
+        let takes_fall_damage =
+            !self.allows_flight() || self.life.controls.flying_fall_damage == Some(true);
+        if vulnerable && takes_fall_damage && amount > 0 {
             // CombatTracker sees the unmodified descent during the callback.
             self.life.combat.landing = Some(distance as f32);
             let cause = landing.cause.trim_start_matches("minecraft:");
@@ -1017,7 +1025,9 @@ impl Player {
             self.life.combat.landing = None;
             if result? {
                 self.attack.impulse.clear();
-                self.landing_sounds(session, amount > 4);
+                if !self.life.controls.silent {
+                    self.landing_sounds(session, amount > 4);
+                }
             }
         }
         if let Some(landing) = farmland {

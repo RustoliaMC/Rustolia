@@ -274,6 +274,7 @@ impl Player {
         self.life.cooldown.tick();
         self.life.age = self.life.age.wrapping_add(1);
         let suffocation = self.vulnerable()
+            && !self.life.controls.no_physics
             && (!optimize || (self.life.age.is_multiple_of(10) && !self.life.cooldown.blocked(1.)));
         let mut c = if self.abilities.mode == GameMode::Spectator {
             Contact::default()
@@ -304,6 +305,7 @@ impl Player {
         };
         self.apply_contacts(session, c)?;
         if self.vulnerable()
+            && !self.life.controls.no_physics
             && !self.dead()
             && self.ride.is_none()
             && let Some(limit) =

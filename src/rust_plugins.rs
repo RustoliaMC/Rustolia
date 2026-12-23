@@ -855,7 +855,7 @@ impl WasmPluginManager {
             }
             PluginCommand::Execute(line) => self.invoke(sender, line, false),
             PluginCommand::Suggest(line) => self.invoke(sender, line, true),
-            PluginCommand::Permissions(_) => None,
+            PluginCommand::Permissions(_) | PluginCommand::Tree { .. } => None,
         }
     }
 

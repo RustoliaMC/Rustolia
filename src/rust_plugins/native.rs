@@ -408,7 +408,7 @@ impl NativeRuntime {
                         .collect(),
                 );
             }
-            PluginCommand::Permissions(_) => return None,
+            PluginCommand::Permissions(_) | PluginCommand::Tree { .. } => return None,
         };
         let mut words = line.trim_start_matches('/').split_whitespace();
         let label = words.next()?;

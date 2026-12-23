@@ -61,6 +61,7 @@ pub(in crate::play) enum Request {
     PluginDamage(crate::play::roster::player_state::Damage),
     PluginState(crate::play::roster::player_state::Edit),
     PluginSwing(bool),
+    PluginAnimation(crate::commands::view::Swing),
     PluginCooldown {
         group: String,
         ticks: Option<i32>,
@@ -826,14 +827,9 @@ impl Player {
         let state = &mut self.life.state;
         match vital {
             PluginVital::Health(health) => state.health = health,
-            PluginVital::Food(food) => {
-                state.food = food.clamp(0, 20);
-                state.saturation = state.saturation.min(state.food as f32);
-            }
-            PluginVital::Saturation(saturation) => {
-                state.saturation = saturation.clamp(0., state.food as f32);
-            }
-            PluginVital::Exhaustion(exhaustion) => state.exhaustion = exhaustion.clamp(0., 40.),
+            PluginVital::Food(food) => state.food = food,
+            PluginVital::Saturation(saturation) => state.saturation = saturation,
+            PluginVital::Exhaustion(exhaustion) => state.exhaustion = exhaustion,
         }
         // Natural food ticks only sync saturation when it crosses zero.
         // Explicit plugin edits send the exact saturation to the client.
@@ -977,9 +973,11 @@ impl Player {
                     }
                 }
                 Request::PluginState(edit) => self.apply_plugin_state(session, edit)?,
+                Request::PluginAnimation(swing) => self.apply_swing(session, swing, false, false)?,
                 Request::PluginSwing(offhand) => {
                     let swing = self.held_swing(offhand);
-                    self.swing_animation(session, swing, false, false)?;
+                    // API swings are server initiated, not inbound arm actions.
+                    self.apply_swing(session, swing, false, false)?;
                 }
                 Request::PluginCooldown { group, ticks } => {
                     self.apply_plugin_cooldown(session, &group, ticks)?;

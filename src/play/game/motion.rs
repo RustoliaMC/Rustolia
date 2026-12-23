@@ -174,6 +174,7 @@ impl Player {
                 || self.dead()
                 || self.ride.is_some()
                 || !self.client_load.ready()
+                || self.life.controls.no_physics
                 || self.abilities.mode == GameMode::Spectator
             {
                 continue;
@@ -209,6 +210,7 @@ impl Player {
                 || self.dead()
                 || self.ride.is_some()
                 || !self.client_load.ready()
+                || self.life.controls.no_physics
                 || self.abilities.mode == GameMode::Spectator
             {
                 return Ok(());
@@ -306,6 +308,9 @@ impl Player {
             self.pose = old;
             self.begin_teleport(old.pos);
             return Ok(true);
+        }
+        if self.life.controls.no_physics {
+            return Ok(false);
         }
         let body = self.geometry().body(old.pos);
         let delta = std::array::from_fn(|i| self.pose.pos[i] - old.pos[i]);
@@ -544,7 +549,7 @@ impl Player {
         }
         let pos = self.pose.pos;
         let scale = self.scale();
-        let obstacles = if self.abilities.mode == GameMode::Spectator {
+        let obstacles = if self.life.controls.no_physics || self.abilities.mode == GameMode::Spectator {
             Vec::new()
         } else {
             self.movement_obstacles(
@@ -581,7 +586,9 @@ impl Player {
         if self.ride.is_some() || (dx == 0. && dy == 0. && dz == 0.) {
             return Ok(());
         }
-        self.step_sounds(session, [dx, dy, dz], contact.water);
+        if !self.life.controls.silent {
+            self.step_sounds(session, [dx, dy, dz], contact.water);
+        }
         if self.pose.grounded
             && self.abilities.mode != GameMode::Spectator
             && let Some(velocity) = slime_step([dx, dy, dz], self.motion.shift)

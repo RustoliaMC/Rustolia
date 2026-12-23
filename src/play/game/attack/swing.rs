@@ -469,33 +469,94 @@ impl Player {
         self.apply_swing(session, animation, predicted, reset_attack)
     }
 
-    fn apply_swing(
+    pub(in crate::play::game) fn apply_swing(
         &mut self,
         session: &mut Session<'_>,
         animation: Swing,
         predicted: bool,
         reset_attack: bool,
     ) -> io::Result<()> {
+        if let Some(data) = self.start_swing(session.slot, session.slot.tick(), animation, reset_attack)
+            && !predicted
+        {
+            session.conn.send(Swing::PACKET_ID, &data)?;
+        }
+        Ok(())
+    }
+
+    fn start_swing(
+        &mut self,
+        slot: &Slot,
+        tick: i64,
+        animation: Swing,
+        reset_attack: bool,
+    ) -> Option<Vec<u8>> {
         // SwingState allows another start on the same tick. The previous
         // swing stores its duration, even if the effects have changed since.
-        let tick = session.slot.tick();
         if self.attack.last_swing.is_some_and(|(start, duration)| {
             (1..=i64::from(duration / 2)).contains(&tick.saturating_sub(start))
         }) {
-            return Ok(());
+            return None;
         }
         self.attack.last_swing = Some((tick, self.life.effects.swing_duration(animation.duration)));
         if reset_attack {
             self.attack.since = Some(tick);
         }
 
-        let data = animation.body(session.slot.id);
-        session.slot.swing_event(&data);
-        if !predicted {
-            session.conn.send(Swing::PACKET_ID, &data)?;
-        }
-        Ok(())
+        let data = animation.body(slot.id);
+        slot.swing_event(&data);
+        Some(data)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_swing_shares_one_animation_with_paired_observers_without_resetting_attack() -> io::Result<()> {
+    use crate::play::roster::EntityUpdate;
+
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let roster = Roster::default();
+    let login = |name: &str, id| {
+        roster
+            .reserve(
+                &world,
+                &Profile {
+                    name: name.into(),
+                    id: [id; 16],
+                    properties: Vec::new(),
+                },
+            )
+            .map(Option::unwrap)
+    };
+    let actor = login("Actor", 1)?;
+    let viewer = login("Viewer", 2)?;
+    let other = login("Other", 3)?;
+    assert!(viewer.visibility.track(actor.id, actor.profile_id));
+    let mut player = Player::default();
+    player.attack.since = Some(2);
+    let swing = Swing {
+        offhand: true,
+        animation: 2,
+        duration: 13,
+    };
+    let own = player.start_swing(&actor, 10, swing, false).unwrap();
+    assert_eq!(player.attack.last_swing, Some((10, 13)));
+    assert_eq!(player.attack.since, Some(2));
+    assert!(own.ends_with(&[1, 2, 13]));
+    let event = viewer.notifications.try_recv().unwrap();
+    assert_eq!(event.source, actor.id);
+    let EntityUpdate::Packet(123, body, None) = event.update else {
+        panic!("missing swing animation");
+    };
+    assert_eq!(body, own);
+    assert!(player.start_swing(&actor, 16, Swing::DEFAULT, false).is_none());
+    assert!(viewer.notifications.try_recv().is_err());
+    assert!(other.notifications.try_recv().is_err());
+    assert!(player.start_swing(&actor, 17, Swing::DEFAULT, false).is_some());
+    drop((other, viewer, actor));
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 fn item_animation(item: &Item, attack: bool) -> Swing {

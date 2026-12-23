@@ -345,6 +345,9 @@ impl Player {
     }
 
     pub(super) fn command_value(&self, key: Key, ordinary: f64) -> f64 {
+        if key == Key::Gravity && self.life.controls.no_gravity {
+            return 0.;
+        }
         if self.attributes.has(key) || self.equipment_affected(key) {
             self.attribute_value(key)
         } else {

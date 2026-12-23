@@ -284,7 +284,7 @@ fn copied_profile_rejects_unsupported_live_fields_before_publishing_anything() {
                 fields.insert("Health", Tag::Float(0));
             }
             5 => {
-                fields.insert("foodLevel", Tag::Int(21));
+                fields.insert("foodSaturationLevel", Tag::Float(f32::NAN.to_bits()));
             }
             6 => {
                 fields.insert("XpLevel", Tag::Int(-5));

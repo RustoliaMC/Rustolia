@@ -196,6 +196,7 @@ final class LiveGame extends LiveHost {
             doReturn(Component.text(name)).when(player).displayName();
             doReturn(name).when(player).getDisplayName();
             bindMovement(this, player);
+            CommandBridge.attachSwing(this, player, entity);
             var admission = new PluginAdmission(this);
             admission.bindPlayer(player);
             admission.attach(player);
@@ -236,7 +237,10 @@ final class LiveGame extends LiveHost {
         doReturn(EntityType.PLAYER).when(player).getType();
         doAnswer(call -> player.getBoundingBox().getWidthX()).when(player).getWidth();
         doAnswer(call -> player.getBoundingBox().getHeight()).when(player).getHeight();
-        doReturn(0.08).when(player).getDefaultGravity();
+        doAnswer(call -> {
+            var gravity = player.getAttribute(org.bukkit.attribute.Attribute.GRAVITY);
+            return gravity == null ? 0.08 : gravity.getValue();
+        }).when(player).getDefaultGravity();
         doReturn(0.98F).when(player).getAirDrag();
         doReturn(org.bukkit.SoundCategory.PLAYERS).when(player).getSoundCategory();
         doReturn(org.bukkit.entity.SpawnCategory.MISC).when(player).getSpawnCategory();
@@ -318,17 +322,19 @@ final class LiveGame extends LiveHost {
 
     private static void attachPlayerState(LiveHost host, Player player) {
         var deathScreenScore = new java.util.concurrent.atomic.AtomicInteger();
-        var saturatedRegen = new java.util.concurrent.atomic.AtomicInteger(10);
-        var unsaturatedRegen = new java.util.concurrent.atomic.AtomicInteger(80);
-        var starvation = new java.util.concurrent.atomic.AtomicInteger(80);
+        int id = player.getEntityId();
         doAnswer(call -> deathScreenScore.get()).when(player).getDeathScreenScore();
         doAnswer(call -> { deathScreenScore.set(call.getArgument(0)); return null; }).when(player).setDeathScreenScore(anyInt());
-        doAnswer(call -> saturatedRegen.get()).when(player).getSaturatedRegenRate();
-        doAnswer(call -> unsaturatedRegen.get()).when(player).getUnsaturatedRegenRate();
-        doAnswer(call -> starvation.get()).when(player).getStarvationRate();
-        doAnswer(call -> setFoodRate(saturatedRegen, call.getArgument(0))).when(player).setSaturatedRegenRate(anyInt());
-        doAnswer(call -> setFoodRate(unsaturatedRegen, call.getArgument(0))).when(player).setUnsaturatedRegenRate(anyInt());
-        doAnswer(call -> setFoodRate(starvation, call.getArgument(0))).when(player).setStarvationRate(anyInt());
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.SATURATED_REGEN)).when(player).getSaturatedRegenRate();
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.UNSATURATED_REGEN)).when(player).getUnsaturatedRegenRate();
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.STARVATION)).when(player).getStarvationRate();
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.SATURATED_REGEN, call.getArgument(0)))
+            .when(player).setSaturatedRegenRate(anyInt());
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.UNSATURATED_REGEN, call.getArgument(0)))
+            .when(player).setUnsaturatedRegenRate(anyInt());
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.STARVATION, call.getArgument(0)))
+            .when(player).setStarvationRate(anyInt());
+        bindPhysics(host.api, player, id);
         doAnswer(call -> breakBlock(host, player, call.getArgument(0))).when(player).breakBlock(nullable(org.bukkit.block.Block.class));
         doCallRealMethod().when(player).boostElytra(nullable(org.bukkit.inventory.ItemStack.class));
     }
@@ -360,7 +366,6 @@ final class LiveGame extends LiveHost {
         volatile double healthScale = 20;
         volatile boolean healthScaled, sleepingIgnored, seenWinScreen;
         volatile Instant activeSince = Instant.now();
-        volatile TriState flyingFallDamage = TriState.NOT_SET;
         volatile Integer attackResetTick;
     }
 
@@ -382,9 +387,6 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> { state.sleepingIgnored = call.getArgument(0); return null; }).when(player).setSleepingIgnored(anyBoolean());
         doAnswer(call -> Duration.between(state.activeSince, Instant.now())).when(player).getIdleDuration();
         doAnswer(call -> { state.activeSince = Instant.now(); return null; }).when(player).resetIdleDuration();
-        doAnswer(call -> state.flyingFallDamage).when(player).hasFlyingFallDamage();
-        doAnswer(call -> { state.flyingFallDamage = Objects.requireNonNull(call.getArgument(0)); return null; })
-            .when(player).setFlyingFallDamage(nullable(TriState.class));
         doAnswer(call -> state.seenWinScreen).when(player).hasSeenWinScreen();
         doAnswer(call -> { state.seenWinScreen = call.getArgument(0); return null; }).when(player).setHasSeenWinScreen(anyBoolean());
         doAnswer(call -> {
@@ -658,20 +660,9 @@ final class LiveGame extends LiveHost {
         doAnswer(shared).when(player).removeAdditionalAlliedRule(any(Key.class));
         doAnswer(shared).when(player).removeAdditionalAlliedRule(any(net.kyori.adventure.key.Namespaced.class));
         doAnswer(shared).when(player).createSnapshot();
-        doAnswer(shared).when(player).lockFreezeTicks(anyBoolean());
-        doAnswer(shared).when(player).isFreezeTickingLocked();
-        doAnswer(shared).when(player).setFallDistance(anyFloat());
         doAnswer(shared).when(player).getInvulnerableTime();
         doAnswer(shared).when(player).setInvulnerableTime(anyInt());
-        doAnswer(shared).when(player).hasNoPhysics();
-        doAnswer(shared).when(player).setNoPhysics(anyBoolean());
         doAnswer(shared).when(player).setPassenger(nullable(Entity.class));
-        doAnswer(shared).when(player).getPortalCooldown();
-        doAnswer(shared).when(player).setPortalCooldown(anyInt());
-        doAnswer(shared).when(player).setVisualFire(anyBoolean());
-        doAnswer(shared).when(player).setVisualFire(nullable(TriState.class));
-        doAnswer(shared).when(player).getVisualFire();
-        doAnswer(shared).when(player).isVisualFire();
         doAnswer(shared).when(player).spawnAt(nullable(Location.class), nullable(SpawnReason.class));
         doAnswer(shared).when(player).spawnAt(nullable(Location.class));
         var sneaking = new AtomicReference<Boolean>();
@@ -722,10 +713,46 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> EntityAdapterDefaults.orientation(player, player.getLocation()).getPitch()).when(player).getPitch();
     }
 
-    private static Void setFoodRate(java.util.concurrent.atomic.AtomicInteger rate, int value) {
-        if (value < 0) throw new IllegalArgumentException("Negative food tick rate");
-        rate.set(value);
-        return null;
+    private static int encodeOverride(TriState value) {
+        if (value == null) throw new IllegalArgumentException("TriState cannot be null");
+        return value == TriState.NOT_SET ? -1 : value == TriState.TRUE ? 1 : 0;
+    }
+
+    private static TriState decodeOverride(int value) {
+        return value < 0 ? TriState.NOT_SET : TriState.byBoolean(value == 1);
+    }
+
+    private static void bindPhysics(RustApiBridge api, Player player, int id) {
+        doAnswer(call -> Float.intBitsToFloat(api.playerState(id, RustApiBridge.PlayerState.FALL_DISTANCE)))
+            .when(player).getFallDistance();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.FALL_DISTANCE,
+            Float.floatToRawIntBits(call.getArgument(0)))).when(player).setFallDistance(anyFloat());
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.GRAVITY) == 1).when(player).hasGravity();
+        doAnswer(call -> player.hasGravity() ? player.getDefaultGravity() : 0.0).when(player).getGravity();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.GRAVITY, call.<Boolean>getArgument(0) ? 1 : 0))
+            .when(player).setGravity(anyBoolean());
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.SILENT) == 1).when(player).isSilent();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.SILENT, call.<Boolean>getArgument(0) ? 1 : 0))
+            .when(player).setSilent(anyBoolean());
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.NO_PHYSICS) == 1).when(player).hasNoPhysics();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.NO_PHYSICS, call.<Boolean>getArgument(0) ? 1 : 0))
+            .when(player).setNoPhysics(anyBoolean());
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.PORTAL_COOLDOWN)).when(player).getPortalCooldown();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.PORTAL_COOLDOWN, call.getArgument(0)))
+            .when(player).setPortalCooldown(anyInt());
+        doAnswer(call -> api.playerState(id, RustApiBridge.PlayerState.FREEZE_LOCK) == 1).when(player).isFreezeTickingLocked();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.FREEZE_LOCK, call.<Boolean>getArgument(0) ? 1 : 0))
+            .when(player).lockFreezeTicks(anyBoolean());
+        doAnswer(call -> decodeOverride(api.playerState(id, RustApiBridge.PlayerState.VISUAL_FIRE))).when(player).getVisualFire();
+        doAnswer(call -> player.getVisualFire() == TriState.TRUE).when(player).isVisualFire();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.VISUAL_FIRE, call.<Boolean>getArgument(0) ? 1 : -1))
+            .when(player).setVisualFire(anyBoolean());
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.VISUAL_FIRE, encodeOverride(call.getArgument(0))))
+            .when(player).setVisualFire(nullable(TriState.class));
+        doAnswer(call -> decodeOverride(api.playerState(id, RustApiBridge.PlayerState.FLYING_FALL_DAMAGE)))
+            .when(player).hasFlyingFallDamage();
+        doAnswer(call -> api.editPlayerState(id, RustApiBridge.PlayerState.FLYING_FALL_DAMAGE, encodeOverride(call.getArgument(0))))
+            .when(player).setFlyingFallDamage(nullable(TriState.class));
     }
 
     private static boolean breakBlock(LiveHost host, Player player, org.bukkit.block.Block block) {
@@ -808,8 +835,21 @@ final class LiveGame extends LiveHost {
                 item.getEntityId(), player.getEntityId(), call.getArgument(1)));
         }).when(player).playPickupItemAnimation(nullable(Item.class), anyInt());
         doAnswer(shared).when(player).swingHand(nullable(EquipmentSlot.class));
-        doAnswer(call -> swing(packets, player, 0)).when(player).swingMainHand();
-        doAnswer(call -> swing(packets, player, 3)).when(player).swingOffHand();
+        // CommandBridge owns both hand bindings, including observer delivery.
+        doAnswer(call -> {
+            EquipmentSlot slot = call.getArgument(0);
+            io.papermc.paper.datacomponent.item.SwingAnimation animation = call.getArgument(1);
+            if (slot != EquipmentSlot.HAND && slot != EquipmentSlot.OFF_HAND) {
+                throw new IllegalArgumentException("Expected a hand");
+            }
+            boolean off = slot == EquipmentSlot.OFF_HAND;
+            var field = switch (animation.type()) {
+                case NONE -> off ? RustApiBridge.PlayerState.OFF_NONE : RustApiBridge.PlayerState.MAIN_NONE;
+                case WHACK -> off ? RustApiBridge.PlayerState.OFF_WHACK : RustApiBridge.PlayerState.MAIN_WHACK;
+                case STAB -> off ? RustApiBridge.PlayerState.OFF_STAB : RustApiBridge.PlayerState.MAIN_STAB;
+            };
+            return host.api.editPlayerState(player.getEntityId(), field, animation.duration());
+        }).when(player).swingHand(nullable(EquipmentSlot.class), nullable(io.papermc.paper.datacomponent.item.SwingAnimation.class));
         doAnswer(shared).when(player).getTargetEntity(anyInt(), anyBoolean());
         doCallRealMethod().when(player).getTargetEntity(anyInt());
         doAnswer(shared).when(player).getTargetEntityInfo(anyInt(), anyBoolean());
@@ -885,14 +925,6 @@ final class LiveGame extends LiveHost {
             broadcastSlotBreak(packets, player, call.getArgument(0), call.getArgument(1));
             return null;
         }).when(player).broadcastSlotBreak(any(EquipmentSlot.class), anyCollection());
-    }
-
-    private static Void swing(PlayPackets packets, Player player, int animation) {
-        if (player instanceof CraftPlayer craft) {
-            return sendIfOnline(packets, player, new net.minecraft.network.protocol.game.ClientboundAnimatePacket(
-                craft.getHandle(), animation));
-        }
-        return null;
     }
 
     private static void broadcastSlotBreak(PlayPackets packets, Player player, EquipmentSlot slot, Collection<Player> viewers) {

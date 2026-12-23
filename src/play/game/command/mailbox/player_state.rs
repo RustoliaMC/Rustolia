@@ -2,6 +2,7 @@ use super::{Player, Session, io};
 use crate::attributes::Key;
 use crate::drops::wire;
 use crate::effects::Kind;
+use crate::play::game::tracking::physics_metadata;
 use crate::play::roster::PluginMetadata;
 use crate::play::roster::player_state::{Damage, Edit, EffectEdit, Pending, Snapshot, State};
 use crate::player_data::{PlayerData, PlayerStore};
@@ -21,6 +22,10 @@ impl Player {
 
     pub(in crate::play::game) fn plugin_state(&self, flags: u8) -> State {
         State {
+            controls: self.life.controls,
+            vitals: self.life.state,
+            portal_cooldown: self.life.portal_cooldown,
+            freeze_locked: self.life.exposure.freeze_locked,
             velocity: self.velocity,
             allow_flight: self.allows_flight(),
             flying: self.abilities.flying,
@@ -169,6 +174,17 @@ impl Player {
         let applied = edit.apply(&mut state, &self.life.effects);
         if applied {
             match edit {
+                Edit::FallDistance(_) | Edit::Food(_) | Edit::Saturation(_) | Edit::Exhaustion(_) => {
+                    self.life.state = state.vitals;
+                }
+                Edit::PortalCooldown(value) => self.life.portal_cooldown = value,
+                Edit::FreezeLocked(value) => self.life.exposure.freeze_locked = value,
+                Edit::Gravity(_)
+                | Edit::Silent(_)
+                | Edit::NoPhysics(_)
+                | Edit::VisualFire(_)
+                | Edit::FlyingFallDamage(_)
+                | Edit::FoodRate(..) => self.life.controls = state.controls,
                 Edit::Velocity(_) => self.velocity = state.velocity,
                 Edit::AllowFlight(value) => {
                     self.flight_override = (value != self.abilities.mode.may_fly())
@@ -207,7 +223,9 @@ impl Player {
             Edit::Freeze(_) if before.frozen != next.frozen => {
                 Some(PluginMetadata::Frozen(next.frozen))
             }
-            Edit::Glowing(_) | Edit::Invisible(_) if before.flags != next.flags => {
+            Edit::Glowing(_) | Edit::Invisible(_) | Edit::VisualFire(_)
+                if before.flags != next.flags =>
+            {
                 Some(PluginMetadata::Flags(next.flags))
             }
             _ => None,
@@ -217,6 +235,25 @@ impl Player {
             session.slot.plugin_metadata(session.view.center, metadata);
         }
         match edit {
+            Edit::Gravity(_) | Edit::Silent(_) => {
+                let packet = physics_metadata(
+                    session.slot.id,
+                    state.controls.silent,
+                    state.controls.no_gravity,
+                );
+                session.slot.paired_event(101, &packet);
+                session.conn.send(101, &packet)
+            }
+            Edit::Food(_) | Edit::Saturation(_) | Edit::Exhaustion(_) => {
+                self.life.sent = None;
+                self.sync_health(session)
+            }
+            Edit::FallDistance(_)
+            | Edit::NoPhysics(_)
+            | Edit::PortalCooldown(_)
+            | Edit::FreezeLocked(_)
+            | Edit::FlyingFallDamage(_)
+            | Edit::FoodRate(..) => Ok(()),
             Edit::Velocity(_) => session.entity_event(
                 wire::SET_ENTITY_MOTION,
                 &wire::motion(session.slot.id, state.velocity),
@@ -227,7 +264,8 @@ impl Player {
                 self.publish_attributes(session)
             }
             Edit::Flying(_) if was_flying != state.flying => self.send_plugin_abilities(session),
-            Edit::Fire(_)
+            Edit::VisualFire(_)
+            | Edit::Fire(_)
             | Edit::Air(_)
             | Edit::Freeze(_)
             | Edit::Glowing(_)

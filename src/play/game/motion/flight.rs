@@ -134,7 +134,7 @@ impl Player {
         step.velocity[0] *= f64::from(drag);
         step.velocity[2] *= f64::from(drag);
         let mut y = step.velocity[1] * if deep_lava { 0.5 } else { f64::from(0.8f32) };
-        if !deep_lava && !self.motion.sprint {
+        if !deep_lava && !self.motion.sprint && !self.life.controls.no_gravity {
             // LivingEntity.getFluidFallingAdjustedMovement
             let adjusted = y - gravity / 16.;
             y = if falling && (y - 0.005).abs() >= 0.003 && adjusted.abs() < 0.003 {
@@ -230,7 +230,11 @@ impl Player {
         session
             .world
             .border_obstacles(self.pose.pos, bounds, &mut shapes);
-        let displacement = move_with_step(body, delta, &shapes, self.pose.grounded, step_height);
+        let displacement = if self.life.controls.no_physics {
+            delta
+        } else {
+            move_with_step(body, delta, &shapes, self.pose.grounded, step_height)
+        };
         let blocked =
             std::array::from_fn::<_, 3, _>(|i| (delta[i] - displacement[i]).abs() > EPSILON);
         let bounce = if self.motion.shift {

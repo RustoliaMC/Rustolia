@@ -97,6 +97,12 @@ pub type PluginCommands = Arc<dyn Fn(i32, PluginCommand) -> Option<Vec<String>> 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginCommand {
     Roots,
+    /// Transform the permitted protocol tree on the owner's command bridge.
+    /// The binary response stays separate from text replies and suggestions.
+    Tree {
+        packet: Arc<[u8]>,
+        response: Arc<std::sync::OnceLock<Vec<u8>>>,
+    },
     Help,
     Execute(String),
     Suggest(String),
@@ -346,6 +352,40 @@ pub(super) fn suggestion_request(
 
 #[cfg(test)]
 #[test]
+fn command_refresh_is_scoped_to_the_requested_login() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let roster = Roster::default();
+    let login = |name: &str, id| {
+        roster
+            .reserve(
+                &world,
+                &Profile {
+                    name: name.into(),
+                    id: [id; 16],
+                    properties: Vec::new(),
+                },
+            )
+            .map(Option::unwrap)
+    };
+    let target = login("Target", 1)?;
+    let other = login("Other", 2)?;
+    let players = roster.entities();
+    assert!(players.refresh_commands(target.id));
+    assert!(target.take_command_refresh());
+    assert!(!target.take_command_refresh());
+    assert!(!other.take_command_refresh());
+    let retired = target.id;
+    drop(target);
+    assert!(!players.refresh_commands(retired));
+    assert!(!other.take_command_refresh());
+    drop(other);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn command_suggestion_limits_count_utf16_units_and_preserve_request_id() {
     use crate::protocol_game::ServerboundCommandSuggestionPacket as Suggestion;
 
@@ -386,8 +426,19 @@ impl Session<'_> {
         )
     }
 
-    fn send_tree(&mut self, commands: CommandSet, roots: &[String]) -> io::Result<()> {
-        self.conn.send(16, &commands.tree_with_plugins(roots))?;
+    fn send_tree(&mut self, commands: CommandSet, roots: &[String], joined: bool) -> io::Result<()> {
+        let packet = commands.tree_with_plugins(roots);
+        if joined && self.plugin_commands.is_some() {
+            let packet: Arc<[u8]> = packet.into();
+            let response = Arc::new(std::sync::OnceLock::new());
+            self.plugin(PluginCommand::Tree {
+                packet: packet.clone(),
+                response: response.clone(),
+            })?;
+            self.conn.send(16, response.get().map_or(packet.as_ref(), Vec::as_slice))?;
+        } else {
+            self.conn.send(16, &packet)?;
+        }
         self.sent_commands = commands;
         Ok(())
     }
@@ -402,7 +453,7 @@ impl Session<'_> {
         let commands = self.permitted(self.slot.operator_level(), joined)?;
         if joined && self.permissions_changed(commands) {
             let roots = self.plugin(PluginCommand::Roots)?.unwrap_or_default();
-            self.send_tree(commands, &roots)?;
+            self.send_tree(commands, &roots, joined)?;
         }
         Ok(commands)
     }
@@ -428,7 +479,7 @@ impl Session<'_> {
         };
         // The unconfigured local lab grants the entire command set.
         send_level(self.conn, self.slot.id, level.unwrap_or(4))?;
-        self.send_tree(commands, &roots)?;
+        self.send_tree(commands, &roots, joined)?;
         self.sent_level = level;
         Ok(())
     }
@@ -445,8 +496,9 @@ impl Session<'_> {
     pub(super) fn send_plugin_commands(&mut self) -> io::Result<()> {
         let roots = self.plugin(PluginCommand::Roots)?.unwrap_or_default();
         let commands = self.permitted(self.slot.operator_level(), true)?;
-        if !roots.is_empty() || self.permissions_changed(commands) {
-            self.send_tree(commands, &roots)?;
+        // Send events can also filter a purely native tree with no plugin roots.
+        if self.plugin_commands.is_some() || self.permissions_changed(commands) {
+            self.send_tree(commands, &roots, true)?;
         }
         Ok(())
     }

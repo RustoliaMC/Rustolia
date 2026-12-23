@@ -2671,7 +2671,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let (mut saw_spawn, mut saw_drop, mut changed_difficulty) = (false, false, false);
             let (mut saw_effect, mut saw_strike) = (false, false);
             let (mut saw_diamond, mut matched_vitals) = (false, 0);
-            let (mut capped_saturation, mut capped_by_food) = (false, false);
+            let (mut direct_saturation, mut preserved_saturation) = (false, false);
             let mut flight_flags = Vec::new();
             let (mut saw_negative_air, mut saw_over_max_air) = (false, false);
             let mut menu_id = None;
@@ -2858,8 +2858,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     let food = health.var_int()?;
                     let saturation = f32::from_be_bytes(health.take(4)?.try_into().unwrap());
                     health.finish()?;
-                    capped_saturation |= (value, food, saturation) == (14., 20, 20.);
-                    capped_by_food |= (value, food, saturation) == (14., 12, 12.);
+                    direct_saturation |= (value, food, saturation) == (14., 20, 123.);
+                    preserved_saturation |= (value, food, saturation) == (14., 12, 123.);
                     // Saturation and exhaustion each send this health payload.
                     matched_vitals += usize::from((value, food, saturation) == (14., 12, 3.5));
                 }
@@ -2890,7 +2890,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert_eq!(player_state(outcome.0, 1), 0);
             assert!(player_state(outcome.0, 2) <= 0);
             assert_eq!(player_state(outcome.0, 3), 410);
-            assert!(capped_saturation && capped_by_food);
+            assert!(direct_saturation && preserved_saturation);
             verify_non_chest_menu_packets(&live, &mut client, outcome.0, CHEST)?;
             verify_spawned_entity_abi_packets(&live.world, &registry, &mut client, spawned, SPAWN)?;
             verify_mob_death_callback_over_tcp(

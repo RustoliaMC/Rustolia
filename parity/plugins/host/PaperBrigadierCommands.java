@@ -213,7 +213,7 @@ final class PaperBrigadierCommands extends PaperCommands {
         }
     }
 
-    private CommandSourceStack source(CommandSender sender) {
+    CommandSourceStack source(CommandSender sender) {
         var callee = sender instanceof ProxiedCommandSender proxy ? proxy.getCallee() : sender;
         var entity = callee instanceof Entity executor ? executor : null;
         Location location;

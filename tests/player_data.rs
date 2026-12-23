@@ -360,7 +360,7 @@ fn death_time_survives_dead_saves_and_resets_on_respawn() {
     assert_eq!(rejoined.as_nbt().get("DeathTime"), Some(&Tag::Short(17)));
     let mut alive = dead;
     alive.health = 20.;
-    alive.food = -1;
+    alive.timer = -1;
     assert!(rejoined.set_vitals(alive).is_err());
     assert_eq!(rejoined.as_nbt(), data.as_nbt());
     rejoined.set_vitals(Default::default()).unwrap();

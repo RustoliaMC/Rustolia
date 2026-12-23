@@ -64,7 +64,7 @@ import static org.mockito.Mockito.*;
 
 /** Opt-in local host. JARs run as trusted code with the user's full permissions. */
 public final class PluginLauncher extends LiveHost {
-    private record Actor(CraftPlayer player, AtomicBoolean online, AtomicReference<Set<String>> joinCommands) {}
+    private record Actor(CraftPlayer player, AtomicBoolean online) {}
 
     private final ConcurrentHashMap<Integer, Actor> actors = new ConcurrentHashMap<>();
     // Bukkit exposes one unmodifiable, live collection. An iterator remains
@@ -365,7 +365,7 @@ public final class PluginLauncher extends LiveHost {
         commands.admission.attach(player);
         LiveGame.attachPlayerMethods(this, player);
         PlayerEntityExtraEvents.bindSignOpen(manager, player);
-        return new Actor(player, online, new AtomicReference<>());
+        return new Actor(player, online);
     }
 
     @Override boolean ownsEntity(Entity entity) {
@@ -450,9 +450,6 @@ public final class PluginLauncher extends LiveHost {
                 new org.bukkit.event.inventory.InventoryCloseEvent(personal,
                     org.bukkit.event.inventory.InventoryCloseEvent.Reason.UNLOADED).callEvent();
             }
-            if (event == Lifecycle.JOIN && PaperExtraEvents.listeningForCommands()) {
-                actor.joinCommands.set(PaperExtraEvents.commandLabels(manager, actor.player));
-            }
             if (event == Lifecycle.QUIT) {
                 PlayerEntityExtraEvents.removedFromWorld(manager, actor.player, actor.player.getWorld());
                 PaperExtraEvents.connectionClosed(manager, actor.player);
@@ -471,12 +468,6 @@ public final class PluginLauncher extends LiveHost {
                 roster.remove(actor.player);
             }
         }
-    }
-
-    @Override Set<String> commandLabels(Player player) {
-        var actor = actors.get(player.getEntityId());
-        var labels = actor == null ? null : actor.joinCommands.getAndSet(null);
-        return labels == null ? super.commandLabels(player) : labels;
     }
 
     private void unloadWorld(World world, boolean save,

@@ -63,6 +63,7 @@ import static org.mockito.Mockito.*;
 /** Synchronous command and event dispatch. Callback decisions and client packets
  * have independent return paths. */
 final class CommandBridge {
+    private static final int COMMAND_TREE_ACTION = 273;
     private final LiveHost host;
     private final SimpleCommandMap map;
     private final Set<Command> builtinCommands;
@@ -364,6 +365,17 @@ final class CommandBridge {
         doAnswer(apply).when(player).damage(anyDouble(), nullable(DamageSource.class));
     }
 
+    static void attachSwing(LiveHost host, Player player, int id) {
+        doAnswer(call -> {
+            host.api.swingPlayer(id, false);
+            return null;
+        }).when(player).swingMainHand();
+        doAnswer(call -> {
+            host.api.swingPlayer(id, true);
+            return null;
+        }).when(player).swingOffHand();
+    }
+
     void attach(org.bukkit.craftbukkit.entity.CraftPlayer player) {
         admission.bindPlayer(player);
         PlayerRecipeAndRespawn.attach(host, player);
@@ -391,14 +403,7 @@ final class CommandBridge {
                 host.leaveEvent(previousEvent);
             }
         }).when(player).setVelocity(nullable(Vector.class));
-        doAnswer(call -> {
-            host.api.swingPlayer(id, false);
-            return null;
-        }).when(player).swingMainHand();
-        doAnswer(call -> {
-            host.api.swingPlayer(id, true);
-            return null;
-        }).when(player).swingOffHand();
+        attachSwing(host, player, id);
         doAnswer(call -> {
             String command = call.getArgument(0);
             Preconditions.checkArgument(command != null, "command cannot be null");
@@ -806,6 +811,16 @@ final class CommandBridge {
         // connection worker to a command sender or a primary tick thread.
         var previousEvent = host.enterEvent(action != 4);
         try {
+            if (action == COMMAND_TREE_ACTION) {
+                if (length <= 0 || length > 8 * 1024 * 1024) return 0;
+                var player = onlinePlayer(id);
+                if (player == null || !host.ownsEntity(player)) return 0;
+                var known = commandSnapshot();
+                known.values().removeIf(command -> !brigadier.owns(command) || !isPluginCommand(command));
+                if (known.isEmpty() && !PaperExtraEvents.listeningForCommands()) return 0;
+                return writeBinaryReply(PaperExtraEvents.commandTree(host.manager, player, brigadier, known,
+                    java.util.Arrays.copyOf(rawInput(length), length)));
+            }
             if (action == MobDeathEvents.ACTION) {
                 if (id != -1 || length < MobDeathEvents.HEADER || length > PluginMenus.LIMIT) return 0;
                 var data = rawInput(length);
