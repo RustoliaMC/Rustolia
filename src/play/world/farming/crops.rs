@@ -28,8 +28,8 @@ impl Crop {
     }
 }
 
-fn growing(state: &BlockState) -> Option<(Crop, u8)> {
-    let crop = match state.name().to_string_lossy().as_str() {
+fn crop_kind(name: &str) -> Option<Crop> {
+    Some(match name {
         "minecraft:wheat" | "minecraft:carrots" | "minecraft:potatoes" => Crop::Ordinary,
         "minecraft:melon_stem" | "minecraft:pumpkin_stem" => Crop::Stem,
         "minecraft:beetroots" => Crop::Beetroot,
@@ -39,7 +39,11 @@ fn growing(state: &BlockState) -> Option<(Crop, u8)> {
         "minecraft:sugar_cane" => Crop::Cane,
         "minecraft:cactus" => Crop::Cactus,
         _ => return None,
-    };
+    })
+}
+
+fn growing(state: &BlockState) -> Option<(Crop, u8)> {
+    let crop = crop_kind(&state.name().to_string_lossy())?;
     let age = match state.property("age").map(|value| value.as_utf16()) {
         None => 0,
         Some(&[digit @ 48..=57]) => digit as u8 - b'0',
@@ -295,6 +299,63 @@ fn column_tick(
     Ok(())
 }
 
+fn field_crop(state: &BlockState) -> Option<(Crop, u8)> {
+    growing(state)
+        .filter(|(crop, _)| matches!(crop, Crop::Ordinary | Crop::Beetroot | Crop::Torchflower))
+}
+
+pub(in crate::play::world) fn farmer_target(state: &crate::registry::BlockState) -> bool {
+    let Some(crop @ (Crop::Ordinary | Crop::Beetroot | Crop::Torchflower)) = crop_kind(&state.name)
+    else {
+        return false;
+    };
+    state
+        .pairs()
+        .find(|(key, _)| *key == "age")
+        .and_then(|(_, value)| value.parse::<u8>().ok())
+        .is_some_and(|age| age < crop.max_age())
+}
+
+fn field_bonemeal_age(crop: Crop, age: u8, random: &mut impl RandomSource) -> u8 {
+    let increase = match crop {
+        Crop::Torchflower => 1,
+        Crop::Beetroot => random.next_int_inclusive(2, 5) / 3,
+        _ => random.next_int_inclusive(2, 5),
+    };
+    (age + increase as u8).min(crop.max_age())
+}
+
+pub(in crate::play::world) fn farmer_bonemeal(
+    sim: &mobs::Simulation,
+    chunks: &Chunks,
+    ground: &ground::Ground,
+    pos: Pos,
+    state: &BlockState,
+) -> io::Result<Option<BlockState>> {
+    let Some((crop, age)) = field_crop(state) else {
+        return Ok(None);
+    };
+    let next_age = precipitation::with_level_random(|rng| Ok(field_bonemeal_age(crop, age, rng)))?;
+    if sim.fire_events.is_some() {
+        let patch = Patch::new(sim, chunks, ground);
+        return Ok(field_growth(&patch, pos, state, age, next_age));
+    }
+    Ok((next_age != age).then(|| aged(state, next_age)))
+}
+
+fn field_growth(
+    patch: &Patch<'_>,
+    pos: Pos,
+    state: &BlockState,
+    age: u8,
+    next_age: u8,
+) -> Option<BlockState> {
+    if next_age == age && patch.sim.fire_events.is_none() {
+        return None;
+    }
+    fire::grow_proposal(patch, pos, aged(state, next_age))
+}
+
 pub(super) fn bonemeal(
     patch: &mut Patch<'_>,
     pos @ [x, y, z]: [i32; 3],
@@ -307,6 +368,13 @@ pub(super) fn bonemeal(
     let Some((crop, age)) = growing(state) else {
         return Ok(false);
     };
+    if matches!(crop, Crop::Ordinary | Crop::Beetroot | Crop::Torchflower) {
+        let next_age = field_bonemeal_age(crop, age, random);
+        if let Some(next) = field_growth(patch, pos, state, age, next_age) {
+            patch.set(pos, next)?;
+        }
+        return Ok(true);
+    }
     let increase = match crop {
         Crop::Cactus => return Ok(false),
         Crop::Cane => {
@@ -343,20 +411,17 @@ pub(super) fn bonemeal(
         }
         Crop::Wart if !patch.settings.nether_wart_bonemealable => return Ok(false),
         Crop::Wart => random.next_int_inclusive(1, 3),
-        Crop::Torchflower | Crop::Cocoa => 1,
-        Crop::Beetroot => random.next_int_inclusive(2, 5) / 3,
+        Crop::Cocoa => 1,
         Crop::Stem if age == 7 => return Ok(false),
-        Crop::Ordinary | Crop::Stem => random.next_int_inclusive(2, 5),
+        Crop::Stem => random.next_int_inclusive(2, 5),
+        Crop::Ordinary | Crop::Beetroot | Crop::Torchflower => unreachable!(),
     };
-    // A beetroot can consume bonemeal even when the increase rounds to zero.
-    if increase > 0 || patch.sim.fire_events.is_some() {
-        let next_age = (age + increase as u8).min(crop.max_age());
-        let next = aged(state, next_age);
-        grow(patch, pos, next.clone())?;
-        // StemBlock.performBonemeal immediately random-ticks a newly mature stem.
-        if crop == Crop::Stem && next_age == 7 && growth_roll(patch, pos, &next, random)? {
-            stems::fruit(patch, pos, &next, random, true)?;
-        }
+    let next_age = (age + increase as u8).min(crop.max_age());
+    let next = aged(state, next_age);
+    grow(patch, pos, next.clone())?;
+    // StemBlock.performBonemeal immediately random-ticks a newly mature stem.
+    if crop == Crop::Stem && next_age == 7 && growth_roll(patch, pos, &next, random)? {
+        stems::fruit(patch, pos, &next, random, true)?;
     }
     if crop == Crop::Wart {
         patch.happy(pos);
@@ -368,6 +433,16 @@ pub(super) fn bonemeal(
 pub(super) fn with_owner(
     settings: crate::play::PlaySettings,
     run: impl FnOnce(&mut Patch<'_>) -> io::Result<()> + Send + 'static,
+) -> io::Result<()> {
+    with_loaded_owner(settings, move |sim, chunks, ground| {
+        run(&mut Patch::new(sim, chunks, ground))
+    })
+}
+
+#[cfg(test)]
+pub(in crate::play::world) fn with_loaded_owner(
+    settings: crate::play::PlaySettings,
+    run: impl FnOnce(&mobs::Simulation, &mut Chunks, &ground::Ground) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
     use crate::play::{CENTER, Roster, World, time};
     use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
@@ -389,9 +464,8 @@ pub(super) fn with_owner(
     let (view, _) = world.watch(CENTER)?;
     let simulation = world.mobs.clone();
     let ground = world.ground.clone();
-    let result = world.call(CENTER, move |chunks| -> io::Result<()> {
-        let mut patch = Patch::new(simulation.get().unwrap(), chunks, ground.get().unwrap());
-        run(&mut patch)
+    let result = world.call(CENTER, move |chunks| {
+        run(simulation.get().unwrap(), chunks, ground.get().unwrap())
     })?;
     drop(view);
     executor.shutdown().unwrap();
@@ -533,4 +607,56 @@ fn seeded_crop_growth_and_bonemeal_on_loaded_owner() -> io::Result<()> {
         );
         Ok(())
     })
+}
+
+#[test]
+fn field_bonemeal_uses_all_four_beetroot_draws_and_fixed_torchflower_age() -> io::Result<()> {
+    use crate::play::{FireAction, FireReply, PlaySettings};
+    use crate::random::LegacyRandomSource;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pos = [40, 70, 40];
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    with_owner(
+        PlaySettings {
+            fire_events: Some(Arc::new(move |event| {
+                assert_eq!((event.source, event.pos), (pos, pos));
+                assert!(matches!(event.action, FireAction::Grow(_)));
+                seen.fetch_add(1, Ordering::Relaxed);
+                FireReply::Cancel
+            })),
+            ..Default::default()
+        },
+        move |patch| {
+            let beet = BlockState::new("minecraft:beetroots").with_property("age", "1");
+            patch.set(pos, beet.clone())?;
+            for draw in 2..=5 {
+                let seed = (0..100_000)
+                    .find(|seed| LegacyRandomSource::new(*seed).next_int_inclusive(2, 5) == draw)
+                    .unwrap();
+                let mut rng = LegacyRandomSource::new(seed);
+                let age = field_bonemeal_age(Crop::Beetroot, 1, &mut rng);
+                assert_eq!(age, 1 + (draw / 3) as u8);
+                assert!(field_growth(patch, pos, &beet, 1, age).is_none());
+                assert!(bonemeal(
+                    patch,
+                    pos,
+                    &beet,
+                    &mut LegacyRandomSource::new(seed)
+                )?);
+                assert_eq!(patch.block(pos).as_ref(), Some(&beet));
+            }
+            let mut rng = LegacyRandomSource::new(42);
+            let before = rng.state();
+            assert_eq!(field_bonemeal_age(Crop::Torchflower, 1, &mut rng), 2);
+            assert_eq!(rng.state(), before);
+            assert_eq!(
+                aged(&BlockState::new("minecraft:torchflower_crop"), 2),
+                BlockState::new("minecraft:torchflower")
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 8);
+            Ok(())
+        },
+    )
 }

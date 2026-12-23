@@ -113,15 +113,15 @@ fn burn_out<const LIVE: bool>(
         return Ok(());
     };
     let tnt = *old.name() == mobs::tnt::ID;
+    let Some(meta) = patch.registry.chunk_metadata(old) else {
+        return Ok(());
+    };
+    let has_entity = meta.has_block_entity;
     if roll >= rules::burn(old)
         || (tnt
             && (!LIVE
                 || patch.writing.contains(&cell(pos))
                 || !patch.terrain[&cell(pos)].bed_space(pos)))
-        || patch
-            .registry
-            .chunk_metadata(old)
-            .is_none_or(|m| m.has_block_entity)
         || !allow_burn(patch, source, pos)
         || (tnt
             && patch
@@ -135,15 +135,26 @@ fn burn_out<const LIVE: bool>(
     {
         return Ok(());
     }
-    if random.next_bounded(age as i32 + 10) < 5 && !rain(patch, pos) {
+    let replacement = if random.next_bounded(age as i32 + 10) < 5 && !rain(patch, pos) {
         let new_age = (age + random.next_bounded(5) as u32 / 4).min(15);
         let new = placement(patch, pos, new_age);
         let Some(proposal) = spread_proposal(patch, source, pos, new) else {
             return Ok(());
         };
-        write::<LIVE>(patch, pos, proposal)?;
-    } else if !tnt {
-        write::<LIVE>(patch, pos, BlockState::new("minecraft:air"))?;
+        Some(proposal)
+    } else {
+        (!tnt).then(|| BlockState::new("minecraft:air"))
+    };
+    if let Some(new) = replacement {
+        if has_entity {
+            let old = old.clone();
+            let index = patch.batch.edits.len();
+            if blast::containers::burn(patch, pos, &old, new, random)? && LIVE {
+                after_write(patch, pos, index)?;
+            }
+        } else {
+            write::<LIVE>(patch, pos, new)?;
+        }
     }
     if tnt {
         if super::super::super::with_legacy_fire_prime(|| {
@@ -308,6 +319,163 @@ mod tests {
             assert_eq!(*calls.lock().unwrap(), ["bukkit", "spread", "paper"]);
             assert!(patch.batch.tnt.is_empty());
             assert_eq!(patch.block(TNT), Some(BlockState::new("minecraft:stone")));
+            Ok(())
+        })
+    }
+    #[test]
+    fn block_entity_burnout_preserves_vetoes_and_stages_removal_side_effects() -> io::Result<()> {
+        const SOURCE: Pos = [40, 70, 40];
+        const TARGET: Pos = [41, 70, 40];
+        for (cancel_burn, cancel_spread, raining) in [
+            (true, false, true),
+            (false, true, false),
+            (false, false, false),
+            (false, false, true),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let trace = calls.clone();
+            let settings = PlaySettings {
+                fire_events: Some(Arc::new(move |event| {
+                    assert_eq!((event.source, event.pos), (SOURCE, TARGET));
+                    match event.action {
+                        FireAction::Burn => {
+                            trace.lock().unwrap().push("burn");
+                            if cancel_burn {
+                                FireReply::Cancel
+                            } else {
+                                FireReply::Allow
+                            }
+                        }
+                        FireAction::Spread(_) => {
+                            trace.lock().unwrap().push("spread");
+                            if cancel_spread {
+                                FireReply::Cancel
+                            } else {
+                                FireReply::Replace(BlockState::new("minecraft:stone"))
+                            }
+                        }
+                        _ => panic!("unexpected fire event"),
+                    }
+                })),
+                ..Default::default()
+            };
+            crops::with_owner(settings, move |patch| {
+                let [x, y, z] = TARGET;
+                let old = BlockState::new("minecraft:lectern")
+                    .with_property("facing", "east")
+                    .with_property("powered", "true")
+                    .with_property("has_book", "true");
+                let book = Item::new("minecraft:writable_book", 1)?;
+                let chunk = Arc::make_mut(patch.terrain.get_mut(&cell(TARGET)).unwrap());
+                chunk
+                    .set_block(x, y, z, old.clone())
+                    .map_err(io::Error::other)?;
+                let mut lectern = crate::chunk::Lectern::default();
+                lectern.book = Some(book.clone());
+                chunk.set_lectern(x, y, z, &lectern, patch.registry)?;
+                let seed = (0..100)
+                    .find(|seed| {
+                        let mut rng = LegacyRandomSource::new(*seed);
+                        rng.next_bounded(1);
+                        rng.next_bounded(10) < 5
+                    })
+                    .unwrap();
+                burn_out::<true>(
+                    patch,
+                    SOURCE,
+                    TARGET,
+                    1,
+                    0,
+                    &mut LegacyRandomSource::new(seed),
+                    &|_, _| raining,
+                )?;
+                let cancelled = cancel_burn || cancel_spread;
+                let expected = if cancelled {
+                    old
+                } else {
+                    BlockState::new(if raining {
+                        "minecraft:air"
+                    } else {
+                        "minecraft:stone"
+                    })
+                };
+                assert_eq!(patch.block(TARGET), Some(expected));
+                let chunk = &patch.terrain[&cell(TARGET)];
+                assert_eq!(chunk.lectern(x, y, z, patch.registry).is_ok(), cancelled);
+                assert_eq!(
+                    *calls.lock().unwrap(),
+                    if !cancel_burn && !raining {
+                        vec!["burn", "spread"]
+                    } else {
+                        vec!["burn"]
+                    }
+                );
+                if cancelled {
+                    assert!(patch.burnt_books.is_empty());
+                    assert!(patch.batch.notify_neighbors.is_empty());
+                } else {
+                    assert_eq!(patch.burnt_books, [([41.75, 71., 40.5], book)]);
+                    assert_eq!(patch.batch.notify_neighbors, [0]);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn occupied_hive_burnout_publishes_an_emergency_release() -> io::Result<()> {
+        const SOURCE: Pos = [40, 70, 40];
+        const TARGET: Pos = [41, 70, 40];
+        crops::with_loaded_owner(PlaySettings::default(), |sim, chunks, ground| {
+            let mut patch = Patch::new(sim, chunks, ground);
+            let [x, y, z] = TARGET;
+            let old = BlockState::new("minecraft:bee_nest");
+            let hive = crate::chunk::Hive {
+                bees: vec![crate::chunk::Occupant {
+                    entity: crate::nbt::snbt::compound(r#"{id:"minecraft:bee"}"#)
+                        .map_err(io::Error::other)?,
+                    ticks: 0,
+                    minimum: 600,
+                }],
+                flower: None,
+            };
+            let chunk = Arc::make_mut(patch.terrain.get_mut(&cell(TARGET)).unwrap());
+            chunk
+                .set_block(x, y, z, old.clone())
+                .map_err(io::Error::other)?;
+            chunk.set_hive(TARGET, &hive)?;
+            burn_out::<true>(
+                &mut patch,
+                SOURCE,
+                TARGET,
+                1,
+                0,
+                &mut LegacyRandomSource::new(42),
+                &|_, _| true,
+            )?;
+            assert_eq!(patch.block(TARGET), Some(BlockState::new("minecraft:air")));
+            assert!(patch.terrain[&cell(TARGET)].hive(x, y, z).is_err());
+            assert_eq!(patch.batch.burnt_hives, [(TARGET, old, hive)]);
+            patch
+                .finish(chunks)?
+                .publish(sim, chunks, ground, None, None)?;
+            let [x, y, z] = TARGET;
+            let current = chunks[&cell(TARGET)].chunk.read().unwrap();
+            assert_eq!(
+                current.block(x, y, z),
+                Some(&BlockState::new("minecraft:air"))
+            );
+            assert!(current.hive(x, y, z).is_err());
+            let mut nearby = Vec::new();
+            sim.plugin_views_in_box([39., 68., 38.], [44., 73., 43.], &mut nearby);
+            assert_eq!(
+                nearby
+                    .iter()
+                    .filter(|entity| entity.kind == "minecraft:bee")
+                    .count(),
+                1
+            );
             Ok(())
         })
     }

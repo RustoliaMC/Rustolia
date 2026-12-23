@@ -12,6 +12,33 @@ impl Ground {
         contents: &[Option<Item>],
         random: &mut impl RandomSource,
     ) -> io::Result<Vec<GroundItem>> {
+        let key = ChunkPos::new((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
+        self.scatter_contents_inner(pos, contents, self.can_store(chunks, key), random)
+    }
+
+    // The block edit already holds a writable snapshot of this column.
+    pub(in crate::play::world) fn scatter_owned_contents(
+        &self,
+        pos: [i32; 3],
+        contents: &[Option<Item>],
+        random: &mut impl RandomSource,
+    ) -> io::Result<Vec<GroundItem>> {
+        let key = ChunkPos::new(pos[0] >> 4, pos[2] >> 4);
+        self.scatter_contents_inner(
+            pos.map(f64::from),
+            contents,
+            self.writable_entities(key),
+            random,
+        )
+    }
+
+    fn scatter_contents_inner(
+        &self,
+        pos: [f64; 3],
+        contents: &[Option<Item>],
+        writable: bool,
+        random: &mut impl RandomSource,
+    ) -> io::Result<Vec<GroundItem>> {
         let [x, y, z] = pos.map(f64::floor);
         let mut drops = Vec::new();
         for stack in contents {
@@ -21,7 +48,10 @@ impl Ground {
                 z + random.next_double() * 0.75 + 0.125,
             ];
             if let Some(stack) = stack {
-                self.scatter_at(chunks, at, stack, random, &mut drops)?;
+                if !writable {
+                    return Err(invalid("container drop outside loaded region"));
+                }
+                self.scatter_stack(at, stack, random, &mut drops)?;
             }
         }
         Ok(drops)
@@ -41,6 +71,16 @@ impl Ground {
         ) {
             return Err(invalid("container drop outside loaded region"));
         }
+        self.scatter_stack(pos, stack, random, drops)
+    }
+
+    fn scatter_stack(
+        &self,
+        pos: [f64; 3],
+        stack: &Item,
+        random: &mut impl RandomSource,
+        drops: &mut Vec<GroundItem>,
+    ) -> io::Result<()> {
         let mut remaining = stack.count;
         while remaining > 0 {
             let mut part = stack.clone();

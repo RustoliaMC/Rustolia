@@ -120,6 +120,30 @@ fn spawner_minecart_ticks_with_nearby_player_and_spawns_configured_mob() -> io::
     host.shutdown()
 }
 
+#[test]
+fn spawner_minecart_publishes_a_new_cart_after_rebuilding_the_vehicle_index() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let host = LocalServer::start(root.path(), 0, registry)?;
+    let key = ChunkPos::new(2, 2);
+    let (_view, _) = host.world.watch(key)?;
+    let slot = player(&host, [35.5, 64., 40.5])?;
+    host.world_command("setblock 40 63 40 stone")?;
+    host.world_command("setblock 44 63 40 stone")?;
+    host.world_command(r#"/summon spawner_minecart 40.5 64 40.5 {SpawnData:{entity:{id:"minecraft:minecart",Pos:[44.5d,64d,40.5d]}},Delay:2s,MinSpawnDelay:100s,MaxSpawnDelay:100s,SpawnCount:1s,RequiredPlayerRange:10s}"#)?;
+    until(|| {
+        let carts = host.world.boat_snapshot(key);
+        carts
+            .iter()
+            .any(|cart| cart.kind == Boat::CART && cart.pose.pos[0] == 44.5)
+            && carts
+                .iter()
+                .any(|cart| cart.kind == Boat::SPAWNER_CART && cart.spawner_resets == 1)
+    });
+    drop(slot);
+    host.shutdown()
+}
+
 use crate::entity_combat_vehicles::{
     BlockPos, Vec3,
     vehicle::minecart::{Minecart, MinecartInterpolation, MinecartWorld, Rail, RailKind},

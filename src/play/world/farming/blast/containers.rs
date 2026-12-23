@@ -346,6 +346,44 @@ pub(in crate::play::world::farming) fn supported(state: &BlockState, barrel_rows
         )
 }
 
+pub(in crate::play::world::farming) fn burn(
+    patch: &mut Patch<'_>,
+    pos: Pos,
+    state: &BlockState,
+    replacement: BlockState,
+    random: &mut impl RandomSource,
+) -> io::Result<bool> {
+    let key = cell(pos);
+    if patch.writing.contains(&key) || state.name() == replacement.name() {
+        return Ok(false);
+    }
+    let mut staged = patch.terrain[&key].clone();
+    let data = Arc::make_mut(&mut staged);
+    let contents = if data.bed_space(pos) {
+        Contents::default()
+    } else {
+        let Some(contents) = take(patch, data, pos, state)? else {
+            return Ok(false);
+        };
+        contents
+    };
+    let drops = patch
+        .ground
+        .scatter_owned_contents(pos, &contents.inventory, random)?;
+    let change = edit(data, pos, replacement)?;
+    patch.terrain.insert(key, staged);
+    patch.batch.notify_neighbors.push(patch.batch.edits.len());
+    patch.batch.edits.push(change);
+    if let Some((origin, book)) = contents.separate {
+        patch.burnt_books.push((origin, book));
+    }
+    patch.batch.items.extend(drops);
+    if let Some(Effect::Hive(hive, old)) = contents.effect {
+        patch.batch.burnt_hives.push((pos, old, hive));
+    }
+    Ok(true)
+}
+
 pub(in crate::play::world::farming) fn destroy(
     patch: &mut Patch<'_>,
     chunks: &Chunks,

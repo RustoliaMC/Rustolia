@@ -489,3 +489,83 @@ impl Context<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod fertilizer_tests {
+    use super::*;
+
+    #[test]
+    fn farmer_spends_bone_meal_on_a_zero_beetroot_roll_and_fires_block_growth() -> io::Result<()> {
+        use crate::play::{FireAction, FireReply, PlaySettings};
+        use crate::random::RandomSource;
+        use farming::precipitation::{WorkerRandom, with_level_random};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let pos @ [x, y, z] = [40, 94, 40];
+        let beet = BlockState::new("minecraft:beetroots").with_property("age", "1");
+        let proposal = beet.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let events = calls.clone();
+        let settings = PlaySettings {
+            fire_events: Some(Arc::new(move |event| {
+                assert_eq!((event.source, event.pos), (pos, pos));
+                assert!(matches!(event.action, FireAction::Grow(state) if state == proposal));
+                events.fetch_add(1, Ordering::Relaxed);
+                FireReply::Allow
+            })),
+            entity_change_block_events: Some(Arc::new(|_| {
+                panic!("fertilizing used entity-change approval")
+            })),
+            ..Default::default()
+        };
+        farming::crops::with_loaded_owner(settings, move |sim, chunks, ground| {
+            let cell = key(pos);
+            let live = sim.owner.upgrade().unwrap();
+            {
+                let mut loaded = chunks[&cell].chunk.write().unwrap();
+                let chunk = Arc::make_mut(&mut loaded);
+                chunk
+                    .set_block(x, y - 1, z, BlockState::new("minecraft:farmland"))
+                    .map_err(io::Error::other)?;
+                chunk
+                    .set_block(x, y, z, beet.clone())
+                    .map_err(io::Error::other)?;
+            }
+            let mut mob = sim.spawn(Kind::Villager, [40.5, 94.5, 40.5], false)?;
+            mob.villager.profession = farmer::FARMER;
+            mob.villager.inventory[0] =
+                Some(crate::player_data::Item::new("minecraft:bone_meal", 1)?);
+            sim.state.lock().unwrap().insert(mob.clone());
+            with_level_random(|rng| {
+                while WorkerRandom::from_state(rng.state())
+                    .unwrap()
+                    .next_int_inclusive(2, 5)
+                    != 2
+                {
+                    rng.next_int_inclusive(2, 5);
+                }
+                Ok(())
+            })?;
+            let mut ctx = Context {
+                sim,
+                live: &live,
+                chunks,
+                ground,
+                flow: None,
+            };
+            farmer::work(&mut ctx, &mob, pos)?;
+            let state = sim.state.lock().unwrap();
+            let farmer = state.by_chunk[&cell]
+                .iter()
+                .find(|current| current.id == mob.id)
+                .unwrap();
+            assert!(farmer.villager.inventory[0].is_none());
+            assert_eq!(
+                ctx.chunks[&cell].chunk.read().unwrap().block(x, y, z),
+                Some(&beet)
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            Ok(())
+        })
+    }
+}

@@ -1,6 +1,7 @@
 use super::super::*;
 use crate::auxiliary::{EntityPose, EntityRecord};
 use crate::nbt::{Compound, Tag};
+use crate::registry::CollisionBox;
 use std::collections::{BTreeMap, HashSet};
 
 mod residents;
@@ -301,6 +302,75 @@ impl JavaTree {
         Ok((id, self.approve(sim, &chunk)))
     }
 
+    pub(in crate::play::world::mobs) fn root_mob_mut(&mut self) -> Option<&mut Mob> {
+        match &mut self.entity {
+            Entity::Mob(mob) => Some(mob),
+            _ => None,
+        }
+    }
+
+    pub(in crate::play::world::mobs) fn spawner_body(&self) -> CollisionBox {
+        let pose = self.entity.pose();
+        let size = match &self.entity {
+            Entity::Mob(mob) => return mob.body(pose.pos),
+            Entity::Boat(boat) => return boat.body(),
+            Entity::Stand(stand) => return stand.body(),
+            Entity::Display(_) => [0.; 2],
+            Entity::Frame(_) => [0.5; 2],
+            Entity::Painting(_) => [1.; 2],
+            Entity::Resident(actor) => match actor.pending.as_deref().unwrap() {
+                Resident::Tnt(_) | Resident::Fall(_) => [0.98; 2],
+                Resident::Crystal(_) => [2.; 2],
+                Resident::Cushion(_) => [0.75, 0.25],
+                Resident::Bullet(..) => [0.3125; 2],
+                Resident::Fang(_) => [0.5, 0.8],
+                Resident::Dragon(_) => [16., 8.],
+                Resident::Cloud(cloud) => return cloud.body(),
+                _ => [0.25; 2],
+            },
+        };
+        let [x, y, z] = pose.pos;
+        let half = size[0] / 2.;
+        CollisionBox {
+            min: [x - half, y, z - half],
+            max: [x + half, y + size[1], z + half],
+        }
+    }
+
+    pub(in crate::play::world::mobs) fn prepare_spawner(
+        &mut self,
+        sim: &Simulation,
+        chunk: impl Fn() -> Arc<ChunkData>,
+    ) -> io::Result<bool> {
+        if let Entity::Resident(actor) = &self.entity {
+            actor
+                .pending
+                .as_deref()
+                .ok_or_else(|| invalid("already published Java resident"))?
+                .validate(sim)?;
+        }
+        if let Entity::Boat(boat) = &mut self.entity
+            && !sim.in_place_java
+        {
+            // Native checkpoints derive HasTicked from the vehicle age.
+            boat.java_has_ticked = None;
+        }
+        self.assign_ids(sim)?;
+        Ok(self.approve_spawner(sim, &chunk))
+    }
+
+    fn approve_spawner(&self, sim: &Simulation, chunk: &impl Fn() -> Arc<ChunkData>) -> bool {
+        if let Entity::Mob(mob) = &self.entity
+            && !(sim.approve_slime(mob, SlimeSpawnReason::Spawner, chunk)
+                && sim.approve_creature(mob, events::CreatureSpawnReason::Spawner, chunk))
+        {
+            return false;
+        }
+        self.passengers
+            .iter()
+            .all(|rider| rider.approve_spawner(sim, chunk))
+    }
+
     fn approve(&self, sim: &Simulation, chunk: &impl Fn() -> Arc<ChunkData>) -> bool {
         if let Entity::Mob(mob) = &self.entity
             && !sim.approve_slime(mob, SlimeSpawnReason::Command, chunk)
@@ -365,13 +435,24 @@ impl JavaTree {
     }
 
     pub(in crate::play::world::mobs) fn publish_assigned(self, sim: &Simulation) {
+        let mut mobs = Vec::new();
+        self.publish_nodes(sim, &mut mobs);
+        if !mobs.is_empty() {
+            let mut state = sim.state.lock().unwrap();
+            for mob in mobs {
+                state.insert(mob);
+            }
+        }
+    }
+
+    fn publish_nodes(self, sim: &Simulation, mobs: &mut Vec<Mob>) {
         let key = self.entity.pose().chunk();
         match self.entity {
             Entity::Resident(mut actor) => {
                 sim.load_object_tags(actor.uuid, &actor.nbt);
                 actor.pending.take().unwrap().publish(sim, &HashMap::new());
             }
-            Entity::Mob(mob) => sim.state.lock().unwrap().insert(*mob),
+            Entity::Mob(mob) => mobs.push(*mob),
             Entity::Boat(boat) => sim.boats.lock().unwrap().entry(key).or_default().push(boat),
             Entity::Display(display) => sim.insert_display(display),
             Entity::Stand(stand) => sim
@@ -397,7 +478,7 @@ impl JavaTree {
             }
         }
         for rider in self.passengers {
-            rider.publish_assigned(sim);
+            rider.publish_nodes(sim, mobs);
         }
     }
 }

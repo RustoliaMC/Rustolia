@@ -521,6 +521,8 @@ impl Simulation {
         }
         let (cauldrons, feedback, contacts) = exposure.publish();
         drop(_rewards);
+        // New carts belong in the rebuilt vehicle index and must tick next cycle.
+        spawners.publish(ground);
         chunks.return_terrain(kind, terrain);
         for event in feedback {
             event.send(self, chunks);

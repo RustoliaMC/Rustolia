@@ -166,6 +166,9 @@ fn normalize(mut value: Value) -> Value {
 // Load the parent tables even when a datapack only replaces a nested table.
 const LIVE_LOOT_TABLES: &[&str] = &[
     "minecraft:brush/armadillo",
+    "minecraft:equipment/trial_chamber",
+    "minecraft:equipment/trial_chamber_melee",
+    "minecraft:equipment/trial_chamber_ranged",
     "minecraft:gameplay/armadillo_shed",
     "minecraft:gameplay/chicken_lay",
     "minecraft:gameplay/fishing",
@@ -572,6 +575,39 @@ impl LootTables {
                 .build(set)
                 .and_then(|params| generate_items(table, &params, registry, random)),
         )
+    }
+
+    pub(crate) fn spawner_equipment(
+        &self,
+        table: &str,
+        registry: &RegistrySnapshot,
+        mob: &crate::mobs::Mob,
+        random: &mut impl RandomSource,
+    ) -> io::Result<Vec<Item>> {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active.spawner_equipment(table, registry, mob, random);
+        }
+        let Some(tables) = self.datapacks.as_deref() else {
+            return Ok(Vec::new());
+        };
+        if !tables.data.tables.contains_key(table) {
+            return Ok(Vec::new());
+        }
+        let world = Context {
+            data: tables,
+            registry,
+            state: None,
+            location: None,
+        };
+        let actor = entity::Actor::from_mob(mob);
+        let params = LootParams::builder(&world, &tables.data)
+            .with(LootParam::Origin(mob.pose.pos))
+            .with(LootParam::Entity(
+                crate::triggers::loot::EntityTarget::This,
+                &actor,
+            ))
+            .build(Sets::EQUIPMENT)?;
+        generate_items(table, &params, registry, random)
     }
 
     pub fn roll_datapack(

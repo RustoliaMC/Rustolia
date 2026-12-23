@@ -427,6 +427,51 @@ impl Mob {
         true
     }
 
+    pub(crate) fn set_spawner_equipment(
+        &mut self,
+        slot: usize,
+        item: Item,
+        chance: Option<f32>,
+    ) -> io::Result<()> {
+        let chance = chance
+            .or_else(|| self.drop_chance(slot))
+            .or_else(|| match self.gear_chances() {
+                Some(Tag::Compound(chances)) => chances
+                    .get(DROP_SLOTS[slot])
+                    .and_then(DropChances::probability),
+                _ => None,
+            })
+            .unwrap_or(0.085);
+        if !chance.is_finite() || chance < 0. {
+            return Err(invalid("invalid spawner equipment drop chance"));
+        }
+        match slot {
+            0..=5 => {
+                if slot == 0 && self.kind.skeleton_family() {
+                    self.reset_bow();
+                }
+                if slot == 5 {
+                    self.gear.seasonal = false;
+                }
+                self.exact_gear(slot, item);
+            }
+            6 if self.kind == Kind::Wolf && item.id == "minecraft:wolf_armor" => {
+                self.wolf.armor = Some(item);
+            }
+            6 if super::Horse::equippable(self.kind, 1, &item) => self.horse.armor = Some(item),
+            7 if super::Horse::equippable(self.kind, 0, &item)
+                || matches!(self.kind, Kind::Pig | Kind::Strider)
+                    && item.id == "minecraft:saddle" =>
+            {
+                self.saddle = Some(item);
+            }
+            _ => return Ok(()),
+        }
+        self.drop_chances.get_or_insert_with(Default::default).0[slot] =
+            Some(Tag::Float(chance.to_bits()));
+        Ok(())
+    }
+
     pub(crate) fn acquired_gear(&mut self, slot: usize, item: Item) {
         if slot == 5 {
             self.gear.seasonal = false;

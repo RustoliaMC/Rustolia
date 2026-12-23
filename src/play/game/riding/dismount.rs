@@ -1,29 +1,31 @@
 use super::*;
 use crate::physics::sin_cos_degrees;
 use crate::play::roster::Stance;
+use crate::registry::CollisionBox;
 
 const STANCES: [Stance; 3] = [Stance::Standing, Stance::Crouching, Stance::Swimming];
 
 // BlockGetter.getBlockFloorHeight accepts a solid top from the block below
 // when there is no local shape. A full block at the candidate is too high.
-fn floor(session: &Session<'_>, [x, y, z]: [i32; 3], avoid_lava: bool) -> Option<[f64; 3]> {
+fn floor(
+    session: &Session<'_>,
+    [x, y, z]: [i32; 3],
+    avoid_lava: bool,
+    cart: bool,
+) -> Option<[f64; 3]> {
     let state = session.view.block([x, y, z])?;
     if avoid_lava && *state.name() == "minecraft:lava" {
         return None;
     }
-    let top = |state: &BlockState| {
-        session
-            .registry
-            .chunk_metadata(state)?
-            .collision
-            .iter()
-            .map(|shape| shape.max[1])
-            .reduce(f64::max)
+    let top = |at, state: &BlockState| {
+        collision_top(session.registry, state, cart, || {
+            attack::climbable(&session.view, at)
+        })
     };
-    let height = if let Some(height) = top(&state) {
+    let height = if let Some(height) = top([x, y, z], &state) {
         height
     } else {
-        let below = top(&session.view.block([x, y - 1, z])?)?;
+        let below = top([x, y - 1, z], &session.view.block([x, y - 1, z])?)?;
         if below < 1. {
             return None;
         }
@@ -37,9 +39,41 @@ fn floor(session: &Session<'_>, [x, y, z]: [i32; 3], avoid_lava: bool) -> Option
     (height < 1. && allowed(pos)).then_some(pos)
 }
 
+fn collision_top(
+    registry: &RegistrySnapshot,
+    state: &BlockState,
+    cart: bool,
+    climbable: impl FnOnce() -> bool,
+) -> Option<f64> {
+    if cart
+        && (climbable()
+            || state.name().to_string_lossy().ends_with("_trapdoor")
+                && state.property("open").is_some_and(|value| *value == "true"))
+    {
+        return None;
+    }
+    registry
+        .chunk_metadata(state)?
+        .collision
+        .iter()
+        .map(|shape| shape.max[1])
+        .reduce(f64::max)
+}
+
 fn fits(session: &Session<'_>, pos: [f64; 3], stance: Stance, rider: f32) -> io::Result<bool> {
     let body = stance.scaled(rider).body(pos);
-    Ok(motion::obstacles(&session.view, session.registry, body)?.is_empty())
+    let edges = session
+        .world
+        .border_at(session.level_time.game_time())
+        .edges(session.world.border.limit);
+    Ok(inside_border(body, edges)
+        && motion::obstacles(&session.view, session.registry, body)?.is_empty())
+}
+
+fn inside_border(body: CollisionBox, edges: [[f64; 2]; 2]) -> bool {
+    [0, 2].into_iter().zip(edges).all(|(axis, [min, max])| {
+        body.min[axis] >= min && body.max[axis] - f64::from(1e-5_f32) < max
+    })
 }
 
 pub(super) fn boat(
@@ -77,7 +111,7 @@ pub(super) fn boat(
     if !water {
         for stance in STANCES {
             for y in [cy, cy - 1] {
-                if let Some([_, height, _]) = floor(session, [cx, y, cz], false) {
+                if let Some([_, height, _]) = floor(session, [cx, y, cz], false, false) {
                     let pos = [tx, height, tz];
                     if allowed(pos) && fits(session, pos, stance, rider)? {
                         return Ok((pos, stance));
@@ -117,7 +151,7 @@ pub(super) fn landing(
             for stance in STANCES {
                 for cy in y.floor() as i32..limit.ceil() as i32 {
                     let block = [tx.floor() as i32, cy, tz.floor() as i32];
-                    if let Some([_, height, _]) = floor(session, block, false) {
+                    if let Some([_, height, _]) = floor(session, block, false, false) {
                         let pos = [tx, height, tz];
                         if height <= limit && allowed(pos) && fits(session, pos, stance, rider)? {
                             return Ok((pos, stance));
@@ -144,7 +178,7 @@ pub(super) fn landing(
                     continue;
                 }
                 visited.push(block);
-                if let Some(pos) = floor(session, block, true) {
+                if let Some(pos) = floor(session, block, true, false) {
                     for stance in STANCES {
                         if fits(session, pos, stance, rider)? {
                             return Ok((pos, stance));
@@ -199,7 +233,7 @@ fn adjacent(
                     y.floor() as i32 + dy,
                     z.floor() as i32 + fz * f + fx * r,
                 ];
-                if let Some(pos) = floor(session, block, false)
+                if let Some(pos) = floor(session, block, false, cart)
                     && fits(session, pos, stance, rider)?
                 {
                     return Ok((pos, stance));
@@ -207,5 +241,80 @@ fn adjacent(
             }
         }
     }
-    Ok(([x, top, z], Stance::Standing))
+    let stance = if cart {
+        let [cx, cz] = [x.floor() as i32, z.floor() as i32];
+        cart_fallback(top, rider, |y| {
+            let state = session.view.block([cx, y, cz])?;
+            session
+                .registry
+                .chunk_metadata(&state)?
+                .collision
+                .iter()
+                .map(|shape| shape.min[1])
+                .reduce(f64::min)
+        })
+    } else {
+        Stance::Standing
+    };
+    Ok(([x, top, z], stance))
+}
+
+fn cart_fallback(top: f64, rider: f32, mut shape_bottom: impl FnMut(i32) -> Option<f64>) -> Stance {
+    let base = top.floor() as i32;
+    let coverage =
+        (top - f64::from(base) + Stance::Standing.scaled(rider).dimensions()[1]).ceil() as i32;
+    let ceiling = (base..base + coverage)
+        .find_map(|y| shape_bottom(y).map(|height| f64::from(y) + height))
+        .unwrap_or(f64::INFINITY);
+    STANCES
+        .into_iter()
+        .find(|stance| top + stance.scaled(rider).dimensions()[1] <= ceiling)
+        .unwrap_or(Stance::Standing)
+}
+
+#[test]
+fn dismount_border_contains_both_horizontal_edges_of_the_rider() {
+    let edges = [[-2.25, 2.25], [-3.25, 3.25]];
+    for (x, z) in [(2., 0.), (-2., 0.), (0., 3.), (0., -3.)] {
+        let position = [x, 70., z];
+        assert!(inside_border(
+            Stance::Standing.scaled(0.5).body(position),
+            edges
+        ));
+        assert!(!inside_border(
+            Stance::Standing.scaled(1.).body(position),
+            edges
+        ));
+    }
+}
+
+#[test]
+fn minecart_fallback_uses_collision_shape_ceiling_and_scaled_pose_height() {
+    assert_eq!(cart_fallback(70.9, 1., |_| None), Stance::Standing);
+    assert_eq!(
+        cart_fallback(70.9, 1., |y| (y == 72).then_some(0.5)),
+        Stance::Crouching
+    );
+    assert_eq!(
+        cart_fallback(70.9, 1., |y| (y == 71).then_some(0.51)),
+        Stance::Swimming
+    );
+    assert_eq!(
+        cart_fallback(70.9, 0.5, |y| (y == 71).then_some(0.7)),
+        Stance::Crouching
+    );
+}
+
+#[test]
+fn minecart_floor_treats_climbables_and_open_trapdoors_as_empty() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let ladder = BlockState::new("minecraft:ladder");
+    let closed = BlockState::new("minecraft:oak_trapdoor");
+    let open = closed.clone().with_property("open", "true");
+    assert!(collision_top(&registry, &ladder, false, || true).is_some());
+    assert_eq!(collision_top(&registry, &ladder, true, || true), None);
+    assert!(collision_top(&registry, &open, false, || false).is_some());
+    assert_eq!(collision_top(&registry, &open, true, || false), None);
+    assert!(collision_top(&registry, &closed, true, || false).is_some());
+    Ok(())
 }

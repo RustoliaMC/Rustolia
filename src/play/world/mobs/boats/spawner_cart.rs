@@ -3,6 +3,7 @@
 use super::*;
 use crate::mobs::Target;
 use crate::nbt::{Compound, Tag};
+use crate::play::world::mobs::store::JavaTree;
 use crate::play::world::point_light::Light;
 use crate::random::{LegacyRandomSource, RandomSource};
 
@@ -255,6 +256,15 @@ pub(super) struct Tick<'a> {
     players: Option<Vec<Target>>,
     random: Option<LegacyRandomSource>,
     light: Option<Box<Light>>,
+    pending: Vec<Spawn>,
+}
+
+struct Spawn {
+    tree: JavaTree,
+    uuids: HashSet<[u8; 16]>,
+    spawner: [i32; 3],
+    name: String,
+    body: CollisionBox,
 }
 
 impl<'a> Tick<'a> {
@@ -266,6 +276,7 @@ impl<'a> Tick<'a> {
             players: None,
             random: None,
             light: None,
+            pending: Vec::new(),
         }
     }
 
@@ -300,19 +311,16 @@ impl<'a> Tick<'a> {
         }
         let data = spawner.data.get("SpawnData");
         let entity = data.map(SpawnerCart::entity).transpose()?;
-        let attempt = if let Some((kind, entity)) = entity.and_then(|entity| {
+        let attempt = if let Some((name, entity)) = entity.and_then(|entity| {
             let Tag::String(id) = entity.get("id")? else {
                 return None;
             };
-            let id = id.to_string_lossy();
-            let name = if id.contains(':') {
-                id
-            } else {
-                format!("minecraft:{id}")
-            };
-            Some((Kind::from_id(&name)?, entity))
+            Some((
+                crate::commands::stopwatch_id(&id.to_string_lossy())?,
+                entity,
+            ))
         }) {
-            self.attempt(spawner, block, kind, entity, data.unwrap())?
+            self.attempt(spawner, block, &name, entity, data.unwrap())?
         } else {
             true
         };
@@ -326,7 +334,7 @@ impl<'a> Tick<'a> {
         &mut self,
         spawner: &SpawnerCart,
         block: [i32; 3],
-        kind: Kind,
+        name: &str,
         entity: &Compound,
         data: &Tag,
     ) -> io::Result<bool> {
@@ -341,16 +349,29 @@ impl<'a> Tick<'a> {
         let Tag::Compound(data) = data else {
             unreachable!("validated SpawnData")
         };
+        let kind = Kind::from_id(name);
+        if !JavaTree::supports(name) {
+            return Ok(true);
+        }
+        let check_nearby = !self
+            .sim
+            .reload
+            .get(self.sim.spawner.disable_max_nearby_entities_check, |s| {
+                s.spawner.disable_max_nearby_entities_check
+            });
         let custom = data.get("custom_spawn_rules");
+        let equipment = data.get("equipment");
         let mut spawned = false;
         for _ in 0..spawner.count {
             let pos = spawner.candidate(entity, block, random);
-            let mut pose = EntityPose {
+            let key = EntityPose {
                 pos,
                 ..Default::default()
-            };
-            let key = pose.chunk();
-            if !self.live.owns(key)
+            }
+            .chunk();
+            if !pos.iter().all(|v| v.is_finite())
+                || pos[0].abs().max(pos[2].abs()) >= 30_000_000.
+                || !self.live.owns(key)
                 || !self.terrain.contains_key(&key)
                 || !self
                     .live
@@ -360,8 +381,14 @@ impl<'a> Tick<'a> {
                 continue;
             }
             let dry = if let Some(Tag::Compound(rules)) = custom {
-                let Some(dry) = spawner::checks::shape(self.sim, self.terrain, kind, pos)? else {
-                    continue;
+                let dry = if let Some(kind) = kind {
+                    let Some(dry) = spawner::checks::shape(self.sim, self.terrain, kind, pos)?
+                    else {
+                        continue;
+                    };
+                    dry
+                } else {
+                    true
                 };
                 let (sky, block_light) = light.sample(
                     self.terrain,
@@ -379,94 +406,111 @@ impl<'a> Tick<'a> {
                 {
                     continue;
                 }
-                Some(dry)
+                dry
+            } else if let Some(kind) = kind {
+                let Some(dry) =
+                    spawner::checks::check(self.sim, self.terrain, kind, pos, random, light)?
+                else {
+                    continue;
+                };
+                dry
             } else {
-                spawner::checks::check(self.sim, self.terrain, kind, pos, random, light)?
+                true
             };
-            let Some(dry) = dry else { continue };
-            let body = kind.body(pos);
-            let (full, obstructed) = {
-                let state = self.sim.state.lock().unwrap();
-                let mut near = 0;
-                let mut obstructed = false;
+
+            let mut nearby = self
+                .pending
+                .iter()
+                .filter(|spawn| spawn.name == name && bounds.intersects_entity(&spawn.body))
+                .count();
+            let mut obstructed = false;
+            if let Some(kind) = kind {
+                let body = kind.body(pos);
                 let search = CollisionBox {
                     min: std::array::from_fn(|i| bounds.min[i].min(body.min[i])),
                     max: std::array::from_fn(|i| bounds.max[i].max(body.max[i])),
                 };
+                let state = self.sim.state.lock().unwrap();
                 spawner::visit_nearby(&state, search, |_, group| {
                     for mob in group.iter().filter(|mob| mob.health > 0.) {
                         let other = mob.body(mob.pose.pos);
-                        near += i32::from(
-                            mob.kind.id() == kind.id() && bounds.intersects_entity(&other),
-                        );
+                        nearby +=
+                            usize::from(mob.kind.id() == name && bounds.intersects_entity(&other));
                         obstructed |= body.intersects_entity(&other);
                     }
                 });
-                (near >= spawner.max_nearby, obstructed)
-            };
-            if full
-                && !self
-                    .sim
-                    .reload
-                    .get(self.sim.spawner.disable_max_nearby_entities_check, |s| {
-                        s.spawner.disable_max_nearby_entities_check
-                    })
-            {
+                obstructed |= self.pending.iter().any(|spawn| {
+                    Kind::from_id(&spawn.name).is_some() && body.intersects_entity(&spawn.body)
+                }) || players
+                    .iter()
+                    .any(|player| player.body.intersects_entity(&body));
+            } else if check_nearby {
+                let mut entities = Vec::new();
+                self.sim
+                    .plugin_views_in_box(bounds.min, bounds.max, &mut entities);
+                nearby += entities.iter().filter(|actor| actor.kind == name).count();
+            }
+            if check_nearby && nearby >= spawner.max_nearby as usize {
                 return Ok(true);
             }
-            pose.rotation = [random.next_float() * 360., 0.];
-            if !dry
-                || obstructed
-                || players
-                    .iter()
-                    .any(|player| player.body.intersects_entity(&body))
-            {
+            let yaw = random.next_float() * 360.;
+            if !dry || obstructed {
                 continue;
             }
-            let mut mob = if entity.len() == 1 {
-                let kind = match kind {
-                    Kind::Slime(_) => self.sim.finalize_slime(random),
-                    Kind::MagmaCube(_) => self.sim.finalize_magma_cube(random),
-                    _ => kind,
-                };
-                let mut mob = self.sim.spawn_at(kind, pose, false)?;
-                if kind.nether() {
-                    mob.finalize_nether(false, random)?;
-                }
-                if kind.finalize_equipment() {
-                    self.sim.equip(&mut mob, random, None);
-                }
-                if kind.horse_family() {
-                    mob.roll_horse(random, None);
-                }
-                mob
-            } else {
-                let Ok(mob) = self.sim.import_spawner_cart_mob(kind, pose, entity.clone()) else {
-                    return Ok(true);
-                };
-                mob
+            let Ok((mut tree, uuids)) =
+                self.sim
+                    .load_spawner_cart_tree(name, pos, yaw, entity.clone(), equipment, random)
+            else {
+                return Ok(true);
             };
-            mob.from_spawner = true;
-            mob.brain.spawn_animation = true;
-            let snapshot = || self.terrain[&key].clone();
-            if self
-                .sim
-                .approve_slime(&mob, SlimeSpawnReason::Spawner, snapshot)
-                && self
-                    .sim
-                    .approve_creature(&mob, events::CreatureSpawnReason::Spawner, snapshot)
-            {
-                let _publication = self.sim.rewards.write().unwrap();
-                if self.sim.reserved(mob.uuid) {
-                    return Ok(true);
+            let body = tree.spawner_body();
+            if kind.is_none() {
+                let height = self.sim.dimension.build_range();
+                if body.min[1] < f64::from(height.start)
+                    || body.max[1] > f64::from(height.end)
+                    || !loaded(self.terrain, body)
+                    || !blocks(&self.sim.registry, self.terrain)
+                        .obstacles(body)?
+                        .is_empty()
+                {
+                    continue;
                 }
-                self.sim.state.lock().unwrap().insert(mob);
-                drop(_publication);
-                self.sim.spawner_success(block);
+            }
+            if tree.prepare_spawner(self.sim, || self.terrain[&key].clone())? {
+                self.pending.push(Spawn {
+                    tree,
+                    uuids,
+                    spawner: block,
+                    name: name.to_owned(),
+                    body,
+                });
             }
             spawned = true;
         }
         Ok(spawned)
+    }
+    pub(super) fn publish(self, ground: &ground::Ground) {
+        for spawn in self.pending {
+            let _publication = self.sim.rewards.write().unwrap();
+            if spawn
+                .uuids
+                .into_iter()
+                .any(|id| self.sim.reserved(id) || ground.has_identity(id))
+                || spawn.tree.frame_slot().is_some_and(|slot| {
+                    self.sim
+                        .frames
+                        .lock()
+                        .unwrap()
+                        .get(&slot)
+                        .is_some_and(Option::is_some)
+                })
+            {
+                continue;
+            }
+            spawn.tree.publish_assigned(self.sim);
+            drop(_publication);
+            self.sim.spawner_success(spawn.spawner);
+        }
     }
 }
 

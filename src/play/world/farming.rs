@@ -24,7 +24,7 @@ pub(super) use catalyst::{Catalysts, tick_catalysts};
 pub(super) mod comparisons;
 mod copper;
 pub(in crate::play) use copper::CopperUse;
-mod crops;
+pub(super) mod crops;
 mod garden;
 pub(super) use garden::Rules as GardenRules;
 pub(in crate::play) use garden::sound as garden_sound;
@@ -308,6 +308,7 @@ struct Batch {
     dispensed: Option<dispense::Actor>,
     primed: Vec<Pos>,
     block_spawns: Vec<crate::mobs::Mob>,
+    burnt_hives: Vec<(Pos, BlockState, crate::chunk::Hive)>,
     portal_ignition: Option<Pos>,
     portal_interior: Option<usize>,
     nests: Vec<Pos>,
@@ -537,6 +538,9 @@ impl Batch {
                 }
             }
         }
+        for (pos, old, hive) in self.burnt_hives {
+            sim.broken_hive(chunks, pos, &old, hive, None, false)?;
+        }
         if let Some(harvest) = self.harvest {
             harvest.release(sim, chunks);
         }
@@ -584,6 +588,7 @@ struct Patch<'a> {
     pending_bamboo: Vec<GrowthChange>,
     light: point_light::Light,
     drops: Vec<(ground::Source, Item)>,
+    burnt_books: Vec<([f64; 3], Item)>,
     batch: Batch,
 }
 
@@ -644,6 +649,7 @@ impl<'a> Patch<'a> {
             pending_bamboo: Vec::new(),
             light: sim.owner_light(),
             drops: Vec::new(),
+            burnt_books: Vec::new(),
             batch: Batch::default(),
         }
     }
@@ -820,6 +826,13 @@ impl<'a> Patch<'a> {
                     .items
                     .extend(self.ground.prepare(chunks, source, vec![item])?);
             }
+        }
+        for (origin, book) in self.burnt_books {
+            self.batch.items.extend(self.ground.prepare(
+                chunks,
+                ground::Source::Mob(origin),
+                vec![book],
+            )?);
         }
         Ok(self.batch)
     }

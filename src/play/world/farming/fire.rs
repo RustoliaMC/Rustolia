@@ -211,19 +211,24 @@ pub(super) fn write<const LIVE: bool>(
     let index = patch.batch.edits.len();
     let changed = patch.set(pos, state)?;
     if LIVE && changed {
-        on_place(patch, index)?;
-        // BlockBehaviour.UPDATE_SHAPE_ORDER. The loss of a fuel block may
-        // remove a neighboring flame before the next burnout attempt.
-        for face in [4, 5, 2, 3, 0, 1] {
-            let at = offset(pos, face);
-            if let Some(state) = patch.block(at)
-                && (*state.name() == "minecraft:fire" || *state.name() == "minecraft:soul_fire")
-            {
-                apply_shape(patch, at, &state, true)?;
-            }
-        }
+        after_write(patch, pos, index)?;
     }
     Ok(changed)
+}
+
+fn after_write(patch: &mut Patch<'_>, pos: Pos, index: usize) -> io::Result<()> {
+    on_place(patch, index)?;
+    // BlockBehaviour.UPDATE_SHAPE_ORDER. The loss of a fuel block may
+    // remove a neighboring flame before the next burnout attempt.
+    for face in [4, 5, 2, 3, 0, 1] {
+        let at = offset(pos, face);
+        if let Some(state) = patch.block(at)
+            && (*state.name() == "minecraft:fire" || *state.name() == "minecraft:soul_fire")
+        {
+            apply_shape(patch, at, &state, true)?;
+        }
+    }
+    Ok(())
 }
 
 fn on_place(patch: &mut Patch<'_>, index: usize) -> io::Result<()> {

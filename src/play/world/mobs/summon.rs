@@ -1715,6 +1715,109 @@ impl Simulation {
         gear(&mut fields, &self.registry)?;
         self.summon_mob(kind, pose, &fields, uuid)
     }
+
+    pub(super) fn load_spawner_cart_tree(
+        &self,
+        name: &str,
+        pos: [f64; 3],
+        yaw: f32,
+        mut fields: Compound,
+        equipment: Option<&Tag>,
+        random: &mut impl crate::random::RandomSource,
+    ) -> io::Result<(JavaTree, HashSet<[u8; 16]>)> {
+        let finalize = fields.len() == 1;
+        let mut at = pose(pos, &mut fields)?;
+        at.rotation = [yaw, 0.];
+        let mut uuids = HashSet::new();
+        let record = self.java_summon_record(name, at, fields, 0, &mut uuids)?;
+        let mut tree = JavaTree::load(
+            &record,
+            &self.registry,
+            self.painting_variants.dimensions(),
+            self.dimension,
+        )?;
+        if let Some(mob) = tree.root_mob_mut() {
+            if finalize {
+                let kind = match mob.kind {
+                    Kind::Slime(_) => self.finalize_slime(random),
+                    Kind::MagmaCube(_) => self.finalize_magma_cube(random),
+                    kind => kind,
+                };
+                let mut fresh = self.spawn_at(kind, at, false)?;
+                fresh.uuid = mob.uuid;
+                if kind.nether() {
+                    fresh.finalize_nether(false, random)?;
+                }
+                if kind.finalize_equipment() {
+                    self.equip(&mut fresh, random, None);
+                }
+                if kind.horse_family() {
+                    fresh.roll_horse(random, None);
+                }
+                *mob = fresh;
+            }
+            if let Some(equipment) = equipment {
+                self.equip_spawner_cart_mob(mob, equipment, random)?;
+            }
+            mob.from_spawner = true;
+            mob.brain.spawn_animation = true;
+        }
+        Ok((tree, uuids))
+    }
+
+    fn equip_spawner_cart_mob(
+        &self,
+        mob: &mut Mob,
+        equipment: &Tag,
+        random: &mut impl crate::random::RandomSource,
+    ) -> io::Result<()> {
+        let Tag::Compound(fields) = equipment else {
+            return Err(invalid("invalid spawner equipment table"));
+        };
+        let Some(Tag::String(table)) = fields.get("loot_table") else {
+            return Err(invalid("missing spawner equipment table"));
+        };
+        let table = crate::commands::stopwatch_id(&table.to_string_lossy())
+            .ok_or_else(|| invalid("invalid spawner equipment table id"))?;
+        let Some(loot) = &self.loot else {
+            return Ok(());
+        };
+        let items = loot.spawner_equipment(&table, &self.registry, mob, random)?;
+        let chances = fields.get("slot_drop_chances");
+        use crate::item_components_crafting::equipment::EquipmentSlot;
+        let mut inserted = [false; 8];
+        for mut item in items {
+            let slot = match item.equippable(&self.registry).map(|data| data.slot) {
+                None | Some(EquipmentSlot::Mainhand) => 0,
+                Some(EquipmentSlot::Offhand) => 1,
+                Some(EquipmentSlot::Feet) => 2,
+                Some(EquipmentSlot::Legs) => 3,
+                Some(EquipmentSlot::Chest) => 4,
+                Some(EquipmentSlot::Head) => 5,
+                Some(EquipmentSlot::Body) => 6,
+                Some(EquipmentSlot::Saddle) => 7,
+            };
+            if inserted[slot] {
+                continue;
+            }
+            let key = [
+                "mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle",
+            ][slot];
+            let chance = match chances {
+                Some(Tag::Compound(map)) => map.get(key),
+                value => value,
+            }
+            .map(number)
+            .transpose()?
+            .map(|chance| chance as f32);
+            if slot >= 2 {
+                item.count = 1;
+            }
+            mob.set_spawner_equipment(slot, item, chance)?;
+            inserted[slot] = true;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2147,4 +2250,91 @@ fn plugin_jockey_precedes_initializer_and_event_only_for_randomized_spawns() -> 
     })?;
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[test]
+fn spawner_cart_loads_non_mobs_and_equips_and_approves_entire_mounted_mob_trees() -> io::Result<()>
+{
+    use crate::play::{CENTER, Roster, time};
+    use crate::random::LegacyRandomSource;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let veto = Arc::new(AtomicBool::new(true));
+    let cancel = veto.clone();
+    let settings = PlaySettings {
+        creature_spawn_events: Some(Arc::new(move |event| {
+            assert!(matches!(event.reason, events::CreatureSpawnReason::Spawner));
+            event.kind != "minecraft:pig" || !cancel.load(Ordering::Relaxed)
+        })),
+        ..Default::default()
+    };
+    let (mut world, executor) = World::open(root.path(), settings.rate)?;
+    world.registry = Some(registry.clone());
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(
+        root.path(),
+        registry,
+        Roster::default().entities(),
+        &settings,
+        false,
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let residents = world.mobs.clone();
+    let result = world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        let pos = [40.5, 94., 40.5];
+        let key = EntityPose { pos, ..Default::default() }.chunk();
+        let snapshot = || chunks[&key].chunk.read().unwrap().clone();
+        let parse = |s| crate::nbt::snbt::compound(s).map_err(io::Error::other);
+        let mut rng = LegacyRandomSource::new(42);
+        let (mut stand, _) = sim.load_spawner_cart_tree(
+            "minecraft:armor_stand", pos, 45., parse(r#"{id:"minecraft:armor_stand"}"#)?,
+            None, &mut rng,
+        )?;
+        assert!(stand.prepare_spawner(sim, snapshot)?);
+        {
+            let _publish = sim.rewards.write().unwrap();
+            stand.publish_assigned(sim);
+        }
+        assert!(sim.stands.lock().unwrap()[&key].iter().any(|stand| stand.pose.pos == pos));
+
+        let data = parse(
+            r#"{id:"minecraft:skeleton",Passengers:[{id:"minecraft:pig",Age:-30,Pos:[0.0d,0.0d,0.0d]}]}"#,
+        )?;
+        let equipment = Tag::Compound(parse(
+            r#"{loot_table:"minecraft:equipment/trial_chamber_ranged",slot_drop_chances:{mainhand:0.75f}}"#,
+        )?);
+        let (mut rejected, rejected_ids) = sim.load_spawner_cart_tree(
+            "minecraft:skeleton", pos, 90., data.clone(), Some(&equipment), &mut rng,
+        )?;
+        assert!(!rejected.prepare_spawner(sim, snapshot)?);
+        assert!(rejected_ids.iter().all(|id| !sim.reserved(*id)));
+
+        veto.store(false, Ordering::Relaxed);
+        let (mut approved, ids) = sim.load_spawner_cart_tree(
+            "minecraft:skeleton", pos, 90., data, Some(&equipment), &mut rng,
+        )?;
+        assert_eq!(ids.len(), 2);
+        let root = approved.root_mob_mut().unwrap();
+        assert_eq!(root.equipped_item(0).unwrap().id, "minecraft:bow");
+        assert_eq!(root.drop_chance(0), Some(0.75));
+        assert!(root.from_spawner);
+        assert!(approved.prepare_spawner(sim, snapshot)?);
+        {
+            let _publish = sim.rewards.write().unwrap();
+            approved.publish_assigned(sim);
+        }
+        let state = sim.state.lock().unwrap();
+        let group = &state.by_chunk[&key];
+        let mount = group.iter().find(|m| m.kind == Kind::Skeleton && ids.contains(&m.uuid)).unwrap();
+        let rider = group.iter().find(|m| m.kind == Kind::Pig && ids.contains(&m.uuid)).unwrap();
+        assert_eq!(mount.mob_passenger(), Some(rider.id));
+        assert_eq!(rider.brain.mob_mount, Some(mount.id));
+        assert_eq!((rider.pose.pos, rider.age), (pos, -30));
+        Ok(())
+    })?;
+    executor.shutdown().unwrap();
+    result
 }
