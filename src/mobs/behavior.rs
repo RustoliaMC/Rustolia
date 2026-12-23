@@ -275,6 +275,7 @@ fn constrain(angle: f32, target: f32, limit: f32) -> f32 {
 // A known ID resolves an existing target or attacker. Only an idle
 // selector asks for a new resident, after the player goal has failed.
 type ResidentQuery<'a> = dyn Fn(&Mob, Option<i32>, &mut LegacyRandomSource) -> Option<Target> + 'a;
+type PathfindFilter<'a> = dyn Fn(i32, &crate::play::HitMob, Cell, Option<i32>) -> bool + 'a;
 
 #[derive(Clone, Debug)]
 pub(super) struct GroundProgress {
@@ -318,6 +319,9 @@ impl GroundProgress {
 }
 
 pub(super) struct Terrain<'a> {
+    entity: i32,
+    source: crate::play::HitMob,
+    pathfind_filter: &'a PathfindFilter<'a>,
     residents: Option<&'a ResidentQuery<'a>>,
     unseen_resident: Option<i32>,
     target_filter: Option<&'a TargetFilter<'a>>,
@@ -327,6 +331,7 @@ pub(super) struct Terrain<'a> {
     open_doors: bool,
     on_rail: bool,
     fall_limit: i32,
+    step_height: f64,
     dimensions: [f64; 2],
     registry: &'a RegistrySnapshot,
     block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
@@ -345,8 +350,17 @@ impl<'a> Terrain<'a> {
                 .is_some_and(|state| crate::redstone::rail::rail(&state.name))
         };
         Self {
+            entity: mob.id,
+            source: crate::play::HitMob {
+                uuid: mob.uuid,
+                kind: mob.kind.id(),
+                pose: mob.pose,
+                health: mob.health,
+            },
+            pathfind_filter: &crate::play::WorldAccess::pathfind_allowed,
             on_rail: rail(y) || rail(y - 1),
             fall_limit: mob.navigation_fall_limit(),
+            step_height: f64::from(mob.effective_step_height()),
             target_filter: None,
             residents: None,
             unseen_resident: None,
@@ -564,26 +578,57 @@ impl<'a> Terrain<'a> {
         })
     }
 
-    pub(super) fn support(&self, pos @ [x, y, z]: Cell) -> bool {
-        self.lava_surface(pos)
-            || self.swims(pos)
-            || self.wades_lava(pos)
-            || self.cell([x, y - 1, z]).is_some_and(|(name, meta)| {
-                (meta.sturdy_faces & 2 != 0
-                    || self.kind.camel() && self.post([x, y - 1, z])
-                    || self.kind == Kind::Villager && name == "minecraft:farmland"
-                    || self.kind == Kind::Cat
-                        && (name == "minecraft:chest" || name.ends_with("_bed")))
-                    && !meta.has_fluid
-                    && name != "minecraft:cactus"
-            })
+    fn floor_height(&self, pos @ [x, y, z]: Cell) -> Option<f64> {
+        if self.lava_surface(pos) {
+            return Some(f64::from(y) + 0.5);
+        }
+        if self.swims(pos) || self.wades_lava(pos) {
+            return Some(f64::from(y));
+        }
+        self.solid_floor_height([x, y - 1, z])
+    }
+
+    fn solid_floor_height(&self, below @ [_, y, _]: Cell) -> Option<f64> {
+        let (name, meta) = self.cell(below)?;
+        if meta.is_air
+            || meta.collision.is_empty()
+            || name == "minecraft:cactus"
+            || !self.kind.camel() && self.post(below)
+        {
+            return None;
+        }
+        meta.collision
+            .iter()
+            .map(|shape| shape.max[1])
+            .reduce(f64::max)
+            .filter(|&top| top > 0.)
+            .map(|top| f64::from(y) + top)
+    }
+
+    pub(super) fn support(&self, pos: Cell) -> bool {
+        self.floor_height(pos).is_some()
+    }
+
+    // A node is usually in the space above its supporting block. Feet
+    // on a partial surface can still be inside that block's grid cell.
+    fn node_at(&self, point: Point) -> Cell {
+        let pos @ [x, y, z] = point.map(|v| v.floor() as i32);
+        let above = [x, y + 1, z];
+        if self
+            .floor_height(above)
+            .is_some_and(|floor| (floor - point[1]).abs() <= 1e-5)
+        {
+            above
+        } else {
+            pos
+        }
     }
 
     // Path.getEntityPosAtNode offsets by half the whole number of columns
     // occupied by a node. Spiders need clearance in a 2x2 area.
     fn waypoint(&self, pos @ [x, y, z]: Cell) -> Point {
         let offset = (self.dimensions[0] + 1.).floor() * 0.5;
-        let height = f64::from(y) + if self.lava_surface(pos) { 0.5 } else { 0. };
+        let height = self.floor_height(pos).unwrap_or(f64::from(y));
         [f64::from(x) + offset, height, f64::from(z) + offset]
     }
 
@@ -599,6 +644,10 @@ impl<'a> Terrain<'a> {
 
     fn clear_body(&self, point: Point) -> bool {
         let body = super::motion::body(self.dimensions, point);
+        self.clear_bounds(body)
+    }
+
+    fn clear_bounds(&self, body: CollisionBox) -> bool {
         let [x, y, z] = body.min.map(|v| v.floor() as i32);
         let [x1, y1, z1] = body.max.map(|v| v.ceil() as i32);
         // Reject unknown columns, fluid paths and common damage hazards.
@@ -638,7 +687,9 @@ impl<'a> Terrain<'a> {
     fn can_skip_waypoint(&self, position: Point, current: Cell, next: Cell) -> bool {
         let target = self.waypoint(next);
         if current[1] != next[1]
-            || position[1].floor() as i32 != current[1]
+            || self.node_at(position)[1] != current[1]
+            || (target[1] - self.waypoint(current)[1]).abs() > 1e-5
+            || (target[1] - position[1]).abs() > 1e-5
             || distance_sq(position, self.waypoint(current)) >= 4.
             || matches!(
                 self.path_type(current),
@@ -653,8 +704,9 @@ impl<'a> Terrain<'a> {
             let point = std::array::from_fn(|axis| {
                 position[axis] + (target[axis] - position[axis]) * fraction
             });
-            let cell = point.map(|v| v.floor() as i32);
+            let cell = self.node_at(point);
             self.support(cell)
+                && (self.waypoint(cell)[1] - point[1]).abs() <= 1e-5
                 && self.malus(cell) >= 0.
                 && self.clear_body(point)
                 && self
@@ -682,16 +734,33 @@ impl<'a> Terrain<'a> {
             if !self.on_rail && self.raw_path_type(next) == PathType::Rail {
                 return None;
             }
-            next[1] += 1;
-            return (self.support(next) && self.clear(next)).then_some(next);
+            // A fractional floor can lie below the node's integer Y.
+            for _ in 0..=self.max_rise().ceil() as i32 {
+                next[1] += 1;
+                if self.support(next) && self.clear(next) {
+                    return Some(next);
+                }
+            }
+            return None;
         }
         while !self.support(next) {
             next[1] -= 1;
-            if height - next[1] > self.fall_limit || !self.clear(next) {
+            if height - next[1] > self.fall_limit + 1 || !self.clear(next) {
                 return None;
             }
         }
         Some(next)
+    }
+
+    fn max_rise(&self) -> f64 {
+        self.step_height.max(1.125)
+    }
+
+    fn should_jump(&self, feet: Point, waypoint: Point) -> bool {
+        let dx = waypoint[0] - feet[0];
+        let dz = waypoint[2] - feet[2];
+        waypoint[1] - feet[1] > self.step_height
+            && dx * dx + dz * dz <= self.dimensions[0].max(1.)
     }
 
     /// Bounded ground subset of PathFinder. Use its 1.5 distance weight,
@@ -701,6 +770,21 @@ impl<'a> Terrain<'a> {
     }
 
     fn path_within(&self, start: Cell, goal: Cell, tolerance: u32) -> Vec<Cell> {
+        self.path_to(start, goal, goal, tolerance, None)
+            .unwrap_or_default()
+    }
+
+    fn path_to(
+        &self,
+        start: Cell,
+        goal: Cell,
+        candidate: Cell,
+        tolerance: u32,
+        target: Option<i32>,
+    ) -> Option<Vec<Cell>> {
+        if !(self.pathfind_filter)(self.entity, &self.source, candidate, target) {
+            return None;
+        }
         let distance = |a: Cell, b: Cell| distance_sq(center(a), center(b)).sqrt() as f32;
         let range = self.follow_range as f32;
         let mut closest = start;
@@ -767,11 +851,20 @@ impl<'a> Terrain<'a> {
             // A column can be reached from as many as eight other nodes.
             // Cache the result for this search only. A climb also needs
             // clearance above the starting cell.
+            let from = self.waypoint(node);
+            let downhill = |next| self.waypoint(next)[1] <= from[1];
             let mut step = |(dx, dz): (i32, i32)| {
                 let [x, y, z] = node;
                 let pos = [x + dx, y, z + dz];
                 let next = (*landings.entry(pos).or_insert_with(|| self.landing(pos)))?;
-                (next[1] <= y || self.clear([x, y + 1, z])).then_some(next)
+                let floor = self.waypoint(next)[1];
+                let rise = floor - from[1];
+                ((-f64::from(self.fall_limit)..=self.max_rise()).contains(&rise)
+                    && (rise <= 0.
+                        || self.clear_bounds(
+                            super::motion::body(self.dimensions, from).swept([0., rise, 0.]),
+                        )))
+                    .then_some(next)
             };
             let sides = [(0, 1), (-1, 0), (0, -1), (1, 0)];
             let adjacent = sides.map(&mut step);
@@ -788,11 +881,11 @@ impl<'a> Terrain<'a> {
             let post = |i: usize| self.post([node[0] + sides[i].0, node[1], node[2] + sides[i].1]);
             for i in 0..4 {
                 let j = (i + 1) % 4;
-                let diagonal = adjacent[i].is_some_and(|p| p[1] <= node[1] && walkable(p))
-                    && adjacent[j].is_some_and(|p| p[1] <= node[1] && walkable(p));
+                let diagonal = adjacent[i].is_some_and(|p| downhill(p) && walkable(p))
+                    && adjacent[j].is_some_and(|p| downhill(p) && walkable(p));
                 if (diagonal || (narrow && post(i) && post(j)))
                     && let Some(next) = step((sides[i].0 + sides[j].0, sides[i].1 + sides[j].1))
-                    && next[1] <= node[1]
+                    && downhill(next)
                     && walkable(next)
                 {
                     visit(next);
@@ -806,7 +899,7 @@ impl<'a> Terrain<'a> {
             path.push(closest);
             closest = best[&closest].2;
         }
-        path
+        Some(path)
     }
 
     fn destination(
@@ -853,9 +946,9 @@ impl<'a> Terrain<'a> {
                 continue;
             }
             if (strider && wet)
-                || !self
-                    .cell([pos[0], pos[1] - 1, pos[2]])
-                    .is_some_and(|(_, m)| m.solid_render)
+                || self
+                    .solid_floor_height([pos[0], pos[1] - 1, pos[2]])
+                    .is_none()
             {
                 continue;
             }
@@ -1878,7 +1971,8 @@ impl Mob {
                     && (self.brain.target.map(|p| p.map(|v| v.floor() as i32)) != Some(goal)
                         || self.brain.path.is_empty())
                 {
-                    self.brain.path = terrain.path(self.pose.pos.map(|v| v.floor() as i32), goal);
+                    self.brain.path =
+                        terrain.path(terrain.node_at(self.pose.pos), terrain.node_at(point));
                     self.brain.target = Some(point);
                 }
                 self.face_player(enemy, false);
@@ -2004,19 +2098,20 @@ impl Mob {
             self.cat.running = !in_reach && dist < 16.;
             self.cat.stalking = !self.cat.running && dist < 225.;
         }
-        let start = self.pose.pos.map(|v| v.floor() as i32);
-        let goal = player.pos.map(|v| v.floor() as i32);
+        let start = terrain.node_at(self.pose.pos);
+        let goal = terrain.node_at(player.pos);
+        let candidate = player.pos.map(|v| v.floor() as i32);
         let route = || {
             if can_path {
-                terrain.path(start, goal)
+                terrain.path_to(start, goal, candidate, 0, Some(player.id))
             } else {
-                Vec::new()
+                Some(Vec::new())
             }
         };
         let starting = !brain.pursuing;
         if starting {
             brain.raise_arm_ticks = 0;
-            let path = route();
+            let path = route()?;
             if path.is_empty() && !in_reach && !(spider && can_path) {
                 return None;
             }
@@ -2047,17 +2142,25 @@ impl Mob {
             } else if distance > 256. {
                 brain.repath_delay += 5;
             }
-            if !starting && can_path && brain.path.first() != Some(&goal) {
-                let path = route();
-                if !path.is_empty() {
-                    brain.path = path;
-                    brain.cooldown = 100;
+            let mut accepted = true;
+            let reuse = !brain.path.is_empty()
+                && brain.target.map(|p| p.map(|v| v.floor() as i32)) == Some(candidate);
+            if !starting && can_path && !reuse {
+                if let Some(path) = route() {
+                    if !path.is_empty() {
+                        brain.path = path;
+                        brain.cooldown = 100;
+                    }
+                } else {
+                    accepted = false;
                 }
             }
             if !spider && (!can_path || brain.path.is_empty()) {
                 brain.repath_delay += 15;
             }
-            brain.target = Some(player.pos);
+            if accepted {
+                brain.target = Some(player.pos);
+            }
         }
         if self.kind.zombie() {
             brain.raise_arm_ticks = brain.raise_arm_ticks.saturating_add(1);
@@ -2273,9 +2376,11 @@ impl Mob {
         goal: Cell,
         tolerance: u32,
     ) -> bool {
-        let start = self.pose.pos.map(|v| v.floor() as i32);
         let terrain = Terrain::for_mob(self, registry, block);
-        let path = terrain.path_within(start, goal, tolerance);
+        let start = terrain.node_at(self.pose.pos);
+        let Some(path) = terrain.path_to(start, goal, goal, tolerance, None) else {
+            return false;
+        };
         let end = path.first().copied().unwrap_or(start);
         (0..3).map(|i| end[i].abs_diff(goal[i])).sum::<u32>() <= tolerance
     }
@@ -2340,16 +2445,7 @@ impl Mob {
         merge: Option<&mut Option<Cell>>,
     ) -> ([f32; 2], bool, Option<Strike>) {
         let (registry, block) = (terrain.registry, terrain.block);
-        let mut start = self.pose.pos.map(|v| v.floor() as i32);
-        // Walk nodes use the space above farmland even when the feet rest
-        // on its 15/16-high surface in the block below that node.
-        if matches!(self.kind, Kind::Villager | Kind::Rabbit)
-            && terrain
-                .cell(start)
-                .is_some_and(|(n, _)| n == "minecraft:farmland")
-        {
-            start[1] += 1;
-        }
+        let start = terrain.node_at(self.pose.pos);
         let mut random = self.brain.rng();
         let select = self.ticks <= 1 || self.ticks.wrapping_add(self.id) & 1 == 0;
         let [water, lava] = self.immersion(registry, block);
@@ -2475,9 +2571,9 @@ impl Mob {
             brain.panic -= 1;
         }
         if let Some(&node) = brain.path.last() {
-            let [x, y, z] = center(node);
+            let [x, y, z] = terrain.waypoint(node);
             let close =
-                (x - pos[0]).abs() < reach && (z - pos[2]).abs() < reach && (y - pos[1]).abs() < 1.;
+                (x - pos[0]).abs() < reach && (z - pos[2]).abs() < reach && (y - pos[1]).abs() < 0.5;
             if close
                 || (brain.path.len() >= 2
                     && terrain.can_skip_waypoint(pos, node, brain.path[brain.path.len() - 2]))
@@ -2513,22 +2609,48 @@ impl Mob {
                 brain.look_ticks = 2;
             }
             // Navigation reuses a path while its requested block is unchanged.
-            let goal = target.map(|v| v.floor() as i32);
+            let candidate = target.map(|v| v.floor() as i32);
             if brain.tempted.is_some() && distance_sq(pos, target) < tempt_stop {
                 brain.target = None;
                 brain.path.clear();
-            } else if brain.target.map(|p| p.map(|x| x.floor() as i32)) != Some(goal)
+            } else if brain.target.map(|p| p.map(|v| v.floor() as i32)) != Some(candidate)
                 || brain.path.is_empty()
             {
                 let stop_adjacent = brain
                     .village_patrol
                     .as_ref()
-                    .is_some_and(|p| p.destination == Some(goal))
+                    .is_some_and(|p| p.destination == Some(candidate))
                     || self.kind == Kind::CopperGolem
-                    || self.kind == Kind::Villager && self.villager.ai.plan().plot != Some(goal);
-                brain.path = terrain.path_within(start, goal, u32::from(stop_adjacent));
-                brain.target = Some(target);
-                brain.cooldown = 100;
+                    || self.kind == Kind::Villager
+                        && self.villager.ai.plan().plot != Some(candidate);
+                let player_at_goal = || {
+                    players
+                        .iter()
+                        .find(|player| player.pos == target && player.eyes() == eyes)
+                        .map(|player| player.id)
+                };
+                let target_id = if target == eyes {
+                    None
+                } else if self.wolf.following {
+                    player_at_goal()
+                } else {
+                    brain.mate.or(brain.parent).or(brain.tempted).or_else(player_at_goal)
+                };
+                let path = terrain.path_to(
+                    start,
+                    terrain.node_at(target),
+                    candidate,
+                    u32::from(stop_adjacent),
+                    target_id,
+                );
+                if let Some(path) = path {
+                    brain.path = path;
+                    brain.target = Some(target);
+                    brain.cooldown = 100;
+                } else {
+                    brain.path.clear();
+                    brain.target = None;
+                }
             }
         }
         if select && !brain.pursuing && !fleeing {
@@ -2674,7 +2796,7 @@ impl Mob {
             } else {
                 facing
             };
-            jump |= self.pose.grounded && y - pos[1] > 0.6 && dx * dx + dz * dz < width.max(1.);
+            jump |= self.pose.grounded && terrain.should_jump(pos, [x, y, z]);
             input[1] = 1.;
         }
         if drowned && self.drive_drowned(&terrain, players, next, &mut random) {
@@ -2707,6 +2829,119 @@ mod ground_tests {
 
     fn vanilla() -> std::io::Result<RegistrySnapshot> {
         RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)
+    }
+
+    #[test]
+    fn slab_route_uses_collision_floors_and_effective_step_height() {
+        let mut registry = crate::registry::terrain_registry(&[
+            "minecraft:stone",
+            "minecraft:stone_slab",
+        ]);
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let slab = registry.default_block_state("minecraft:stone_slab").unwrap();
+        registry.test_block_shape(air, &[]);
+        for (id, top) in [(stone, 1.), (slab, 0.5)] {
+            registry.test_block_shape(id, &[CollisionBox {
+                min: [0.; 3],
+                max: [1., top, 1.],
+            }]);
+        }
+        let block = |x, y, z| {
+            (z == 0 && (0..=2).contains(&x)).then_some(match (x, y) {
+                (0..=1, 64) => slab,
+                (2, 64) | (_, 67) => stone,
+                _ => air,
+            })
+        };
+        let mut mob = actor(Kind::Cow, [0.5, 64.5, 0.5]);
+        let terrain = Terrain::for_mob(&mob, &registry, &block);
+        let start = terrain.node_at(mob.pose.pos);
+        let middle = [1, 65, 0];
+        let goal = [2, 65, 0];
+        assert_eq!(start, [0, 65, 0]);
+        assert_eq!(terrain.path(start, goal), [goal, middle]);
+        assert_eq!(terrain.waypoint(middle), [1.5, 64.5, 0.5]);
+        assert_eq!(terrain.waypoint(goal), [2.5, 65., 0.5]);
+        assert!(!terrain.can_skip_waypoint(mob.pose.pos, middle, goal));
+
+        let feet = terrain.waypoint(middle);
+        assert!(!terrain.should_jump(feet, terrain.waypoint(goal)));
+        let step = crate::attributes::Key::Step;
+        let native = mob.native_attribute(step).unwrap();
+        assert!(mob.attributes.plugin_edit(step, &native, "base 0.25"));
+        let terrain = Terrain::for_mob(&mob, &registry, &block);
+        assert!(terrain.should_jump(feet, terrain.waypoint(goal)));
+
+        let tall_step = |x, y, z| {
+            (z == 0 && (0..=1).contains(&x)).then_some(match (x, y) {
+                (0, 64) => slab,
+                (1, 64..=65) => stone,
+                _ => air,
+            })
+        };
+        let high = [1, 66, 0];
+        assert!(
+            Terrain::for_mob(&mob, &registry, &tall_step)
+                .path(start, high)
+                .is_empty()
+        );
+        assert!(mob.attributes.plugin_edit(step, &native, "base 1.5"));
+        let terrain = Terrain::for_mob(&mob, &registry, &tall_step);
+        assert_eq!(terrain.path(start, high), [high]);
+        assert!(!terrain.should_jump(mob.pose.pos, terrain.waypoint(high)));
+    }
+
+    #[test]
+    fn pathfind_veto_prevents_search_and_reused_routes_skip_the_event() {
+        use std::cell::Cell as Counter;
+
+        let mut registry = crate::registry::terrain_registry(&["minecraft:stone"]);
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        registry.test_block_shape(air, &[]);
+        let reads = Counter::new(0);
+        let block = |_, y, _| {
+            reads.set(reads.get() + 1);
+            Some(if y == 63 { stone } else { air })
+        };
+        let mut mob = actor(Kind::Cow, [0.5, 64., 0.5]);
+        mob.brain.mate = Some(9);
+        let target = [4.5, 64., 0.5];
+        let eyes = [4.5, 65., 0.5];
+        let goal = [4, 64, 0];
+        let calls = Counter::new(0);
+        let approve = Counter::new(false);
+        let filter = |actor, source: &crate::play::HitMob, candidate, target_id| {
+            assert_eq!(
+                (actor, source.kind, candidate, target_id),
+                (1, Kind::Cow.id(), goal, Some(9))
+            );
+            calls.set(calls.get() + 1);
+            approve.get()
+        };
+        let terrain = |mob: &Mob| {
+            let mut terrain = Terrain::for_mob(mob, &registry, &block);
+            terrain.pathfind_filter = &filter;
+            terrain
+        };
+        let view = terrain(&mob);
+        reads.set(0);
+        assert!(view.path_to([0, 64, 0], goal, goal, 0, Some(9)).is_none());
+        assert_eq!(reads.get(), 0);
+        mob.steer_ground(terrain(&mob), &[], Some((target, eyes)), None);
+        assert_eq!(calls.get(), 2);
+        assert!(mob.brain.path.is_empty());
+
+        approve.set(true);
+        mob.steer_ground(terrain(&mob), &[], Some((target, eyes)), None);
+        assert_eq!(calls.get(), 3);
+        assert_eq!(mob.brain.path.first(), Some(&goal));
+
+        approve.set(false);
+        mob.steer_ground(terrain(&mob), &[], Some((target, eyes)), None);
+        assert_eq!(calls.get(), 3);
+        assert_eq!(mob.brain.path.first(), Some(&goal));
     }
 
     #[test]

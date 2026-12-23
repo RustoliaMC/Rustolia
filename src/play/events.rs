@@ -2853,6 +2853,17 @@ pub struct NoteEvent {
 }
 
 pub type TargetEvents = Arc<dyn Fn(TargetEvent) -> Option<Option<i32>> + Send + Sync>;
+pub type PathfindEvents = Arc<dyn Fn(PathfindEvent) -> bool + Send + Sync>;
+
+pub struct PathfindEvent {
+    pub entity: i32,
+    pub source: HitMob,
+    pub pos: [i32; 3],
+    pub target: Option<i32>,
+    pub owner: Arc<TickWorld>,
+    pub chunks: std::collections::HashMap<ChunkPos, Arc<ChunkData>>,
+}
+
 pub struct TargetEvent {
     /// Creaking home and hunting state for source, previous and candidate.
     pub creaking: [Option<(Option<[i32; 3]>, bool)>; 3],

@@ -861,6 +861,7 @@ abstract class LiveHost {
                 case 196 -> AnimalEvents.turtle(this, data, length);
                 case 203 -> AnimalEvents.bat(this, data, length);
                 case 269 -> PaperExtraEvents.striderTemperature(this, data, length);
+                case 275 -> PaperExtraEvents.pathfind(this, data, length);
                 case 197 -> PortalActors.dispatch(this, data, length);
                 case 173 -> WardenEvents.anger(this, data, length);
                 case 119 -> MobSnapshot.anger(this, data, length);

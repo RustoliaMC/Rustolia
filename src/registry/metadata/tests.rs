@@ -81,6 +81,18 @@ pub(crate) fn terrain_registry(solid: &[&str]) -> RegistrySnapshot {
     }
 }
 
+impl RegistrySnapshot {
+    pub(crate) fn test_block_shape(&mut self, id: u32, shape: &[CollisionBox]) {
+        self.metadata.states[id as usize].collision = Arc::from(shape);
+    }
+
+    pub(crate) fn test_block_property(&mut self, id: u32, name: &str, value: &str) {
+        self.blocks.entries[id as usize]
+            .properties
+            .push((name.into(), value.into()));
+    }
+}
+
 pub(crate) fn heightmap_registry() -> RegistrySnapshot {
     let mut registry = terrain_registry(&[
         "minecraft:stone",

@@ -9,6 +9,7 @@ import org.bukkit.craftbukkit.potion.CraftPotionEffectType;
 import org.bukkit.entity.AreaEffectCloud;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.SplashPotion;
 import org.bukkit.entity.Player;
@@ -22,6 +23,7 @@ import org.bukkit.util.Vector;
 /** One proposed change on the target player's owner, before mutation. */
 final class EffectEvents {
     static final int TICK_LENGTH = Integer.BYTES + 1;
+    static final ThreadLocal<LivingEntity> nonMobActor = new ThreadLocal<>();
 
     static String appearance(LiveHost host, Player player, byte[] data, int length) {
         if (MobSnapshot.current.get() != null) return "cancel";
@@ -52,13 +54,13 @@ final class EffectEvents {
     }
 
     static String cure(LiveHost host, byte[] data, int length) {
-        if (MobSnapshot.current.get() != null) return "cancel";
+        if (MobSnapshot.current.get() != null || nonMobActor.get() != null) return "cancel";
         var input = new FriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length));
         try {
             // A failed transform resets the timer and removes Strength with
             // the same cause after the converting flag has been cleared.
             boolean[] converting = {true};
-            var actor = MobSnapshot.animal(host, input, name -> {
+            var actor = MobSnapshot.effectActor(host, input, name -> {
                 if (name.equals("isConverting")) return converting[0];
                 throw new UnsupportedOperationException(name);
             });
@@ -74,7 +76,11 @@ final class EffectEvents {
             };
             boolean remove = action == Action.REMOVED;
             boolean cookie = actor.getType() == EntityType.PARROT;
-            if (cookie) {
+            boolean witherRose = type == PotionEffectType.WITHER;
+            if (witherRose) {
+                if (remove || actor.getType() == EntityType.WITHER
+                    || actor.getType() == EntityType.WITHER_SKELETON) return "cancel";
+            } else if (cookie) {
                 if (remove || type != PotionEffectType.POISON) return "cancel";
             } else if (actor.getType() == EntityType.ZOMBIE_VILLAGER) {
                 converting[0] = !(remove && type == PotionEffectType.STRENGTH);
@@ -93,11 +99,14 @@ final class EffectEvents {
             }
             if ((action == Action.ADDED) != (old == null)) return "cancel";
             var event = new EntityPotionEffectEvent(actor, old, proposed, null,
-                cookie ? Cause.FOOD : Cause.CONVERSION, action, remove || flags == 5);
-            MobSnapshot.current.set(actor);
+                witherRose ? Cause.WITHER_ROSE : cookie ? Cause.FOOD : Cause.CONVERSION,
+                action, remove || flags == 5);
+            if (actor instanceof Mob mob) MobSnapshot.current.set(mob);
+            else nonMobActor.set(actor);
             host.manager.callEvent(event);
             return event.isCancelled() ? "cancel" : "override " + event.isOverride();
         } finally {
+            nonMobActor.remove();
             MobSnapshot.current.remove();
             input.release();
         }

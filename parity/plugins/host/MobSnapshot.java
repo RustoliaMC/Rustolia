@@ -21,7 +21,8 @@ final class MobSnapshot {
 
     private static boolean active(Object mob) {
         var projectile = LaunchEvents.current.get();
-        return current.get() == mob || target.get() == mob || TargetEvents.previous(mob) || BreedEvents.parent(mob) || RaidEvents.owns(mob) || AnimalEvents.leashAnimal.get() == mob
+        return current.get() == mob || target.get() == mob || EffectEvents.nonMobActor.get() == mob
+            || TargetEvents.previous(mob) || BreedEvents.parent(mob) || RaidEvents.owns(mob) || AnimalEvents.leashAnimal.get() == mob
             || BoatEvents.passenger(mob) || projectile != null && projectile.getShooter() == mob;
     }
 
@@ -317,6 +318,12 @@ final class MobSnapshot {
 
     static Mob animal(LiveHost host, FriendlyByteBuf input, java.util.function.Function<String, Object> details) {
         return read(host, input.readInt(), input, 0, null, null, LiveHost.captured(host).world, null, details);
+    }
+
+    static LivingEntity effectActor(LiveHost host, FriendlyByteBuf input,
+                                    java.util.function.Function<String, Object> details) {
+        return read(host, input.readInt(), input, 0, null, null, LiveHost.captured(host).world,
+            null, details, null, LivingEntity.class);
     }
 
     static Mob raider(LiveHost host, FriendlyByteBuf input, org.bukkit.World world, java.util.function.Function<String, Object> details) {

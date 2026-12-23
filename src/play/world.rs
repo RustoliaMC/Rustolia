@@ -2264,6 +2264,100 @@ impl Drop for ResidentContext {
     }
 }
 
+#[derive(Clone)]
+struct ResidentTick {
+    simulation: Arc<OnceLock<mobs::Simulation>>,
+    columns: Index,
+    pathfind: Option<events::PathfindEvents>,
+}
+
+thread_local! {
+    static RESIDENT_TICK: std::cell::RefCell<Option<ResidentTick>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct ResidentTickScope(Option<ResidentTick>);
+
+impl Drop for ResidentTickScope {
+    fn drop(&mut self) {
+        RESIDENT_TICK.set(self.0.take());
+    }
+}
+
+impl ResidentTick {
+    fn chunk(&self, pos: ChunkPos) -> Option<Arc<ChunkData>> {
+        let column = self.columns.lock().unwrap().get(&pos)?.upgrade()?;
+        let chunk = column.read().unwrap().clone();
+        Some(chunk)
+    }
+}
+
+impl WorldAccess {
+    pub(crate) fn wither_rose_contact(mob: &mut crate::mobs::Mob) -> io::Result<()> {
+        let Some(tick) = RESIDENT_TICK.with_borrow(Clone::clone) else {
+            return Ok(());
+        };
+        let Some(sim) = tick.simulation.get() else {
+            return Ok(());
+        };
+        mob.apply_wither_rose(sim.difficulty(), |mob, effect| {
+            sim.mob_effect_override(mob, crate::effects::Kind::Wither, Some(effect), || {
+                tick.chunk(mob.pose.chunk())
+            })
+        })
+    }
+
+    pub(crate) fn pathfind_allowed(
+        entity: i32,
+        source: &events::HitMob,
+        pos @ [x, _, z]: [i32; 3],
+        target: Option<i32>,
+    ) -> bool {
+        let Some(tick) = RESIDENT_TICK.with_borrow(Clone::clone) else {
+            return true;
+        };
+        let Some(sim) = tick.simulation.get() else {
+            return false;
+        };
+        let Some(owner) = sim.owner.upgrade() else {
+            return false;
+        };
+        let origin = source.pose.chunk();
+        let goal = ChunkPos::new(x >> 4, z >> 4);
+        let edges = sim.border.at(sim.clock.game_time()).edges(sim.border.limit);
+        if !owner.owns(origin)
+            || !owner.owns(goal)
+            || f64::from(x) + 1. <= edges[0][0]
+            || f64::from(x) >= edges[0][1]
+            || f64::from(z) + 1. <= edges[1][0]
+            || f64::from(z) >= edges[1][1]
+        {
+            return false;
+        }
+        let Some(handler) = &tick.pathfind else {
+            return true;
+        };
+        let Some(chunk) = tick.chunk(origin) else {
+            return false;
+        };
+        let mut chunks = HashMap::from([(origin, chunk)]);
+        if goal != origin {
+            let Some(chunk) = tick.chunk(goal) else {
+                return false;
+            };
+            chunks.insert(goal, chunk);
+        }
+        handler(events::PathfindEvent {
+            entity,
+            source: source.clone(),
+            pos,
+            target,
+            owner,
+            chunks,
+        })
+    }
+}
+
 thread_local! {
     static SULFUR_SWALLOW: std::cell::RefCell<Option<SulfurSwallow>> = const { std::cell::RefCell::new(None) };
 }
@@ -2674,6 +2768,11 @@ impl World {
         let deferred_signs = sign_seams.clone();
         let index = Index::default();
         let published = index.clone();
+        let resident_tick = ResidentTick {
+            simulation: residents.clone(),
+            columns: index.clone(),
+            pathfind: settings.pathfind_events.clone(),
+        };
         let executor = Executor::start_with_tuning(
             scheduler,
             NonZeroUsize::new(3).unwrap(),
@@ -2857,7 +2956,11 @@ impl World {
                         .and_then(|()| mobs.tick_eyes(chunks, live, ground))
                         .and_then(|()| mobs.tick_fangs(chunks, live, ground))
                         .inspect(|_| crate::scheduler::trace::mark("projectiles"))
-                        .and_then(|()| mobs.tick(chunks, live, ground, flows.get()))
+                        .and_then(|()| {
+                            let _scope =
+                                ResidentTickScope(RESIDENT_TICK.replace(Some(resident_tick.clone())));
+                            mobs.tick(chunks, live, ground, flows.get())
+                        })
                         .inspect(|_| crate::scheduler::trace::mark("boats"))
                         .and_then(|()| mobs.tick_frames(chunks, live, ground))
                         .and_then(|()| mobs.tick_cushions(chunks, live, ground))

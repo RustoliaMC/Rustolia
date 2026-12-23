@@ -102,3 +102,21 @@ pub(super) fn provider(callback: Dispatch) -> TargetEvents {
         .then_some(Some(id))
     })
 }
+
+pub(super) fn pathfind(callback: Dispatch) -> rustolia::play::PathfindEvents {
+    Arc::new(move |event| {
+        let dispatch = || {
+            let live = live_access()?;
+            let dimension = live.world_index(&event.owner)?;
+            let frame = Frame::in_world(&live, dimension, &event.owner, event.chunks)?;
+            let mut data = Vec::new();
+            data.extend(event.pos.into_iter().flat_map(i32::to_be_bytes));
+            data.extend(event.target.unwrap_or(-1).to_be_bytes());
+            data.extend(event.entity.to_be_bytes());
+            let source = event.source;
+            write_mob(&live, &mut data, source.uuid, source.kind, source.pose, source.health)?;
+            frame.event_reply(&live.players, callback, -1, 275, data)
+        };
+        dispatch().as_deref() == Some("allow")
+    })
+}

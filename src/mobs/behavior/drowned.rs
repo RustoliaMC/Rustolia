@@ -123,19 +123,30 @@ impl Mob {
         } else {
             0
         };
-        let goal = target.pos.map(|n| n.floor() as i32);
+        let candidate = target.pos.map(|n| n.floor() as i32);
         if distance_sq(self.pose.pos, target.pos) <= 100. && brain.drowned.visible_ticks >= 5 {
             brain.path.clear();
             brain.target = None;
             brain.repath_delay = 0;
         } else if brain.repath_delay <= 0
             && (brain.path.is_empty()
-                || brain.target.map(|p| p.map(|n| n.floor() as i32)) != Some(goal))
+                || brain.target.map(|p| p.map(|n| n.floor() as i32)) != Some(candidate))
         {
-            let start = self.pose.pos.map(|n| n.floor() as i32);
-            brain.path = terrain.path(start, goal);
-            brain.target = Some(target.pos);
-            brain.cooldown = 100;
+            let start = terrain.node_at(self.pose.pos);
+            if let Some(path) = terrain.path_to(
+                start,
+                terrain.node_at(target.pos),
+                candidate,
+                0,
+                Some(target.id),
+            ) {
+                brain.path = path;
+                brain.target = Some(target.pos);
+                brain.cooldown = 100;
+            } else {
+                brain.path.clear();
+                brain.target = None;
+            }
             brain.repath_delay = 5;
         } else {
             brain.repath_delay = (brain.repath_delay - 1).max(0);

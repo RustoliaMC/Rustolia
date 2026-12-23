@@ -141,13 +141,13 @@ impl Breeze {
         };
         let target = self.select(mob, terrain, targets);
         let pos = mob.pose.pos;
-        let start = cell(pos);
+        let start = terrain.node_at(pos);
         match self.action {
             Action::Slide(left) => {
                 while let Some(&next) = mob.brain.path.last() {
                     let [x, y, z] = terrain.waypoint(next);
                     let (dx, dz) = (x - pos[0], z - pos[2]);
-                    if dx.abs() < 0.45 && dz.abs() < 0.45 && (y - pos[1]).abs() < 1. {
+                    if dx.abs() < 0.45 && dz.abs() < 0.45 && (y - pos[1]).abs() < 0.5 {
                         mob.brain.path.pop();
                         continue;
                     }
@@ -158,8 +158,7 @@ impl Breeze {
                     mob.pose.rotation[0] += turn_delta(mob.pose.rotation[0], heading, 90.);
                     mob.brain.head_yaw += turn_delta(mob.brain.head_yaw, heading, 25.);
                     step.input[1] = 1.;
-                    step.swim_or_jump |=
-                        mob.pose.grounded && y - pos[1] > 0.6 && dx * dx + dz * dz < 1.;
+                    step.swim_or_jump |= mob.pose.grounded && terrain.should_jump(pos, [x, y, z]);
                     self.action = Action::Slide(left - 1);
                     return step;
                 }

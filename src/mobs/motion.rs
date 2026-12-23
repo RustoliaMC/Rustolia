@@ -518,22 +518,28 @@ fn cobweb_drag(weaving: bool) -> [f32; 3] {
     }
 }
 
-fn touches_cobweb(view: &mut View<'_>, bounds: CollisionBox) -> io::Result<bool> {
+fn stuck_drag(view: &mut View<'_>, bounds: CollisionBox, mob: &Mob) -> io::Result<Option<[f32; 3]>> {
+    let cobweb = !mob.kind.spider() && !matches!(mob.kind, Kind::Shulker | Kind::Vex);
+    let berries = super::environment::slowed_by_berries(mob.kind);
+    let mut drag = None;
     let [x0, y0, z0] = bounds.min.map(|v| (v + 1e-5).floor() as i32);
     let [x1, y1, z1] = bounds.max.map(|v| (v - 1e-5).floor() as i32);
     for y in y0..=y1 {
         for z in z0..=z1 {
             for x in x0..=x1 {
-                if view
-                    .at([x, y, z])?
-                    .is_some_and(|(state, _)| state.name == "minecraft:cobweb")
-                {
-                    return Ok(true);
+                match view.at([x, y, z])?.map(|(state, _)| state.name.as_str()) {
+                    Some("minecraft:cobweb") if cobweb => {
+                        return Ok(Some(cobweb_drag(mob.effects.get(Effect::Weaving).is_some())));
+                    }
+                    Some("minecraft:sweet_berry_bush") if berries => {
+                        drag = Some([0.8, 0.75, 0.8]);
+                    }
+                    _ => {}
                 }
             }
         }
     }
-    Ok(false)
+    Ok(drag)
 }
 
 fn move_with_lids(
@@ -545,9 +551,7 @@ fn move_with_lids(
     lids: &[CollisionBox],
 ) -> io::Result<(bool, Option<[i32; 3]>)> {
     const SPAN: f64 = 16.;
-    let step_height = mob
-        .custom_value(Key::Step)
-        .map_or_else(|| mob.default_step(), |n| n as f32);
+    let step_height = mob.effective_step_height();
     // Jump Boost 255 yields 26.02 blocks, multiplied by 1.4285 on a dash.
     let max_rise = if mob.kind.camel() { 38. } else { 27. };
     let mut delta = pose.motion;
@@ -578,13 +582,8 @@ fn move_with_lids(
     // once. The displacement is scaled, but no old impulse survives.
     let drag = if mob.brain.powder_drag {
         Some([0.9f32, 1.5, 0.9])
-    } else if !mob.kind.spider()
-        && !matches!(mob.kind, Kind::Shulker | Kind::Vex)
-        && touches_cobweb(view, bounds)?
-    {
-        Some(cobweb_drag(mob.effects.get(Effect::Weaving).is_some()))
     } else {
-        None
+        stuck_drag(view, bounds, mob)?
     };
     if let Some(drag) = drag {
         for (component, scale) in delta.iter_mut().zip(drag) {
@@ -706,6 +705,13 @@ fn move_with_lids(
         }
     }
     Ok((horizontal, bounced.then_some(contact)))
+}
+
+impl Mob {
+    pub(super) fn effective_step_height(&self) -> f32 {
+        self.custom_value(Key::Step)
+            .map_or_else(|| self.default_step(), |n| n as f32)
+    }
 }
 
 fn free_exit(
@@ -1449,6 +1455,50 @@ fn accumulated_pushes_stop_at_wall_and_unloaded_chunk() {
     assert_eq!(pose.pos[1], 64.);
     assert!(pose.grounded);
     assert_eq!(pose.motion, [0.; 3]);
+}
+
+#[test]
+fn young_berries_scale_mob_displacement_and_leave_bees_and_foxes_free() -> io::Result<()> {
+    let mut registry = crate::registry::terrain_registry(&["minecraft:sweet_berry_bush"]);
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    let bush = registry.default_block_state("minecraft:sweet_berry_bush").unwrap();
+    registry.test_block_property(bush, "age", "0");
+    registry.test_block_shape(air, &[]);
+    registry.test_block_shape(bush, &[]);
+    let block = |x, y, z| Some(if [x, y, z] == [0, 64, 0] { bush } else { air });
+    let mut view = View {
+        registry: &registry,
+        block: &block,
+    };
+    let start = EntityPose {
+        pos: [0.5, 64., 0.5],
+        motion: [0.25, -0.25, 0.125],
+        ..Default::default()
+    };
+    for (kind, scale) in [
+        (Kind::Cow, [0.8f32, 0.75, 0.8]),
+        (Kind::Bee, [1.; 3]),
+        (Kind::Fox, [1.; 3]),
+    ] {
+        let mob = Mob::with_uuid(1, [1; 16], kind, start, false);
+        let mut pose = start;
+        assert!(!move_body(
+            &mut view,
+            mob.body(start.pos),
+            &mut pose,
+            GRAVITY,
+            &mob
+        )?);
+        let expected = std::array::from_fn(|i| {
+            start.pos[i] + start.motion[i] * f64::from(scale[i])
+        });
+        assert_eq!(pose.pos, expected);
+        assert_eq!(
+            pose.motion,
+            if kind == Kind::Cow { [0.; 3] } else { start.motion }
+        );
+    }
+    Ok(())
 }
 
 #[test]

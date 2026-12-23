@@ -960,6 +960,11 @@ final class CommandBridge {
                 line(host.environment(action, rawInput(length), length));
                 return 1;
             }
+            if (action == 275) {
+                if (id != -1 || length != 20 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
             if (action == 196) {
                 if (id != -1 || length != 30 + MobSnapshot.LENGTH) return 0;
                 line(host.environment(action, rawInput(length), length));

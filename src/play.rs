@@ -121,6 +121,7 @@ pub use events::{
 };
 pub use events::{NameEntityEvent, NameEntityEvents, NameEntityReply};
 pub use events::{NoteEvent, NoteEvents};
+pub use events::{PathfindEvent, PathfindEvents};
 pub use events::{PhantomEvent, PhantomEvents};
 pub use events::{PickEvent, PickEvents, PickTarget};
 pub use events::{PigZombieAngerEvent, PigZombieAngerEvents};
@@ -383,6 +384,7 @@ pub struct PlaySettings {
     pub grindstone_events: Option<GrindstoneEvents>,
     pub note_events: Option<NoteEvents>,
     pub target_events: Option<TargetEvents>,
+    pub pathfind_events: Option<PathfindEvents>,
     pub crystal_prime_events: Option<CrystalPrimeEvents>,
     pub crafter_events: Option<CrafterEvents>,
     pub flower_pot_events: Option<FlowerPotEvents>,
@@ -685,6 +687,7 @@ impl Default for PlaySettings {
             grindstone_events: None,
             note_events: None,
             target_events: None,
+            pathfind_events: None,
             crystal_prime_events: None,
             crafter_events: None,
             flower_pot_events: None,
@@ -982,6 +985,7 @@ impl PlaySettings {
             grindstone_events: None,
             note_events: None,
             target_events: None,
+            pathfind_events: None,
             crystal_prime_events: None,
             crafter_events: None,
             flower_pot_events: None,

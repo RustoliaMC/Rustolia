@@ -8,6 +8,7 @@ use crate::effects::Kind as Buff;
 use crate::fluids::containers::cauldron_contact;
 use crate::fluids::{FluidKind, Fluids};
 use crate::player_data::Exposure;
+use crate::properties::Difficulty;
 use crate::random::RandomSource;
 use crate::registry::{BlockState, CollisionBox, RegistrySnapshot};
 use std::io;
@@ -59,7 +60,8 @@ struct Contact {
     fire: u8,
     burn_contact: u8,
     cactus: bool,
-    berries: bool,
+    berry_bush: Option<bool>,
+    wither_rose: bool,
 }
 
 impl Contact {
@@ -105,6 +107,7 @@ impl Contact {
                         "minecraft:fire" => contact.fire = contact.fire.max(1),
                         "minecraft:soul_fire" => contact.fire = 2,
                         "minecraft:cactus" => contact.cactus = true,
+                        "minecraft:wither_rose" => contact.wither_rose = true,
                         "minecraft:campfire" | "minecraft:soul_campfire"
                             if state.pairs().any(|p| p == ("lit", "true")) =>
                         {
@@ -151,8 +154,9 @@ impl Contact {
                                 }
                             }
                         }
-                        "minecraft:sweet_berry_bush" => {
-                            contact.berries |= state.pairs().any(|(k, v)| k == "age" && v != "0");
+                        "minecraft:sweet_berry_bush" if slowed_by_berries(kind) => {
+                            let grown = state.pairs().any(|(k, v)| k == "age" && v != "0");
+                            contact.berry_bush = Some(contact.berry_bush.unwrap_or(false) || grown);
                             contact.reset_fall = true;
                         }
                         "minecraft:cobweb"
@@ -253,6 +257,32 @@ impl super::Seat {
 }
 
 impl Mob {
+    pub(crate) fn apply_wither_rose(
+        &mut self,
+        difficulty: Difficulty,
+        approve: impl FnOnce(&Self, crate::effects::Details) -> Option<bool>,
+    ) -> io::Result<()> {
+        if difficulty == Difficulty::Peaceful
+            || self.health <= 0.
+            || self.invulnerable
+            || matches!(self.kind, Kind::Wither | Kind::WitherSkeleton)
+        {
+            return Ok(());
+        }
+        let effect = crate::effects::Details {
+            duration: 40,
+            amplifier: 0,
+            ambient: false,
+            visible: true,
+            icon: true,
+        };
+        if let Some(override_effect) = approve(self, effect) {
+            self.effects
+                .give_with_override(Buff::Wither, effect, Some(override_effect))?;
+        }
+        Ok(())
+    }
+
     fn ignores_fall_distance(&self) -> bool {
         matches!(
             self.kind,
@@ -633,8 +663,11 @@ impl Mob {
         if end.cactus {
             self.hazard(registry, 1., "minecraft:cactus");
         }
-        if end.berries && moving && self.kind != Kind::Fox {
+        if end.berry_bush == Some(true) && moving {
             self.hazard(registry, 1., "minecraft:sweet_berry_bush");
+        }
+        if end.wither_rose {
+            crate::play::WorldAccess::wither_rose_contact(self)?;
         }
         if end.burn_contact > 0 {
             self.hazard(registry, f32::from(end.burn_contact), "minecraft:campfire");
@@ -696,6 +729,98 @@ impl Mob {
         }
         Ok(())
     }
+}
+
+pub(super) fn slowed_by_berries(kind: Kind) -> bool {
+    !matches!(kind, Kind::Bee | Kind::Fox)
+}
+
+#[test]
+fn wither_rose_requires_contact_difficulty_and_owner_approval() -> io::Result<()> {
+    let pose = EntityPose {
+        pos: [0.5, 64., 0.5],
+        ..Default::default()
+    };
+    let mut cow = Mob::with_uuid(1, [1; 16], Kind::Cow, pose, false);
+    let registry = crate::registry::terrain_registry(&["minecraft:wither_rose"]);
+    let rose = registry.default_block_state("minecraft:wither_rose").unwrap();
+    let block = |x, y, z| ([x, y, z] == [0, 64, 0]).then_some(rose);
+    let mut view = Blocks {
+        registry: &registry,
+        block: &block as &dyn Fn(i32, i32, i32) -> Option<u32>,
+    };
+    assert!(
+        Contact::sample(&mut view, cow.body(pose.pos), cow.eyes(), Kind::Cow, None)?.wither_rose
+    );
+    let away = [2.5, 64., 0.5];
+    assert!(
+        !Contact::sample(&mut view, cow.body(away), away, Kind::Cow, None)?.wither_rose
+    );
+    cow.apply_wither_rose(Difficulty::Peaceful, |_, _| unreachable!())?;
+    cow.invulnerable = true;
+    cow.apply_wither_rose(Difficulty::Hard, |_, _| unreachable!())?;
+    cow.invulnerable = false;
+    let mut immune = Mob::with_uuid(2, [2; 16], Kind::WitherSkeleton, pose, false);
+    immune.apply_wither_rose(Difficulty::Hard, |_, _| unreachable!())?;
+    assert!(immune.effects.get(Buff::Wither).is_none());
+
+    cow.apply_wither_rose(Difficulty::Normal, |actor, effect| {
+        assert_eq!(actor.id, 1);
+        assert_eq!((effect.duration, effect.amplifier), (40, 0));
+        None
+    })?;
+    assert!(cow.effects.get(Buff::Wither).is_none());
+    cow.apply_wither_rose(Difficulty::Normal, |_, _| Some(true))?;
+    assert_eq!(cow.effects.get(Buff::Wither).unwrap().current().duration, 40);
+
+    cow.tick_effects(&registry);
+    cow.apply_wither_rose(Difficulty::Normal, |_, _| Some(false))?;
+    assert_eq!(cow.effects.get(Buff::Wither).unwrap().current().duration, 39);
+    cow.apply_wither_rose(Difficulty::Normal, |_, _| Some(true))?;
+    assert_eq!(cow.effects.get(Buff::Wither).unwrap().current().duration, 40);
+    Ok(())
+}
+
+#[test]
+fn berry_contact_resets_fall_at_every_age_and_damages_only_moving_nonexempt_mobs() -> io::Result<()> {
+    let registry = crate::registry::terrain_registry(&["minecraft:sweet_berry_bush"]);
+    let bush = registry.default_block_state("minecraft:sweet_berry_bush").unwrap();
+    let block = |x, y, z| ([x, y, z] == [0, 64, 0]).then_some(bush);
+    let pose = EntityPose {
+        pos: [0.5, 64., 0.5],
+        ..Default::default()
+    };
+    for age in ["0", "2"] {
+        let registry = {
+            let mut fixture = registry.clone();
+            fixture.test_block_property(bush, "age", age);
+            fixture
+        };
+        for kind in [Kind::Cow, Kind::Bee, Kind::Fox] {
+            for motion in [0., 0.002, 0.004] {
+                let mut mob = Mob::with_uuid(1, [1; 16], kind, pose, false);
+                mob.fall_distance = 2.;
+                let old = mob.clone();
+                mob.pose.pos[0] += motion;
+                mob.environment(&registry, None, &block, &old, |_, _, _| unreachable!())?;
+                let damage = if kind == Kind::Cow && age == "2" && motion > 0.003 {
+                    1.
+                } else {
+                    0.
+                };
+                assert_eq!(
+                    mob.health,
+                    old.health - damage,
+                    "{kind:?}, age {age}, motion {motion}"
+                );
+                assert_eq!(
+                    mob.fall_distance,
+                    if kind == Kind::Fox { 2. } else { 0. }
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]

@@ -955,6 +955,7 @@ fn run_live_session(
             piglin_barter_events: commands.map(villagers::barter),
             enter_hive_events: commands.map(animals::hive),
             target_events: commands.map(targets::provider),
+            pathfind_events: commands.map(targets::pathfind),
             cushion_events: commands.map(cushions::provider),
             decoration_events: commands.map(decorations::provider),
             pick_events: commands.map(picking::provider),

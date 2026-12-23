@@ -695,6 +695,39 @@ final class PaperExtraEvents {
         return event;
     }
 
+    static String pathfind(LiveHost host, byte[] data, int length) {
+        if (!listening(EntityPathfindEvent.getHandlerList())) return "allow";
+        if (MobSnapshot.current.get() != null) return "cancel";
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data, 0, length));
+        try {
+            var level = LiveHost.captured(host);
+            int x = input.readInt(), y = input.readInt(), z = input.readInt();
+            int targetId = input.readInt();
+            if (!host.owns(level.world, x >> 4, z >> 4)) return "cancel";
+            var target = targetId == -1 ? null : level.liveEntity(targetId);
+            if (targetId != -1 && target == null) return "cancel";
+            if (target != null) {
+                var at = target.getLocation();
+                if (at.getWorld() != level.world
+                    || target instanceof Player player && !host.ownsEntity(player)
+                    || !host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) {
+                    return "cancel";
+                }
+            }
+            var source = MobSnapshot.animal(host, input, name -> switch (name) {
+                case "getTarget" -> target instanceof LivingEntity living ? living : null;
+                default -> throw new UnsupportedOperationException(name);
+            });
+            if (source.isDead() || input.isReadable()) return "cancel";
+            MobSnapshot.current.set(source);
+            var event = entityPathfind(host.manager, source, new Location(level.world, x, y, z), target);
+            return event != null && event.isCancelled() ? "cancel" : "allow";
+        } finally {
+            MobSnapshot.current.remove();
+            input.release();
+        }
+    }
+
     static EntityTeleportEndGatewayEvent entityTeleportEndGateway(PluginManager manager, Entity entity,
             Location from, Location to, EndGateway gateway) {
         if (!listening(EntityTeleportEndGatewayEvent.getHandlerList())) return null;
