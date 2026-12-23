@@ -539,13 +539,25 @@ impl Rule {
                 // RepairItemRecipe creates a fresh stack, resetting repair cost.
                 let mut result = Item::new(&a.id, 1).ok()?;
                 result.merge_durability(a, b, registry)?;
-                // Java retains the highest level of every vanilla curse.
-                for name in ["binding_curse", "vanishing_curse"] {
-                    let level = a.enchantment(name).max(b.enchantment(name));
-                    if level != 0 {
-                        result.set_enchantment(name, level, registry).ok()?;
+                let curses = crate::grindstone::Curses::read(registry).ok()?;
+                let mut retained = crate::nbt::Compound::new();
+                for item in [a, b] {
+                    let Some(crate::nbt::Tag::Compound(levels)) =
+                        item.components().get(crate::enchantments::ACTIVE)
+                    else {
+                        continue;
+                    };
+                    for (name, level) in levels.iter() {
+                        let key = name.to_string_lossy();
+                        if curses.contains(registry, &key)
+                            && matches!(level, crate::nbt::Tag::Int(n @ 1..=255) if
+                                !matches!(retained.get(&key), Some(crate::nbt::Tag::Int(old)) if old >= n))
+                        {
+                            retained.insert(name.clone(), level.clone());
+                        }
                     }
                 }
+                result.set_levels(crate::enchantments::ACTIVE, retained);
                 Some(result)
             }
             Self::Star(star) => star.assemble(grid),
@@ -835,4 +847,26 @@ fn return_to_inventory(
     } else {
         Some(item)
     }
+}
+
+#[test]
+fn grid_repair_keeps_the_highest_level_of_an_active_curse() -> io::Result<()> {
+    let registry = crate::grindstone::repair_test_registry(0, 21)?;
+    let mut first = Item::new("diamond_sword", 1)?;
+    first.set_damage(80)?;
+    first.set_enchantment("sharpness", 2, &registry)?;
+    first.set_enchantment("binding_curse", 1, &registry)?;
+    first.set_repair_cost(15)?;
+    let mut second = first.clone();
+    second.set_enchantment("sharpness", 4, &registry)?;
+    for (a, b) in [(first.clone(), second.clone()), (second, first)] {
+        let inputs = [Some(a), Some(b), None, None];
+        let input = Input::read(&inputs, &registry)?;
+        let result = Rule::Repair.assemble(&input, &registry).unwrap();
+        assert_eq!(result.enchantment("sharpness"), 4);
+        assert_eq!(result.enchantment("binding_curse"), 0);
+        assert_eq!(result.damage(), 55);
+        assert_eq!(result.repair_cost(), 0);
+    }
+    Ok(())
 }

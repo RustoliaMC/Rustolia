@@ -85,6 +85,7 @@ impl Limiter {
 struct Allocation {
     limiter: Limiter,
     reserved: usize,
+    active: usize,
 }
 
 impl Allocation {
@@ -92,14 +93,15 @@ impl Allocation {
         Self {
             limiter: Limiter::with_initial(INITIAL_CHUNKS),
             reserved: 0,
+            active: 0,
         }
     }
 
     // A tile cannot be installed in pieces. Save each small allocation
     // for the head request until it covers the actual missing columns.
-    fn reserve(&mut self, n: usize, concurrent: usize, rate: f64) -> bool {
+    fn reserve(&mut self, n: usize, rate: f64) -> bool {
         if self.reserved < n {
-            self.reserved += self.limiter.take((n - self.reserved).min(concurrent), rate);
+            self.reserved += self.limiter.take(n - self.reserved, rate);
         }
         self.reserved >= n
     }
@@ -171,22 +173,25 @@ impl<'a> Permit<'a> {
         // After the initial disk lookup, wait for generation credits
         // before reading again. Never retain file locks across polls.
         let waiting = b.waiting;
-        let ready = b.loads.reserve(count, self.loads, cfg.load_rate)
+        let active = count.min(self.loads);
+        let ready = active <= self.loads.saturating_sub(b.loads.active)
+            && b.loads.reserve(count, cfg.load_rate)
             && waiting.is_none_or(|(center, n)| {
                 !generate
                     || center != self.center
                     || count == 0
-                    || b.generates
-                        .reserve(n.min(count), self.generates, cfg.generate_rate)
+                    || b.generates.reserve(n.min(count), cfg.generate_rate)
             });
         self.limited.set(!ready);
         if !ready {
             return None;
         }
         b.loads.reserved -= count;
+        b.loads.active += active;
         Some(LoadReservation {
             permit: self,
             count,
+            active,
         })
     }
 }
@@ -195,35 +200,54 @@ impl<'a> Permit<'a> {
 pub(in crate::play::world) struct LoadReservation<'permit, 'budget> {
     permit: &'permit Permit<'budget>,
     count: usize,
+    active: usize,
 }
 
-impl LoadReservation<'_, '_> {
-    pub(in crate::play::world) fn admit(mut self, generates: usize) -> bool {
+pub(in crate::play::world) struct Generation<'a> {
+    budget: &'a Budget,
+    active: usize,
+}
+
+impl<'permit, 'budget> LoadReservation<'permit, 'budget> {
+    pub(in crate::play::world) fn admit(mut self, generates: usize) -> Option<Generation<'budget>> {
         let permit = self.permit;
         let mut b = permit.budget.admission.lock().unwrap();
-        if !b.generates.reserve(
-            generates,
-            permit.generates,
-            permit.budget.settings.generate_rate,
-        ) {
+        // A halo can be bigger than the concurrency cap. Activation still
+        // generates it in batches, and holds one batch's capacity between them.
+        let active = generates.min(permit.batch());
+        if active > permit.generates.saturating_sub(b.generates.active)
+            || !b
+                .generates
+                .reserve(generates, permit.budget.settings.generate_rate)
+        {
             b.waiting = Some((permit.center, generates));
             permit.limited.set(true);
-            return false;
+            return None;
         }
         if b.waiting.is_some_and(|(center, _)| center == permit.center) {
             b.waiting = None;
         }
         b.generates.reserved -= generates;
+        b.generates.active += active;
         self.count = 0;
-        true
+        Some(Generation {
+            budget: permit.budget,
+            active,
+        })
     }
 }
 
 impl Drop for LoadReservation<'_, '_> {
     fn drop(&mut self) {
-        if self.count != 0 {
-            self.permit.budget.admission.lock().unwrap().loads.reserved += self.count;
-        }
+        let mut balance = self.permit.budget.admission.lock().unwrap();
+        balance.loads.reserved += self.count;
+        balance.loads.active -= self.active;
+    }
+}
+
+impl Drop for Generation<'_> {
+    fn drop(&mut self) {
+        self.budget.admission.lock().unwrap().generates.active -= self.active;
     }
 }
 
@@ -267,7 +291,7 @@ mod tests {
         for tile in 0..16 {
             let permit = budget.permit(ChunkPos::new(tile * 3, 0), 6);
             assert_eq!(permit.batch(), 8.min(super::super::terrain_batch_size()));
-            assert!(permit.load(8, true).unwrap().admit(8));
+            assert!(permit.load(8, true).unwrap().admit(8).is_some());
         }
         let permit = budget.permit(ChunkPos::new(48, 0), 6);
         assert!(permit.load(8, true).is_none());
@@ -295,7 +319,7 @@ mod tests {
                     let load = permit.load(64, false);
                     ready.wait();
                     finish.wait();
-                    load.unwrap().admit(0)
+                    load.unwrap().admit(0).is_some()
                 }));
             }
             ready.wait();
@@ -324,15 +348,35 @@ mod tests {
         budget.admission.lock().unwrap().generates.limiter.initial = 0;
         let missing = budget.permit(ChunkPos::new(0, 0), 32);
         drop(missing.load(25, true).unwrap());
-        assert!(!missing.load(25, true).unwrap().admit(25));
+        assert!(missing.load(25, true).unwrap().admit(25).is_none());
         assert!(missing.limited.get());
         assert!(missing.load(25, true).is_none());
 
         let saved = budget.permit(ChunkPos::new(3, 0), 32);
-        assert!(saved.load(25, false).unwrap().admit(0));
+        assert!(saved.load(25, false).unwrap().admit(0).is_some());
         let b = budget.admission.lock().unwrap();
         assert_eq!(b.loads.limiter.initial, INITIAL_CHUNKS - 25);
         assert_eq!(b.loads.reserved, 0);
         assert_eq!(b.waiting, Some((missing.center, 25)));
     }
+}
+
+#[test]
+fn concurrent_loads_and_generates_are_independent_across_tile_workers() {
+    let budget = Budget::new(ChunkDelivery {
+        concurrent_loads: 2,
+        concurrent_generates: 1,
+        ..ChunkDelivery::default()
+    });
+    let first = budget.permit(ChunkPos::new(0, 0), 8);
+    let second = budget.permit(ChunkPos::new(3, 0), 8);
+    let third = budget.permit(ChunkPos::new(6, 0), 8);
+    let reading = first.load(25, true).unwrap();
+    assert!(second.load(25, true).is_none());
+    let generating = reading.admit(25).unwrap();
+    assert_eq!(first.batch(), 1);
+    assert!(second.load(25, true).unwrap().admit(25).is_none());
+    assert!(third.load(25, false).unwrap().admit(0).is_some());
+    drop(generating);
+    assert!(second.load(25, true).unwrap().admit(25).is_some());
 }

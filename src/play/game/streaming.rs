@@ -71,26 +71,58 @@ const TILE_PROBE_INTERVAL: Duration = Duration::from_millis(4);
 
 pub(super) fn delivery(settings: &PlaySettings) -> crate::config::ChunkDelivery {
     let mut delivery = settings.chunk_delivery;
-    // The legacy delivery loader normalizes negative rates to 10,000.
-    // The Paper document retains the explicit send setting.
-    let configured_rate = settings.paper.as_ref().and_then(|paper| {
-        paper
-            .global
-            .loaded
-            .document
-            .get(&["chunk-loading-basic", "player-max-chunk-send-rate"])
+    let Some(paper) = &settings.paper else {
+        return delivery;
+    };
+    let document = &paper.global.loaded.document;
+    let defaults = crate::config::ChunkDelivery::default();
+    // Preserve explicit runtime overrides while recovering Paper's original
+    // rates from values normalized by the legacy YAML loader.
+    for (key, base, rate) in [
+        ("player-max-chunk-send-rate", None, &mut delivery.send_rate),
+        (
+            "player-max-chunk-load-rate",
+            Some(defaults.load_rate),
+            &mut delivery.load_rate,
+        ),
+        (
+            "player-max-chunk-generate-rate",
+            Some(defaults.generate_rate),
+            &mut delivery.generate_rate,
+        ),
+    ] {
+        if let Some(configured) = document
+            .get(&["chunk-loading-basic", key])
             .and_then(crate::paper_config_runtime::Node::as_f64)
-    });
-    if let Some(rate) = configured_rate {
-        let normalized = if rate <= 0. {
-            10_000.
-        } else {
-            rate.clamp(1., 10_000.)
-        };
-        if delivery.send_rate != normalized {
-            return delivery;
+            .filter(|rate| rate.is_finite())
+        {
+            let normalized = if configured <= 0. {
+                10_000.
+            } else {
+                configured.clamp(1., 10_000.)
+            };
+            if base == Some(*rate) || *rate == normalized {
+                *rate = configured;
+            }
         }
-        delivery.send_rate = rate;
+    }
+    for (key, limit) in [
+        (
+            "player-max-concurrent-chunk-loads",
+            &mut delivery.concurrent_loads,
+        ),
+        (
+            "player-max-concurrent-chunk-generates",
+            &mut delivery.concurrent_generates,
+        ),
+    ] {
+        if *limit == 0
+            && let Some(configured) = document
+                .get(&["chunk-loading-advanced", key])
+                .and_then(crate::paper_config_runtime::Node::as_i32)
+        {
+            *limit = configured;
+        }
     }
     delivery
 }
@@ -1287,5 +1319,27 @@ fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io
     world.stop_streaming()?;
     drop(slot);
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn paper_chunk_delivery_loads_all_four_admission_settings() -> io::Result<()> {
+    let paper = crate::config::PaperConfig::from_yaml(
+        "_version: 31\nchunk-loading-basic:\n  player-max-chunk-load-rate: 7.5\n  player-max-chunk-generate-rate: 2.25\nchunk-loading-advanced:\n  player-max-concurrent-chunk-loads: 3\n  player-max-concurrent-chunk-generates: 1\n",
+        "",
+        Default::default(),
+        &mut crate::paper_config_runtime::migrations::ServerProperties::new(),
+        None,
+    )?;
+    let settings = PlaySettings {
+        paper: Some(Arc::new(paper)),
+        ..Default::default()
+    };
+    let delivery = delivery(&settings);
+    assert_eq!((delivery.load_rate, delivery.generate_rate), (7.5, 2.25));
+    assert_eq!(
+        (delivery.concurrent_loads, delivery.concurrent_generates),
+        (3, 1)
+    );
     Ok(())
 }

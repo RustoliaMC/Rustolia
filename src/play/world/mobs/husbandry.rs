@@ -43,6 +43,11 @@ pub(in crate::play) struct AnimalUse<'a> {
     pub stack: &'a Item,
 }
 
+pub(super) enum Shearer<'a> {
+    Player(i32, u32),
+    Dispenser([i32; 3], &'a dyn Fn() -> bool),
+}
+
 impl Simulation {
     pub(super) fn regain(&self, chunks: &Chunks, mob: &mut Mob, amount: f64, reason: &'static str) {
         let mut amount = amount;
@@ -103,17 +108,39 @@ impl Simulation {
         );
     }
 
-    fn shear(
+    pub(super) fn ready_to_shear(mob: &Mob) -> bool {
+        mob.health > 0.
+            && match mob.kind {
+                Kind::Sheep | Kind::Mooshroom => !mob.sheared && !mob.baby(),
+                Kind::Bogged | Kind::SnowGolem => !mob.sheared,
+                Kind::CopperGolem => mob.saddle.is_some(),
+                Kind::SulfurCube => !mob.baby() && !mob.sulfur_primed() && mob.mouth.is_some(),
+                _ => false,
+            }
+    }
+
+    pub(super) fn shear(
         &self,
         chunks: &Chunks,
         ground: &ground::Ground,
         mob: &mut Mob,
-        player: i32,
-        hand: u32,
+        shearer: Shearer<'_>,
         tool: Item,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Option<Vec<crate::drops::GroundItem>>> {
         let mut pos = mob.pose.pos;
-        let (stacks, cue) = if mob.kind == Kind::Bogged {
+        let (stacks, cue) = if mob.kind == Kind::CopperGolem {
+            pos[1] += 1.5;
+            (
+                mob.saddle.iter().cloned().collect(),
+                "minecraft:entity.copper_golem.shear",
+            )
+        } else if mob.kind == Kind::SulfurCube {
+            pos[1] += mob.dimensions()[1];
+            (
+                mob.mouth.as_deref().cloned().into_iter().collect(),
+                "minecraft:entity.sulfur_cube.eject",
+            )
+        } else if mob.kind == Kind::Bogged {
             // Bogged.spawnShearedMushrooms drops both rolls at head height.
             let mut random = reward_random()?;
             let mut drops = Vec::with_capacity(2);
@@ -161,10 +188,15 @@ impl Simulation {
         let stacks = if let Some(hook) = &self.shear_entity_events {
             let key = mob.pose.chunk();
             let Some(owner) = self.owner.upgrade().filter(|owner| owner.owns(key)) else {
-                return Ok(false);
+                return Ok(None);
             };
             let chunk = chunks[&key].chunk.read().unwrap().clone();
+            let (player, hand, dispenser) = match shearer {
+                Shearer::Player(id, hand) => (id, hand, None),
+                Shearer::Dispenser(pos, _) => (-1, 0, Some((pos, self.registry.clone()))),
+            };
             let Some(approved) = hook(events::ShearEntityEvent {
+                dispenser,
                 player,
                 hand,
                 tool,
@@ -184,21 +216,36 @@ impl Simulation {
                 chunk,
                 owner,
             }) else {
-                return Ok(false);
+                return Ok(None);
             };
             if approved
                 .iter()
                 .any(|item| crate::drops::stack_limit(item, &self.registry).is_err())
             {
-                return Ok(false);
+                return Ok(None);
             }
             approved
         } else {
             stacks
         };
         let mut drops = ground.prepare(chunks, ground::Source::Mob(pos), stacks)?;
-        self.interaction_sound(cue, mob.pose.pos, None);
+        if matches!(shearer, Shearer::Player(..)) {
+            self.interaction_sound(cue, mob.pose.pos, None);
+        }
         drops.retain(|item| self.carrier_event(chunks, mob, item, true, 0));
+        if let Shearer::Dispenser(_, current) = shearer {
+            if !current() {
+                return Ok(None);
+            }
+            self.sound_at(
+                cue,
+                4,
+                mob.pose.pos,
+                1.,
+                1.,
+                self.sound_seed.lock().unwrap().next_long(),
+            );
+        }
         if mob.kind == Kind::Sheep {
             let mut rng = mob.brain.rng();
             for item in &mut drops {
@@ -206,7 +253,14 @@ impl Simulation {
             }
             mob.brain.random = rng.state().seed;
         }
-        if mob.kind == Kind::Mooshroom {
+        if mob.kind == Kind::CopperGolem {
+            mob.saddle = None;
+        } else if mob.kind == Kind::SulfurCube {
+            let rules = super::sulfur::CubeItems::load(&self.registry)?;
+            mob.mouth = None;
+            mob.sulfur_cube.as_mut().unwrap().pickup_timer = 100;
+            rules.refresh(&self.registry, mob);
+        } else if mob.kind == Kind::Mooshroom {
             mob.kind = Kind::Cow;
             if let Some(extra) = &mut mob.extra_nbt {
                 let extra = Arc::make_mut(extra);
@@ -216,8 +270,7 @@ impl Simulation {
         } else {
             mob.sheared = true;
         }
-        ground.publish(drops);
-        Ok(true)
+        Ok(Some(drops))
     }
 }
 
@@ -818,18 +871,17 @@ impl World {
                     let Some((player, tool)) = shears else {
                         return Ok(None);
                     };
-                    if !sim.shear(
+                    let ground = ground.get().ok_or_else(|| invalid("missing ground store"))?;
+                    let Some(drops) = sim.shear(
                         chunks,
-                        ground
-                            .get()
-                            .ok_or_else(|| invalid("missing ground store"))?,
+                        ground,
                         &mut mob,
-                        player,
-                        request.offhand.into(),
+                        Shearer::Player(player, request.offhand.into()),
                         tool,
-                    )? {
+                    )? else {
                         return Ok(None);
-                    }
+                    };
+                    ground.publish(drops);
                 }
                 (Kind::Sheep, AnimalAction::Dye(color))
                     if !mob.sheared && color < 16 && mob.wool_color != color =>

@@ -341,6 +341,7 @@ impl World {
                 && let Some(hook) = &sim.shear_entity_events
             {
                 let Some(approved) = hook(events::ShearEntityEvent {
+                    dispenser: None,
                     player,
                     hand: offhand.into(),
                     tool: held,

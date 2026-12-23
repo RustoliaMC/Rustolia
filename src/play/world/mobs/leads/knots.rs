@@ -89,7 +89,7 @@ impl Simulation {
         })
     }
 
-    fn known_knot(&self, center: ChunkPos, action: KnotAction) -> Option<LeashKnot> {
+    pub(super) fn known_knot(&self, center: ChunkPos, action: KnotAction) -> Option<LeashKnot> {
         let matches = |knot: &LeashKnot| match action {
             KnotAction::Bind(post) => knot.pos == post,
             KnotAction::Use { entity, .. } | KnotAction::Hit(entity, _) => knot.entity == entity,

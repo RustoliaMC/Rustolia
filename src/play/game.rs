@@ -639,6 +639,7 @@ impl<'a> Session<'a> {
             slot.id,
             world.dimension(),
         );
+        let delivery = streaming::delivery(settings);
         Self {
             conn,
             registry,
@@ -647,8 +648,8 @@ impl<'a> Session<'a> {
             slot,
             view,
             stream,
-            load_budget: Arc::new(world::streaming::Budget::new(settings.chunk_delivery)),
-            delivery: streaming::delivery(settings),
+            load_budget: Arc::new(world::streaming::Budget::new(delivery)),
+            delivery,
             sent_distance: None,
             lights: Default::default(),
             revisions: Default::default(),
@@ -1558,8 +1559,9 @@ impl Prewarm {
                     ChunkPos::new((x.floor() as i32) >> 4, (z.floor() as i32) >> 4)
                 })
         }).unwrap_or_else(|| world.spawn().chunk());
-        let distances = slot.distances_for(world, settings.chunk_delivery.auto_distance);
-        let budget = Arc::new(world::streaming::Budget::new(settings.chunk_delivery));
+        let delivery = streaming::delivery(settings);
+        let distances = slot.distances_for(world, delivery.auto_distance);
+        let budget = Arc::new(world::streaming::Budget::new(delivery));
         let cancel = Arc::new(AtomicBool::new(false));
         let (send, result) = mpsc::channel();
         let handle = Self {

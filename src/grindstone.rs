@@ -9,7 +9,7 @@ use crate::random::RandomSource;
 use crate::registry::RegistrySnapshot;
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     fs::File,
     io::{self, Read},
     path::Path,
@@ -28,7 +28,7 @@ impl Award {
         self.half
     }
     pub fn maximum(self) -> i32 {
-        (self.half * 2 - 1).max(0)
+        self.half.saturating_add((self.half - 1).max(0))
     }
     pub fn sample(self, random: &mut impl RandomSource) -> i32 {
         if self.half == 0 {
@@ -58,13 +58,32 @@ struct Snapshot {
 #[serde(deny_unknown_fields)]
 struct Rule {
     name: String,
-    curse: bool,
+    #[serde(rename = "curse")]
+    _curse: bool,
     costs: Vec<i32>,
 }
 
 #[derive(Debug)]
 pub struct Grindstones {
-    rules: HashMap<String, Rule>,
+    _validated: (),
+}
+
+pub(crate) struct Curses(Vec<u32>);
+
+impl Curses {
+    pub(crate) fn read(registry: &RegistrySnapshot) -> io::Result<Self> {
+        Ok(Self(
+            registry
+                .tag_ids(REGISTRY, "minecraft:curse")?
+                .unwrap_or_default(),
+        ))
+    }
+
+    pub(crate) fn contains(&self, registry: &RegistrySnapshot, name: &str) -> bool {
+        registry
+            .id(REGISTRY, name)
+            .is_some_and(|id| self.0.contains(&id))
+    }
 }
 
 fn has_levels(item: &Item, tag: &str) -> bool {
@@ -104,21 +123,21 @@ impl Grindstones {
             || !(1..=64).contains(&raw.rules.len())
             || registry
                 .entries(REGISTRY)
-                .is_none_or(|v| v.len() != raw.rules.len())
+                .is_none_or(|v| v.len() < raw.rules.len())
         {
             return Err(invalid("incompatible grindstone snapshot"));
         }
-        let mut rules = HashMap::new();
+        let mut rules = HashSet::new();
         for rule in raw.rules {
             if registry.id(REGISTRY, &rule.name).is_none()
                 || rule.costs.len() != 255
                 || rule.costs.iter().any(|&n| !(0..=65535).contains(&n))
-                || rules.insert(rule.name.clone(), rule).is_some()
+                || !rules.insert(rule.name)
             {
                 return Err(invalid("invalid grindstone rule"));
             }
         }
-        Ok(Self { rules })
+        Ok(Self { _validated: () })
     }
 
     pub fn resolve(
@@ -160,27 +179,28 @@ impl Grindstones {
             ACTIVE
         };
         let mut retained = Compound::new();
-        let mut xp = 0;
+        let mut xp = 0i32;
+        let curses = Curses::read(registry)?;
+        let definitions = registry.enchantment_definitions()?;
         for source in std::iter::once(item).chain(other) {
             let Some(Tag::Compound(levels)) = source.components().get(tag) else {
                 continue;
             };
             for (name, level) in levels.iter() {
                 let key = name.to_string_lossy();
-                let rule = self
-                    .rules
-                    .get(&key)
-                    .ok_or_else(|| invalid("unknown grindstone enchantment"))?;
                 let Tag::Int(n @ 1..=255) = level else {
                     return Err(invalid("invalid enchantment level"));
                 };
-                if rule.curse {
+                if curses.contains(registry, &key) {
                     // If both inputs carry a curse, the first level wins.
                     if retained.get(&key).is_none() {
                         retained.insert(name.clone(), level.clone());
                     }
                 } else {
-                    xp += rule.costs[*n as usize - 1];
+                    let definition = definitions
+                        .get(&key)
+                        .ok_or_else(|| invalid("unknown grindstone enchantment"))?;
+                    xp = xp.wrapping_add(definition.min_cost(*n));
                 }
             }
         }
@@ -192,7 +212,100 @@ impl Grindstones {
         result.set_repair_cost(penalty)?;
         Ok(Some(Grind {
             result,
-            experience: Award { half: (xp + 1) / 2 },
+            experience: Award {
+                half: (xp / 2 + xp % 2).max(0),
+            },
         }))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn repair_test_registry(curse: u8, cost: i32) -> io::Result<RegistrySnapshot> {
+    use crate::protocol::put_string;
+
+    let mut registry = crate::registry::terrain_registry(&[]);
+    registry.test_items(&[("minecraft:diamond_sword", 1, 100)]);
+    registry.test_table("minecraft:block", &["minecraft:air"]);
+    registry.test_table("minecraft:menu", &["minecraft:grindstone"]);
+    let names = ["minecraft:sharpness", "minecraft:binding_curse"];
+    registry.test_table(REGISTRY, &names);
+
+    let mut data = Vec::new();
+    put_string(&mut data, REGISTRY);
+    data.push(2);
+    for name in names {
+        put_string(&mut data, name);
+        data.push(1);
+        let cost = Tag::Compound(
+            [
+                ("base", Tag::Int(cost)),
+                ("per_level_above_first", Tag::Int(4)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let definition = Tag::Compound(
+            [
+                ("description", Tag::String("Test enchantment".into())),
+                (
+                    "supported_items",
+                    Tag::String("minecraft:diamond_sword".into()),
+                ),
+                ("weight", Tag::Int(1)),
+                ("max_level", Tag::Int(5)),
+                ("min_cost", cost.clone()),
+                ("max_cost", cost),
+                ("anvil_cost", Tag::Int(1)),
+                ("slots", Tag::List(vec![Tag::String("mainhand".into())])),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        data.extend(crate::nbt::write_network(&definition).map_err(io::Error::other)?);
+    }
+    registry.test_packet(7, data);
+    let mut tags = vec![3];
+    for name in ["minecraft:block", "minecraft:item"] {
+        put_string(&mut tags, name);
+        tags.push(0);
+    }
+    put_string(&mut tags, REGISTRY);
+    tags.push(1);
+    put_string(&mut tags, "minecraft:curse");
+    tags.extend([1, curse]);
+    registry.test_packet(14, tags);
+    Ok(registry)
+}
+
+#[test]
+fn grindstone_uses_active_curse_membership_and_level_cost() -> io::Result<()> {
+    let vanilla = repair_test_registry(1, 1)?;
+    let changed = repair_test_registry(0, 21)?;
+    let snapshot = serde_json::json!({
+        "format": 1,
+        "protocol": vanilla.protocol_version(),
+        "data_version": vanilla.data_version(),
+        "menu_id": 0,
+        "rules": [
+            {"name": "minecraft:sharpness", "curse": false, "costs": vec![1; 255]},
+            {"name": "minecraft:binding_curse", "curse": true, "costs": vec![1; 255]}
+        ]
+    });
+    let rules = Grindstones::from_bytes(snapshot.to_string().as_bytes(), &vanilla)?;
+    let mut tool = Item::new("diamond_sword", 1)?;
+    tool.set_enchantment("sharpness", 3, &vanilla)?;
+    tool.set_enchantment("binding_curse", 2, &vanilla)?;
+
+    let original = rules.resolve(Some(&tool), None, &vanilla)?.unwrap();
+    assert_eq!(original.result.enchantment("binding_curse"), 2);
+    assert_eq!(original.experience.minimum(), 5);
+    let updated = rules.resolve(Some(&tool), None, &changed)?.unwrap();
+    assert_eq!(updated.result.enchantment("sharpness"), 3);
+    assert_eq!(updated.result.enchantment("binding_curse"), 0);
+    assert_eq!(updated.result.repair_cost(), 1);
+    assert_eq!(
+        (updated.experience.minimum(), updated.experience.maximum()),
+        (13, 25)
+    );
+    Ok(())
 }

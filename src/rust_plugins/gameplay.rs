@@ -4308,23 +4308,58 @@ fn install_extra<G: Gameplay>(settings: &mut PlaySettings, session: &Session<G>)
     }));
     let plugins = session.clone();
     let prior = settings.shear_entity_events.take();
-    settings.shear_entity_events = Some(Arc::new(move |event| {
-        if let Some(runtime) = plugins()
-            && let Some(player) = runtime.actor(event.player)
-        {
-            let proposal = Event::PlayerShearEntity(PlayerShearEntityEvent {
-                player,
-                entity: uuid(event.mob.uuid),
-                tool: live_imports::item_snapshot(&event.tool).into(),
-                drops: event
+    settings.shear_entity_events = Some(Arc::new(move |mut event| {
+        if let Some(runtime) = plugins() {
+            let drops = || {
+                event
                     .drops
                     .iter()
                     .map(|d| live_imports::item_snapshot(d).into())
-                    .collect(),
-                cancelled: false,
-            });
-            if runtime.extended(proposal, true).cancelled() {
-                return None;
+                    .collect()
+            };
+            if let Some((pos, registry)) = &event.dispenser {
+                if let Some(world) = runtime.event_world(&event.owner)
+                    && let Event::BlockShearEntity(result) = runtime.extended(
+                        Event::BlockShearEntity(BlockShearEntityEvent {
+                            world,
+                            pos: block_pos(*pos).into(),
+                            entity: uuid(event.mob.uuid),
+                            tool: live_imports::item_snapshot(&event.tool).into(),
+                            drops: drops(),
+                            cancelled: false,
+                        }),
+                        true,
+                    )
+                {
+                    if result.cancelled {
+                        return None;
+                    }
+                    event.drops = result
+                        .drops
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, item)| {
+                            live_imports::slot_item_update(
+                                registry,
+                                event.drops.get(i),
+                                Some(item.into()),
+                            )
+                            .ok()
+                            .flatten()
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                }
+            } else if let Some(player) = runtime.actor(event.player) {
+                let proposal = Event::PlayerShearEntity(PlayerShearEntityEvent {
+                    player,
+                    entity: uuid(event.mob.uuid),
+                    tool: live_imports::item_snapshot(&event.tool).into(),
+                    drops: drops(),
+                    cancelled: false,
+                });
+                if runtime.extended(proposal, true).cancelled() {
+                    return None;
+                }
             }
         }
         if let Some(p) = &prior {

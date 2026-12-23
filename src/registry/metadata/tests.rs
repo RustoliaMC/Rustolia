@@ -213,3 +213,87 @@ fn block_metadata_rejects_truncation_and_invalid_references() {
     bytes[row + 29..row + 33].copy_from_slice(&f32::NAN.to_be_bytes());
     assert!(parse(&bytes).is_err());
 }
+
+impl RegistrySnapshot {
+    pub(crate) fn test_table(&mut self, key: &str, names: &[&str]) {
+        Arc::make_mut(&mut self.tables).insert(
+            key.into(),
+            Table {
+                entries: names.iter().map(|&name| name.into()).collect(),
+                ids: names
+                    .iter()
+                    .enumerate()
+                    .map(|(id, &name)| (name.into(), id as u32))
+                    .collect(),
+            },
+        );
+    }
+
+    pub(crate) fn test_items(&mut self, items: &[(&str, u8, u32)]) {
+        self.test_table(
+            "minecraft:item",
+            &items.iter().map(|item| item.0).collect::<Vec<_>>(),
+        );
+        self.metadata.items = items
+            .iter()
+            .map(|&(_, max_stack_size, max_damage)| ItemMetadata {
+                max_stack_size,
+                max_damage,
+                enabled: true,
+                equipment_slot: None,
+                crafting_remainder: None,
+            })
+            .collect();
+    }
+
+    pub(crate) fn test_block_entity(&mut self, state: u32) {
+        self.metadata.states[state as usize].has_block_entity = true;
+    }
+
+    pub(crate) fn test_block_variant(&mut self, base: u32, property: &str, value: &str) -> u32 {
+        let id = self.blocks.entries.len() as u32;
+        let mut state = self.blocks.entries[base as usize].clone();
+        state.properties.retain(|(key, _)| key != property);
+        state.properties.push((property.into(), value.into()));
+        state.properties.sort_unstable();
+        let family = self.blocks.families.get_mut(&state.name).unwrap();
+        self.blocks.entries.push(state);
+        family.ids.push(id);
+        family.ids.sort_unstable_by(|&a, &b| {
+            self.blocks.entries[a as usize]
+                .properties
+                .cmp(&self.blocks.entries[b as usize].properties)
+        });
+        self.metadata
+            .states
+            .push(self.metadata.states[base as usize].clone());
+        id
+    }
+
+    pub(crate) fn test_water_source(&mut self, state: u32) {
+        let fluid = if let Some(fluid) = self.default_fluid_state("minecraft:water") {
+            fluid
+        } else {
+            let fluid = self.fluids.entries.len() as u32;
+            self.fluids.entries.push(BlockState {
+                name: "minecraft:water".into(),
+                properties: vec![("falling".into(), "false".into())],
+            });
+            self.fluids.families.insert(
+                "minecraft:water".into(),
+                Family {
+                    base: Some(fluid),
+                    ids: vec![fluid],
+                },
+            );
+            fluid
+        };
+        self.metadata.states[state as usize].fluid_state = fluid;
+        self.metadata.states[state as usize].has_fluid = true;
+    }
+
+    pub(crate) fn test_packet(&mut self, id: u32, payload: Vec<u8>) {
+        self.packets
+            .push(crate::registry::ConfigPacket { id, payload });
+    }
+}

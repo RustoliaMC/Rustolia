@@ -1535,6 +1535,7 @@ pub struct CopperSortEvent {
 
 pub type ShearEntityEvents = Arc<dyn Fn(ShearEntityEvent) -> Option<Vec<Item>> + Send + Sync>;
 pub struct ShearEntityEvent {
+    pub dispenser: Option<([i32; 3], Arc<crate::registry::RegistrySnapshot>)>,
     pub player: i32,
     pub hand: u32,
     pub tool: Item,

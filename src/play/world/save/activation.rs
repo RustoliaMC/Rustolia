@@ -127,6 +127,14 @@ impl World {
                 disk.push(pos);
             }
         }
+        let load = if let Some(permit) = permit {
+            let Some(load) = permit.load(disk.len(), generate) else {
+                return Ok(None);
+            };
+            Some(load)
+        } else {
+            None
+        };
         let mut regions = LoadRegions::new();
         // Only native entries imply FULL. Decode Java records during the
         // probe to preserve unfinished columns and external stream protections.
@@ -139,14 +147,6 @@ impl World {
         if cancelled() || self.live.is_stopped() {
             return Ok(None);
         }
-        let load = if let Some(permit) = permit {
-            let Some(load) = permit.load(wanted.len(), generate) else {
-                return Ok(None);
-            };
-            Some(load)
-        } else {
-            None
-        };
         let (stored, mut missing) = if probe.is_empty() {
             if !split_saved {
                 self.save.journal.check()?;
@@ -162,26 +162,6 @@ impl World {
             )?
         };
         prepared.extend(stored);
-        // Empty flat columns also count as generation. Charge no generation
-        // for cached, pending or saved FULL data.
-        if let Some(load) = load {
-            if cancelled()
-                || self.live.is_stopped()
-                || !load.admit(if generate { missing.len() } else { 0 })
-            {
-                return Ok(None);
-            }
-            if generate && self.save.generator.is_none() {
-                prepared.extend(
-                    missing
-                        .drain(..)
-                        .map(|pos| Prepared::stored(storage::flat_chunk(pos), true)),
-                );
-            }
-        }
-        if !generate && !missing.is_empty() {
-            return Ok(None);
-        }
         if !saved.is_empty() {
             let (stored, absent) =
                 self.save
@@ -192,7 +172,30 @@ impl World {
             prepared.extend(stored);
         }
         drop(regions);
+        // Empty flat columns also count as generation. Charge no generation
+        // for cached, pending or saved FULL data.
+        let generation = if let Some(load) = load {
+            if cancelled() || self.live.is_stopped() {
+                return Ok(None);
+            }
+            let Some(generation) = load.admit(if generate { missing.len() } else { 0 }) else {
+                return Ok(None);
+            };
+            if generate && self.save.generator.is_none() {
+                prepared.extend(
+                    missing
+                        .drain(..)
+                        .map(|pos| Prepared::stored(storage::flat_chunk(pos), true)),
+                );
+            }
+            Some(generation)
+        } else {
+            None
+        };
         if !missing.is_empty() {
+            if !generate {
+                return Ok(None);
+            }
             let mut regions = Vec::new();
             for region in wanted.iter().copied().map(RegionPos::from) {
                 if !regions.iter().any(|(key, _, _)| *key == region) {
@@ -211,6 +214,7 @@ impl World {
                 self.save
                     .generate_cached(&mut prepared, group, foreground)?;
             }
+            drop(generation);
             if cancelled() || self.live.is_stopped() {
                 return Ok(None);
             }

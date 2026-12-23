@@ -248,6 +248,13 @@ impl Context<'_> {
                     }
                 }
             }
+            if !dropper && original.id == farming::dispense::SHEARS {
+                // The optional shears behavior never ejects its selected tool.
+                let effects = &chunks[&key].effects;
+                effects.level_event(pos, 1001);
+                effects.level_event_data(pos, 2000, face as u32);
+                return Ok(true);
+            }
             let start = farming::dispense::ejection_position(pos, face);
             let spawn_key = chunk(start.map(|coord| coord.floor() as i32));
             if !live.owns(spawn_key)

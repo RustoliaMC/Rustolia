@@ -9,6 +9,8 @@ use golem::wither::SKULL;
 
 mod brush;
 mod equipment;
+#[cfg(test)]
+pub(in crate::play::world) mod tests;
 pub(in crate::play) use equipment::Wear;
 
 pub(in crate::play::world) fn ejection_position(pos: Pos, face: usize) -> [f64; 3] {
@@ -37,7 +39,7 @@ const WAX: &str = "minecraft:honeycomb";
 const FUEL: &str = "minecraft:glowstone";
 const PUMPKIN: &str = "minecraft:carved_pumpkin";
 const BRUSH: &str = "minecraft:brush";
-const SHEARS: &str = "minecraft:shears";
+pub(in crate::play::world) const SHEARS: &str = "minecraft:shears";
 const FLINT: &str = "minecraft:flint_and_steel";
 const TNT: &str = mobs::tnt::ID;
 const GLASS: &str = "minecraft:glass_bottle";
@@ -128,6 +130,7 @@ enum Use {
     Change(BlockState),
     FillBottle,
     Harvest,
+    ShearEntities,
     Failed,
     Evaporate,
     Replace {
@@ -192,6 +195,7 @@ fn action(sim: &mobs::Simulation, old: &BlockState, stack: &Item) -> Option<Use>
         {
             return Some(Use::Harvest);
         }
+        SHEARS => return Some(Use::ShearEntities),
         GLASS => {
             return Some(
                 if crate::fluids::containers::submerged(&sim.registry, Some(old)).ok()? {
@@ -212,14 +216,15 @@ fn action(sim: &mobs::Simulation, old: &BlockState, stack: &Item) -> Option<Use>
         }
         _ => (),
     }
-    let id = sim.registry.block_id(old)?;
-    let state = sim.registry.block_state(id)?;
-    let meta = sim.registry.block_metadata(id)?;
+    let registry = &sim.registry;
+    let id = registry.block_id(old)?;
+    let state = registry.block_state(id)?;
+    let meta = registry.block_metadata(id)?;
     let props = sim.targeting.as_ref()?.bucket_properties(id)?;
     let air = BlockState::new("minecraft:air");
     let logged = |wet| {
         let state = old
-            .expanded_state(&sim.registry)
+            .expanded_state(registry)
             .unwrap_or_else(|| old.clone())
             .with_property("waterlogged", if wet { "true" } else { "false" });
         if wet
@@ -233,9 +238,6 @@ fn action(sim: &mobs::Simulation, old: &BlockState, stack: &Item) -> Option<Use>
     if item == EMPTY {
         if !props.pickup {
             return Some(Use::Fallback(1));
-        }
-        if meta.has_block_entity && !crate::chunk::Campfire::block(old) {
-            return None;
         }
         let (new, remainder) = match state.name.as_str() {
             "minecraft:water" | "minecraft:lava" if state.pairs().any(|p| p == ("level", "0")) => (
@@ -274,12 +276,10 @@ fn action(sim: &mobs::Simulation, old: &BlockState, stack: &Item) -> Option<Use>
     if item == WATER && sim.dimension.water_evaporates() {
         return Some(Use::Evaporate);
     }
-    if meta.has_block_entity
-        && !(item == WATER && props.container && crate::chunk::Campfire::block(old))
-    {
-        return None;
+    let inside = item == WATER && props.accepts_water && props.container;
+    if meta.has_block_entity && !inside {
+        return Some(Use::Fallback(2));
     }
-    let inside = item == WATER && props.container;
     let (new, sound) = if inside {
         if !props.simple_waterlogged {
             return None;
@@ -312,6 +312,45 @@ fn action(sim: &mobs::Simulation, old: &BlockState, stack: &Item) -> Option<Use>
         sound: Some(sound),
         destroy: !inside && !meta.is_air && !props.liquid,
     })
+}
+
+impl Patch<'_> {
+    fn set_bucket_state(&mut self, pos @ [x, y, z]: Pos, new: BlockState) -> io::Result<bool> {
+        let Some(old) = self.block(pos) else {
+            return Ok(false);
+        };
+        if old.name() != new.name()
+            || !self
+                .registry
+                .chunk_metadata(&old)
+                .is_some_and(|m| m.has_block_entity)
+        {
+            return self.set(pos, new);
+        }
+        let key = cell(pos);
+        if self.writing.contains(&key)
+            || !self.sim.dimension.build_range().contains(&y)
+            || !self
+                .registry
+                .chunk_metadata(&new)
+                .is_some_and(|m| m.has_block_entity)
+        {
+            return Ok(false);
+        }
+        let data = Arc::make_mut(self.terrain.get_mut(&key).unwrap());
+        // A waterlogged state keeps the existing block entity in the column.
+        data.set_block(x, y, z, new.clone())
+            .map_err(io::Error::other)?;
+        self.batch.edits.push(Edit {
+            pos,
+            old,
+            new,
+            revision: data.block_revision(),
+            fire_delay: None,
+            thawed: false,
+        });
+        Ok(true)
+    }
 }
 
 impl Device<'_> {
@@ -433,20 +472,18 @@ impl Device<'_> {
                 || loaded.writing.strong_count() != 0
         };
         let at @ [x, y, z] = offset(self.pos, self.face);
-        let Some(old) = chunks[&cell(at)]
-            .chunk
-            .read()
-            .unwrap()
-            .block(x, y, z)
-            .cloned()
-        else {
-            return Ok(Outcome::Fallback(1));
-        };
         let stack = self.slots[self.slot].as_ref().unwrap();
+        let target = chunks[&cell(at)].chunk.read().unwrap().clone();
+        let old = match target.block(x, y, z).cloned() {
+            Some(state) => state,
+            None if stack.id == SHEARS => BlockState::new("minecraft:air"),
+            None => return Ok(Outcome::Fallback(1)),
+        };
         if stack.id == BRUSH {
             return self.brush(sim, chunks, ground, power, live);
         }
-        if equipment::can_dispense(stack, &sim.registry)
+        if stack.id != SHEARS
+            && equipment::can_dispense(stack, &sim.registry)
             && (!matches!(stack.id.as_str(), PUMPKIN | SKULL) || !sim.registry.is_air(&old))
         {
             return self.equip(sim, chunks, live);
@@ -535,7 +572,9 @@ impl Device<'_> {
             && !matches!(use_item, Use::Failed)
         {
             let mut one = stack.clone();
-            one.count = 1;
+            if one.id != SHEARS {
+                one.count = 1;
+            }
             let event = DispenseEvent {
                 pos: self.pos,
                 chunk: self.source.clone(),
@@ -606,6 +645,7 @@ impl Device<'_> {
         let mut extinguished = None;
         let mut light_event = None;
         let mut remainder = None;
+        let mut shear_entities = matches!(use_item, Use::ShearEntities);
         match use_item {
             // A replacement that cannot be emptied falls back to ejecting
             // the originally selected stack.
@@ -792,15 +832,20 @@ impl Device<'_> {
                     remainder = Some(Item::new("honey_bottle", 1)?);
                     Vec::new()
                 };
-                if !patch.take_honey(at, &old, None, drops)? {
+                if patch.take_honey(at, &old, None, drops)? {
+                    if stack.id == SHEARS {
+                        patch.batch.shearing.push((at, None));
+                    }
+                    batch = patch.finish(chunks)?;
+                } else if stack.id == SHEARS {
+                    shear_entities = true;
+                    sound = None;
+                } else {
                     self.effects(chunks, false);
                     return Ok(Outcome::Handled);
                 }
-                if stack.id == SHEARS {
-                    patch.batch.shearing.push((at, None));
-                }
-                batch = patch.finish(chunks)?;
             }
+            Use::ShearEntities => (),
             Use::FillBottle => {
                 remainder = Some(crate::fluids::containers::water_bottle(&sim.registry)?);
             }
@@ -837,7 +882,9 @@ impl Device<'_> {
                 sound: cue,
                 destroy,
             } => {
-                if flow.is_none() && result != SNOW && *new.name() != "minecraft:powder_snow" {
+                if !Arc::ptr_eq(&chunks[&cell(at)].chunk.read().unwrap(), &target)
+                    || flow.is_none() && result != SNOW && *new.name() != "minecraft:powder_snow"
+                {
                     return Ok(Outcome::Handled);
                 }
                 let mut patch = Patch::new(sim, chunks, ground);
@@ -865,7 +912,7 @@ impl Device<'_> {
                 }
                 same_block = old.name() == new.name();
                 extinguished = liquid::waterlogging_sound(&old, &new);
-                if patch.set(at, new.clone())? {
+                if patch.set_bucket_state(at, new.clone())? {
                     patch.batch.notify_neighbors.push(0);
                 } else if sim.registry.block_id(&old) != sim.registry.block_id(&new) {
                     return Ok(Outcome::Handled);
@@ -881,13 +928,24 @@ impl Device<'_> {
         if selected.id == SHEARS || selected.id == FLINT {
             let limit = crate::menu::metadata(&sim.registry, selected)?.max_damage;
             let damage = precipitation::with_level_random(|rng| {
-                Ok(crate::enchantments::tool_wear(selected, 1, rng))
+                if selected.id == SHEARS {
+                    crate::enchantments::tool_wear_with_registry(selected, 1, &sim.registry, rng)
+                } else {
+                    Ok(crate::enchantments::tool_wear(selected, 1, rng))
+                }
             })?;
             let next = selected.damage().saturating_add(damage);
-            if damage != 0 && next >= limit {
-                slots[self.slot] = None;
-            } else if damage != 0 {
-                selected.set_damage(next)?;
+            if damage != 0 {
+                if next >= limit {
+                    if selected.id == SHEARS && selected.count > 1 {
+                        selected.count -= 1;
+                        selected.set_damage(0)?;
+                    } else {
+                        slots[self.slot] = None;
+                    }
+                } else {
+                    selected.set_damage(next)?;
+                }
             }
         } else {
             selected.count -= 1;
@@ -955,7 +1013,23 @@ impl Device<'_> {
             // The five splashes and bottle sound originate at the dispenser.
             effects::mud_splash(sim, &chunks[&key], self.pos)?;
         }
+        let sheared = if shear_entities {
+            let Some(sheared) = sim.dispense_shears(chunks, ground, self.pos, at, stack, || {
+                Arc::ptr_eq(&chunks[&key].chunk.read().unwrap(), self.source)
+            })?
+            else {
+                self.effects(chunks, false);
+                return Ok(Outcome::Handled);
+            };
+            Some(sheared)
+        } else {
+            None
+        };
         batch.publish(sim, chunks, ground, flow, Some(power))?;
+        if let Some(sheared) = sheared {
+            ground.publish(sheared.drops);
+            power.game_event(chunks, sheared.origin, "minecraft:shear", None);
+        }
         if let Some(cue) = extinguished {
             liquid::waterlogging_feedback(chunks, power, &sim.registry, at, cue);
         }

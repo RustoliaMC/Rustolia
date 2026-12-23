@@ -128,6 +128,13 @@ pub(super) struct Candidate {
     pub(super) mob: Endpoint,
 }
 
+pub(in crate::play::world) struct DispensedShear<'a> {
+    pub(in crate::play::world) origin: Point,
+    pub(in crate::play::world) drops: Vec<GroundItem>,
+    // Keep the coat or leash change and its drops in the same checkpoint.
+    _checkpoint: std::sync::RwLockReadGuard<'a, ()>,
+}
+
 impl Simulation {
     pub(super) fn leash_target(
         &self,
@@ -263,6 +270,159 @@ impl Simulation {
                         .map(Endpoint::boat)
                 })
             })
+    }
+
+    pub(in crate::play::world) fn dispense_shears(
+        &self,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        source: [i32; 3],
+        at: [i32; 3],
+        tool: &Item,
+        current: impl Fn() -> bool,
+    ) -> io::Result<Option<DispensedShear<'_>>> {
+        use crate::play::world::mobs::husbandry::Shearer;
+
+        let Some(owner) = self.owner.upgrade() else {
+            return Ok(None);
+        };
+        let center = ChunkPos::new(at[0] >> 4, at[2] >> 4);
+        let min = at.map(f64::from);
+        let bounds = crate::registry::CollisionBox {
+            min,
+            max: min.map(|v| v + 1.),
+        };
+        let editable = |key| {
+            owner.owns(key)
+                && ground.writable_entities(key)
+                && chunks.get(&key).is_some_and(|c| self.gameplay_editable(c))
+        };
+        let mut targets = Vec::new();
+        {
+            let state = self.state.lock().unwrap();
+            for key in grid(center).filter(|&key| editable(key)) {
+                if let Some(group) = state.by_chunk.get(&key) {
+                    for (index, mob) in group.iter().enumerate() {
+                        let mob = Endpoint::animal(mob);
+                        if mob.health > 0. && bounds.intersects(&mob.body) {
+                            targets.push((mob.target(), Some(Candidate { key, index, mob })));
+                        }
+                    }
+                }
+            }
+        }
+        {
+            let boats = self.boats.lock().unwrap();
+            for key in grid(center).filter(|&key| editable(key)) {
+                if let Some(group) = boats.get(&key) {
+                    for (index, boat) in group.iter().enumerate() {
+                        let mob = Endpoint::boat(boat);
+                        if bounds.intersects(&mob.body) {
+                            targets.push((mob.target(), Some(Candidate { key, index, mob })));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(knot) = self.known_knot(center, KnotAction::Bind(at)) {
+            targets.push((knot.target(), None));
+        }
+        for (id, _, pose, crouching) in self.players.vibration_players() {
+            let [x, y, z] = pose.pos;
+            let body = crate::registry::CollisionBox {
+                min: [x - 0.3, y, z - 0.3],
+                max: [x + 0.3, y + if crouching { 1.5 } else { 1.8 }, z + 0.3],
+            };
+            if bounds.intersects(&body) {
+                targets.push((
+                    Target {
+                        id,
+                        pos: pose.pos,
+                        vulnerable: false,
+                        lures: 0,
+                        tempt_range: 0.,
+                        eye: body.max[1],
+                        body,
+                    },
+                    None,
+                ));
+            }
+        }
+        targets.sort_unstable_by_key(|(target, _)| target.id);
+
+        for (target, candidate) in targets {
+            if !current() {
+                break;
+            }
+            let own = candidate.filter(|c| c.mob.leash_holder().is_some());
+            let links: Edits = own
+                .into_iter()
+                .chain(self.tied_animals(chunks, center, target.id, self::center(&target)))
+                .filter(|c| editable(c.key))
+                .map(|c| (c, None))
+                .collect();
+            if !links.is_empty() {
+                let mut drops = Vec::new();
+                for (c, _) in &links {
+                    drops.extend(lead_drop(chunks, ground, &c.mob)?);
+                }
+                let checkpoint = self.rewards.read().unwrap();
+                if self.commit_links(links) {
+                    self.lead_sound(
+                        "minecraft:item.shears.snip",
+                        target.pos.map(|v| v.floor() + 0.5),
+                        7,
+                    );
+                    return Ok(Some(DispensedShear {
+                        origin: target.pos,
+                        drops,
+                        _checkpoint: checkpoint,
+                    }));
+                }
+                continue;
+            }
+            let Some(c) = candidate.filter(|c| !c.mob.boat) else {
+                continue;
+            };
+            let group = self.state.lock().unwrap().by_chunk.get(&c.key).cloned();
+            let Some(group) = group else { continue };
+            let Some(mut mob) = group
+                .get(c.index)
+                .filter(|mob| {
+                    mob.id == c.mob.id && mob.uuid == c.mob.uuid && Self::ready_to_shear(mob)
+                })
+                .cloned()
+            else {
+                continue;
+            };
+            let current = || {
+                current()
+                    && self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .by_chunk
+                        .get(&c.key)
+                        .is_some_and(|live| Arc::ptr_eq(live, &group))
+            };
+            let checkpoint = self.rewards.read().unwrap();
+            if let Some(drops) = self.shear(
+                chunks,
+                ground,
+                &mut mob,
+                Shearer::Dispenser(source, &current),
+                tool.clone(),
+            )? {
+                let mut state = self.state.lock().unwrap();
+                Arc::make_mut(state.by_chunk.get_mut(&c.key).unwrap())[c.index] = mob;
+                return Ok(Some(DispensedShear {
+                    origin: at.map(|v| f64::from(v) + 0.5),
+                    drops,
+                    _checkpoint: checkpoint,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn gather_leads(
@@ -408,5 +568,120 @@ fn species_and_first_mob_rider_control_leash_eligibility() -> io::Result<()> {
             matches!(kind, Kind::Horse | Kind::ZombieHorse)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn dispenser_shears_skip_vetoed_entities_cut_leashes_and_retain_tool_on_failure() -> io::Result<()>
+{
+    use crate::play::world::farming::dispense::tests::{SOURCE, activate, init, world};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir()?;
+    let (world, executor, _roster, registry) = world(
+        dir.path(),
+        PlaySettings {
+            shear_entity_events: Some(Arc::new({
+                let calls = calls.clone();
+                move |event| {
+                    assert_eq!(event.dispenser.as_ref().unwrap().0, SOURCE);
+                    assert_eq!(event.player, -1);
+                    assert_eq!(event.tool.id, "minecraft:shears");
+                    (calls.fetch_add(1, Ordering::Relaxed) == 1)
+                        .then(|| vec![Item::new("minecraft:emerald", 1).unwrap()])
+                }
+            })),
+            ..Default::default()
+        },
+    )?;
+    let (view, _) = world.watch(CENTER)?;
+    let (mobs, ground, flow, power, live) = (
+        world.mobs.clone(),
+        world.ground.clone(),
+        world.liquid.clone(),
+        world.circuit.clone(),
+        world.live.clone(),
+    );
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let run = |chunks: &mut Chunks| {
+            activate(
+                chunks,
+                sim,
+                ground.get().unwrap(),
+                flow.get().unwrap(),
+                power.get().unwrap(),
+                &live,
+            )
+        };
+        init(chunks, &registry, Item::new("minecraft:shears", 1)?)?;
+        assert_eq!(run(chunks)?.damage(), 0);
+
+        // Its center is outside the target block, but the sheep overlaps it.
+        let new_mob = |kind, pos| {
+            Mob::new(
+                sim.allocate()?,
+                kind,
+                EntityPose {
+                    pos,
+                    ..Default::default()
+                },
+                true,
+            )
+        };
+        let first = new_mob(Kind::Sheep, [40.9, 65., 40.5])?;
+        let second = new_mob(Kind::Sheep, [41.6, 65., 40.5])?;
+        let first_id = first.id;
+        let second_id = second.id;
+        {
+            let mut state = sim.state.lock().unwrap();
+            state.insert(first);
+            state.insert(second);
+        }
+        assert_eq!(run(chunks)?.damage(), 1);
+        {
+            let mut state = sim.state.lock().unwrap();
+            let group = Arc::make_mut(state.by_chunk.get_mut(&CENTER).unwrap());
+            assert!(!group.iter().find(|mob| mob.id == first_id).unwrap().sheared);
+            assert!(
+                group
+                    .iter()
+                    .find(|mob| mob.id == second_id)
+                    .unwrap()
+                    .sheared
+            );
+
+            let holder = group.iter_mut().find(|mob| mob.id == first_id).unwrap();
+            holder.leash = Some(Leash::new([7; 16], Some(42)));
+            let mut follower = new_mob(Kind::Cow, [44.5, 65., 40.5])?;
+            follower.leash = Some(Leash::new(holder.uuid, Some(first_id)));
+            group.push(follower);
+        }
+        assert_eq!(run(chunks)?.damage(), 2);
+        assert!(
+            sim.state.lock().unwrap().by_chunk[&CENTER]
+                .iter()
+                .all(|mob| mob.leash.is_none())
+        );
+        assert_eq!(run(chunks)?.damage(), 2);
+        Ok(())
+    })??;
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    let drops = world.drops(CENTER, 0);
+    let count = |name| {
+        drops
+            .items
+            .values()
+            .filter_map(|drop| drop.item())
+            .filter(|item| item.id == name)
+            .map(|item| usize::from(item.count))
+            .sum::<usize>()
+    };
+    assert_eq!(count("minecraft:emerald"), 1);
+    assert_eq!(count("minecraft:lead"), 2);
+    assert_eq!(count("minecraft:shears"), 0);
+    drop(view);
+    executor.shutdown().unwrap();
     Ok(())
 }
