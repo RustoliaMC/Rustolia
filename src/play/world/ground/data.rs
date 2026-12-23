@@ -253,6 +253,7 @@ impl Ground {
         fields: &Compound,
     ) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
+        let State { items, orbs, slices, .. } = &mut *state;
         if target.kind == "minecraft:item" {
             let mut fields = fields.clone();
             for name in ["Health", "Age", "PickupDelay"] {
@@ -261,9 +262,15 @@ impl Ground {
                 }
             }
             let item = GroundItem::from_nbt(target.id, &fields, registry)?;
-            reload_entry(&mut state.items, key, destination, |old| {
+            reload_entry(items, key, destination, |old| {
                 old.id() == target.id && old.uuid() == target.uuid && !old.is_removed()
-            }, item)
+            }, item, |old, item| {
+                item.pickup_order = if slices::moved(old.pos(), item.pos()) {
+                    slices.enter(item.id(), destination)
+                } else {
+                    old.pickup_order
+                };
+            })
         } else {
             let mut fields = fields.clone();
             for name in ["Health", "Age", "Fire"] {
@@ -272,9 +279,13 @@ impl Ground {
                 }
             }
             let orb = Orb::from_nbt(target.id, &fields)?;
-            reload_entry(&mut state.orbs, key, destination, |old| {
+            reload_entry(orbs, key, destination, |old| {
                 old.id() == target.id && old.uuid() == target.uuid && !old.is_removed()
-            }, orb)
+            }, orb, |old, orb| {
+                if slices::moved(old.pos(), orb.pos()) {
+                    slices.enter(orb.id(), destination);
+                }
+            })
         }
     }
 }
@@ -296,10 +307,12 @@ fn reload_entry<T: Clone>(
     source: ChunkPos,
     destination: ChunkPos,
     matches: impl Fn(&T) -> bool,
-    next: T,
+    mut next: T,
+    update_index: impl FnOnce(&T, &mut T),
 ) -> io::Result<()> {
     let group = groups.get_mut(&source).ok_or_else(|| invalid("No entity was found"))?;
     let index = group.iter().position(matches).ok_or_else(|| invalid("No entity was found"))?;
+    update_index(&group[index], &mut next);
     let group = Arc::make_mut(group);
     if source == destination {
         group[index] = next;

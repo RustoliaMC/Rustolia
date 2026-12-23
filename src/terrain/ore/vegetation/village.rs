@@ -6,11 +6,21 @@ use crate::registry::RegistrySnapshot;
 type Pos = [i32; 3];
 
 impl Grid<'_, '_> {
-    pub(in crate::terrain) fn village_block(&mut self, pos: Pos, id: u32) {
-        self.set(pos, id);
+    pub(in crate::terrain) fn village_block(&mut self, pos: Pos, id: u32) -> u32 {
+        let state = self.write_block(pos, id);
         if let Some((i, j)) = self.index(pos) {
             self.chunks[i].clear_update(j);
         }
+        state
+    }
+
+    pub(in crate::terrain) fn village_spawn(&mut self, entity: &mut crate::nbt::Compound) -> bool {
+        let Some(mut scope) = self.structure_placement.take() else {
+            return true;
+        };
+        let allowed = scope.entity(|pos| self.state_id(pos), entity);
+        self.structure_placement = Some(scope);
+        allowed
     }
 
     pub(in crate::terrain) fn village_feature(

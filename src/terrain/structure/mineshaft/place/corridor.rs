@@ -54,18 +54,20 @@ impl<L: Level> Builder<'_, L> {
                 let at = [1, 0, z - 1 + self.rng.next_bounded(3)];
                 let pos = self.piece.world(at);
                 if self.inside(pos) && self.interior(at) {
-                    self.write(pos, self.palette.spawner, false);
-                    self.writes.entities.insert(
-                        pos,
-                        TemplateBlockEntity {
+                    let state = self.write(pos, self.palette.spawner, false);
+                    if state == self.palette.spawner {
+                        self.writes.entities.insert(
                             pos,
-                            block: "minecraft:spawner".to_owned(),
-                            data: crate::terrain::structure::spawner_nbt(
+                            TemplateBlockEntity {
                                 pos,
-                                "minecraft:cave_spider",
-                            ),
-                        },
-                    );
+                                block: "minecraft:spawner".to_owned(),
+                                data: crate::terrain::structure::spawner_nbt(
+                                    pos,
+                                    "minecraft:cave_spider",
+                                ),
+                            },
+                        );
+                    }
                     placed = true;
                 }
             }
@@ -126,7 +128,7 @@ impl<L: Level> Builder<'_, L> {
             Tag::String("minecraft:chests/abandoned_mineshaft".into()),
         );
         fields.insert("LootTableSeed", Tag::Long(self.rng.next_long()));
-        self.writes.carts.push(fields);
+        self.spawn(fields);
     }
 
     fn support(&mut self, z: i32) {

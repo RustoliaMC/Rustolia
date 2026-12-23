@@ -304,11 +304,14 @@ impl VillageStart<'_> {
                         }
                         id = next;
                     }
-                    grid.village_block(pos, id);
-                    blocks.insert(pos, id);
+                    let placed = grid.village_block(pos, id);
+                    blocks.insert(pos, placed);
                     containers.remove(&pos);
                     if let Some(&loot) = trail.as_ref().and_then(|(_, loot)| loot.get(&i)) {
-                        containers.insert(pos, trail::brushable(pos, loot));
+                        let brushable = trail::brushable(pos, loot);
+                        if registry.block_state(placed).is_some_and(|s| s.name == brushable.block) {
+                            containers.insert(pos, brushable);
+                        }
                     } else if let Some(entity) = shape.containers.get(&i) {
                         let block = registry.block_state(id).unwrap().name.clone();
                         if !registry
@@ -338,19 +341,25 @@ impl VillageStart<'_> {
                                 }
                             }
                         }
-                        containers.insert(pos, TemplateBlockEntity { pos, block, data });
+                        if registry.block_state(placed).is_some_and(|s| s.name == block) {
+                            containers.insert(pos, TemplateBlockEntity { pos, block, data });
+                        }
                     }
                 }
                 if self.direct || self.catalog.family != Family::Trial {
                     liquids.fill_grid(grid, |grid, p, id| {
-                        grid.village_block(p, id);
-                        blocks.insert(p, id);
+                        let placed = grid.village_block(p, id);
+                        blocks.insert(p, placed);
+                        if placed != id {
+                            containers.remove(&p);
+                        }
                         water_ticks.push(p);
                     });
                 }
                 for entity in &shape.entities {
                     if inside(piece.transform(entity.block))
-                        && let Some(request) = resident(entity, piece)
+                        && let Some(mut request) = resident(entity, piece)
+                        && grid.village_spawn(&mut request)
                     {
                         pending_spawns.push(request);
                     }

@@ -237,7 +237,7 @@ fn nanos(epoch: Instant) -> i64 {
 
 struct InFlight {
     deadline: i64,
-    thread: std::thread::ThreadId,
+    thread: Option<std::thread::ThreadId>,
     queue: RegionQueue,
     entities: Entities,
     players: usize,

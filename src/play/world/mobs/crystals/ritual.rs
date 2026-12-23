@@ -84,6 +84,7 @@ impl Simulation {
                 ..Default::default()
             },
         });
+        state.edits[index] = None;
         state.uuids[index] = uuid;
         state.restored |= 1 << index;
         state.destroyed &= !(1 << index);

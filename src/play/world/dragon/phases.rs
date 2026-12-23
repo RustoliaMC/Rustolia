@@ -20,7 +20,12 @@ impl Actor {
             return false;
         }
         let phase = match &self.phase_events {
-            Some(event) => event(self.body, proposed),
+            Some(event) => {
+                let mut tags = crate::auxiliary::EntityTags::read(&self.original);
+                let phase = event(self.body, proposed, &mut tags);
+                tags.write(Arc::make_mut(&mut self.original));
+                phase
+            }
             None => Some(proposed),
         };
         let Some(phase @ 0..=10) = phase else {
@@ -284,7 +289,7 @@ mod tests {
         dragon.phase_ticks = 37;
         dragon.charge = 4;
         let (send, events) = std::sync::mpsc::channel();
-        dragon.phase_events = Some(Arc::new(move |body, proposed| {
+        dragon.phase_events = Some(Arc::new(move |body, proposed, _| {
             send.send((body.id, body.phase, proposed)).unwrap();
             match proposed {
                 1 => None,

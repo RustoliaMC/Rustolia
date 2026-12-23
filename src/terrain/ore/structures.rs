@@ -4,8 +4,8 @@ use super::*;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::TerrainSampler;
 use crate::terrain::structure::{
-    BastionStart, FortressStart, GeneratedStructures, GeneratedTreasure, StructurePlan,
-    StructureProfile, VillageStart,
+    BastionStart, FortressStart, GeneratedStructures, GeneratedTreasure, PlacementScope,
+    StructurePlacement, StructurePlan, StructureProfile, VillageStart,
 };
 use crate::terrain::structure::{
     TemplateKind, TemplateSlice, TempleKind, mineshaft,
@@ -615,7 +615,16 @@ impl StructurePass<'_> {
                     for start in starts {
                         // FeaturePoolElement writes into the same live grid
                         // that the next template's processors will sample.
-                        let slice = start.place_with(self.registry, source, &mut rng, grid)?;
+                        grid.structure_placement = PlacementScope::begin(
+                            self.plan.placement_events,
+                            StructurePlacement::natural(
+                                start.kind.name(), start.source, source, grid.generation_min,
+                                grid.decorator.min_y + grid.decorator.height as i32 - 1,
+                            ),
+                        );
+                        let result = start.place_with(self.registry, source, &mut rng, grid);
+                        grid.structure_placement = None;
+                        let slice = result?;
                         grid.template_ticks(&slice);
                         self.generated.record_template(self.target, slice)?;
                     }

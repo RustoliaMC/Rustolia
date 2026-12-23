@@ -18,6 +18,9 @@ pub(in crate::terrain) mod mineshaft;
 pub(super) mod monument;
 pub use hut::{GeneratedSwampHut, StructureSpawn, SwampHutStart};
 pub(crate) use monument::monument_box;
+mod placement;
+pub use placement::{StructurePlacement, StructurePlacementEvents, StructureRegion, StructureTransformer};
+pub(in crate::terrain) use placement::PlacementScope;
 mod rings;
 pub(crate) use rings::RingSearch;
 mod site;
@@ -286,6 +289,7 @@ pub struct StructurePlan<'a> {
     pub(crate) valid_strongholds: Option<&'a OnceLock<Vec<ChunkPos>>>,
     pub(crate) replay_cache: Option<&'a StructureReplayCache>,
     pub(crate) spawn_events: Option<&'a StructureSpawnEvents>,
+    pub(crate) placement_events: Option<&'a StructurePlacementEvents>,
 }
 
 pub struct StructureCandidate<'a> {
@@ -485,6 +489,7 @@ impl StructureCatalog {
             valid_strongholds: None,
             replay_cache: None,
             spawn_events: None,
+            placement_events: None,
         }
     }
 }

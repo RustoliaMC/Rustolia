@@ -348,7 +348,7 @@ impl Scheduler {
         self.regions
             .owner(chunk)
             .and_then(|id| self.in_flight.get(&id))
-            .is_some_and(|claim| claim.thread == thread::current().id())
+            .is_some_and(|claim| claim.thread == Some(thread::current().id()))
     }
 }
 
@@ -385,7 +385,7 @@ impl TickWorld {
             return world
                 .in_flight
                 .values()
-                .any(|claim| claim.thread == thread::current().id());
+                .any(|claim| claim.thread == Some(thread::current().id()));
         }
         zs.all(|z| {
             xs.clone()
@@ -408,7 +408,28 @@ impl TickWorld {
                 .world
                 .in_flight
                 .values()
-                .any(|claim| claim.thread == thread::current().id())
+                .any(|claim| claim.thread == Some(thread::current().id()))
+    }
+
+    pub(crate) fn reserve_entity_destination(
+        &self,
+        chunk: ChunkPos,
+    ) -> std::io::Result<Option<super::EntityDestination<'_>>> {
+        use std::io::{Error, ErrorKind};
+        let mut batch = self.lock();
+        let world = &batch.world;
+        let id = world.regions.owner(chunk).filter(|_| {
+            world.chunk_state(chunk).is_some_and(|state| !state.unloading && state.status == crate::ticket::FullChunkStatus::EntityTicking)
+        }).ok_or_else(|| Error::other("Entity data position is outside the ticking region"))?;
+        if batch.shutdown_owner() == Some(id) || world.owns(chunk) {
+            return Ok(None);
+        }
+        if batch.stopped || world.regions.state(id) != RegionState::Ready {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let handle = batch.claim_region(id);
+        batch.world.in_flight.get_mut(&id).unwrap().thread = None;
+        Ok(Some(super::EntityDestination { world: self, handle: Some(handle) }))
     }
 
     pub fn chunk_state(&self, chunk: ChunkPos) -> Option<ChunkState> {

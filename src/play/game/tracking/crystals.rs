@@ -1,11 +1,17 @@
-//! EndCrystal has stationary spawn coordinates. Its default synced fields
-//! are an absent beam and a visible base. Only placed crystals hide the base.
+//! Synchronize EndCrystal pose, beam target and base visibility.
 use super::*;
 use crate::drops::wire;
 
 #[derive(Default)]
 pub(in crate::play::game) struct Tracker {
-    known: BTreeMap<i32, ([u8; 16], Option<[i32; 3]>, bool)>,
+    known: BTreeMap<i32, KnownCrystal>,
+}
+
+struct KnownCrystal {
+    uuid: [u8; 16],
+    pose: crate::auxiliary::EntityPose,
+    beam: Option<[i32; 3]>,
+    showing_base: bool,
 }
 
 fn write_beam(data: &mut Vec<u8>, beam: Option<[i32; 3]>) {
@@ -43,26 +49,32 @@ impl Tracker {
                 current.insert(crystal.id, crystal);
             }
         }
-        for (id, _) in self.known.extract_if(.., |id, (uuid, ..)| {
-            current.get(id).is_none_or(|c| c.uuid != *uuid)
+        for (id, _) in self.known.extract_if(.., |id, previous| {
+            current.get(id).is_none_or(|c| c.uuid != previous.uuid)
         }) {
             session
                 .conn
                 .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
         }
         for (id, crystal) in current {
-            if let Some((_, beam, base)) = self.known.get_mut(&id) {
-                if *beam != crystal.beam || *base != crystal.showing_base {
+            if let Some(old) = self.known.get_mut(&id) {
+                if old.pose != crystal.pose {
+                    session.conn.send(
+                        wire::ENTITY_POSITION_SYNC, &wire::position(id, crystal.pose),
+                    )?;
+                }
+                if old.beam != crystal.beam || old.showing_base != crystal.showing_base {
                     let mut data = wire::header(id);
                     write_beam(&mut data, crystal.beam);
-                    if *base != crystal.showing_base {
+                    if old.showing_base != crystal.showing_base {
                         data.extend([9, 8, crystal.showing_base.into()]);
-                        *base = crystal.showing_base;
                     }
                     data.push(0xff);
                     session.conn.send(wire::SET_ENTITY_DATA, &data)?;
-                    *beam = crystal.beam;
                 }
+                old.pose = crystal.pose;
+                old.beam = crystal.beam;
+                old.showing_base = crystal.showing_base;
                 continue;
             }
             let kind = session
@@ -86,8 +98,12 @@ impl Tracker {
                 session.conn.send(wire::SET_ENTITY_DATA, &data)?;
             }
             session.conn.send(0, &[])?;
-            self.known
-                .insert(id, (crystal.uuid, crystal.beam, crystal.showing_base));
+            self.known.insert(id, KnownCrystal {
+                uuid: crystal.uuid,
+                pose: crystal.pose,
+                beam: crystal.beam,
+                showing_base: crystal.showing_base,
+            });
         }
         Ok(())
     }

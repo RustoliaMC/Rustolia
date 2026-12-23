@@ -110,7 +110,7 @@ impl Batch {
         world.in_flight.insert(
             id,
             InFlight {
-                thread: thread::current().id(),
+                thread: Some(thread::current().id()),
                 deadline: handle.schedule.next,
                 entities: Entities::default(),
                 players: handle.entities.players,
@@ -131,6 +131,21 @@ impl Batch {
         }
         let id = self.world.work.first()?;
         Some(Job::Intermediate(self.claim_region(id)))
+    }
+}
+
+/// Keep an idle destination stable while publishing an entity relocation.
+pub(crate) struct EntityDestination<'a> {
+    world: &'a TickWorld,
+    handle: Option<Box<Handle>>,
+}
+
+impl Drop for EntityDestination<'_> {
+    fn drop(&mut self) {
+        let mut batch = self.world.lock();
+        batch.world.release(self.handle.take().unwrap(), None);
+        drop(batch);
+        self.world.changed.notify_all();
     }
 }
 

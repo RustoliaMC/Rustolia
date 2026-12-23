@@ -3,6 +3,7 @@
 use super::*;
 use crate::random::XoroshiroRandomSource;
 use crate::registry::BlockMetadata;
+use crate::terrain::structure::{PlacementScope, StructurePlacement, StructurePlacementEvents};
 use std::collections::BTreeSet;
 
 type Random = WorldgenRandom<XoroshiroRandomSource>;
@@ -96,6 +97,7 @@ pub(in crate::terrain) struct Replay<'a> {
     starts: Vec<Arc<Start>>,
     placed: BTreeSet<(ChunkPos, usize)>,
     seed: i64,
+    events: Option<&'a StructurePlacementEvents>,
 }
 
 impl<'a> StructurePlan<'a> {
@@ -113,6 +115,7 @@ impl<'a> StructurePlan<'a> {
             starts,
             placed: BTreeSet::new(),
             seed: self.seed,
+            events: self.placement_events,
         }))
     }
 }
@@ -148,6 +151,10 @@ impl Replay<'_> {
         rng.set_feature_seed(decoration, starts[0].index, starts[0].step);
         let mut out = out;
         for start in starts {
+            let kind = TemplateKind::Mineshaft { mesa };
+            let mut scope = PlacementScope::begin(
+                self.events, StructurePlacement::natural(kind.name(), start.source, chunk, -64, 319),
+            );
             let mut writes = Writes::default();
             for (i, &piece) in start.pieces.iter().enumerate() {
                 let [x, _, z, x1, _, z1] = piece.bb;
@@ -162,6 +169,7 @@ impl Replay<'_> {
                     palette: &self.catalog.palette[usize::from(mesa)],
                     rng: &mut rng,
                     writes: &mut writes,
+                    scope: scope.as_mut(),
                 };
                 if b.blocked(self.catalog) {
                     continue;
@@ -192,7 +200,7 @@ impl Replay<'_> {
                 slices.push(TemplateSlice {
                     source: start.source,
                     chunk,
-                    kind: TemplateKind::Mineshaft { mesa },
+                    kind,
                     start: start.nbt(|i| self.placed.contains(&(start.source, i))),
                     random_draws: rng.count(),
                     blocks: writes.blocks.into_iter().collect(),
@@ -222,6 +230,7 @@ struct Builder<'a, L> {
     palette: &'a Palette,
     rng: &'a mut Random,
     writes: &'a mut Writes,
+    scope: Option<&'a mut PlacementScope>,
 }
 
 impl<L: Level> Builder<'_, L> {
@@ -287,10 +296,23 @@ impl<L: Level> Builder<'_, L> {
         }
         false
     }
-    fn write(&mut self, p: Pos, id: u32, post: bool) {
-        self.level.write(p, id, post);
-        self.writes.blocks.insert(p, id);
+    fn write(&mut self, p: Pos, id: u32, post: bool) -> u32 {
+        let state = self.scope.as_mut().map_or(id, |scope| {
+            let transformed = scope.block(|pos| self.level.read(pos), p, id);
+            self.registry.block_state(transformed).map_or(id, |_| transformed)
+        });
+        self.level.write(p, state, post);
+        self.writes.blocks.insert(p, state);
         self.writes.entities.remove(&p);
+        state
+    }
+
+    fn spawn(&mut self, mut entity: Compound) {
+        if self.scope.as_mut().is_none_or(|scope| {
+            scope.entity(|pos| self.level.read(pos), &mut entity)
+        }) {
+            self.writes.carts.push(entity);
+        }
     }
     fn place(&mut self, local: Pos, id: u32) {
         let p = self.piece.world(local);
@@ -369,3 +391,92 @@ impl<L: Level> Builder<'_, L> {
     }
 }
 mod corridor;
+
+#[cfg(test)]
+#[test]
+fn mineshaft_transformers_see_prior_writes_and_filter_spawns_in_scope() -> io::Result<()> {
+    use crate::terrain::structure::{StructureRegion, StructureTransformer};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct TestLevel(BTreeMap<Pos, u32>);
+
+    impl Level for TestLevel {
+        fn read(&self, pos: Pos) -> u32 { self.0.get(&pos).copied().unwrap_or(0) }
+        fn write(&mut self, pos: Pos, state: u32, _: bool) { self.0.insert(pos, state); }
+        fn biome_id(&self, _: Pos) -> u32 { 0 }
+        fn ocean_floor_y(&mut self, _: i32, _: i32) -> i32 { 63 }
+    }
+
+    struct Transformer {
+        pos: Pos,
+        stone: u32,
+        gold: u32,
+        done: Arc<AtomicBool>,
+    }
+
+    impl StructureTransformer for Transformer {
+        fn block(&mut self, region: &StructureRegion<'_>, pos: Pos, state: u32) -> u32 {
+            assert_eq!(pos, self.pos);
+            assert_eq!(region.block([32, 50, 0]), None);
+            if state == self.stone {
+                assert_eq!(region.block(pos), Some(0));
+                self.gold
+            } else {
+                assert_eq!(region.block(pos), Some(self.gold));
+                state
+            }
+        }
+
+        fn entity(&mut self, region: &StructureRegion<'_>, entity: &mut Compound) -> bool {
+            assert_eq!(entity.get("id"), Some(&Tag::String("minecraft:chest_minecart".into())));
+            assert_eq!(region.block(self.pos), Some(0));
+            false
+        }
+    }
+
+    impl Drop for Transformer {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let palette = Palette::load(&registry, false)?;
+    let chunk = ChunkPos::new(0, 0);
+    let piece = Graph::build(0, chunk).pieces[0];
+    let pos = [piece.bb[0], piece.bb[1] + 1, piece.bb[2]];
+    let stone = registry.default_block_state("minecraft:stone").unwrap();
+    let gold = registry.default_block_state("minecraft:gold_block").unwrap();
+    let placement = StructurePlacement::natural(NORMAL, chunk, chunk, -64, 319);
+    let done = Arc::new(AtomicBool::new(false));
+    let events: StructurePlacementEvents = Arc::new({
+        let done = done.clone();
+        move |event| {
+            assert_eq!(event.structure, "minecraft:mineshaft");
+            assert_eq!(event.bounds, [0, -63, 0, 15, 319, 15]);
+            Some(Box::new(Transformer { pos, stone, gold, done: done.clone() }))
+        }
+    });
+    let mut level = TestLevel::default();
+    let mut writes = Writes::default();
+    {
+        let mut scope = PlacementScope::begin(Some(&events), placement);
+        let mut rng = Random::new(XoroshiroRandomSource::new(0));
+        let mut builder = Builder {
+            level: &mut level, registry: &registry, chunk, piece, palette: &palette,
+            rng: &mut rng, writes: &mut writes, scope: scope.as_mut(),
+        };
+        assert_eq!(builder.write(pos, stone, false), gold);
+        assert_eq!(builder.level.read(pos), gold);
+        assert_eq!(builder.write(pos, 0, false), 0);
+        let mut cart = Compound::new();
+        cart.insert("id", Tag::String("minecraft:chest_minecart".into()));
+        builder.spawn(cart);
+        assert!(builder.writes.carts.is_empty());
+        assert!(!done.load(Ordering::Relaxed));
+    }
+    assert!(done.load(Ordering::Relaxed));
+    assert_eq!(level.read(pos), 0);
+    Ok(())
+}

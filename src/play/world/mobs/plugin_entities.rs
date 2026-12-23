@@ -811,7 +811,7 @@ impl WorldAccess {
         id: i32,
         hash: i32,
         replacement: Option<crate::nbt::Compound>,
-        in_callback: bool,
+        _in_callback: bool,
     ) -> Result<crate::nbt::Compound, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
 
@@ -904,43 +904,16 @@ impl WorldAccess {
         {
             return encode(&tags?);
         }
-        // Compact residents share the UUID overlay used by /tag and Java
-        // save records. Generated spikes and dragons have separate indexes.
-        let (key, uuid) = if let Some(actor) = post.or_else(|| sim.plugin_tag_object(id)) {
-            actor
-        } else {
-            if in_callback {
-                return Err(Unavailable);
-            }
-            if let Some(crystal) = sim.spike_crystals().into_iter().find(|c| c.id == id) {
-                (crystal.pose.chunk(), crystal.uuid)
-            } else {
-                let dragon = sim.dragon.upgrade().ok_or(Unavailable)?;
-                let key = dragon.command_owner(id).ok_or(Unavailable)?;
-                if next.is_some() && !self.live.owns(key) {
-                    return Err(WrongOwner);
-                }
-                let body = dragon
-                    .bodies()
-                    .into_iter()
-                    .find(|body| matches(body.id, body.uuid))
-                    .ok_or(Unavailable)?;
-                let mut actor = None;
-                crate::commands::data::Selector::Uuid(body.uuid).consider(
-                    &mut actor,
-                    [0.; 3],
-                    body.pose.pos,
-                    id,
-                    body.uuid,
-                    "minecraft:ender_dragon",
-                    None,
-                );
-                let data = dragon
-                    .command_record(actor.ok_or(Unavailable)?, next.as_ref())
-                    .map_err(|_| Unavailable)?;
-                return encode(&EntityTags::read(&data));
-            }
-        };
+        // Generated crystals and dragons keep tags with their own save records.
+        if let Some(tags) = sim.spike_tags(&self.live, id, hash, next.as_ref()) {
+            return encode(&tags?);
+        }
+        if let Some(tags) = sim.dragon.upgrade()
+            .and_then(|dragon| dragon.plugin_tags(&self.live, id, hash, next.as_ref()))
+        {
+            return encode(&tags?);
+        }
+        let (key, uuid) = post.or_else(|| sim.plugin_tag_object(id)).ok_or(Unavailable)?;
         if !matches(id, uuid) {
             return Err(Unavailable);
         }

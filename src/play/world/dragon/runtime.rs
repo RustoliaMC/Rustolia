@@ -1,9 +1,10 @@
 use super::*;
+use crate::auxiliary::{EntityTags, EventData};
 use crate::experience::OrbOrigin;
 use std::cell::RefCell;
 use std::sync::atomic::AtomicUsize;
 
-pub(super) type PhaseHook = Arc<dyn Fn(Dragon, i32) -> Option<i32> + Send + Sync>;
+pub(super) type PhaseHook = Arc<dyn Fn(Dragon, i32, &mut EntityTags) -> Option<i32> + Send + Sync>;
 
 type Handle = Arc<Mutex<Option<Actor>>>;
 const DRAGON_RECOVERY_TICKS: usize = 1_200;
@@ -11,10 +12,10 @@ const DRAGON_RECOVERY_TICKS: usize = 1_200;
 thread_local! {
     // Entity queries made by a listener see the current phase without
     // reacquiring the actor lock held by the transition.
-    static PHASE_SNAPSHOT: RefCell<Option<(Weak<Runtime>, Dragon)>> = const { RefCell::new(None) };
+    static PHASE_SNAPSHOT: RefCell<Option<(Weak<Runtime>, Dragon, ChunkPos, EntityTags)>> = const { RefCell::new(None) };
 }
 
-struct PhaseSnapshot(Option<(Weak<Runtime>, Dragon)>);
+struct PhaseSnapshot(Option<(Weak<Runtime>, Dragon, ChunkPos, EntityTags)>);
 
 impl Drop for PhaseSnapshot {
     fn drop(&mut self) {
@@ -56,7 +57,7 @@ impl World {
             let _ = self
                 .dragon
                 .phase_events
-                .set(Arc::new(move |dragon, proposed| {
+                .set(Arc::new(move |dragon, proposed, tags| {
                     let Some(owner) = owner.upgrade() else {
                         return Some(proposed);
                     };
@@ -73,9 +74,10 @@ impl World {
                         return Some(proposed);
                     };
                     let chunk = published.read().unwrap().clone();
-                    let _snapshot =
-                        PhaseSnapshot(PHASE_SNAPSHOT.replace(Some((runtime.clone(), dragon))));
-                    events(crate::play::DragonPhaseChange {
+                    let _snapshot = PhaseSnapshot(PHASE_SNAPSHOT.replace(Some((
+                        runtime.clone(), dragon, key, tags.clone(),
+                    ))));
+                    let result = events(crate::play::DragonPhaseChange {
                         id: dragon.id,
                         dragon: crate::play::HitMob {
                             uuid: dragon.uuid,
@@ -87,7 +89,11 @@ impl World {
                         proposed,
                         owner,
                         chunk,
-                    })
+                    });
+                    PHASE_SNAPSHOT.with_borrow(|snapshot| {
+                        tags.clone_from(&snapshot.as_ref().unwrap().3);
+                    });
+                    result
                 }));
         }
     }
@@ -508,6 +514,48 @@ impl Runtime {
         self.locate(id).map(|(key, _)| key)
     }
 
+    pub(in crate::play::world) fn plugin_tags(
+        &self,
+        live: &TickWorld,
+        id: i32,
+        hash: i32,
+        replacement: Option<&EntityTags>,
+    ) -> Option<Result<EntityTags, PluginBlockError>> {
+        let matches = |body: Dragon| {
+            body.health > 0. && id == body.id && EventData::key(id, body.uuid).1 == hash
+        };
+        if let Some(result) = PHASE_SNAPSHOT.with_borrow_mut(|snapshot| {
+            let (runtime, body, owner, tags) = snapshot.as_mut()?;
+            if !std::ptr::eq(runtime.as_ptr(), self) || !matches(*body) {
+                return None;
+            }
+            if let Some(next) = replacement {
+                if !live.owns(*owner) {
+                    return Some(Err(PluginBlockError::WrongOwner));
+                }
+                tags.clone_from(next);
+            }
+            Some(Ok(tags.clone()))
+        }) {
+            return Some(result);
+        }
+        let visit = |handle: &Handle, fight: bool| {
+            let mut guard = handle.try_lock().ok()?;
+            let actor = guard.as_mut().filter(|actor| matches(actor.body))?;
+            if let Some(tags) = replacement {
+                let owner = if fight { CENTER } else { actor.body.pose.chunk() };
+                if !live.owns(owner) {
+                    return Some(Err(PluginBlockError::WrongOwner));
+                }
+                tags.write(Arc::make_mut(&mut actor.original));
+            }
+            Some(Ok(EntityTags::read(&actor.original)))
+        };
+        visit(&self.actor, true).or_else(|| {
+            visit(self.independent.try_lock().ok()?.get(&id)?, false)
+        })
+    }
+
     pub(in crate::play::world) fn command_record(
         &self,
         target: crate::commands::data::Candidate,
@@ -559,7 +607,9 @@ impl Runtime {
         } else {
             None
         };
+        EntityTags::read(&loaded.original).write(Arc::make_mut(&mut actor.original));
         actor.change(proposed);
+        EntityTags::read(&actor.original).write(Arc::make_mut(&mut loaded.original));
         let mut pose = raw_pose
             .filter(|_| actor.body.phase != 10)
             .unwrap_or(loaded.body.pose);
@@ -680,7 +730,7 @@ impl Runtime {
 
     pub(in crate::play::world) fn active_dragon(&self) -> Option<Dragon> {
         let snapshot = PHASE_SNAPSHOT.with_borrow(|snapshot| {
-            let (runtime, dragon) = snapshot.as_ref()?;
+            let (runtime, dragon, _, _) = snapshot.as_ref()?;
             std::ptr::eq(runtime.as_ptr(), self).then_some(*dragon)
         });
         if snapshot.is_some() {
@@ -1295,6 +1345,49 @@ mod tests {
         assert_eq!(events.try_recv().unwrap(), (100, 10, 10, 0));
         assert_eq!(world.dragon().unwrap().phase, 5);
         executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn dragon_scoreboard_tags_survive_a_cancelled_phase_callback() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let server = crate::play::LocalServer::with_settings(
+            root.path(), 0, registry.clone(), PlaySettings::default(),
+        )?;
+        let world = &server.world;
+        let access = world.access();
+        let key = ChunkPos::new(0, 0);
+        let (_view, _) = world.watch(key)?;
+        world.install_dragon_phase_events(Some(Arc::new(move |event| {
+            let (id, hash) = EventData::key(event.id, event.dragon.uuid);
+            let read = || access.plugin_scoreboard_tags(id, hash, None, true).ok().unwrap();
+            let mut tags = EntityTags::read(&read());
+            assert_eq!(tags.names(), ["initial"]);
+            assert!(tags.remove("initial"));
+            assert!(tags.add("listener"));
+            let mut fields = Compound::new();
+            tags.write(&mut fields);
+            assert!(access.plugin_scoreboard_tags(id, hash, Some(fields), true).is_ok());
+            assert_eq!(EntityTags::read(&read()).names(), ["listener"]);
+            None
+        })));
+        let pose = EntityPose { pos: [4.5, 100., 4.5], ..Default::default() };
+        let uuid = [4; 16];
+        let mut record = EntityRecord::create("minecraft:ender_dragon", uuid, pose)?;
+        record.insert("Tags", Tag::List(vec![Tag::String("initial".into())]));
+        world.dragon.insert(Actor::independent(100, &record, &registry, false)?);
+        let (_, handle) = world.dragon.locate(100).unwrap();
+        world.call(key, move |_| {
+            let mut guard = handle.lock().unwrap();
+            let actor = guard.as_mut().unwrap();
+            assert!(!actor.change(0));
+            assert_eq!(actor.body.phase, 10);
+            assert_eq!(EntityTags::read(&actor.record().unwrap()).names(), ["listener"]);
+        })?;
+        let (id, hash) = EventData::key(100, uuid);
+        let fields = world.access().plugin_scoreboard_tags(id, hash, None, false).ok().unwrap();
+        assert_eq!(EntityTags::read(&fields).names(), ["listener"]);
         Ok(())
     }
 

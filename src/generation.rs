@@ -22,7 +22,7 @@ use crate::terrain::structure::{
     AncientCityCatalog, BastionCatalog, Beardifier, CampCatalog, CityCatalog, FortressCatalog,
     FossilCatalog, GeneratedStructures, MansionCatalog, OutpostCatalog, RingSearch, RuinCatalog,
     StructureCatalog, StructurePlan, StructureProfile, StructureReplayCache, StructureSeeds,
-    StructureSpawnEvents, TemplateCatalog, TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog,
+    StructurePlacementEvents, StructureSpawnEvents, TemplateCatalog, TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog,
     VANILLA_ANCIENT_CITIES, VANILLA_BASTIONS, VANILLA_CAMPS, VANILLA_CITIES, VANILLA_FORTRESSES,
     VANILLA_FOSSILS, VANILLA_MANSIONS, VANILLA_OUTPOSTS, VANILLA_RUINS, VANILLA_STRUCTURES,
     VANILLA_TEMPLATES, VANILLA_TEMPLES, VANILLA_TRAIL_RUINS, VANILLA_TRIAL_CHAMBERS,
@@ -622,6 +622,7 @@ pub struct Generator {
     beards: InputCache<Beardifier>,
     structure_replay: StructureReplayCache,
     structure_spawn_events: OnceLock<StructureSpawnEvents>,
+    structure_placement_events: OnceLock<StructurePlacementEvents>,
     strongholds: OnceLock<Vec<ChunkPos>>,
     stronghold_searches: OnceLock<Vec<RingSearch>>,
     registries: Option<Arc<DataPackWorldgen>>,
@@ -696,6 +697,7 @@ impl Generator {
             beards: InputCache::default(),
             structure_replay: StructureReplayCache::default(),
             structure_spawn_events: OnceLock::new(),
+            structure_placement_events: OnceLock::new(),
             strongholds: OnceLock::new(),
             stronghold_searches: OnceLock::new(),
             registries: None,
@@ -1168,6 +1170,7 @@ impl Generator {
         };
         let mut plan = self.structure_plan(catalog);
         plan.spawn_events = self.structure_spawn_events.get();
+        plan.placement_events = self.structure_placement_events.get();
         plan.stronghold_searches = self
             .stronghold_searches
             .get_or_init(|| plan.stronghold_searches());
@@ -1177,6 +1180,11 @@ impl Generator {
 
     pub(crate) fn with_structure_spawn_events(&self, events: StructureSpawnEvents) {
         let _ = self.structure_spawn_events.set(events);
+    }
+
+    /// Supply native write hooks for the supported structure replay writers.
+    pub fn with_structure_placement_events(&self, events: StructurePlacementEvents) {
+        let _ = self.structure_placement_events.set(events);
     }
 
     /// NoiseBasedChunkGenerator.getOrigin runs independently of the switch

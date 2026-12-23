@@ -331,8 +331,19 @@ impl Grid<'_, '_> {
     }
 
     pub(super) fn set(&mut self, pos: [i32; 3], id: u32) {
+        self.write_block(pos, id);
+    }
+
+    pub(super) fn write_block(&mut self, pos: [i32; 3], id: u32) -> u32 {
         let Some((chunk, cell)) = self.index(pos) else {
-            return;
+            return id;
+        };
+        let id = if let Some(mut scope) = self.structure_placement.take() {
+            let transformed = scope.block(|pos| self.state_id(pos), pos, id);
+            self.structure_placement = Some(scope);
+            if (transformed as usize) < self.decorator.states.len() { transformed } else { id }
+        } else {
+            id
         };
         let old = self.chunks[chunk].write_state(cell, id);
         if let Some(writes) = &mut self.village_writes {
@@ -355,6 +366,7 @@ impl Grid<'_, '_> {
         }
         self.stats.blocks += 1;
         self.stats.neighbor_blocks += usize::from(chunk != self.center);
+        id
     }
 
     pub(super) fn invalidate_plant_tops(&self, chunk: usize, cell: usize, old: u32, new: u32) {

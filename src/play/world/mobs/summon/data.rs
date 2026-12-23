@@ -127,35 +127,60 @@ impl World {
         } else {
             target.chunk()
         };
-        let live = self.live.clone();
         let copied = self.staged_copy();
-        let sim = self.mobs.clone();
-        let ground = self.ground.clone();
-        Slot::on_region(&self.live, key, move || {
-            if !live.owns(key)
-                || !live
-                    .chunk_state(key)
-                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
-            {
-                return Err(invalid(MISSING));
-            }
-            let sim = sim.get().ok_or_else(|| invalid(MISSING))?;
-            let ground = ground.get();
-            let mut old = sim.fields(key, target, ground)?;
-            // NbtPredicate.getEntityTagToCompare uses saveWithoutId.
-            old.remove("id");
-            old.remove("Rustolia.Ownerless");
-            let mut data = old.clone();
-            let feedback = edit(&mut data)?;
-            if data != old {
+        let mut pending = None;
+        let mut edit = Some(edit);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let live = self.live.clone();
+            let sim = self.mobs.clone();
+            let ground = self.ground.clone();
+            pending = match Slot::on_region(&self.live, key, move || {
+                if !live.owns(key)
+                    || !live.chunk_state(key)
+                        .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+                {
+                    return Err(invalid(MISSING));
+                }
+                let sim = sim.get().ok_or_else(|| invalid(MISSING))?;
+                let ground = ground.get();
+                let mut current = sim.fields(key, target, ground)?;
+                // NbtPredicate.getEntityTagToCompare uses saveWithoutId.
+                current.remove("id");
+                current.remove("Rustolia.Ownerless");
+                let (old, data, feedback) = if let Some((old, data, feedback)) = pending {
+                    if current != old {
+                        return Err(invalid("Entity data changed during relocation"));
+                    }
+                    (old, data, feedback)
+                } else {
+                    let mut data = current.clone();
+                    let feedback = edit.take().unwrap()(&mut data)?;
+                    (current, data, feedback)
+                };
+                if data == old {
+                    return Ok(Ok(feedback));
+                }
                 if copied {
                     return Err(invalid("Cannot modify copied entity data"));
                 }
                 let _guard = sim.rewards.read().unwrap();
-                sim.apply_data(&live, key, target, ground, &old, data)?;
+                match sim.apply_data(&live, key, target, ground, &old, data.clone()) {
+                    Ok(()) => Ok(Ok(feedback)),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        Ok(Err((old, data, feedback)))
+                    }
+                    Err(error) => Err(error),
+                }
+            })?? {
+                Ok(feedback) => return Ok(feedback),
+                Err(pending) => Some(pending),
+            };
+            if TickWorld::is_worker() || std::time::Instant::now() >= deadline {
+                return Err(invalid("Entity data destination is busy"));
             }
-            Ok(feedback)
-        })?
+            edit = None;
+        }
     }
 }
 
@@ -206,18 +231,6 @@ fn reload_pose(data: &mut Compound, target: Candidate) -> io::Result<EntityPose>
         data.insert(key, encoded.get(key).expect("encoded entity pose").clone());
     }
     Ok(pose)
-}
-
-fn check_destination(live: &TickWorld, source: ChunkPos, destination: ChunkPos) -> io::Result<()> {
-    if source != destination
-        && (!live.owns(destination)
-            || !live.chunk_state(destination).is_some_and(|chunk| {
-                chunk.status == FullChunkStatus::EntityTicking
-            }))
-    {
-        return Err(invalid("Entity data position is outside the ticking region"));
-    }
-    Ok(())
 }
 
 fn replace_group<G: Default, E>(
@@ -354,13 +367,16 @@ impl Simulation {
                 .filter(|c| c.uuid == t.uuid && c.pose.chunk() == key)
                 .ok_or_else(missing)?
                 .record()?,
-            "minecraft:end_crystal" => self
-                .all_crystals()
-                .into_iter()
-                .find(|c| same(c.id, c.uuid) && c.pose.chunk() == key)
-                .map(ObjectRecord::Crystal)
-                .ok_or_else(missing)?
-                .save()?,
+            "minecraft:end_crystal" => {
+                if let Some(fields) = self.spike_fields(t)? {
+                    return Ok(Some(fields));
+                }
+                self.placed_crystals.lock().unwrap().get(t.id)
+                    .filter(|c| same(c.id, c.uuid) && c.pose.chunk() == key)
+                    .map(ObjectRecord::Crystal)
+                    .ok_or_else(missing)?
+                    .save()?
+            }
             "minecraft:tnt" => self
                 .tnt
                 .lock()
@@ -440,7 +456,7 @@ impl Simulation {
                     })
                     .ok_or_else(missing)?;
                 let location = (next.pos, next.face);
-                check_destination(live, key, next.pose().chunk())?;
+                let _destination = live.reserve_entity_destination(next.pose().chunk())?;
                 next.checks = frame.checks;
                 if location == previous {
                     frame.change_map(self, next.item.as_ref());
@@ -461,7 +477,7 @@ impl Simulation {
                     target.id, data, &self.registry, self.painting_variants.dimensions(), self.dimension,
                 )?;
                 let destination = next.pose.chunk();
-                check_destination(live, key, destination)?;
+                let _destination = live.reserve_entity_destination(destination)?;
                 let mut paintings = self.paintings.lock().unwrap();
                 if !paintings.get(&target.id).is_some_and(|v| same(v.id, v.uuid)) {
                     return Err(missing());
@@ -559,7 +575,7 @@ impl Simulation {
             ObjectRecord::Crystal(next) => {
                 let mut placed = self.placed_crystals.lock().unwrap();
                 if !placed.entities().any(|v| same(v.id, v.uuid)) {
-                    return Err(invalid("Cannot reload a generated End spike crystal"));
+                    return Err(missing());
                 }
                 placed.remove(target.id);
                 placed.publish(next);
@@ -658,6 +674,9 @@ impl Simulation {
                     .command_record(t, Some(&tags))?;
                 return Ok(());
             }
+            if t.kind == "minecraft:end_crystal" && self.reload_spike(t, &data)? {
+                return Ok(());
+            }
             if self.object_fields(t)?.is_some() {
                 self.object_tags.lock().unwrap().insert(t.uuid, tags);
                 return Ok(());
@@ -665,8 +684,14 @@ impl Simulation {
         }
         let pose = reload_pose(&mut data, t)?;
         let destination = pose.chunk();
-        if destination != t.chunk() {
-            check_destination(live, key, destination)?;
+        let hanging = matches!(t.kind, "minecraft:item_frame" | "minecraft:glow_item_frame" | "minecraft:painting");
+        let _destination = if destination != t.chunk() && !hanging {
+            live.reserve_entity_destination(destination)?
+        } else {
+            None
+        };
+        if t.kind == "minecraft:end_crystal" && self.reload_spike(t, &data)? {
+            return Ok(());
         }
         if ground_entity(t.kind) {
             if t.kind == "minecraft:item"
@@ -868,6 +893,10 @@ impl World {
         };
         let tags = if actor.kind == "minecraft:ender_dragon" {
             EntityTags::read(&self.dragon.command_record(actor, None).ok()?)
+        } else if actor.kind == "minecraft:end_crystal"
+            && let Some(fields) = sim.spike_fields(actor).ok()?
+        {
+            EntityTags::read(&fields)
         } else {
             sim.object_tags.lock().unwrap().get(&actor.uuid).cloned().unwrap_or_default()
         };
@@ -915,5 +944,41 @@ fn entity_data_commands_reload_armor_stand_motion_and_keep_uuid() -> io::Result<
     server.world_command("data modify entity @n[type=armor_stand] Motion[1] set value 11.0d")?;
     assert_eq!(motion(after)?, Some(Tag::List(vec![Tag::Double(0); 3])));
     drop(view);
+    Ok(())
+}
+
+#[test]
+fn entity_data_moves_an_armor_stand_between_two_live_region_owners() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = crate::play::LocalServer::with_settings(
+        root.path(), 0, registry, crate::play::PlaySettings::default(),
+    )?;
+    let world = &server.world;
+    let source = ChunkPos::new(0, 0);
+    let destination = ChunkPos::new(128, 0);
+    let (_source, _) = world.watch(source)?;
+    let (_destination, _) = world.watch(destination)?;
+    assert_ne!(world.live.owner(source), world.live.owner(destination));
+    server.world_command("summon armor_stand 4.5 100 4.5 {NoGravity:1b}")?;
+    let find = || {
+        let mut raw = "@e[type=armor_stand]";
+        let selector = Selector::read_entities(&mut raw, true).unwrap();
+        let mut actors = Vec::new();
+        world.data_candidates(&selector, [0.; 3], &mut actors);
+        assert_eq!(actors.len(), 1);
+        actors[0]
+    };
+    let previous = find();
+    server.world_command(
+        "data merge entity @e[type=armor_stand,limit=1] {Pos:[2052.5d,100.0d,4.5d],UUID:[I;1,2,3,4],Tags:[\"moved\"]}",
+    )?;
+    world.call(destination, |_| ())?;
+    let moved = find();
+    assert_eq!(moved.chunk(), destination);
+    assert_eq!((moved.id, moved.uuid), (previous.id, previous.uuid));
+    let tags = world.access_data(moved, |data| Ok(EntityTags::read(data)))?;
+    assert_eq!(tags.names(), ["moved"]);
+    assert!(world.selector_data(previous).is_err());
     Ok(())
 }

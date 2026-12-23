@@ -257,6 +257,7 @@ impl TerrainDecorator {
             center: 4,
             region_random: Some(XoroshiroRandomSource::new(site.seed)),
             village_writes: None,
+            structure_placement: None,
             floor: vec![[i16::MIN; 256]; 9],
             next_source_floor: Vec::new(),
             plant_tops: vec![std::array::from_fn(|_| std::cell::Cell::new([-1; 3])); 9],

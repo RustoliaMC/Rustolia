@@ -652,6 +652,7 @@ impl OreDecorator {
             center: 0,
             region_random: None,
             village_writes: None,
+            structure_placement: None,
             floor: vec![[i16::MIN; 256]; width * depth],
             next_source_floor: Vec::new(),
             plant_tops: vec![std::array::from_fn(|_| std::cell::Cell::new([-1; 3])); width * depth],
@@ -704,6 +705,7 @@ pub(in crate::terrain) struct Grid<'a, 'b> {
     // Only active inside a village feature pool element. The grid still
     // owns all writes reaching neighboring source and destination chunks.
     village_writes: Option<Vec<([i32; 3], u32)>>,
+    structure_placement: Option<crate::terrain::structure::PlacementScope>,
     floor: Vec<[i16; 256]>,
     next_source_floor: Vec<(usize, usize)>,
     plant_tops: Vec<[std::cell::Cell<[i16; 3]>; 256]>,

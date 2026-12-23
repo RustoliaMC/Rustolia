@@ -106,7 +106,7 @@ impl TickWorld {
             .world
             .in_flight
             .iter()
-            .find_map(|(&id, claim)| (claim.thread == thread).then_some(id))
+            .find_map(|(&id, claim)| (claim.thread == Some(thread)).then_some(id))
     }
 
     /// Explicit region data lookups may originate on any thread. Check the
@@ -218,7 +218,7 @@ impl TickWorld {
         let control = if let Some(id) = id {
             let batch = self.lock();
             let claim = batch.world.in_flight.get(&id)?;
-            if claim.thread != thread::current().id() {
+            if claim.thread != Some(thread::current().id()) {
                 return None;
             }
             claim.control.clone()

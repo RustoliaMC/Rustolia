@@ -1,6 +1,8 @@
 //! A generated spike's pending spawn remains in the immutable terrain.
 //! Record destroyed slots separately so reloading a column cannot respawn it.
 use super::*;
+use crate::auxiliary::{EntityRecord, EntityTags, EventData};
+use crate::commands::data::Candidate;
 use crate::level::{BuiltinDimension, saved};
 use crate::nbt::{Compound, Tag};
 use crate::registry::CollisionBox;
@@ -23,6 +25,42 @@ pub(in crate::play) struct Crystal {
 }
 
 impl Crystal {
+    fn from_spike_record(id: i32, fields: &Compound) -> io::Result<Self> {
+        let record = EntityRecord::read(fields)?;
+        if record.id != "minecraft:end_crystal" {
+            return Err(invalid("invalid spike crystal type"));
+        }
+        Ok(Self {
+            id,
+            uuid: record.uuid,
+            pose: record.pose,
+            showing_base: !matches!(fields.get("ShowBottom"), Some(Tag::Byte(0))),
+            beam: super::placed_crystals::beam(fields)?,
+            invulnerable: record.state.invulnerable,
+            fire_ticks: record.state.fire_ticks as i16,
+        })
+    }
+
+    fn spike_record(self, edit: Option<&Compound>) -> io::Result<Compound> {
+        let mut fields = edit.cloned().unwrap_or_default();
+        for (key, value) in EntityRecord::create("minecraft:end_crystal", self.uuid, self.pose)?.iter() {
+            fields.insert(key.clone(), value.clone());
+        }
+        fields.insert("ShowBottom", Tag::Byte(self.showing_base.into()));
+        fields.insert("Invulnerable", Tag::Byte(self.invulnerable.into()));
+        fields.insert("Fire", Tag::Short(self.fire_ticks));
+        fields.remove("BeamTarget");
+        if let Some(beam) = self.beam {
+            fields.insert("beam_target", Tag::IntArray(beam.to_vec()));
+        } else {
+            fields.remove("beam_target");
+        }
+        if edit.is_none() {
+            fields.insert("Paper.GeneratedByDragonFight", Tag::Byte(1));
+        }
+        Ok(fields)
+    }
+
     pub(in crate::play::world) fn bounds(self) -> CollisionBox {
         let [x, y, z] = self.pose.pos;
         CollisionBox {
@@ -37,7 +75,8 @@ pub(super) struct Spikes {
     uuids: [[u8; 16]; SLOTS],
     destroyed: u16,
     restored: u16,
-    saved: Option<(u16, u16, [[u8; 16]; SLOTS])>,
+    saved: Option<Compound>,
+    edits: [Option<Compound>; SLOTS],
     heights: [i32; SLOTS],
     radii: [i32; SLOTS],
 }
@@ -46,8 +85,10 @@ impl Spikes {
     fn load(root: &std::path::Path, seed: i64) -> io::Result<Self> {
         use crate::random::{LegacyRandomSource, RandomSource};
         let mut uuids = [[0; 16]; SLOTS];
-        let saved = if let Some(record) = saved::read_saved_in(root, "rustolia", FILE)? {
-            let info = saved::data(&record)?;
+        let saved = saved::read_saved_in(root, "rustolia", FILE)?;
+        let mut edits = std::array::from_fn(|_| None);
+        let (destroyed, restored) = if let Some(record) = &saved {
+            let info = saved::data(record)?;
             let (Some(&Tag::Int(mask)), Some(Tag::ByteArray(bytes))) =
                 (info.get("destroyed"), info.get("uuids"))
             else {
@@ -71,14 +112,29 @@ impl Spikes {
                 Some(&Tag::Int(n)) if (1..(1 << SLOTS)).contains(&n) => n as u16,
                 _ => return Err(invalid("invalid regenerated crystal mask")),
             };
-            Some((mask as u16, restored, uuids))
+            if let Some(records) = info.get("entities") {
+                let Tag::List(records) = records else {
+                    return Err(invalid("invalid edited spike crystals"));
+                };
+                for entry in records {
+                    let Tag::Compound(fields) = entry else {
+                        return Err(invalid("invalid edited spike crystal"));
+                    };
+                    let crystal = Crystal::from_spike_record(1, fields)?;
+                    let i = uuids.iter().position(|&uuid| uuid == crystal.uuid)
+                        .filter(|&i| mask & (1 << i) == 0 && edits[i].is_none())
+                        .ok_or_else(|| invalid("invalid edited spike crystal identity"))?;
+                    edits[i] = Some(fields.clone());
+                }
+            }
+            (mask as u16, restored)
         } else {
             for uuid in &mut uuids {
                 getrandom::fill(uuid).map_err(io::Error::other)?;
                 uuid[6] = (uuid[6] & 15) | 64;
                 uuid[8] = (uuid[8] & 63) | 128;
             }
-            None
+            (0, 0)
         };
         let mut layout = LegacyRandomSource::new(LegacyRandomSource::new(seed).next_long() & 65535);
         let mut order: [i32; SLOTS] = std::array::from_fn(|i| i as i32);
@@ -88,26 +144,42 @@ impl Spikes {
         Ok(Self {
             live: [None; SLOTS],
             uuids,
-            destroyed: saved.map_or(0, |s| s.0),
-            restored: saved.map_or(0, |s| s.1),
+            destroyed,
+            restored,
             saved,
+            edits,
             heights: order.map(|i| 77 + 3 * i),
             radii: order.map(|i| 2 + i / 3),
         })
     }
 
-    fn record(seed: i64, destroyed: u16, restored: u16, uuids: &[[u8; 16]; SLOTS]) -> Compound {
+    fn record(&self, seed: i64) -> io::Result<Compound> {
         let mut data = Compound::new();
         data.insert("seed", Tag::Long(seed));
-        data.insert("destroyed", Tag::Int(destroyed.into()));
-        if restored != 0 {
-            data.insert("regenerated", Tag::Int(restored.into()));
+        data.insert("destroyed", Tag::Int(self.destroyed.into()));
+        if self.restored != 0 {
+            data.insert("regenerated", Tag::Int(self.restored.into()));
         }
-        data.insert("uuids", Tag::ByteArray(uuids.as_flattened().to_vec()));
+        data.insert("uuids", Tag::ByteArray(self.uuids.as_flattened().to_vec()));
+        let mut entities = Vec::new();
+        for (crystal, edit) in self.live.iter().zip(&self.edits) {
+            if let (Some(crystal), Some(edit)) = (crystal, edit) {
+                entities.push(Tag::Compound(crystal.spike_record(Some(edit))?));
+            }
+        }
+        if !entities.is_empty() {
+            data.insert("entities", Tag::List(entities));
+        }
         let mut root = Compound::new();
         root.insert("DataVersion", Tag::Int(crate::chunk::DATA_VERSION));
         root.insert("data", Tag::Compound(data));
-        root
+        Ok(root)
+    }
+
+    fn find(&self, id: i32, matches: impl Fn(Crystal) -> bool) -> Option<(usize, Crystal)> {
+        self.live.iter().enumerate().find_map(|(i, crystal)| {
+            crystal.filter(|c| c.id == id && matches(*c)).map(|c| (i, c))
+        })
     }
 }
 
@@ -118,6 +190,50 @@ pub(super) struct Chain {
 }
 
 impl Simulation {
+    pub(super) fn spike_fields(&self, target: Candidate) -> io::Result<Option<Compound>> {
+        let spikes = self.spikes.lock().unwrap();
+        let Some(state) = spikes.as_ref() else { return Ok(None) };
+        state.find(target.id, |c| c.uuid == target.uuid && c.pose.chunk() == target.chunk())
+            .map(|(i, crystal)| crystal.spike_record(state.edits[i].as_ref()))
+            .transpose()
+    }
+
+    pub(super) fn reload_spike(&self, target: Candidate, fields: &Compound) -> io::Result<bool> {
+        let mut spikes = self.spikes.lock().unwrap();
+        let Some(state) = spikes.as_mut() else { return Ok(false) };
+        let Some((i, crystal)) = state.find(target.id, |c| c.uuid == target.uuid
+            && c.pose.chunk() == target.chunk()) else { return Ok(false) };
+        state.live[i] = Some(Crystal::from_spike_record(crystal.id, fields)?);
+        state.edits[i] = Some(fields.clone());
+        Ok(true)
+    }
+
+    pub(super) fn spike_tags(
+        &self,
+        live: &TickWorld,
+        id: i32,
+        hash: i32,
+        replacement: Option<&EntityTags>,
+    ) -> Option<Result<EntityTags, PluginBlockError>> {
+        let mut spikes = self.spikes.lock().unwrap();
+        let state = spikes.as_mut()?;
+        let (i, crystal) = state.find(id, |c| EventData::key(id, c.uuid).1 == hash)?;
+        if let Some(next) = replacement {
+            if !live.owns(crystal.pose.chunk()) {
+                return Some(Err(PluginBlockError::WrongOwner));
+            }
+            if state.edits[i].is_none() {
+                let Ok(fields) = crystal.spike_record(None) else {
+                    return Some(Err(PluginBlockError::Unavailable));
+                };
+                state.edits[i] = Some(fields);
+            }
+            next.write(state.edits[i].as_mut().unwrap());
+            return Some(Ok(next.clone()));
+        }
+        Some(Ok(state.edits[i].as_ref().map(EntityTags::read).unwrap_or_default()))
+    }
+
     pub(in crate::play::world) fn spike_crystals(&self) -> Vec<Crystal> {
         self.spikes
             .lock()
@@ -138,26 +254,18 @@ impl Simulation {
             let Some(spikes) = state.as_ref() else {
                 return 0;
             };
-            (spikes.live.iter().flatten().count(), spikes.radii)
+            (spikes.live, spikes.radii)
         };
-        // EnderDragonFight counts manually replaced crystals whose boxes
-        // overlap a spike, even when the generated crystal is gone.
-        generated
-            + self
-                .placed_crystals
-                .lock()
-                .unwrap()
-                .entities()
-                .filter(|c| {
-                    let body = c.bounds();
-                    SPIKE_CENTERS.iter().zip(radii).any(|(&[x, z], r)| {
-                        body.max[0] > f64::from(x - r)
-                            && body.min[0] < f64::from(x + r + 1)
-                            && body.max[2] > f64::from(z - r)
-                            && body.min[2] < f64::from(z + r + 1)
-                    })
-                })
-                .count()
+        let placed = self.placed_crystals.lock().unwrap();
+        generated.iter().flatten().chain(placed.entities()).filter(|c| {
+            let body = c.bounds();
+            SPIKE_CENTERS.iter().zip(radii).any(|(&[x, z], r)| {
+                body.max[0] > f64::from(x - r)
+                    && body.min[0] < f64::from(x + r + 1)
+                    && body.max[2] > f64::from(z - r)
+                    && body.min[2] < f64::from(z + r + 1)
+            })
+        }).count()
     }
 
     pub(in crate::play::world) fn nearest_crystal(
@@ -288,16 +396,13 @@ impl Simulation {
                     .filter(|seconds| seconds.is_finite())
                     .map_or(-1, |seconds| (seconds.max(0.) * 20.).floor() as i16);
             }
-            let mut guard = self.spikes.lock().unwrap();
-            if let Some(spike) = guard.as_mut().and_then(|s| {
-                s.live
-                    .iter_mut()
-                    .flatten()
-                    .find(|crystal| crystal.id == c.id)
-            }) {
-                spike.fire_ticks = ticks;
-            } else {
-                drop(guard);
+            let updated = {
+                let mut guard = self.spikes.lock().unwrap();
+                guard.as_mut().and_then(|s| {
+                    s.live.iter_mut().flatten().find(|crystal| crystal.id == c.id)
+                }).map(|spike| spike.fire_ticks = ticks).is_some()
+            };
+            if !updated {
                 self.placed_crystals
                     .lock()
                     .unwrap()
@@ -404,6 +509,7 @@ impl Simulation {
                 .position(|c| c.is_some_and(|c| c.id == id))
         {
             spikes.live[i] = None;
+            spikes.edits[i] = None;
             spikes.destroyed |= 1 << i;
             return true;
         }
@@ -431,6 +537,10 @@ impl World {
         let mut state = Spikes::load(self.save.root(), seed)?;
         for (i, center @ [x, z]) in SPIKE_CENTERS.into_iter().enumerate() {
             if state.destroyed & (1 << i) != 0 {
+                continue;
+            }
+            if let Some(fields) = &state.edits[i] {
+                state.live[i] = Some(Crystal::from_spike_record(sim.allocate()?, fields)?);
                 continue;
             }
             let data = arena
@@ -483,19 +593,16 @@ impl World {
             let Some(spikes) = state.as_ref() else {
                 return Ok(());
             };
-            let current = (spikes.destroyed, spikes.restored, spikes.uuids);
-            if spikes.saved == Some(current) {
+            let current = spikes.record(seed)?;
+            if spikes.saved.as_ref() == Some(&current) {
                 return Ok(());
             }
-            (current, spikes.saved)
+            (current, spikes.saved.clone())
         };
-        let previous =
-            previous.map(|(mask, restored, uuids)| Spikes::record(seed, mask, restored, &uuids));
         if saved::read_saved_in(self.save.root(), "rustolia", FILE)? != previous {
             return Err(invalid("spike crystal data changed outside the server"));
         }
-        let record = Spikes::record(seed, current.0, current.1, &current.2);
-        saved::write_saved_in(self.save.root(), "rustolia", FILE, &record)?;
+        saved::write_saved_in(self.save.root(), "rustolia", FILE, &current)?;
         if let Some(state) = sim.spikes.lock().unwrap().as_mut() {
             state.saved = Some(current);
         }
@@ -605,4 +712,119 @@ impl World {
             Ok(())
         })
     }
+}
+
+#[cfg(test)]
+fn candidate(crystal: Crystal) -> Candidate {
+    let mut target = None;
+    crate::commands::data::Selector::Uuid(crystal.uuid).consider(
+        &mut target, crystal.pose.pos, crystal.pose.pos, crystal.id, crystal.uuid,
+        "minecraft:end_crystal", None,
+    );
+    target.unwrap()
+}
+
+#[test]
+fn edited_generated_crystal_keeps_live_fields_and_slot_after_reload() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = crate::play::LocalServer::with_settings(
+        root.path(), 0, registry, crate::play::PlaySettings::default(),
+    )?;
+    let world = &server.world;
+    let sim = world.mobs.get().unwrap();
+    let mut spikes = Spikes::load(root.path(), 0)?;
+    let id = sim.allocate()?;
+    let uuid = spikes.uuids[0];
+    let pose = EntityPose { pos: [4.5, 100., 4.5], ..Default::default() };
+    spikes.live[0] = Some(Crystal::from_spike_record(
+        id, &EntityRecord::create("minecraft:end_crystal", uuid, pose)?,
+    )?);
+    *sim.spikes.lock().unwrap() = Some(spikes);
+    let target = candidate(world.crystal(id).unwrap());
+    let (_view, _) = world.watch(pose.chunk())?;
+    let (_destination, _) = world.watch(ChunkPos::new(1, 0))?;
+    world.access_data(target, move |fields| {
+        fields.insert("ShowBottom", Tag::Byte(0));
+        fields.insert("beam_target", Tag::IntArray(vec![12, 89, 15]));
+        fields.insert("Invulnerable", Tag::Byte(1));
+        fields.insert("CustomName", Tag::String("anchor".into()));
+        fields.insert("UUID", Tag::IntArray(vec![1, 2, 3, 4]));
+        let destination = EntityPose { pos: [20.5, 98., 4.5], ..pose };
+        let record = EntityRecord::create(target.kind, uuid, destination)?;
+        fields.insert("Pos", record.get("Pos").unwrap().clone());
+        Ok(())
+    })?;
+    let current = world.crystal(id).unwrap();
+    assert_eq!(current.uuid, uuid);
+    assert_eq!(current.pose.pos, [20.5, 98., 4.5]);
+    assert_eq!(current.beam, Some([12, 89, 15]));
+    assert!(!current.showing_base);
+    assert!(current.invulnerable);
+
+    let saved_record = sim.spikes.lock().unwrap().as_ref().unwrap().record(0)?;
+    saved::write_saved_in(root.path(), "rustolia", FILE, &saved_record)?;
+    let loaded = Spikes::load(root.path(), 0)?;
+    assert_eq!(loaded.uuids[0], uuid);
+    let fields = loaded.edits[0].as_ref().unwrap();
+    assert_eq!(fields.get("CustomName"), Some(&Tag::String("anchor".into())));
+    let reloaded = Crystal::from_spike_record(id + 1, fields)?;
+    assert_eq!(reloaded.pose, current.pose);
+    assert_eq!(reloaded.beam, current.beam);
+    assert_eq!(reloaded.showing_base, current.showing_base);
+    assert_eq!(reloaded.invulnerable, current.invulnerable);
+    assert!(sim.remove_crystal(id));
+    let guard = sim.spikes.lock().unwrap();
+    let spikes = guard.as_ref().unwrap();
+    assert_eq!(spikes.destroyed, 1);
+    assert!(spikes.edits[0].is_none());
+    Ok(())
+}
+
+#[test]
+fn generated_crystal_scoreboard_tags_are_live_during_prime_callback() -> io::Result<()> {
+    use std::sync::OnceLock;
+
+    let root = tempfile::tempdir()?;
+    let access = Arc::new(OnceLock::<WorldAccess>::new());
+    let callback_access = access.clone();
+    let settings = PlaySettings {
+        crystal_prime_events: Some(Arc::new(move |event| {
+            let world = callback_access.get().unwrap();
+            let (id, hash) = EventData::key(event.entity, event.uuid);
+            let read = || world.plugin_scoreboard_tags(id, hash, None, true).ok().unwrap();
+            let mut tags = EntityTags::read(&read());
+            assert!(tags.names().is_empty());
+            assert!(tags.add("primed"));
+            let mut fields = Compound::new();
+            tags.write(&mut fields);
+            assert!(world.plugin_scoreboard_tags(id, hash, Some(fields), true).is_ok());
+            assert_eq!(EntityTags::read(&read()).names(), ["primed"]);
+            None
+        })),
+        ..Default::default()
+    };
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = crate::play::LocalServer::with_settings(root.path(), 0, registry, settings)?;
+    let world = &server.world;
+    assert!(access.set(world.access()).is_ok());
+    let sim = world.mobs.clone();
+    let crystal = {
+        let sim = sim.get().unwrap();
+        let mut spikes = Spikes::load(root.path(), 0)?;
+        let pose = EntityPose { pos: [4.5, 100., 4.5], ..Default::default() };
+        let record = EntityRecord::create("minecraft:end_crystal", spikes.uuids[0], pose)?;
+        let crystal = Crystal::from_spike_record(sim.allocate()?, &record)?;
+        spikes.live[0] = Some(crystal);
+        *sim.spikes.lock().unwrap() = Some(spikes);
+        crystal
+    };
+    let (_view, _) = world.watch(crystal.pose.chunk())?;
+    world.call(crystal.pose.chunk(), move |chunks| {
+        assert!(sim.get().unwrap().prime_crystal(chunks, crystal, None).is_none());
+    })?;
+    let target = candidate(crystal);
+    let tags = world.access_data(target, |fields| Ok(EntityTags::read(fields)))?;
+    assert_eq!(tags.names(), ["primed"]);
+    Ok(())
 }
