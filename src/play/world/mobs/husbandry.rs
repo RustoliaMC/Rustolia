@@ -49,6 +49,22 @@ pub(super) enum Shearer<'a> {
 }
 
 impl Simulation {
+    pub(super) fn sheep_wool<'a>(
+        chunks: &Chunks,
+        mob: &Mob,
+        owner: &'a Arc<TickWorld>,
+    ) -> crate::play::SheepWool<'a> {
+        crate::play::SheepWool {
+            id: mob.id,
+            mob: mob.contact_actor(),
+            color: mob.wool_color,
+            sheared: mob.sheared,
+            baby: mob.baby(),
+            chunk: chunks[&mob.pose.chunk()].chunk.read().unwrap().clone(),
+            owner,
+        }
+    }
+
     pub(super) fn regain(&self, chunks: &Chunks, mob: &mut Mob, amount: f64, reason: &'static str) {
         let mut amount = amount;
         if let Some(hook) = &self.regain_events {
@@ -886,8 +902,21 @@ impl World {
                 (Kind::Sheep, AnimalAction::Dye(color))
                     if !mob.sheared && color < 16 && mob.wool_color != color =>
                 {
-                    mob.wool_color = color;
                     sim.interaction_sound("minecraft:item.dye.use", mob.pose.pos, actor);
+                    let color = if let Some(dye) = &sim.sheep_dye {
+                        let Some(owner) = sim.owner.upgrade() else {
+                            return Ok(None);
+                        };
+                        let Some(color) = dye(Simulation::sheep_wool(chunks, &mob, &owner), actor_id, color)
+                            .filter(|&color| color < 16)
+                        else {
+                            return Ok(Some((BucketReply::Cancel, false)));
+                        };
+                        color
+                    } else {
+                        color
+                    };
+                    mob.wool_color = color;
                 }
                 _ => return Ok(None),
             }
@@ -919,4 +948,60 @@ impl World {
             Ok(Some((result, predicted)))
         })?
     }
+}
+
+#[test]
+fn sheep_dye_veto_and_override_use_the_selected_sheep_and_player() -> io::Result<()> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        paper_events: crate::play::PaperEvents {
+            sheep_dye: Some(Arc::new(move |event, player, color| {
+                send.send((event.id, event.mob.uuid, event.color, player, color)).unwrap();
+                match color {
+                    14 => None,
+                    11 => Some(10),
+                    _ => panic!("unexpected dye"),
+                }
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    super::grazing::with_wool_world(&settings, |world, view, roster| {
+        let slot = roster.reserve(world, &Profile {
+            id: [9; 16],
+            name: "SheepDyeTest".into(),
+            properties: Vec::new(),
+        })?.unwrap();
+        let pose = [40.5, 64., 40.5];
+        let simulation = world.mobs.clone();
+        let (entity, uuid) = world.call(CENTER, move |_| -> io::Result<_> {
+            let sim = simulation.get().unwrap();
+            let mut sheep = sim.spawn(Kind::Sheep, pose, false)?;
+            sheep.wool_color = 0;
+            let identity = (sheep.id, sheep.uuid);
+            sim.state.lock().unwrap().insert(sheep);
+            Ok(identity)
+        })??;
+        for (dye, color, reply, coat) in [
+            ("red_dye", 14, BucketReply::Cancel, 0),
+            ("blue_dye", 11, BucketReply::Allow, 10),
+        ] {
+            let stack = Item::new(dye, 2)?;
+            let result = world.use_animal(view, AnimalUse {
+                entity,
+                eye: [40.5, 65.5, 41.5],
+                reach: 3.,
+                action: AnimalAction::Dye(color),
+                actor: &slot,
+                origin: [40.5, 64., 41.5],
+                offhand: false,
+                stack: &stack,
+            })?;
+            assert_eq!(result.map(|(reply, _)| reply), Some(reply));
+            assert_eq!(receive.try_recv().unwrap(), (entity, uuid, 0, slot.id, color));
+            assert_eq!(world.mob_snapshot(CENTER)[0][0].wool_color, coat);
+        }
+        Ok(())
+    })
 }

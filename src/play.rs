@@ -11,7 +11,7 @@ pub use admission::{
 pub use configure::{ConfigureEvent, ConfigureEvents, InitialSpawnEvents};
 pub use paper_events::{
     ConductEvents, DragonFlame, DragonFlameEvents, FailMove, FailMoveDecision, FailMoveEvents,
-    FailMoveReason, LootGenerate, LootGenerateEvents, PaperEvents,
+    FailMoveReason, LootGenerate, LootGenerateEvents, PaperEvents, SheepWool,
 };
 pub mod assets;
 mod autosave;

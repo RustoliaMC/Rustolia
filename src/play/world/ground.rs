@@ -142,6 +142,7 @@ pub(super) struct Ground {
     pub(super) moisture_change_events: Option<BlockLevelEvents>,
     pub(super) sponge_absorb_events: Option<SpongeAbsorbEvents>,
     item_lifecycle_events: Option<ItemLifecycleEvents>,
+    orb_merge_events: Option<crate::play::paper_events::OrbMergeEvents>,
     entity_notice_events: Option<EntityNoticeEvents>,
     dimension: crate::level::BuiltinDimension,
     pub(super) barrel_rows: u8,
@@ -435,6 +436,7 @@ impl Ground {
             moisture_change_events: None,
             sponge_absorb_events: None,
             item_lifecycle_events: None,
+            orb_merge_events: None,
             entity_notice_events: None,
             dimension: crate::level::BuiltinDimension::Overworld,
             barrel_rows: 3,
@@ -1276,6 +1278,7 @@ impl World {
         store.moisture_change_events = self.moisture_change_events.clone();
         store.sponge_absorb_events = self.sponge_absorb_events.clone();
         store.item_lifecycle_events = self.item_lifecycle_events.clone();
+        store.orb_merge_events = self.paper_events.orb_merge.clone();
         store.entity_notice_events = self.entity_notice_events.clone();
         store.reload = self.reload.clone();
         store.barrel_rows = self.barrel_rows;

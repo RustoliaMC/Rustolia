@@ -1534,14 +1534,36 @@ impl Player {
             return Ok(());
         }
         if self.menus.active.is_stonecutter() {
-            if self.menus.active.select_stonecutter(button) {
-                session.prepare_station(&mut self.menus.active, self.menus.station.unwrap_or_default())?;
-                session.conn.send(
-                    menu::SET_DATA,
-                    &self.menus.active.stonecutter_data_packet()?,
-                )?;
-                self.sync_contents(session)?;
+            let active = &self.menus.active;
+            let Some(choice) = active.stonecutter_options().get(button as usize) else {
+                return Ok(());
+            };
+            if active.stonecutter_selection() == Some(button as i16) {
+                return Ok(());
             }
+            let selection = if let Some(handler) = session.world.paper_events.stonecutter_select.clone() {
+                let recipe = choice.recipe.clone();
+                session.publish(self);
+                let actor = session.slot.actor();
+                session
+                    .slot
+                    .on_owner(&session.world.live, move || handler(actor, &recipe))?
+                    .map(|key| {
+                        active.stonecutter_options().iter()
+                            .position(|option| option.recipe == key)
+                            .map_or(button, |index| index as u32)
+                    })
+            } else {
+                Some(button)
+            };
+            if selection.is_some_and(|index| self.menus.active.select_stonecutter(index)) {
+                session.prepare_station(&mut self.menus.active, self.menus.station.unwrap_or_default())?;
+            }
+            self.sync_contents(session)?;
+            session.conn.send(
+                menu::SET_DATA,
+                &self.menus.active.stonecutter_data_packet()?,
+            )?;
             return Ok(());
         }
         if !self.menus.active.is_enchanting() {
@@ -3268,6 +3290,64 @@ fn loom_button_resyncs_vetoes_and_applies_only_selectable_replacements() -> io::
         let layers = player.menus.active.container()[3].as_ref().unwrap().banner_patterns()?;
         assert_eq!(&layers[0].pattern, replacement.get().unwrap());
         assert_eq!(receive.try_iter().collect::<Vec<_>>(), vec![original; 3]);
+        Ok(())
+    })
+}
+
+#[test]
+fn stonecutter_button_veto_and_replacement_use_authoritative_selection() -> io::Result<()> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let replies = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let settings = PlaySettings {
+        paper_events: crate::play::PaperEvents {
+            stonecutter_select: Some(Arc::new({
+                let replies = replies.clone();
+                move |actor, key| {
+                    send.send((actor.id, key.to_owned())).unwrap();
+                    replies.lock().unwrap().pop_front().unwrap()
+                }
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    with_menu_session(&settings, |player, session| {
+        let tables = crate::stonecutter::Stonecutters::load(
+            crate::assets_path::resolve(crate::stonecutter::VANILLA_STONECUTTER),
+            session.registry,
+        )?;
+        let mut cutter = Menu::stonecutter(7, Arc::new(tables))?;
+        player.inventory[9] = Some(Item::new("stone", 1)?);
+        let input = Click::new(7, i32::from(cutter.state_id()), 2, 0, menu::ContainerInput::QuickMove);
+        cutter.click(&mut player.inventory, &input, false, session.registry)?;
+        let choices = cutter.stonecutter_options().to_vec();
+        assert!(choices.len() >= 3);
+        assert!(cutter.select_stonecutter(1));
+        player.menus.active = cutter;
+        replies.lock().unwrap().extend([
+            None,
+            Some(choices[2].recipe.clone()),
+            Some("minecraft:unavailable_recipe".into()),
+        ]);
+
+        player.handle_button(session, &[7, 1])?;
+        player.handle_button(session, &[7, 127])?;
+        assert!(receive.try_recv().is_err());
+        let state = player.menus.active.state_id();
+        player.handle_button(session, &[7, 0])?;
+        assert_ne!(player.menus.active.state_id(), state);
+        assert_eq!(player.menus.active.stonecutter_selection(), Some(1));
+        assert_eq!(player.menus.active.container()[1].as_ref(), Some(&choices[1].result));
+        player.handle_button(session, &[7, 0])?;
+        assert_eq!(player.menus.active.stonecutter_selection(), Some(2));
+        assert_eq!(player.menus.active.container()[1].as_ref(), Some(&choices[2].result));
+        player.handle_button(session, &[7, 0])?;
+        assert_eq!(player.menus.active.stonecutter_selection(), Some(0));
+        assert_eq!(player.menus.active.container()[1].as_ref(), Some(&choices[0].result));
+        assert_eq!(
+            receive.try_iter().collect::<Vec<_>>(),
+            vec![(session.slot.id, choices[0].recipe.clone()); 3]
+        );
         Ok(())
     })
 }

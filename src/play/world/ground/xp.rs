@@ -371,7 +371,13 @@ impl Ground {
         // Avoid a quadratic scan across groups whose value or group id
         // already disqualifies them. Region entity IDs are positive.
         let mut groups = HashMap::<(i32, i32), Vec<usize>>::new();
-        let key = |orb: &Orb| (orb.value(), orb.id() % settings.groups_per_area.max(1));
+        let key = |orb: &Orb| {
+            if settings.fast_orbs {
+                (0, 0)
+            } else {
+                (orb.value(), orb.id() % settings.groups_per_area.max(1))
+            }
+        };
         if all.iter().any(|o| o.merge_due(settings)) {
             for (i, orb) in all.iter().enumerate() {
                 groups.entry(key(orb)).or_default().push(i);
@@ -401,7 +407,17 @@ impl Ground {
                         std::cmp::Ordering::Greater => &mut after[j - i - 1],
                         std::cmp::Ordering::Equal => continue,
                     };
-                    if orb.try_merge(other, settings) {
+                    if orb.try_merge_with(other, settings, |target, source| {
+                        self.orb_merge_events.as_ref().is_none_or(|permit| {
+                            permit(crate::play::paper_events::OrbMerge {
+                                world: self.dimension,
+                                target,
+                                source,
+                                chunks: [target.chunk(), source.chunk()]
+                                    .map(|pos| chunks[&pos].chunk.read().unwrap().clone()),
+                            })
+                        })
+                    }) {
                         transitions.push((other.id(), None));
                     }
                 }
@@ -613,6 +629,100 @@ impl World {
 mod tests {
     use super::*;
     use crate::registry::VANILLA_SNAPSHOT;
+
+    #[test]
+    fn ticking_orb_merge_veto_preserves_both_orbs_in_normal_and_fast_modes() -> io::Result<()> {
+        for fast_orbs in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+            let allowed = Arc::new(AtomicBool::new(false));
+            let (send, receive) = std::sync::mpsc::channel();
+            let play = PlaySettings {
+                paper_events: crate::play::PaperEvents {
+                    orb_merge: Some(Arc::new({
+                        let allowed = allowed.clone();
+                        move |event| {
+                            let (target, source) = (event.target, event.source);
+                            send.send((target.id(), source.id(), target.value(), source.value(),
+                                target.count(), source.count(), target.age(), source.age())).unwrap();
+                            allowed.load(Ordering::Relaxed)
+                        }
+                    })),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let (world, executor) = World::configured(dir.path(), &play)?;
+            world.install_ground(dir.path(), registry, Default::default(), OrbSettings {
+                groups_per_area: 1,
+                fast_orbs,
+                ..Default::default()
+            })?;
+            let (_view, _) = world.watch(CENTER)?;
+            world.live.control(CENTER).unwrap().post(crate::tick::Action::Pause).unwrap();
+            let ground = world.ground.clone();
+            let live = world.live.clone();
+            world.call(CENTER, move |chunks| -> io::Result<()> {
+                let ground = ground.get().unwrap();
+                let target_value = 5;
+                let source_value = if fast_orbs { 7 } else { 5 };
+                let make_orbs = || -> io::Result<_> {
+                    let mut orbs = ground.trade_orbs(
+                        chunks, [40.5, 68., 40.5], &[target_value, source_value], [1; 16], [2; 16],
+                    )?;
+                    for (orb, age) in orbs.iter_mut().zip([12, 4]) {
+                        let mut fields = orb.to_nbt()?;
+                        fields.insert("Age", Tag::Short(age));
+                        fields.insert("Motion", Tag::List(vec![Tag::Double(0); 3]));
+                        *orb = Orb::from_nbt(orb.id(), &fields)?;
+                    }
+                    Ok(orbs)
+                };
+                let tick = || ground.tick_orbs(chunks, &live, None, None, &Default::default());
+                for accept in [false, true] {
+                    allowed.store(accept, Ordering::Relaxed);
+                    let orbs = make_orbs()?;
+                    let (target, source) = (orbs[0].id(), orbs[1].id());
+                    // Reset the owner batch so both attempts begin at the same merge opportunity.
+                    {
+                        let mut state = ground.state.lock().unwrap();
+                        if let Some(old) = state.orbs.remove(&CENTER) {
+                            for orb in old.iter() {
+                                state.slices.remove(orb.id());
+                            }
+                        }
+                    }
+                    ground.publish_trade_orbs(orbs);
+                    if fast_orbs {
+                        tick()?;
+                    }
+                    tick()?;
+                    let calls = receive.try_iter().collect::<Vec<_>>();
+                    let age_tick = i32::from(fast_orbs);
+                    assert_eq!(calls.first(), Some(&(target, source, target_value, source_value,
+                        1, 1, 12 + age_tick, 4 + age_tick)));
+                    let snapshot = ground.snapshot(CENTER, 0);
+                    let survivor = &snapshot.orbs[&target];
+                    if accept {
+                        assert_eq!(snapshot.orbs.len(), 1);
+                        assert_eq!(survivor.count(), if fast_orbs { 1 } else { 2 });
+                        assert_eq!(survivor.value(), if fast_orbs { 12 } else { 5 });
+                        assert_eq!(survivor.age(), 5 + age_tick);
+                    } else {
+                        assert_eq!(snapshot.orbs.len(), 2);
+                        assert_eq!((survivor.value(), survivor.count(), survivor.age()),
+                            (target_value, 1, 13 + age_tick));
+                        let other = &snapshot.orbs[&source];
+                        assert_eq!((other.value(), other.count(), other.age()),
+                            (source_value, 1, 5 + age_tick));
+                    }
+                }
+                Ok(())
+            })??;
+            executor.shutdown().unwrap();
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a vanilla registry snapshot"]

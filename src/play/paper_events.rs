@@ -1,4 +1,4 @@
-use super::{GameplayActor, PlayerLocation};
+use super::{GameplayActor, HitMob, PlayerLocation};
 use crate::{auxiliary::EntityPose, chunk::ChunkData, player_data::Item, scheduler::TickWorld};
 use std::sync::Arc;
 
@@ -11,6 +11,10 @@ pub type LungeEvents = Arc<dyn Fn(GameplayActor, i32) -> Option<i32> + Send + Sy
 pub type NaturalSpawnEvents = Arc<dyn Fn(GameplayActor, i32) -> Option<i32> + Send + Sync>;
 pub type CriterionRevokeEvents = Arc<dyn Fn(i32, &str, &str) -> bool + Send + Sync>;
 pub type LoomSelectEvents = Arc<dyn Fn(GameplayActor, &str) -> Option<String> + Send + Sync>;
+pub type StonecutterSelectEvents = Arc<dyn Fn(GameplayActor, &str) -> Option<String> + Send + Sync>;
+pub type OrbMergeEvents = Arc<dyn Fn(OrbMerge<'_>) -> bool + Send + Sync>;
+pub type SheepDyeEvents = Arc<dyn Fn(SheepWool<'_>, i32, u8) -> Option<u8> + Send + Sync>;
+pub type SheepRegrowEvents = Arc<dyn Fn(SheepWool<'_>) -> bool + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct PaperEvents {
@@ -22,6 +26,27 @@ pub struct PaperEvents {
     pub natural_spawn: Option<NaturalSpawnEvents>,
     pub criterion_revoke: Option<CriterionRevokeEvents>,
     pub loom_select: Option<LoomSelectEvents>,
+    pub stonecutter_select: Option<StonecutterSelectEvents>,
+    pub orb_merge: Option<OrbMergeEvents>,
+    pub sheep_dye: Option<SheepDyeEvents>,
+    pub sheep_regrow: Option<SheepRegrowEvents>,
+}
+
+pub struct OrbMerge<'a> {
+    pub world: crate::level::BuiltinDimension,
+    pub target: &'a crate::experience::Orb,
+    pub source: &'a crate::experience::Orb,
+    pub chunks: [Arc<ChunkData>; 2],
+}
+
+pub struct SheepWool<'a> {
+    pub id: i32,
+    pub mob: HitMob,
+    pub color: u8,
+    pub sheared: bool,
+    pub baby: bool,
+    pub chunk: Arc<ChunkData>,
+    pub owner: &'a Arc<TickWorld>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

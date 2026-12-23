@@ -442,6 +442,15 @@ impl Orb {
     }
 
     pub fn try_merge(&mut self, other: &mut Self, settings: &OrbSettings) -> bool {
+        self.try_merge_with(other, settings, |_, _| true)
+    }
+
+    pub(crate) fn try_merge_with(
+        &mut self,
+        other: &mut Self,
+        settings: &OrbSettings,
+        permit: impl FnOnce(&Self, &Self) -> bool,
+    ) -> bool {
         if self.is_removed()
             || other.id == self.id
             || other.uuid == self.uuid
@@ -455,19 +464,36 @@ impl Orb {
             min: body.min.map(|n| n - radius),
             max: body.max.map(|n| n + radius),
         };
-        if !area.intersects_entity(&other.bounds())
-            || !self.absorb(other.count, other.value, settings)
-        {
+        let total = if settings.fast_orbs {
+            self.value.checked_add(other.value)
+        } else {
+            self.count.checked_add(other.count)
+        };
+        let Some(total) = total else {
             return false;
+        };
+        if !area.intersects_entity(&other.bounds()) || !permit(self, other) {
+            return false;
+        }
+        if settings.fast_orbs {
+            self.value = total;
+        } else {
+            self.count = total;
         }
         self.age = self.age.min(other.age);
         other.count = 0;
         true
     }
 
-    /// Vanilla scans before applying this tick's movement.
+    /// Scan before applying this tick's movement.
     pub fn merge_due(&self, settings: &OrbSettings) -> bool {
-        self.ticks.wrapping_add(1) % 20 == 1 && !settings.fast_orbs && !self.is_removed()
+        let next = self.ticks.wrapping_add(1);
+        let due = if settings.fast_orbs {
+            next % 2 == 0
+        } else {
+            next % 20 == 1
+        };
+        due && !self.is_removed()
     }
 
     pub fn touches(&self, player_pos: [f64; 3]) -> bool {

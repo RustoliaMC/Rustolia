@@ -205,6 +205,10 @@ final class PaperExtraEvents {
                 case 10 -> listening(PlayerNaturallySpawnCreaturesEvent.getHandlerList());
                 case 11 -> listening(PlayerAdvancementCriterionRevokeEvent.getHandlerList());
                 case 12 -> listening(PlayerLoomPatternSelectEvent.getHandlerList());
+                case 13 -> listening(PlayerStonecutterRecipeSelectEvent.getHandlerList());
+                case 14 -> listening(ExperienceOrbMergeEvent.getHandlerList());
+                case 15 -> listening(SheepDyeWoolEvent.getHandlerList());
+                case 16 -> listening(SheepRegrowWoolEvent.getHandlerList());
                 default -> WorldLifecycleEvents.listeningSupplemental(subtype);
             };
             default -> false;
@@ -245,7 +249,9 @@ final class PaperExtraEvents {
             case 265 -> switch (subtype) {
                 case 7 -> dispatchFailMove(host, level, id, input);
                 case 8 -> dispatchDragonFlame(host, level.world, input);
-                case 9, 10, 11, 12 -> dispatchPlayerDecision(host, level, id, subtype, input);
+                case 9, 10, 11, 12, 13 -> dispatchPlayerDecision(host, level, id, subtype, input);
+                case 14 -> dispatchOrbMerge(host, level, input);
+                case 15, 16 -> dispatchSheepWool(host, level, id, subtype == 15, input);
                 default -> WorldLifecycleEvents.dispatchSupplemental(host, level, id, subtype, input);
             };
             default -> null;
@@ -290,8 +296,96 @@ final class PaperExtraEvents {
                 var replacement = event.getPatternType();
                 yield event.isCancelled() || replacement == null ? "cancel" : "pattern " + replacement.getKey();
             }
+            case 13 -> dispatchStonecutter(host, player, input);
             default -> null;
         };
+    }
+
+    private static String dispatchStonecutter(LiveHost host, Player player, ByteBuffer input) {
+        var view = player.getOpenInventory();
+        if (view == null) return "cancel";
+        var top = view.getTopInventory();
+        if (top.getType() != InventoryType.STONECUTTER) return "cancel";
+        var key = NamespacedKey.fromString(readText(input, input.remaining()));
+        if (key == null || !(Bukkit.getRecipe(key) instanceof StonecuttingRecipe recipe)) return "cancel";
+        var inventory = top instanceof StonecutterInventory stonecutter ? stonecutter
+            : RustWorld.adapter(StonecutterInventory.class, (proxy, method, args) -> {
+                if (method.getDeclaringClass() == StonecutterInventory.class && method.isDefault()) {
+                    return java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
+                }
+                try {
+                    return method.invoke(top, args);
+                } catch (java.lang.reflect.InvocationTargetException error) {
+                    throw error.getCause();
+                }
+            });
+        var event = playerStonecutterRecipeSelect(host.manager, player, inventory, recipe);
+        if (event == null) return "allow";
+        var replacement = event.getStonecuttingRecipe();
+        return event.isCancelled() || replacement == null ? "cancel" : "recipe " + replacement.getKey();
+    }
+
+    private static String dispatchOrbMerge(LiveHost host, RustWorld level, ByteBuffer data) {
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data));
+        try {
+            var target = readMergeOrb(host, level, input);
+            var source = readMergeOrb(host, level, input);
+            if (input.isReadable() || target == null || source == null
+                    || target.getEntityId() == source.getEntityId()) return "cancel";
+            var event = experienceOrbMerge(host.manager, target, source);
+            return event == null ? "allow" : decision(event);
+        } finally {
+            input.release();
+        }
+    }
+
+    private static ExperienceOrb readMergeOrb(LiveHost host, RustWorld level, FriendlyByteBuf input) {
+        int id = input.readInt();
+        input.readInt(); // The common orb snapshot includes a caller value.
+        var tag = input.readNbt();
+        if (id <= 0 || tag == null) return null;
+        var orb = ExperienceEvents.snapshot(id, tag, level.world);
+        var at = orb.getLocation();
+        return host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4) ? orb : null;
+    }
+
+    private static String dispatchSheepWool(LiveHost host, RustWorld level, int id, boolean dye, ByteBuffer data) {
+        int expected = 2 + (dye ? 1 : 0) + Integer.BYTES + MobSnapshot.LENGTH;
+        if (data.remaining() != expected || MobSnapshot.current.get() != null) return "cancel";
+        Player player = null;
+        if (dye) {
+            if (!(level.liveEntity(id) instanceof Player actor) || !host.ownsEntity(actor)) return "cancel";
+            player = actor;
+        }
+        var color = DyeColor.getByWoolData(data.get());
+        int flags = Byte.toUnsignedInt(data.get());
+        var proposed = dye ? DyeColor.getByWoolData(data.get()) : null;
+        if (color == null || flags > 3 || (dye && proposed == null)) return "cancel";
+        var input = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data));
+        try {
+            boolean sheared = (flags & 1) != 0, baby = (flags & 2) != 0;
+            var mob = MobSnapshot.animal(host, input, name -> switch (name) {
+                case "getColor" -> color;
+                case "isSheared" -> sheared;
+                case "isAdult" -> !baby;
+                case "readyToBeSheared" -> !baby && !sheared;
+                case "isBaby" -> baby;
+                default -> throw new UnsupportedOperationException(name);
+            });
+            if (!(mob instanceof Sheep sheep) || mob.isDead() || mob.getWorld() != level.world) return "cancel";
+            MobSnapshot.current.set(mob);
+            if (dye) {
+                var event = sheepDyeWool(host.manager, sheep, proposed, player);
+                if (event == null) return "allow";
+                return event.isCancelled() || event.getColor() == null
+                    ? "cancel" : "color " + Byte.toUnsignedInt(event.getColor().getWoolData());
+            }
+            var event = sheepRegrowWool(host.manager, sheep);
+            return event == null ? "allow" : decision(event);
+        } finally {
+            MobSnapshot.current.remove();
+            input.release();
+        }
     }
 
     private static String readText(ByteBuffer input, int size) {

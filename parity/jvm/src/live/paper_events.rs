@@ -1,7 +1,7 @@
 use super::{Frame, ScopedFrame, live_access};
 use crate::commands::{CRITERION_REVOKE_SUBTYPE, Dispatch, exchange_bytes, menu_exchange};
 use rustolia::play::{
-    DragonFlame, FailMove, FailMoveDecision, GameplayActor, LootGenerate, PaperEvents,
+    DragonFlame, FailMove, FailMoveDecision, GameplayActor, LootGenerate, PaperEvents, SheepWool,
 };
 use rustolia::player_data::Item;
 use std::sync::Arc;
@@ -47,7 +47,65 @@ pub(super) fn provider(callback: Dispatch) -> PaperEvents {
                 None => None,
             }
         })),
+        stonecutter_select: Some(Arc::new(move |actor, recipe| {
+            match player_reply(callback, actor, 13, recipe.as_bytes()).as_deref() {
+                Some("allow") => Some(recipe.to_owned()),
+                Some(reply) => reply.strip_prefix("recipe ").map(str::to_owned),
+                None => None,
+            }
+        })),
+        orb_merge: Some(Arc::new(move |event| {
+            let dispatch = || {
+                let live = live_access()?;
+                let world = super::dimensions::code(event.world);
+                let owner = live.dimension(i32::from(world))?.scheduler();
+                let chunks = event.chunks.into_iter().map(|chunk| (chunk.pos(), chunk)).collect();
+                let frame = Frame::in_world(&live, i32::from(world), &owner, chunks)?;
+                let mut input = vec![14, world];
+                for orb in [event.target, event.source] {
+                    input.extend(crate::commands::experience::encode(orb, 0)?);
+                }
+                frame.event_reply(&live.players, callback, -1, SUPPLEMENTAL, input)
+            };
+            dispatch().as_deref() != Some("cancel")
+        })),
+        sheep_dye: Some(Arc::new(move |sheep, player, color| {
+            let reply = sheep_wool(callback, sheep, Some((player, color)))?;
+            if reply == "allow" {
+                Some(color)
+            } else {
+                reply.strip_prefix("color ")?.parse().ok()
+            }
+        })),
+        sheep_regrow: Some(Arc::new(move |sheep| {
+            sheep_wool(callback, sheep, None).as_deref() == Some("allow")
+        })),
     }
+}
+
+fn sheep_wool(
+    callback: Dispatch,
+    sheep: SheepWool<'_>,
+    dye: Option<(i32, u8)>,
+) -> Option<String> {
+    let live = live_access()?;
+    let frame = Frame::local(&live, sheep.owner, sheep.chunk)?;
+    let mut input = vec![
+        if dye.is_some() { 15 } else { 16 },
+        u8::try_from(frame.dimension()).ok()?,
+        sheep.color,
+        u8::from(sheep.sheared) | (u8::from(sheep.baby) << 1),
+    ];
+    let sender = if let Some((player, color)) = dye {
+        input.push(color);
+        player
+    } else {
+        -1
+    };
+    let mob = sheep.mob;
+    input.extend(sheep.id.to_be_bytes());
+    super::animals::write_mob(&live, &mut input, mob.uuid, mob.kind, mob.pose, mob.health)?;
+    frame.event_reply(&live.players, callback, sender, SUPPLEMENTAL, input)
 }
 
 fn player_reply(callback: Dispatch, actor: GameplayActor, sub: u8, data: &[u8]) -> Option<String> {

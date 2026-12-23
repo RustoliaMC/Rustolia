@@ -170,8 +170,14 @@ impl Batch {
                     });
                 }
                 // Sheep.ate runs even when mob griefing prevents the block edit.
-                mob.sheared = false;
-                mob.graze_growth();
+                if sim.sheep_regrow.as_ref().is_none_or(|regrow| {
+                    sim.owner.upgrade().is_some_and(|owner| {
+                        regrow(Simulation::sheep_wool(chunks, mob, &owner))
+                    })
+                }) {
+                    mob.sheared = false;
+                    mob.graze_growth();
+                }
             }
         }
         mob.brain.graze_ticks -= 1;
@@ -217,6 +223,77 @@ impl Batch {
             loaded.container_shape_changed(pos);
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn with_wool_world(
+    settings: &crate::play::PlaySettings,
+    run: impl FnOnce(&super::World, &super::View, &super::Roster) -> io::Result<()>,
+) -> io::Result<()> {
+    use crate::play::world::*;
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::configured(root.path(), settings)?;
+    let roster = Roster::default();
+    world.registry = Some(registry.clone());
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(root.path(), registry, roster.entities(), settings, false)?;
+    let (view, _) = world.watch(CENTER)?;
+    world.live.control(CENTER).unwrap().post(crate::tick::Action::Pause).unwrap();
+    world.call(CENTER, |_| ())?;
+    let result = run(&world, &view, &roster);
+    executor.shutdown().unwrap();
+    result
+}
+
+#[test]
+fn sheep_regrowth_veto_preserves_coat_and_age_but_consumes_grass() -> io::Result<()> {
+    use crate::mobs::Kind;
+    use crate::play::world::*;
+
+    let (send, receive) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        paper_events: crate::play::PaperEvents {
+            sheep_regrow: Some(Arc::new(move |event| {
+                send.send((event.id, event.baby, event.sheared, event.color)).unwrap();
+                event.color == 10
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    with_wool_world(&settings, |world, _, _| {
+        let simulation = world.mobs.clone();
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let sim = simulation.get().unwrap();
+            assert!(sim.clock.rules().mob_griefing);
+            let mut grazing = Batch::default();
+            for (x, color) in [(40, 14), (44, 10)] {
+                let mut sheep = sim.spawn(Kind::Sheep, [f64::from(x) + 0.5, 64., 40.5], false)?;
+                sheep.sheared = true;
+                sheep.age = -2400;
+                sheep.wool_color = color;
+                sheep.brain.graze_ticks = 3;
+                assert!(grazing.tick(sim, chunks, &mut sheep, &|_, _, _| None)?);
+                assert_eq!(receive.try_recv().unwrap(), (sheep.id, true, true, color));
+                assert_eq!(sheep.brain.graze_ticks, 2);
+                if color == 14 {
+                    assert!(sheep.sheared);
+                    assert_eq!(sheep.age, -2400);
+                } else {
+                    assert!(!sheep.sheared);
+                    assert_eq!(sheep.age, -1200);
+                }
+                assert_eq!(sheep.wool_color, color);
+                let block = grazing.staged[&CENTER].block(x, 63, 40).unwrap();
+                assert_eq!(*block.name(), "minecraft:dirt");
+            }
+            grazing.publish(sim, chunks);
+            Ok(())
+        })??;
+        Ok(())
+    })
 }
 
 #[test]
