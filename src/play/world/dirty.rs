@@ -139,18 +139,22 @@ pub(super) fn discard(pos: ChunkPos, unloading: &Published) {
     let pending = owner.upgrade();
     PUBLISHING.set(owner);
     if let Some(pending) = pending {
-        let mut state = pending.lock().unwrap();
-        if !state.pickups.contains(&pos)
-            && !state.groups.contains_key(&pos)
-            && state
-                .chunks
-                .get(&pos)
-                .is_some_and(|chunk| Arc::ptr_eq(chunk, unloading))
-        {
-            state.chunks.remove(&pos);
-            if let Some(Some(capture)) = state.owners.get_mut(&current().id()) {
-                capture.changed.remove(&pos);
-            }
+        discard_pending(&pending, pos, unloading);
+    }
+}
+
+fn discard_pending(pending: &Mutex<Pending>, pos: ChunkPos, unloading: &Published) {
+    let mut state = pending.lock().unwrap();
+    if !state.pickups.contains(&pos)
+        && !state.groups.contains_key(&pos)
+        && state
+            .chunks
+            .get(&pos)
+            .is_some_and(|chunk| Arc::ptr_eq(chunk, unloading))
+    {
+        state.chunks.remove(&pos);
+        if let Some(Some(capture)) = state.owners.get_mut(&current().id()) {
+            capture.changed.remove(&pos);
         }
     }
 }
@@ -185,6 +189,10 @@ impl Drop for Publication<'_> {
 }
 
 impl Dirty {
+    pub(super) fn discard(&self, pos: ChunkPos, unloading: &Published) {
+        discard_pending(&self.pending, pos, unloading);
+    }
+
     pub(super) fn publication(&self) -> Publication<'_> {
         let id = current().id();
         self.pending.lock().unwrap().owners.insert(id, None);

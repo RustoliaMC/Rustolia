@@ -798,7 +798,7 @@ final class RustApiBridge {
 
     enum WorldOperation {
         GAME_EVENT, BLOCK_EXPERIENCE, TREE, BIOME, STRUCTURE, UNEXPLORED_STRUCTURE,
-        POI_ANY, POI_HAS_SPACE, POI_OCCUPIED, SETTINGS
+        POI_ANY, POI_HAS_SPACE, POI_OCCUPIED, SETTINGS, GENERATED_STRUCTURES, GENERATION_PROPERTIES, SOURCE_BIOMES, DRAGON_BATTLE
     }
 
     record WorldResult(boolean success, ByteBuffer rows) {}
@@ -823,7 +823,7 @@ final class RustApiBridge {
         }
     }
 
-    enum SyncChunk { GET, LOAD_EXISTING, LOAD_GENERATE, REFRESH, UNPIN }
+    enum SyncChunk { GET, LOAD_EXISTING, LOAD_GENERATE, REFRESH, UNLOAD_REQUEST, UNLOAD_SAVE, UNLOAD_DISCARD }
 
     boolean worldChunkSync(int dimension, int x, int z, SyncChunk operation) {
         try {

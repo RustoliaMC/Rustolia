@@ -261,6 +261,14 @@ pub struct BiomeResolver<'a> {
 }
 
 impl ClimateSampler<'_> {
+    pub(crate) fn possible_biomes(&self) -> Vec<u32> {
+        if let Some(ids) = self.end_ids() {
+            return ids.to_vec();
+        }
+        self.list.points().iter().map(|point| point.biome)
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }
+
     pub(crate) fn end_ids(&self) -> Option<[u32; 5]> {
         if self.fixed.is_some() || self.custom.is_some() {
             return None;

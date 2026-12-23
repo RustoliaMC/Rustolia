@@ -362,7 +362,7 @@ pub(crate) fn world_chunk_async(
     token: i64,
     complete: Option<extern "C" fn(i64, i32)>,
 ) -> Option<i32> {
-    if (4..=8).contains(&flags) && token == 0 {
+    if (4..=10).contains(&flags) && token == 0 {
         let pos = ticket_position(x, z)?;
         let live = crate::plugins::live_access()?;
         let world = live.dimension(dimension)?;
@@ -959,6 +959,31 @@ pub(crate) fn world_operation(
                 Err(Unavailable) => None,
             };
         }
+        10 => {
+            let filter = if payload.is_empty() { None } else { Some(std::str::from_utf8(payload).ok()?) };
+            let records = match world.plugin_structure_starts(ticket_position(pos[0], pos[2])?, filter) {
+                Ok(records) => records,
+                Err(WrongOwner) => return Some(-2),
+                Err(Unavailable) => return None,
+            };
+            return visit_world_tag(rustolia::nbt::Tag::List(records.into_iter().map(rustolia::nbt::Tag::Compound).collect()), visit);
+        }
+        11 => {
+            let (structures, bonus_chest, flags) = world.plugin_generation_properties().ok()?;
+            let mut bytes = vec![u8::from(structures), u8::from(bonus_chest)];
+            bytes.extend(flags.join("\n").as_bytes());
+            return super::visit_bytes(&bytes, visit);
+        }
+        12 => {
+            let names = world.plugin_source_biomes((parameter != 0).then_some(pos))?;
+            return super::visit_bytes(names.join("\n").as_bytes(), visit);
+        }
+        13 => {
+            return match world.plugin_dragon_battle() {
+                Some(snapshot) => visit_world_tag(rustolia::nbt::Tag::Compound(snapshot), visit),
+                None => Some(0),
+            };
+        }
         _ => return None,
     };
     match action {
@@ -966,6 +991,11 @@ pub(crate) fn world_operation(
         Err(WrongOwner) => Some(-2),
         Err(Unavailable) => None,
     }
+}
+
+fn visit_world_tag(tag: rustolia::nbt::Tag, visit: super::containers::VisitWord) -> Option<i32> {
+    let bytes = rustolia::nbt::write_network(&tag).ok()?;
+    super::visit_bytes(&bytes, visit)
 }
 
 fn visit_locations<'a>(

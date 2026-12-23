@@ -346,6 +346,13 @@ impl ChunkData {
         self.clone().into_nbt()
     }
 
+    pub(crate) fn structure_records(&self) -> Option<&Compound> {
+        match self.fields.get("structures")? {
+            Tag::Compound(records) => Some(records),
+            _ => None,
+        }
+    }
+
     pub fn data_version(&self) -> i32 {
         self.version
     }

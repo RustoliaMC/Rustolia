@@ -202,6 +202,18 @@ impl TickWorld {
         self.edit(|world| Ok(world.owns(pos) && world.holders.install_full(pos))).unwrap_or(false)
     }
 
+    /// Apply a plugin's ticket removal and publish the target's new residency
+    /// before returning to the plugin. The normal owner pass retires its data.
+    pub(crate) fn release_plugin_ticket(&self, pos: ChunkPos, id: u32, level: u8) {
+        let _ = self.edit(|world| {
+            if world.owns(pos) && world.tickets.remove_immediate(pos, id.into(), level) {
+                world.propagate();
+                world.holders.process_status_where(|chunk| chunk == pos);
+            }
+            Ok(())
+        });
+    }
+
     pub fn remove_ticket(&self, chunk: ChunkPos, id: u32, level: u8) -> Result<bool, RegionError> {
         self.edit(|world| Ok(world.remove_ticket(chunk, id, level)))
     }

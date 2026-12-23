@@ -175,6 +175,41 @@ impl Fight {
     }
 }
 
+impl WorldAccess {
+    pub fn plugin_dragon_battle(&self) -> Option<Compound> {
+        let world = self.world.upgrade()?;
+        if world.dimension() != BuiltinDimension::End
+            || (world.copied() && !world.in_place_java())
+        {
+            return None;
+        }
+
+        let fight = world.dragon_fight.try_lock().ok().and_then(|fight| fight.clone());
+        let fight = fight.or_else(|| {
+            let record = saved::read_saved(world.save.root(), FILE).ok()?;
+            Fight::open(record.as_ref(), world.seed()?)
+        })?;
+        let live_dragon = world.fight_dragon();
+        let (stage, respawning) = world.dragon.ritual.plugin_state();
+        let healing = world.mobs.get().map_or_else(Vec::new, |sim| {
+            sim.spike_crystals().into_iter().map(|crystal| crystal.id).collect()
+        });
+        let mut snapshot: Compound = [
+            ("dragon", Tag::Int(live_dragon.map_or(0, |dragon| dragon.id))),
+            ("health", Tag::Float(live_dragon.map_or(0., |dragon| dragon.health).to_bits())),
+            ("previously_killed", Tag::Byte(fight.previously_killed.into())),
+            ("gateway_count", Tag::Int(20 - fight.gateways.len() as i32)),
+            ("stage", Tag::String(stage.into())),
+            ("respawning", Tag::IntArray(respawning)),
+            ("healing", Tag::IntArray(healing)),
+        ].into_iter().collect();
+        if let Some(location) = fight.location {
+            snapshot.insert("portal", Tag::IntArray(location.to_vec()));
+        }
+        Some(snapshot)
+    }
+}
+
 impl World {
     /// Called after a live player enters the validPlayer sphere. Only the
     /// first active player submits the scan, and deferred scans can retry.

@@ -2113,6 +2113,32 @@ impl Generator {
         Ok(CarvedVolume { cells, biomes })
     }
 
+    pub(crate) fn source_biome(&self, pos: [i32; 3]) -> Option<&str> {
+        if let Some(custom) = &self.custom {
+            return Some(custom.biome(pos));
+        }
+        let id = if let Some(flat) = &self.flat {
+            flat.biome
+        } else {
+            self.biome_sampler().resolver().biome_quart(pos.map(|coordinate| coordinate >> 2))
+        };
+        self.registry.name("minecraft:worldgen/biome", id)
+    }
+
+    pub(crate) fn source_biomes(&self) -> Vec<String> {
+        if let Some(custom) = &self.custom {
+            return custom.source_biomes();
+        }
+        let ids = if let Some(flat) = &self.flat {
+            vec![flat.biome]
+        } else {
+            self.biome_sampler().possible_biomes()
+        };
+        ids.into_iter()
+            .filter_map(|id| self.registry.name("minecraft:worldgen/biome", id).map(str::to_owned))
+            .collect()
+    }
+
     /// Resolve a block's source biome without loading or generating terrain.
     /// On a cache miss keep fill_chunk's sampling order, since the previous
     /// climate search result breaks ties between equally close biomes.

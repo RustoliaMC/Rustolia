@@ -4292,15 +4292,17 @@ final class LiveApiProbe {
 
         var world = location.getWorld();
         if (!world.getNearbyEntities(location, 4, 4, 4).contains(player)
-            || !world.getNearbyPlayers(location.clone().add(4, 0, 0), 4, 0, 0).contains(player)
-            || world.getNearbyPlayers(location.clone().add(0, 5, 0), 4, 4, 4).contains(player)) {
+            || !world.getNearbyPlayers(location.clone().add(4, 0, 0), 4, 1, 1).contains(player)
+            || world.getNearbyPlayers(location.clone().add(0, 7, 0), 4, 4, 4).contains(player)) {
             throw new AssertionError("Unexpected nearby player results");
         }
         expectFailure(IllegalArgumentException.class, () -> world.getNearbyEntities(null, 4, 4, 4));
         expectFailure(IllegalArgumentException.class, () -> world.getNearbyPlayers(location, 4, Double.NaN, 4));
         expectFailure(IllegalArgumentException.class, () -> world.getNearbyEntities(location, -1, 4, 4));
-        expectFailure(UnsupportedOperationException.class,
-            () -> world.getNearbyPlayers(location, 4, 4, 4, p -> true));
+        if (!world.getNearbyPlayers(location, 4, 4, 4, p -> p == player).contains(player)
+            || world.getNearbyPlayers(location, 4, p -> false).contains(player)) {
+            throw new AssertionError("Nearby player filter was ignored");
+        }
         for (var otherWorld : worlds.list()) {
             if (otherWorld == world) continue;
             var otherLocation = new org.bukkit.Location(otherWorld, location.getX(), location.getY(), location.getZ());

@@ -160,6 +160,12 @@ impl Ritual {
         };
     }
 
+    pub(super) fn plugin_state(&self) -> (&'static str, Vec<i32>) {
+        self.0.lock().unwrap().sequence.as_ref().map_or(("none", Vec::new()), |sequence| {
+            (sequence.stage.name(), sequence.entities.clone())
+        })
+    }
+
     pub(super) fn active(&self) -> bool {
         self.0.lock().unwrap().sequence.is_some()
     }

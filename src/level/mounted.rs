@@ -457,6 +457,7 @@ fn overworld_layout(root: &Path) -> io::Result<Dimension> {
 pub(crate) struct GenerationOptions {
     pub seed: i64,
     pub structures: bool,
+    pub bonus_chest: bool,
     // Only old saves without a dimensions table can use the legacy preset.
     pub stem: Option<Compound>,
 }
@@ -469,6 +470,7 @@ impl GenerationOptions {
         Ok(Self {
             seed: settings.seed,
             structures: settings.generate_structures,
+            bonus_chest: settings.bonus_chest,
             stem: Some(stem.clone()),
         })
     }
@@ -533,6 +535,9 @@ fn level_options(
     Ok(Some(GenerationOptions {
         seed,
         structures,
+        bonus_chest: settings
+            .and_then(|fields| fields.get("bonus_chest"))
+            .is_some_and(|flag| matches!(flag, Tag::Byte(1))),
         stem: None,
     }))
 }

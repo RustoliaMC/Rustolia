@@ -2,6 +2,12 @@ import com.google.common.base.Preconditions;
 import io.canvasmc.canvas.event.EntityPostTeleportAsyncEvent;
 import io.canvasmc.canvas.event.EntityTeleportAsyncEvent;
 import io.papermc.paper.math.Position;
+import io.papermc.paper.block.fluid.PaperFluidData;
+import io.papermc.paper.raytracing.BlockCollisionMode;
+import io.papermc.paper.raytracing.PositionedRayTraceConfigurationBuilder;
+import io.papermc.paper.raytracing.PositionedRayTraceConfigurationBuilderImpl;
+import io.papermc.paper.raytracing.RayTraceTarget;
+import io.papermc.paper.world.MoonPhase;
 import io.papermc.paper.world.PaperWorldClock;
 import io.papermc.paper.world.WorldClock;
 import io.papermc.paper.world.chunk.ChunkGenerationState;
@@ -18,7 +24,11 @@ import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -49,13 +59,23 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntArrayTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.Tag;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.CollisionGetter;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.SignalGetter;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -79,6 +99,10 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.PistonMoveReaction;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.boss.BarColor;
+import org.bukkit.boss.BarStyle;
+import org.bukkit.boss.BossBar;
+import org.bukkit.boss.DragonBattle;
 import org.bukkit.block.TileState;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.CraftChunkSnapshot;
@@ -90,6 +114,8 @@ import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.entity.AbstractArrow;
 import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EnderCrystal;
+import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.Firework;
 import org.bukkit.entity.Projectile;
@@ -112,6 +138,11 @@ import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.generator.BiomeProvider;
+import org.bukkit.generator.WorldInfo;
+import org.bukkit.generator.structure.GeneratedStructure;
+import org.bukkit.generator.structure.Structure;
+import org.bukkit.generator.structure.StructurePiece;
 import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
@@ -122,7 +153,11 @@ import org.bukkit.util.BoundingBox;
 import org.bukkit.util.NumberConversions;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Vector;
+import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.craftbukkit.generator.structure.CraftStructure;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
@@ -159,6 +194,7 @@ final class RustWorld {
     private final AtomicInteger ticketCleanups = new AtomicInteger();
     final World world;
     private volatile net.minecraft.server.level.ServerLevel levelHandle;
+    private DragonBattle dragonBattle;
     RuleBridge rules;
     ViewDistances distances;
     ServerLimits limits;
@@ -244,7 +280,9 @@ final class RustWorld {
     final RaidEvents raids;
     private final MethodHandle loadedChunks;
 
-    private final SignalGetter blockReader = new SignalGetter() {
+    private final WorldBlockReader blockReader = new WorldBlockReader();
+
+    private final class WorldBlockReader implements SignalGetter, CollisionGetter {
         @Override public int getMinY() { return world.getMinHeight(); }
         @Override public int getHeight() { return world.getMaxHeight() - getMinY(); }
         @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos) { return null; }
@@ -263,7 +301,26 @@ final class RustWorld {
         @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
             return getBlockState(pos).getFluidState();
         }
-    };
+        @Override public BlockGetter getChunkForCollisions(int x, int z) {
+            return world.isChunkLoaded(x, z) ? this : null;
+        }
+
+        @Override public net.minecraft.world.level.border.WorldBorder getWorldBorder() {
+            return levelHandle((org.bukkit.craftbukkit.CraftWorld) world).getWorldBorder();
+        }
+
+        @Override public List<VoxelShape> getEntityCollisions(net.minecraft.world.entity.Entity except, AABB bounds) {
+            if (!live) return List.of();
+            var box = new BoundingBox(bounds.minX, bounds.minY, bounds.minZ, bounds.maxX, bounds.maxY, bounds.maxZ);
+            return nearbyEntities(box, entity -> entity instanceof org.bukkit.entity.Boat
+                || entity instanceof org.bukkit.entity.HappyGhast || entity instanceof org.bukkit.entity.Shulker)
+                .stream().map(entity -> {
+                    var body = entity.getBoundingBox();
+                    return Shapes.create(new AABB(body.getMinX(), body.getMinY(), body.getMinZ(),
+                        body.getMaxX(), body.getMaxY(), body.getMaxZ()));
+                }).toList();
+        }
+    }
 
     RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock) {
         this(symbols, clock, null, 0);
@@ -380,10 +437,11 @@ final class RustWorld {
             case "getMinHeight" -> dimension == 0 ? -64 : 0;
             case "getMaxHeight" -> dimension == 0 ? 320 : 256;
             case "getLogicalHeight" -> dimension == 0 ? 384 : dimension == 1 ? 128 : 256;
-            case "canGenerateStructures" -> true;
-            case "hasBonusChest", "hasStructureAt" -> false;
+            case "canGenerateStructures" -> !live || generationProperties().get(0) != 0;
+            case "hasBonusChest" -> live && generationProperties().get(1) != 0;
+            case "hasStructureAt" -> hasStructureAt((Position) args[0], (Structure) args[1]);
             case "getWorldType" -> worldType;
-            case "getFeatureFlags" -> Set.of(FeatureFlag.VANILLA);
+            case "getFeatureFlags" -> featureFlags();
             case "getAllowAnimals" -> live ? readSetting(2) == 1 : !Boolean.FALSE.equals(settings.animals);
             case "getAllowMonsters" -> live ? readSetting(1) == 1 : !Boolean.FALSE.equals(settings.monsters);
             case "isAutoSave" -> !live || readSetting(3) == 1;
@@ -404,11 +462,13 @@ final class RustWorld {
                 writeSetting(6, Double.doubleToLongBits(offset == 0.0 ? 0.0 : offset));
                 yield null;
             }
-            case "getGenerator", "getBiomeProvider", "getEnderDragonBattle" -> null;
+            case "getGenerator", "getBiomeProvider" -> null;
+            case "getEnderDragonBattle" -> dragonBattle();
             case "getRaid" -> raids.get((int) args[0]);
             case "getRaids" -> raids.list();
             case "locateNearestRaid" -> raids.nearest((Location) args[0], (int) args[1]);
-            case "getStructures" -> List.of();
+            case "getStructures" -> generatedStructures((int) args[0], (int) args[1],
+                args.length == 2 ? null : structureArgument(args[2]));
             case "save" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 if (regionizer != null) {
@@ -653,9 +713,13 @@ final class RustWorld {
                 yield nearbyEntities(bounds, entityFilter(filter));
             }
             case "rayTraceBlocks", "rayTraceEntities", "rayTrace" -> {
-                if (!live) throw new UnsupportedOperationException(method.toString());
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
-                if (args.length < 5) throw new UnsupportedOperationException(method.toString());
+                requireLive();
+                if (args.length == 1) {
+                    @SuppressWarnings("unchecked")
+                    var configure = (Consumer<PositionedRayTraceConfigurationBuilder>) args[0];
+                    yield rayTrace(configure);
+                }
                 var start = (Position) args[0];
                 var direction = (Vector) args[1];
                 double distance = (double) args[2];
@@ -664,20 +728,27 @@ final class RustWorld {
                     yield rayTraceEntities(start, direction, distance, (double) args[3], entityFilter(args[4]));
                 }
                 boolean combined = method.getName().equals("rayTrace");
+                var mode = (boolean) args[4] ? BlockCollisionMode.COLLIDER : BlockCollisionMode.OUTLINE;
                 var blocks = rayTraceBlocks(start, direction, distance, (FluidCollisionMode) args[3],
-                    (boolean) args[4], blockFilter(args[combined ? 7 : 5]));
-                if (!combined) yield blocks;
-                double limit = blocks == null ? distance : start.toVector().distance(blocks.getHitPosition());
-                var entities = rayTraceEntities(start, direction, limit, (double) args[5], entityFilter(args[6]));
-                yield blocks == null || entities != null
-                    && start.toVector().distanceSquared(entities.getHitPosition()) < limit * limit ? entities : blocks;
+                    mode, blockFilter(args[combined ? 7 : 5]));
+                yield combined ? nearestRayHit(blocks, start, direction, distance, (double) args[5],
+                    entityFilter(args[6])) : blocks;
             }
-            case "getNearbyPlayers" -> {
-                if (!live || args.length != 4 || !(args[3] instanceof Double z)) {
-                    throw new UnsupportedOperationException(method.toString());
-                }
-                yield nearbyPlayers(worldLocation((Location) args[0]), (double) args[1], (double) args[2], z);
+            case "getNearbyPlayers" -> CraftHandles.WORLD_DEFAULT;
+            case "getFluidData" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                int x = (int) args[0], y = (int) args[1], z = (int) args[2];
+                var target = (World) proxy;
+                var state = y < target.getMinHeight() || y >= target.getMaxHeight()
+                    ? Blocks.VOID_AIR.defaultBlockState() : read(x, y, z);
+                yield PaperFluidData.createData(state.getFluidState());
             }
+            case "getMoonPhase" -> dimension == 0
+                ? MoonPhase.getPhase(Math.floorMod(Math.floorDiv(((World) proxy).getFullTime(), 24_000L), 8))
+                : MoonPhase.FULL_MOON;
+            case "lineOfSightExists" -> lineOfSightExists((Location) args[0], (Location) args[1]);
+            case "hasCollisionsIn" -> hasCollisionsIn((BoundingBox) args[0]);
+            case "vanillaBiomeProvider" -> vanillaBiomeProvider();
             case "getWorldBorder" -> {
                 if (border == null) throw new UnsupportedOperationException(method.toString());
                 yield border;
@@ -925,15 +996,11 @@ final class RustWorld {
             case "regenerateChunk" -> false;
             case "unloadChunk", "unloadChunkRequest" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
-                int x = (int) args[0], z = (int) args[1];
-                if (live && Bukkit.isOwnedByCurrentRegion((World) proxy, x, z)) {
-                    api.worldChunkSync(dimension, x, z, RustApiBridge.SyncChunk.UNPIN);
-                }
-                // Rust owns eviction and saving. A resident column with no
-                // plugin tickets, force-load or viewers is eligible for eviction.
-                yield !isChunkLoaded(x, z) || live && Bukkit.isGlobalTickThread()
-                    && !isChunkForceLoaded(x, z) && playersSeeingChunk(x, z).isEmpty()
-                    && pluginChunkTickets(x, z).isEmpty();
+                requireLive();
+                var operation = method.getName().equals("unloadChunkRequest")
+                    ? RustApiBridge.SyncChunk.UNLOAD_REQUEST
+                    : (boolean) args[2] ? RustApiBridge.SyncChunk.UNLOAD_SAVE : RustApiBridge.SyncChunk.UNLOAD_DISCARD;
+                yield api.worldChunkSync(dimension, (int) args[0], (int) args[1], operation);
             }
             case "isChunkLoaded" -> {
                 if (args.length == 2) yield isChunkLoaded((int) args[0], (int) args[1]);
@@ -1180,6 +1247,190 @@ final class RustWorld {
             throw new IllegalStateException("The native falling-block spawn currently supports sand");
         }
         return (FallingBlock) world.spawnEntity(at, EntityType.FALLING_BLOCK);
+    }
+
+    private ByteBuffer generationProperties() {
+        return api.worldOperation(dimension, RustApiBridge.WorldOperation.GENERATION_PROPERTIES,
+            0, 0, 0, 0, new byte[0]).rows();
+    }
+
+    private Set<FeatureFlag> featureFlags() {
+        if (!live) return Set.of(FeatureFlag.VANILLA);
+        var data = generationProperties().position(2);
+        var result = new HashSet<FeatureFlag>();
+        StandardCharsets.UTF_8.decode(data).toString().lines().forEach(key -> {
+            var flag = FeatureFlag.ALL_FLAGS.value(net.kyori.adventure.key.Key.key(key));
+            if (flag != null) result.add(flag);
+        });
+        return Set.copyOf(result);
+    }
+
+    private BiomeProvider vanillaBiomeProvider() {
+        if (!live) {
+            var biome = CraftBiome.minecraftHolderToBukkit(defaultBiome());
+            return new BiomeProvider() {
+                @Override public Biome getBiome(WorldInfo info, int x, int y, int z) { return biome; }
+                @Override public List<Biome> getBiomes(WorldInfo info) { return List.of(biome); }
+            };
+        }
+        return new BiomeProvider() {
+            @Override public Biome getBiome(WorldInfo info, int x, int y, int z) {
+                return sourceBiomes(x, y, z, true).getFirst();
+            }
+
+            @Override public List<Biome> getBiomes(WorldInfo info) {
+                return sourceBiomes(0, 0, 0, false);
+            }
+        };
+    }
+
+    private List<Biome> sourceBiomes(int x, int y, int z, boolean sample) {
+        var data = api.worldOperation(dimension, RustApiBridge.WorldOperation.SOURCE_BIOMES,
+            x, y, z, sample ? 1 : 0, new byte[0]).rows();
+        return StandardCharsets.UTF_8.decode(data).toString().lines()
+            .map(key -> org.bukkit.Registry.BIOME.getOrThrow(org.bukkit.NamespacedKey.fromString(key)))
+            .toList();
+    }
+
+    private static Tag readWorldTag(ByteBuffer data) {
+        try (var input = new DataInputStream(new ByteArrayInputStream(data.array(), 0, data.limit()))) {
+            return NbtIo.readAnyTag(input, NbtAccounter.create(32L * 1024 * 1024));
+        } catch (IOException error) {
+            throw new IllegalStateException("Could not read native world data", error);
+        }
+    }
+
+    private static final CraftPersistentDataTypeRegistry STRUCTURE_DATA_TYPES = new CraftPersistentDataTypeRegistry();
+
+    private record StructureSnapshot(Structure type, BoundingBox bounds, List<StructurePiece> pieces,
+                                     PersistentDataContainer data) implements GeneratedStructure {
+        @Override public Structure getStructure() { return type; }
+        @Override public BoundingBox getBoundingBox() { return bounds.clone(); }
+        @Override public List<StructurePiece> getPieces() { return pieces; }
+        @Override public PersistentDataContainer getPersistentDataContainer() { return data; }
+    }
+
+    private static Structure structureArgument(Object value) {
+        Preconditions.checkArgument(value instanceof Structure, "Structure cannot be null");
+        return (Structure) value;
+    }
+
+    private List<GeneratedStructure> generatedStructures(int x, int z, Structure filter) {
+        if (!live) return List.of();
+        byte[] key = filter == null ? new byte[0]
+            : org.bukkit.Registry.STRUCTURE.getKeyOrThrow(filter).toString().getBytes(StandardCharsets.UTF_8);
+        var data = api.worldOperation(dimension, RustApiBridge.WorldOperation.GENERATED_STRUCTURES, x, 0, z, 0, key).rows();
+        var starts = (ListTag) readWorldTag(data);
+        var result = new ArrayList<GeneratedStructure>(starts.size());
+        for (Tag entry : starts) {
+            var start = (CompoundTag) entry;
+            var type = org.bukkit.Registry.STRUCTURE.get(org.bukkit.NamespacedKey.fromString(start.getStringOr("id", "")));
+            if (type == null) continue;
+            var pieces = new ArrayList<StructurePiece>();
+            BoundingBox bounds = null;
+            for (Tag piece : start.getListOrEmpty("pieces")) {
+                int[] bb = ((IntArrayTag) piece).getAsIntArray();
+                var box = new BoundingBox(bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]);
+                pieces.add(box::clone);
+                bounds = bounds == null ? box.clone() : bounds.union(box);
+            }
+            if (bounds == null) continue;
+            var adjusted = CraftStructure.bukkitToMinecraft(type).adjustBoundingBox(
+                new net.minecraft.world.level.levelgen.structure.BoundingBox(
+                    (int) bounds.getMinX(), (int) bounds.getMinY(), (int) bounds.getMinZ(),
+                    (int) bounds.getMaxX(), (int) bounds.getMaxY(), (int) bounds.getMaxZ()));
+            var persistent = new CraftPersistentDataContainer(STRUCTURE_DATA_TYPES);
+            persistent.putAll(start.getCompoundOrEmpty("StructureBukkitValues"));
+            result.add(new StructureSnapshot(type, new BoundingBox(adjusted.minX(), adjusted.minY(), adjusted.minZ(),
+                adjusted.maxX(), adjusted.maxY(), adjusted.maxZ()), List.copyOf(pieces), persistent));
+        }
+        return result;
+    }
+
+    private boolean hasStructureAt(Position at, Structure structure) {
+        Preconditions.checkArgument(at != null && at.isFinite(), "Position must be finite");
+        int x = at.blockX(), y = at.blockY(), z = at.blockZ();
+        for (var start : generatedStructures(x >> 4, z >> 4, structureArgument(structure))) {
+            for (var piece : start.getPieces()) {
+                var box = piece.getBoundingBox();
+                // Structure piece bounds include both end blocks.
+                if (x >= box.getMinX() && x <= box.getMaxX() && y >= box.getMinY() && y <= box.getMaxY()
+                    && z >= box.getMinZ() && z <= box.getMaxZ()) return true;
+            }
+        }
+        return false;
+    }
+
+    private DragonBattle dragonBattle() {
+        if (!live || dimension != 2 || battleState() == null) return null;
+        synchronized (this) {
+            if (dragonBattle == null) dragonBattle = new DragonBattleView();
+            return dragonBattle;
+        }
+    }
+
+    private CompoundTag battleState() {
+        var data = api.worldOperation(dimension, RustApiBridge.WorldOperation.DRAGON_BATTLE,
+            0, 0, 0, 0, new byte[0]);
+        return data.success() ? (CompoundTag) readWorldTag(data.rows()) : null;
+    }
+
+    private final class DragonBattleView implements DragonBattle {
+        private final BossBar bar = new org.bukkit.craftbukkit.boss.CraftBossBar(
+            "Ender Dragon", BarColor.PINK, BarStyle.SOLID);
+
+        private CompoundTag state() {
+            var state = battleState();
+            if (state == null) throw new IllegalStateException("Dragon battle is unavailable");
+            return state;
+        }
+
+        private Entity battleEntity(int id) {
+            var entry = id == 0 ? List.<RustApiBridge.EntityView>of() : api.entityViews(dimension, id);
+            return entry.isEmpty() ? null : entityHandle(entry.getFirst());
+        }
+
+        @Override public EnderDragon getEnderDragon() {
+            return (EnderDragon) battleEntity(state().getIntOr("dragon", 0));
+        }
+
+        @Override public BossBar getBossBar() {
+            var state = state();
+            bar.setVisible(state.getIntOr("dragon", 0) != 0);
+            bar.setProgress(Math.clamp(state.getFloatOr("health", 0) / 200.0, 0, 1));
+            return bar;
+        }
+
+        @Override public Location getEndPortalLocation() {
+            return state().getIntArray("portal").map(pos -> new Location(world, pos[0], pos[1], pos[2])).orElse(null);
+        }
+
+        @Override public boolean hasBeenPreviouslyKilled() {
+            return state().getBooleanOr("previously_killed", false);
+        }
+
+        @Override public RespawnPhase getRespawnPhase() {
+            return RespawnPhase.valueOf(state().getStringOr("stage", "none").toUpperCase(java.util.Locale.ROOT));
+        }
+
+        @Override public int getGatewayCount() { return state().getIntOr("gateway_count", 0); }
+
+        private List<EnderCrystal> crystals(String key) {
+            return Arrays.stream(state().getIntArray(key).orElseGet(() -> new int[0]))
+                .mapToObj(this::battleEntity).filter(EnderCrystal.class::isInstance).map(EnderCrystal.class::cast).toList();
+        }
+
+        @Override public List<EnderCrystal> getRespawnCrystals() { return crystals("respawning"); }
+        @Override public List<EnderCrystal> getHealingCrystals() { return crystals("healing"); }
+
+        @Override public boolean generateEndPortal(boolean portals) { throw new UnsupportedOperationException(); }
+        @Override public void setPreviouslyKilled(boolean killed) { throw new UnsupportedOperationException(); }
+        @Override public void initiateRespawn() { throw new UnsupportedOperationException(); }
+        @Override public boolean initiateRespawn(Collection<EnderCrystal> crystals) { throw new UnsupportedOperationException(); }
+        @Override public boolean setRespawnPhase(RespawnPhase phase) { throw new UnsupportedOperationException(); }
+        @Override public void resetCrystals() { throw new UnsupportedOperationException(); }
+        @Override public boolean spawnNewGateway() { throw new UnsupportedOperationException(); }
+        @Override public void spawnNewGateway(Position position) { throw new UnsupportedOperationException(); }
     }
 
     private Biome biome(int x, int y, int z) {
@@ -1448,30 +1699,6 @@ final class RustWorld {
         return Double.isFinite(radius) && radius >= 0;
     }
 
-    private List<Player> nearbyPlayers(Location center, double x, double y, double z) {
-        if (!validRadius(x) || !validRadius(y) || !validRadius(z)) {
-            throw new IllegalArgumentException("Radii must be finite and non-negative");
-        }
-        var nearby = new ArrayList<Player>();
-        for (var player : org.bukkit.Bukkit.getOnlinePlayers()) {
-            if (!player.isOnline()) continue;
-            Location at;
-            try {
-                at = player.getLocation();
-            } catch (IllegalStateException disconnected) {
-                // A login can retire between the roster and position reads.
-                continue;
-            }
-            if (at.getWorld() == world
-                && Math.abs(at.getX() - center.getX()) <= x
-                && Math.abs(at.getY() - center.getY()) <= y
-                && Math.abs(at.getZ() - center.getZ()) <= z) {
-                nearby.add(player);
-            }
-        }
-        return nearby;
-    }
-
     @SuppressWarnings("unchecked")
     private static Predicate<? super Entity> entityFilter(Object filter) {
         return (Predicate<? super Entity>) filter;
@@ -1501,16 +1728,35 @@ final class RustWorld {
         return (Predicate<? super Block>) filter;
     }
 
-    private RayTraceResult rayTraceBlocks(Position start, Vector direction, double distance,
-                                          FluidCollisionMode fluids, boolean ignorePassable,
-                                          Predicate<? super Block> filter) {
-        Preconditions.checkArgument(fluids != null, "FluidCollisionMode cannot be null");
-        if (distance < 0) return null;
-        var offset = direction.clone().normalize().multiply(distance);
-        var from = new Vec3(start.x(), start.y(), start.z());
-        var to = from.add(offset.getX(), offset.getY(), offset.getZ());
-        if (!Double.isFinite(to.x) || !Double.isFinite(to.y) || !Double.isFinite(to.z)) return null;
-        var context = new ClipContext(from, to, ignorePassable ? ClipContext.Block.COLLIDER : ClipContext.Block.OUTLINE,
+    private RayTraceResult rayTrace(Consumer<PositionedRayTraceConfigurationBuilder> configure) {
+        var builder = new PositionedRayTraceConfigurationBuilderImpl();
+        Objects.requireNonNull(configure, "builderConsumer").accept(builder);
+        Preconditions.checkArgument(builder.maxDistance.isPresent(), "Max distance must be set");
+        Preconditions.checkArgument(!builder.targets.isEmpty(), "At least one target");
+        validateRay(builder.start, builder.direction);
+
+        double distance = builder.maxDistance.getAsDouble();
+        var blockHit = builder.targets.contains(RayTraceTarget.BLOCK)
+            ? rayTraceBlocks(builder.start, builder.direction, distance, builder.fluidCollisionMode,
+                builder.blockCollisionMode, builder.blockFilter)
+            : null;
+        return builder.targets.contains(RayTraceTarget.ENTITY)
+            ? nearestRayHit(blockHit, builder.start, builder.direction, distance, builder.raySize, builder.entityFilter)
+            : blockHit;
+    }
+
+    private RayTraceResult nearestRayHit(RayTraceResult blockHit, Position start, Vector direction,
+                                         double distance, double raySize, Predicate<? super Entity> filter) {
+        var origin = start.toVector();
+        double limit = blockHit == null ? distance : origin.distance(blockHit.getHitPosition());
+        var entityHit = rayTraceEntities(start, direction, limit, raySize, filter);
+        return blockHit == null || entityHit != null
+            && origin.distanceSquared(entityHit.getHitPosition()) < limit * limit ? entityHit : blockHit;
+    }
+
+    private BlockHitResult clipBlocks(Vec3 from, Vec3 to, FluidCollisionMode fluids,
+                                      BlockCollisionMode mode, Predicate<? super Block> filter) {
+        var context = new ClipContext(from, to, ClipContext.Block.valueOf(mode.name()),
             org.bukkit.craftbukkit.CraftFluidCollisionMode.toFluid(fluids),
             net.minecraft.world.phys.shapes.CollisionContext.empty());
         // Limit cell traversal to the world's build height. Keep the
@@ -1529,43 +1775,49 @@ final class RustWorld {
             if (enter > 0) first = from.lerp(to, enter);
             if (exit < 1) last = from.lerp(to, exit);
         }
-        // BlockGetter uses the pinned DDA and voxel/interaction shapes. A
-        // missing column ends the trace without loading or crossing to its owner.
-        BlockGetter reader = new BlockGetter() {
-            @Override public int getMinY() { return world.getMinHeight(); }
-            @Override public int getHeight() { return world.getMaxHeight() - getMinY(); }
-            @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos) { return null; }
-            @Override public BlockState getBlockStateIfLoaded(BlockPos pos) {
-                int y = pos.getY();
-                if (y < getMinY() || y >= world.getMaxHeight()) return Blocks.AIR.defaultBlockState();
-                int id = rawStateIdAt(pos.getX(), y, pos.getZ());
-                return id < 0 ? null : net.minecraft.world.level.block.Block.stateById(id);
+        return BlockGetter.traverseBlocks(first, last, context, (ray, pos) -> {
+            if (pos.getY() < world.getMinHeight() || pos.getY() >= world.getMaxHeight()) return null;
+            var state = blockReader.getBlockStateIfLoaded(pos);
+            if (state == null) return BlockHitResult.miss(from, Direction.UP, pos.immutable());
+            if (filter != null && !state.isAir() && !filter.test(block(pos.getX(), pos.getY(), pos.getZ()))) {
+                return null;
             }
-            @Override public BlockState getBlockState(BlockPos pos) {
-                return Objects.requireNonNullElse(getBlockStateIfLoaded(pos), Blocks.AIR.defaultBlockState());
-            }
-            @Override public net.minecraft.world.level.material.FluidState getFluidIfLoaded(BlockPos pos) {
-                var state = getBlockStateIfLoaded(pos);
-                return state == null ? null : state.getFluidState();
-            }
-            @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
-                return getBlockState(pos).getFluidState();
-            }
-            @Override public BlockHitResult clip(ClipContext ray, BlockPos pos, Predicate<? super Block> canCollide) {
-                if (canCollide != null) {
-                    var state = getBlockStateIfLoaded(pos);
-                    if (state != null && !state.isAir()
-                        && !canCollide.test(block(pos.getX(), pos.getY(), pos.getZ()))) return null;
-                }
-                return BlockGetter.super.clip(ray, pos, null);
-            }
-        };
-        var hit = BlockGetter.traverseBlocks(first, last, context, (ray, pos) -> reader.clip(ray, pos, filter), ray -> null);
+            return blockReader.clip(ray, pos, null);
+        }, ray -> null);
+    }
+
+    private RayTraceResult rayTraceBlocks(Position start, Vector direction, double distance,
+                                          FluidCollisionMode fluids, BlockCollisionMode mode,
+                                          Predicate<? super Block> filter) {
+        Preconditions.checkArgument(fluids != null, "FluidCollisionMode cannot be null");
+        if (!Double.isFinite(distance) || distance < 0) return null;
+        var offset = direction.clone().normalize().multiply(distance);
+        var from = new Vec3(start.x(), start.y(), start.z());
+        var to = from.add(offset.getX(), offset.getY(), offset.getZ());
+        if (!Double.isFinite(to.x) || !Double.isFinite(to.y) || !Double.isFinite(to.z)) return null;
+        var hit = clipBlocks(from, to, fluids, mode, filter);
         if (hit == null || hit.getType() == HitResult.Type.MISS) return null;
         var pos = hit.getBlockPos();
         var at = hit.getLocation();
         return new RayTraceResult(new Vector(at.x, at.y, at.z), block(pos.getX(), pos.getY(), pos.getZ()),
             org.bukkit.craftbukkit.block.CraftBlock.notchToBlockFace(hit.getDirection()));
+    }
+
+    private boolean lineOfSightExists(Location from, Location to) {
+        Preconditions.checkArgument(from != null && to != null, "Both locations are required");
+        if (from.getWorld() != world || to.getWorld() != world) return false;
+        from.checkFinite();
+        to.checkFinite();
+        var start = new Vec3(from.getX(), from.getY(), from.getZ());
+        var end = new Vec3(to.getX(), to.getY(), to.getZ());
+        return start.distanceToSqr(end) <= 128.0 * 128.0
+            && clipBlocks(start, end, FluidCollisionMode.NEVER, BlockCollisionMode.COLLIDER, null) == null;
+    }
+
+    private boolean hasCollisionsIn(BoundingBox box) {
+        Preconditions.checkArgument(box != null, "BoundingBox cannot be null");
+        var bounds = new AABB(box.getMinX(), box.getMinY(), box.getMinZ(), box.getMaxX(), box.getMaxY(), box.getMaxZ());
+        return !blockReader.noCollision(bounds);
     }
 
     private RayTraceResult rayTraceEntities(Position start, Vector direction, double distance,
@@ -3079,9 +3331,10 @@ final class RustWorld {
                 Preconditions.checkArgument(filter != null, "blockPredicate cannot be null");
                 yield tileEntities(x, z, filter, (boolean) args[1]);
             }
-            case "getStructures" -> List.of();
+            case "getStructures" -> args == null || args.length == 0
+                ? world.getStructures(x, z) : world.getStructures(x, z, (Structure) args[0]);
             case "load" -> world.loadChunk(x, z, args == null || (boolean) args[0]);
-            case "unload" -> false;
+            case "unload" -> world.unloadChunk(x, z, args == null || args.length == 0 || (boolean) args[0]);
             case "getEntities" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
                 yield chunkEntities(x, z);

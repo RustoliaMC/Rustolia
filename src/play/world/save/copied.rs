@@ -128,7 +128,29 @@ impl Save {
         level::check_directory(&self.directory)
     }
 
-    fn copy_terrain(&self) -> io::Result<&Generator> {
+    pub(in crate::play::world) fn copied_worldgen_settings(&self) -> io::Result<level::WorldGenSettings> {
+        let unsupported = || io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot resume Java terrain without saved generator settings",
+        );
+        let session = self.session.as_ref().ok_or_else(unsupported)?;
+        let root = self.root().join("world");
+        let level = LevelSave::inspect(&root)?;
+        let dimension = |id: BuiltinDimension| level.dimensions.iter().find(|d| d.id == id.id());
+        let mut settings = dimension(session.id).ok_or_else(unsupported)?.world_gen_settings()?;
+        if settings.is_none() && session.id != BuiltinDimension::Overworld {
+            settings = dimension(BuiltinDimension::Overworld).ok_or_else(unsupported)?.world_gen_settings()?;
+        }
+        if let Some(settings) = settings {
+            return Ok(settings);
+        }
+        let fields = level.metadata.fields();
+        let data = fields.get("world_gen_settings").or_else(|| fields.get("WorldGenSettings"))
+            .ok_or_else(unsupported)?;
+        level::WorldGenSettings::from_nbt([("data", data.clone())].into_iter().collect())
+    }
+
+    pub(in crate::play::world) fn copy_terrain(&self) -> io::Result<&Generator> {
         if let Some(generator) = self.generator() {
             return Ok(generator);
         }
@@ -140,23 +162,9 @@ impl Save {
         if let Some(generator) = session.terrain.get() {
             return Ok(generator);
         }
-        let root = self.root().join("world");
-        let level = LevelSave::inspect(&root)?;
-        let dimension = |id: BuiltinDimension| level.dimensions.iter().find(|d| d.id == id.id());
-        let mut settings = dimension(session.id).ok_or_else(unsupported)?.world_gen_settings()?;
-        if settings.is_none() && session.id != BuiltinDimension::Overworld {
-            settings = dimension(BuiltinDimension::Overworld).ok_or_else(unsupported)?.world_gen_settings()?;
-        }
-        let settings = match settings {
-            Some(settings) => settings,
-            None => {
-                let fields = level.metadata.fields();
-                let data = fields.get("world_gen_settings").or_else(|| fields.get("WorldGenSettings"))
-                    .ok_or_else(unsupported)?;
-                level::WorldGenSettings::from_nbt([("data", data.clone())].into_iter().collect())?
-            }
-        };
+        let settings = self.copied_worldgen_settings()?;
         let stem = settings.stem(session.id.id()).ok_or_else(unsupported)?;
+        let root = self.root().join("world");
         let (generator, _) = java::generator::build(
             &root, session.id, None, settings.seed, settings.generate_structures, Some(stem),
         )?;

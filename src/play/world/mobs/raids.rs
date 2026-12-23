@@ -3,6 +3,9 @@
 //! keep the registry lock out of block reads and plugin callbacks.
 use super::*;
 use crate::commands::RaidResult;
+use crate::datapack::DataPackOverlay;
+use crate::data_worldgen_loot::{Pack, Registry, definitions};
+use crate::environment_attributes::{AttributeValue, Entry, EnvironmentAttributes};
 use crate::level::BuiltinDimension;
 use crate::mobs::RaidMember;
 use crate::nbt::Tag;
@@ -237,6 +240,55 @@ impl Raid {
     }
 }
 
+const RAID_ATTRIBUTE: &str = "gameplay/can_start_raid";
+
+fn raid_attribute(definition: &serde_json::Value) -> Option<Entry> {
+    let attribute = EnvironmentAttributes::get(RAID_ATTRIBUTE).expect("registered raid attribute");
+    let attributes = definition.get("attributes")?;
+    let value = attributes.get(attribute.key).or_else(|| attributes.get(RAID_ATTRIBUTE))?;
+    Entry::from_json(attribute, value).ok()
+}
+
+fn raid_environment_allows(
+    dimension: BuiltinDimension,
+    biome: Option<&str>,
+    overlay: &DataPackOverlay,
+) -> bool {
+    static VANILLA: std::sync::LazyLock<HashMap<(&'static str, String), Entry>> =
+        std::sync::LazyLock::new(|| {
+            [Registry::DimensionType, Registry::Biome]
+                .into_iter()
+                .flat_map(|registry| {
+                    definitions(Pack::Vanilla, registry).filter_map(move |definition| {
+                        let definition = definition.expect("valid bundled environment data");
+                        let entry = raid_attribute(&definition.value)?;
+                        Some(((registry.path(), definition.key.id.to_string()), entry))
+                    })
+                })
+                .collect()
+        });
+
+    let lookup = |registry: Registry, id: &str| {
+        let id = if id.contains(':') { id.to_owned() } else { format!("minecraft:{id}") };
+        match overlay.resource_json(registry.path(), &id) {
+            Some(definition) => raid_attribute(definition),
+            None => VANILLA.get(&(registry.path(), id)).cloned(),
+        }
+    };
+    let attribute = EnvironmentAttributes::get(RAID_ATTRIBUTE).expect("registered raid attribute");
+    let mut value = attribute.default_value();
+    let dimension_type = overlay.resource_json(Registry::Dimension.path(), dimension.id())
+        .and_then(|definition| definition.get("type"));
+    let dimension_value = match dimension_type {
+        Some(inline) if inline.is_object() => raid_attribute(inline),
+        other => lookup(Registry::DimensionType, other.and_then(serde_json::Value::as_str).unwrap_or(dimension.id())),
+    };
+    for entry in [dimension_value, biome.and_then(|id| lookup(Registry::Biome, id))].into_iter().flatten() {
+        value = entry.apply_modifier(value);
+    }
+    matches!(value, AttributeValue::Boolean(true))
+}
+
 impl World {
     pub(in crate::play) fn raid_bars(&self, pos: [f64; 3], player: i32) -> Vec<RaidBar> {
         let Some(sim) = self.mobs.get() else {
@@ -322,6 +374,8 @@ impl World {
         let player = slot.id;
         let profile = slot.profile_id;
         let current = view.center;
+        let packs = self.primary_datapacks.get().unwrap_or(&self.datapacks).clone();
+        let generator = self.save.generator_handle();
         self.ground_call(view, Some(slot), move |_, chunks, claim| {
             let sim = simulation.get().unwrap();
             if command.is_some() {
@@ -343,10 +397,19 @@ impl World {
                 }
             }
             if !sim.clock.rules().raids
-                || sim.dimension != BuiltinDimension::Overworld
                 || !live.owns_teleport_area(current)
                 || !live.owns_teleport_area(cell(origin))
             {
+                return claim.respond(RaidResult::Failed);
+            }
+            let [x, y, z] = sim.biome_cell(origin);
+            let biome = chunks.get(&cell([x, y, z])).and_then(|chunk| {
+                chunk.chunk.read().unwrap().biome(x, y, z).map(|name| name.to_string_lossy())
+            });
+            let overlay = packs.read().unwrap().overlay.clone();
+            let biome = biome.as_deref()
+                .or_else(|| generator.as_ref().and_then(|generator| generator.source_biome([x, y, z])));
+            if !raid_environment_allows(sim.dimension, biome, &overlay) {
                 return claim.respond(RaidResult::Failed);
             }
             // Raids.createOrExtendRaid uses a sphere, not a section box.
@@ -656,4 +719,27 @@ mod plugin_tests {
         raid.groups = 5;
         assert!(!raid.more_waves());
     }
+}
+
+
+#[test]
+fn raid_environment_applies_dimension_and_origin_biome_attributes() -> io::Result<()> {
+    let vanilla = DataPackOverlay::default();
+    assert!(raid_environment_allows(BuiltinDimension::Overworld, Some("minecraft:plains"), &vanilla));
+    assert!(raid_environment_allows(BuiltinDimension::End, Some("minecraft:the_end"), &vanilla));
+    assert!(!raid_environment_allows(BuiltinDimension::Nether, Some("minecraft:nether_wastes"), &vanilla));
+
+    let root = tempfile::tempdir()?;
+    let pack = root.path().join("datapacks/raid-rules");
+    let biomes = pack.join("data/minecraft/worldgen/biome");
+    std::fs::create_dir_all(&biomes)?;
+    std::fs::write(pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"Raid rule test","min_format":[121,0],"max_format":[121,1]}}"#)?;
+    std::fs::write(biomes.join("the_end.json"),
+        r#"{"attributes":{"minecraft:gameplay/can_start_raid":false}}"#)?;
+    let loaded = DataPackOverlay::discover(root.path(), &[], &[])?;
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    assert!(!raid_environment_allows(BuiltinDimension::End, Some("minecraft:the_end"), &loaded.overlay));
+    assert!(raid_environment_allows(BuiltinDimension::End, Some("minecraft:end_highlands"), &loaded.overlay));
+    Ok(())
 }

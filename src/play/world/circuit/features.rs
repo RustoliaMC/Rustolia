@@ -13,7 +13,7 @@ pub(super) fn experimental(id: &str) -> bool {
     )
 }
 
-fn requested_by_pack(root: &Path, id: &str, matches_feature: fn(&str) -> bool) -> Option<bool> {
+pub(in crate::play::world) fn requested_by_pack(root: &Path, id: &str, matches_feature: impl Fn(&str) -> bool) -> Option<bool> {
     // Only inspect packs accepted by the world's data pack loader. Use the
     // same metadata decoder for directory packs and archives.
     let path = root.join("datapacks").join(id.strip_prefix("file/")?);

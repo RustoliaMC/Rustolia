@@ -261,6 +261,10 @@ impl Generator {
         self.configure_superflat()
     }
 
+    pub(crate) fn generates_structures(&self) -> bool {
+        self.flat.as_ref().map_or_else(|| self.has_structures(), |flat| flat.settings.generate_structures)
+    }
+
     pub(crate) fn flat_height(&self) -> Option<i32> {
         self.flat.as_ref().map(|flat| flat.height)
     }

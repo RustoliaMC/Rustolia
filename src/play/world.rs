@@ -101,6 +101,7 @@ mod simulation;
 mod tiles;
 pub(super) use signs::{SignAction, SignEditor};
 mod plugin_chunks;
+mod plugin_world_queries;
 mod plugin_settings;
 mod sleep;
 pub(in crate::play) mod streaming;

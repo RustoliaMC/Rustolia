@@ -54,7 +54,25 @@ impl WorldAccess {
                 Ok(true)
             }
             3 => Ok(self.is_chunk_loaded(pos.x, pos.z)),
-            4 => Ok(world.plugin_loads.lock().unwrap().remove(&pos).is_some()),
+            4..=6 => {
+                if !self.is_chunk_loaded(pos.x, pos.z) {
+                    return Ok(true);
+                }
+                if operation == 6
+                    && let Some(chunk) = self.index.lock().unwrap().get(&pos).and_then(Weak::upgrade)
+                {
+                    world.dirty.discard(pos, &chunk);
+                }
+                let ticket = world.plugin_loads.lock().unwrap().remove(&pos);
+                if operation == 4 {
+                    drop(ticket);
+                    return Ok(true);
+                }
+                if let Some(ticket) = ticket {
+                    self.live.release_plugin_ticket(pos, ticket.id, FULL_CHUNK_LEVEL);
+                }
+                Ok(!self.is_chunk_loaded(pos.x, pos.z))
+            }
             _ => Err(Unavailable),
         }
     }
@@ -229,4 +247,48 @@ mod tests {
         executor.shutdown().unwrap();
         Ok(())
     }
+    #[test]
+    fn chunk_unload_request_and_sync_respect_owner_and_other_tickets() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (world, executor) = World::open(root.path(), TickRate::default())?;
+        let world = Arc::new(world);
+        world.weak.set(Arc::downgrade(&world)).unwrap();
+        let center = ChunkPos::new(0, 0);
+        let (view, _) = world.watch(center)?;
+        let target = ChunkPos::new(3, 0);
+        let access = world.access();
+        assert_eq!(access.plugin_chunk_sync(target, 4), Err(PluginBlockError::WrongOwner));
+        let (send, recv) = mpsc::channel();
+        let owner = world.clone();
+        world.live.queue_task(center, QueueKind::Chunk, Priority::Higher, move || {
+            assert_eq!(access.plugin_chunk_sync(target, 1), Ok(true));
+            let region = owner.live.local_data_owner().unwrap();
+            let store = owner.chunk_stores.lock().unwrap()[&region].upgrade().unwrap();
+            owner.dirty.mark(target, &store.lock().unwrap()[&target]);
+            assert_eq!(access.plugin_chunk_sync(target, 5), Ok(true));
+            assert!(!access.is_chunk_loaded(target.x, target.z));
+            assert!(owner.dirty.pending(target).is_some());
+            assert_eq!(access.plugin_chunk_sync(target, 1), Ok(true));
+            owner.dirty.mark(target, &store.lock().unwrap()[&target]);
+            let other = owner.plugin_full_ticket(target).unwrap();
+            assert_eq!(access.plugin_chunk_sync(target, 6), Ok(false));
+            assert!(owner.dirty.pending(target).is_none());
+            assert!(access.is_chunk_loaded(target.x, target.z));
+            drop(other);
+            assert_eq!(access.plugin_chunk_sync(target, 1), Ok(true));
+            assert_eq!(access.plugin_chunk_sync(target, 4), Ok(true));
+            let _ = send.send(());
+        }).map_err(io::Error::other)?;
+        recv.recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)?;
+        let access = world.access();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while access.is_chunk_loaded(target.x, target.z) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!access.is_chunk_loaded(target.x, target.z));
+        drop(view);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
 }

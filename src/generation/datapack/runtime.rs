@@ -349,6 +349,22 @@ impl CustomGenerator {
         }
     }
 
+    pub(in crate::generation) fn source_biomes(&self) -> Vec<String> {
+        let names: Vec<&str> = match &self.source {
+            Source::Fixed(name) => vec![name],
+            Source::Checker(names, _) => names.iter().map(String::as_str).collect(),
+            Source::Multi(entries) => entries.iter().map(|(name, _)| name.as_str()).collect(),
+            Source::Preset(preset) => self.climate.as_ref().unwrap().sampler(*preset, self.seed)
+                .possible_biomes().into_iter().filter_map(|id| self.registry.name(BIOME, id)).collect(),
+            Source::End => vec![
+                "minecraft:the_end", "minecraft:end_highlands", "minecraft:end_midlands",
+                "minecraft:small_end_islands", "minecraft:end_barrens",
+            ],
+        };
+        names.into_iter().collect::<std::collections::BTreeSet<_>>()
+            .into_iter().map(str::to_owned).collect()
+    }
+
     pub fn biome(&self, [x, y, z]: [i32; 3]) -> &str {
         let point = || {
             if let Engine::Noise { router, .. } = &self.engine {
