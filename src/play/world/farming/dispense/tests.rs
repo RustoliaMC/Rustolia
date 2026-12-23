@@ -226,7 +226,21 @@ pub(in crate::play::world) fn world(
         ("minecraft:lead", 64, 0),
         ("minecraft:emerald", 64, 0),
         ("minecraft:white_wool", 64, 0),
+        ("minecraft:iron_helmet", 1, 165),
+        ("minecraft:diamond_helmet", 1, 363),
+        ("minecraft:armor_stand", 16, 0),
     ]);
+    registry.test_table(
+        "minecraft:data_component_type",
+        &[Item::EQUIPPABLE, "minecraft:custom_name"],
+    );
+    registry.test_table(
+        "minecraft:sound_event",
+        &[
+            "minecraft:item.armor.equip_generic",
+            "minecraft:item.shears.snip",
+        ],
+    );
     registry.test_table(
         "minecraft:world_clock",
         &["minecraft:overworld", "minecraft:the_end"],

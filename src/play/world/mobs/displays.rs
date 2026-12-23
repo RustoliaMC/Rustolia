@@ -540,9 +540,12 @@ impl World {
 }
 
 impl Display {
-    fn reachable(&self, eye: [f64; 3], reach: f64) -> bool {
+    pub(super) fn body(&self) -> crate::registry::CollisionBox {
         if self.kind != DisplayKind::Interaction {
-            return false;
+            return crate::registry::CollisionBox {
+                min: self.pose.pos,
+                max: self.pose.pos,
+            };
         }
         let size = |key| {
             self.fields
@@ -552,14 +555,14 @@ impl Display {
         };
         let r = size("width") / 2.;
         let [x, y, z] = self.pose.pos;
-        roster::combat::reachable(
-            eye,
-            &crate::registry::CollisionBox {
-                min: [x - r, y, z - r],
-                max: [x + r, y + size("height"), z + r],
-            },
-            reach,
-        )
+        crate::registry::CollisionBox {
+            min: [x - r, y, z - r],
+            max: [x + r, y + size("height"), z + r],
+        }
+    }
+
+    fn reachable(&self, eye: [f64; 3], reach: f64) -> bool {
+        self.kind == DisplayKind::Interaction && roster::combat::reachable(eye, &self.body(), reach)
     }
 
     fn packed(&self, all: &HashMap<i32, &Display>) -> Compound {

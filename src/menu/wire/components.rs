@@ -22,7 +22,7 @@ use crate::consumption::custom::{
     self, COOLDOWN, DEATH_PROTECTION, FOOD, REMAINDER, USE, USE_EFFECTS,
 };
 use crate::consumption::drink;
-use crate::crafting::fireworks::{EXPLOSION, Explosion, FIREWORKS, Fireworks, ROCKET, STAR};
+use crate::crafting::fireworks::{EXPLOSION, Explosion, FIREWORKS, Fireworks};
 use crate::crafting::stew::{self, StewEffect};
 use crate::crafting::{dye, pot};
 use crate::enchanting::ENCHANTABLE;
@@ -213,19 +213,47 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (key @ (FOOD | USE | REMAINDER | COOLDOWN | USE_EFFECTS | DEATH_PROTECTION), tag) => {
                 custom::Component::parse(key, tag, registry).is_some()
             }
-            (key, tag) if fish::component(key) => item.valid_fish_component(key, tag),
-            (Item::OMINOUS_AMPLIFIER, _) => item.ominous_amplifier().is_some(),
+            (key, tag) if fish::component(key) && !matches!(tag, Tag::ByteArray(_)) => {
+                item.valid_fish_component(key, tag)
+            }
+            (Item::OMINOUS_AMPLIFIER, Tag::Int(value)) => (0..=4).contains(value),
             (Item::RECIPES, Tag::List(_)) => item.recipe_keys().is_some(),
-            (Item::MAP_ID, Tag::Int(_)) => item.map_id().is_some(),
+            (Item::MAP_ID, Tag::Int(_)) => true,
             (Item::INSTRUMENT, tag) => instrument::valid(tag, registry),
             (Item::PAINTING_VARIANT, Tag::String(_)) => {
                 item.painting_variant().is_some_and(|key| {
                     registry.is_none_or(|r| r.id(Item::PAINTING_TABLE, &key).is_some())
                 })
             }
-            (Item::MAP_DECORATIONS, Tag::Compound(_)) => {
-                item.map_target().is_some_and(|(icon, _, _)| {
-                    registry.is_none_or(|r| r.id("minecraft:map_decoration_type", icon).is_some())
+            (Item::MAP_DECORATIONS, Tag::Compound(markers)) => {
+                let number = |value: Option<&Tag>| {
+                    matches!(
+                        value,
+                        Some(
+                            Tag::Byte(_)
+                                | Tag::Short(_)
+                                | Tag::Int(_)
+                                | Tag::Long(_)
+                                | Tag::Float(_)
+                                | Tag::Double(_)
+                        )
+                    )
+                };
+                markers.iter().all(|(_, marker)| {
+                    let Tag::Compound(fields) = marker else {
+                        return false;
+                    };
+                    let Some(Tag::String(kind)) = fields.get("type") else {
+                        return false;
+                    };
+                    Identifier::parse(&kind.to_string_lossy()).is_ok_and(|kind| {
+                        registry.is_none_or(|r| {
+                            r.id("minecraft:map_decoration_type", kind.as_str())
+                                .is_some()
+                        })
+                    }) && ["x", "z", "rotation"]
+                        .into_iter()
+                        .all(|key| number(fields.get(key)))
                 })
             }
             (MapPostProcessing::COMPONENT, _) => item.map_post_processing().is_some(),
@@ -238,9 +266,9 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
                             .is_some()
                     })
             }
-            (Item::BLOCK_STATE, Tag::Compound(_)) => {
-                item.is_hive() && item.honey_level().is_ok() || item.statue_pose().is_ok()
-            }
+            (Item::BLOCK_STATE, Tag::Compound(fields)) => fields
+                .iter()
+                .all(|(_, value)| matches!(value, Tag::String(_))),
             (Item::PATROL_NAME, tag) => {
                 lore::valid_name(tag, false)
                     || item.patrol_component(&name).as_ref() == Some(tag)
@@ -261,15 +289,17 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (Item::CONTAINER_LOOT, Tag::Compound(_)) => {
                 item.is_shulker_box() && matches!(item.container_loot(), Ok(Some(_)))
             }
-            (BASE_COLOR, Tag::String(_)) => matches!(item.base_color(), Ok(Some(_))),
+            (BASE_COLOR, Tag::String(color)) => {
+                banner::write_color(&mut Vec::new(), &color.to_string_lossy()).is_ok()
+            }
             (WRITABLE_CONTENT, tag) => books::valid(item, &name, tag),
             (WRITTEN_CONTENT, tag) => {
                 item.id == crate::books::WRITTEN
                     && super::write_plugin_field(&mut Vec::new(), &name, tag).is_ok()
             }
             (Item::RARITY, Tag::String(rarity)) => RARITIES.iter().any(|name| *rarity == *name),
-            (EXPLOSION, tag) => item.id == STAR && Explosion::parse(tag).is_some(),
-            (FIREWORKS, tag) => item.id == ROCKET && Fireworks::parse(tag).is_some(),
+            (EXPLOSION, tag) => Explosion::parse(tag).is_some(),
+            (FIREWORKS, tag) => Fireworks::parse(tag).is_some(),
             (CONTENTS, Tag::Compound(fields))
                 if drink::carries_contents(&item.id) || item.components().get(USE).is_some() =>
             {
@@ -319,10 +349,15 @@ pub fn supported_with_registry(item: &Item, registry: &RegistrySnapshot) -> bool
 
 /// Decode only a creative DataComponentPatch.DELIMITED_STREAM_CODEC body.
 /// A rejected or malformed patch leaves the original stack untouched.
-pub fn read_patch(
+pub fn read_patch(data: &[u8], registry: &RegistrySnapshot, item: &mut Item) -> io::Result<bool> {
+    read_delimited(data, registry, item, PatchKind::Delimited)
+}
+
+fn read_delimited(
     mut data: &[u8],
     registry: &RegistrySnapshot,
     item: &mut Item,
+    kind: PatchKind,
 ) -> io::Result<bool> {
     let mut proposal = item.clone();
     let mut entries_left = 99;
@@ -330,7 +365,7 @@ pub fn read_patch(
         &mut data,
         registry,
         &mut proposal,
-        PatchKind::Delimited,
+        kind,
         0,
         &mut entries_left,
     )? {
@@ -343,7 +378,8 @@ pub fn read_patch(
     {
         return Ok(false);
     }
-    if (entries_left < 99
+    if (kind == PatchKind::Creative
+        || entries_left < 99
         || proposal.has_container()
         || [
             CONTENTS,
@@ -373,12 +409,12 @@ impl crate::menu::Menu {
     ) -> Option<Item> {
         let meta = registry.item_metadata(id)?;
         let name = registry.name("minecraft:item", id)?;
-        if !meta.enabled || count > 99 {
+        if !meta.enabled || name == "minecraft:air" || !(1..=99).contains(&count) {
             return None;
         }
         let mut stack = Item::new(name, count as u8).ok()?;
         matches!(
-            super::read_plugin_patch(patch, registry, &mut stack),
+            read_delimited(patch, registry, &mut stack, PatchKind::Creative),
             Ok(true)
         )
         .then_some(stack)
@@ -388,6 +424,7 @@ impl crate::menu::Menu {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PatchKind {
     Delimited,
+    Creative,
     Template,
     Remainder,
 }
@@ -404,7 +441,8 @@ fn read_values(
     depth: u8,
     entries_left: &mut u8,
 ) -> io::Result<bool> {
-    let delimited = kind == PatchKind::Delimited;
+    let creative = kind == PatchKind::Creative;
+    let delimited = creative || kind == PatchKind::Delimited;
     let count = varint(data, 5)?;
     let removed = varint(data, 5)?;
     let types = registry.entries(COMPONENTS).map_or(0, <[String]>::len);
@@ -437,6 +475,40 @@ fn read_values(
             *data
         };
         match name {
+            key if creative && super::plugin_value(key) => {
+                proposal.insert_patch_component(name, super::read_plugin_field(name, body)?);
+                body = &[];
+            }
+            Item::BLOCK_STATE if creative => {
+                let count = varint(&mut body, 5)? as usize;
+                if count > body.len() / 2 {
+                    return Ok(false);
+                }
+                let mut fields = Compound::new();
+                for _ in 0..count {
+                    let key = crate::protocol::read_string(&mut body, 32767)?;
+                    let value = crate::protocol::read_string(&mut body, 32767)?;
+                    if fields.insert(key, Tag::String(value.into())).is_some() {
+                        return Ok(false);
+                    }
+                }
+                proposal.insert_patch_component(name, Tag::Compound(fields));
+            }
+            Item::ENTITY_DATA
+                if creative
+                    && (proposal.id != StandAppearance::ENTITY
+                        || registry.name("minecraft:entity_type", varint(&mut &*body, 5)?)
+                            != Some(StandAppearance::ENTITY)) =>
+            {
+                let value = super::read_other_component(&mut body, registry, name, depth)?;
+                proposal.insert_patch_component(name, value);
+            }
+            Item::PAINTING_VARIANT
+                if creative && (proposal.id != Item::PAINTING || varint(&mut &*body, 5)? == 0) =>
+            {
+                let value = super::read_other_component(&mut body, registry, name, depth)?;
+                proposal.insert_patch_component(name, value);
+            }
             DEBUG_STICK_STATE => {
                 if !read_debug_stick_state(&mut body, registry, proposal)? {
                     return Ok(false);
@@ -505,8 +577,14 @@ fn read_values(
                 proposal.set_use_component(name, fields);
             }
             key if fish::component(key) => {
+                let original = body;
                 if !fish::read(&mut body, proposal, name)? {
-                    return Ok(false);
+                    if !creative {
+                        return Ok(false);
+                    }
+                    body = original;
+                    let value = super::read_other_component(&mut body, registry, name, depth)?;
+                    proposal.insert_patch_component(name, value);
                 }
             }
             Item::CHARGED_ARROW => {
@@ -543,8 +621,14 @@ fn read_values(
                 body = &body[len..];
             }
             Item::BEES | Item::BLOCK_STATE => {
+                let original = body;
                 if !hive::read(&mut body, registry, proposal, name, delimited)? {
-                    return Ok(false);
+                    if !creative {
+                        return Ok(false);
+                    }
+                    body = original;
+                    let value = super::read_other_component(&mut body, registry, name, depth)?;
+                    proposal.insert_patch_component(name, value);
                 }
             }
             Item::CONTAINER => {
@@ -556,6 +640,16 @@ fn read_values(
                 if !bundle::read(&mut body, registry, proposal, depth, entries_left)? {
                     return Ok(false);
                 }
+            }
+            Item::MAP_DECORATIONS if creative => {
+                let (value @ Tag::Compound(_), size) =
+                    nbt::read_network_prefix(body, nbt::Limits::default())
+                        .map_err(io::Error::other)?
+                else {
+                    return Ok(false);
+                };
+                proposal.insert_patch_component(name, value);
+                body = &body[size..];
             }
             Item::MAP_DECORATIONS => {
                 let Ok((tag, size)) =
@@ -571,6 +665,10 @@ fn read_values(
                 }
                 proposal.set_map_target(x, z)?;
                 body = &body[size..];
+            }
+            Item::MAP_ID if creative && !proposal.is_map() => {
+                let id = varint(&mut body, 5)? as i32;
+                proposal.insert_patch_component(name, Tag::Int(id));
             }
             Item::MAP_ID => {
                 if !proposal.is_map() {
@@ -616,9 +714,19 @@ fn read_values(
                 proposal.set_dyed_color(i32::from_be_bytes(super::take(&mut body)?));
             }
             BANNER_PATTERNS => {
+                let original = body;
                 if !banner::read(&mut body, registry, proposal)? {
-                    return Ok(false);
+                    if !creative {
+                        return Ok(false);
+                    }
+                    body = original;
+                    let value = super::read_other_component(&mut body, registry, name, depth)?;
+                    proposal.insert_patch_component(name, value);
                 }
+            }
+            BASE_COLOR if creative && proposal.id != "minecraft:shield" => {
+                let color = banner::read_color(&mut body)?;
+                proposal.insert_patch_component(name, Tag::String(color.into()));
             }
             BASE_COLOR => {
                 if proposal.id != "minecraft:shield" {
@@ -632,7 +740,7 @@ fn read_values(
                 }
             }
             EXPLOSION | FIREWORKS => {
-                if !fireworks::read(&mut body, name, proposal)? {
+                if !fireworks::read(&mut body, name, proposal, creative)? {
                     return Ok(false);
                 }
             }
@@ -713,18 +821,26 @@ fn read_values(
             TRIM => {
                 // ByteBufCodecs.holder encodes references as id + 1 and
                 // reserves zero for an inline definition.
+                let original = body;
                 let mut holder = |table| -> io::Result<Option<&str>> {
                     Ok(varint(&mut body, 5)?
                         .checked_sub(1)
                         .and_then(|id| registry.name(table, id)))
                 };
-                let Some(material) = holder(MATERIAL)? else {
-                    return Ok(false);
+                let material = holder(MATERIAL)?;
+                let holders = match material {
+                    Some(material) => holder(PATTERN)?.map(|pattern| (material, pattern)),
+                    None => None,
                 };
-                let Some(pattern) = holder(PATTERN)? else {
+                if let Some((material, pattern)) = holders {
+                    proposal.set_trim(material, pattern, registry)?;
+                } else if creative {
+                    body = original;
+                    let value = super::read_other_component(&mut body, registry, name, depth)?;
+                    proposal.insert_patch_component(name, value);
+                } else {
                     return Ok(false);
-                };
-                proposal.set_trim(material, pattern, registry)?;
+                }
             }
             Item::LORE => {
                 let Some(lines) = lore::read(&mut body) else {
@@ -766,10 +882,16 @@ fn read_values(
             }
             Item::OMINOUS_AMPLIFIER => {
                 let value = varint(&mut body, 5)?;
-                if proposal.id != "minecraft:ominous_bottle" || value > 4 {
+                if proposal.id == "minecraft:ominous_bottle" {
+                    if value > 4 {
+                        return Ok(false);
+                    }
+                    proposal.set_ominous_amplifier(value)?;
+                } else if creative && value <= 4 {
+                    proposal.set_number(name, value)?;
+                } else {
                     return Ok(false);
                 }
-                proposal.set_ominous_amplifier(value)?;
             }
             "minecraft:damage" => {
                 let damage = varint(&mut body, 5)?;
@@ -818,9 +940,9 @@ fn read_values(
             return Err(invalid("duplicate item component removal"));
         }
         if name == Item::INSTRUMENT {
-            proposal.remove_instrument(kind != PatchKind::Delimited);
+            proposal.remove_instrument(!delimited);
         } else if let Some(key) = custom::removal::key(name) {
-            proposal.remove_use_component(key, kind != PatchKind::Delimited);
+            proposal.remove_use_component(key, !delimited);
         } else if kind != PatchKind::Remainder {
             proposal.insert_patch_component(&key, Tag::Compound(Compound::new()));
         } else {
@@ -859,7 +981,7 @@ fn write_charged_projectile(
 #[test]
 fn charged_rocket_template_preserves_flight_and_intangible_flag() -> io::Result<()> {
     let registry = crate::registry::component_test_registry();
-    let mut rocket = Item::new(ROCKET, 1)?;
+    let mut rocket = Item::new(crate::crafting::fireworks::ROCKET, 1)?;
     rocket.set_fireworks(&Fireworks {
         flight_duration: 3,
         ..Default::default()
@@ -944,11 +1066,11 @@ pub(super) fn write_patch_view(
                 .position(|name| *rarity == *name)
                 .ok_or_else(|| invalid("invalid item rarity"))?;
             put_varint(bytes, id);
-        } else if fish::component(&key) {
+        } else if fish::component(&key) && !matches!(tag, Tag::ByteArray(_)) {
             fish::write(bytes, &key, tag)?;
-        } else if key == BANNER_PATTERNS {
+        } else if key == BANNER_PATTERNS && matches!(tag, Tag::List(_)) {
             banner::write(bytes, registry, item)?;
-        } else if key == Item::BEES || key == Item::BLOCK_STATE {
+        } else if key == Item::BEES && matches!(tag, Tag::List(_)) {
             hive::write(bytes, registry, item, &key)?;
         } else if key == Item::DAMAGE_RESISTANT {
             resistance::write(bytes, registry, tag)?;
@@ -1049,6 +1171,16 @@ fn write_value(
             ) =>
         {
             consumable::write(bytes, registry, component, value)?;
+        }
+        Tag::Compound(fields) if component == Item::BLOCK_STATE => {
+            put_varint(bytes, fields.len());
+            for (key, value) in fields.iter() {
+                let Tag::String(value) = value else {
+                    return Err(invalid("invalid block state property"));
+                };
+                crate::protocol::put_string(bytes, &key.to_string_lossy());
+                crate::protocol::put_string(bytes, &value.to_string_lossy());
+            }
         }
         Tag::Compound(data) if component == Item::ENTITY_DATA => {
             StandAppearance::parse(data, true)?;
@@ -1325,6 +1457,52 @@ fn repair_and_enchanting_patch_round_trips_empty_stored_presence() -> io::Result
     assert!(supported_with_registry(&item, &registry));
     for key in [REPAIRABLE, ENCHANTABLE, STORED] {
         assert!(item.components().get(&format!("!{key}")).is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn creative_specialized_components_survive_save_and_slot_encoding() -> io::Result<()> {
+    let mut registry = crate::registry::component_test_registry();
+    registry.test_table("minecraft:entity_type", &["minecraft:pig"]);
+    let id = registry.id("minecraft:item", "minecraft:stone").unwrap();
+
+    let mut state = vec![1];
+    crate::protocol::put_string(&mut state, "facing");
+    crate::protocol::put_string(&mut state, "east");
+    let mut painting = vec![0, 2, 1];
+    crate::protocol::put_string(&mut painting, "test:painting");
+    painting.extend([0, 0]);
+    let values: [(&str, &[u8]); 10] = [
+        (Item::BLOCK_STATE, &state),
+        (Item::ENTITY_DATA, &[0, 10, 0]),
+        (Item::PAINTING_VARIANT, &painting),
+        (Item::MAP_ID, &[42]),
+        (BASE_COLOR, &[4]),
+        (FIREWORKS, &[2, 0]),
+        (Item::OMINOUS_AMPLIFIER, &[2]),
+        (Item::BUCKET_DATA, &[10, 0]),
+        (Item::BEES, &[0]),
+        (Item::MAP_DECORATIONS, &[10, 0]),
+    ];
+    for (key, payload) in values {
+        let mut patch = vec![1, 0];
+        super::append_delimited_component(&mut patch, &registry, key, payload);
+        let decoded = crate::menu::Menu::creative_stack(&registry, id, 1, &patch)
+            .unwrap_or_else(|| panic!("creative rejected {key}"));
+        let Tag::Compound(saved) = decoded.compound(None) else {
+            unreachable!()
+        };
+        let saved = Item::parse_template(&saved)?;
+        assert_eq!(saved, decoded);
+        let mut bare = Vec::new();
+        write_patch(&mut bare, &registry, &saved)?;
+        let mut bare = &bare[..];
+        assert_eq!(super::take::<2>(&mut bare)?, [1, 0]);
+        assert_eq!(registry.name(COMPONENTS, varint(&mut bare, 5)?), Some(key));
+        assert_eq!(bare, payload);
+        patch.push(0);
+        assert!(crate::menu::Menu::creative_stack(&registry, id, 1, &patch).is_none());
     }
     Ok(())
 }

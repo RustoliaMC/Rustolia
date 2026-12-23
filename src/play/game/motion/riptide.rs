@@ -248,7 +248,9 @@ impl Player {
             }
             return self.end_riptide(session);
         }
-        if expired || step.horizontal {
+        if expired
+            || step.horizontal && !session.world.spin_overlaps_nonliving(bounds, &hidden_mobs)
+        {
             self.end_riptide(session)?;
         }
         Ok(())
@@ -466,6 +468,95 @@ fn riptide_contacts_survive_disabled_tracking_and_respect_pvp_visibility_and_vet
     assert!(!player.spinning());
     drop(session);
     drop((attacker, other));
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn wall_ends_riptide_only_without_visible_nonliving_contact() -> io::Result<()> {
+    use std::io::Cursor;
+
+    let dir = tempfile::tempdir()?;
+    let mut registry = crate::registry::heightmap_registry();
+    registry.set_test_clocks();
+    let registry = Arc::new(registry);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let clock = time::Time::start(dir.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Spinner".into(),
+                id: [20; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let pose = Pose {
+        pos: [40.5, 100., 40.5],
+        ..Default::default()
+    };
+    let (view, _) = world.watch(pose.chunk())?;
+    assert!(world.set_block(&view, [41, 100, 40], BlockState::new("minecraft:stone"))?);
+    let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &clock, &settings, view);
+    let mut player = Player {
+        pose,
+        waiting: false,
+        abilities: PlayerAbilities::new(GameMode::Survival),
+        ..Default::default()
+    };
+    player.client_load.confirm();
+    let launch = |player: &mut Player| -> io::Result<()> {
+        player.motion.spin = Some(Spin::start(Item::new("stone", 1)?, None));
+        player.velocity = [1., 0., 0.];
+        Ok(())
+    };
+
+    launch(&mut player)?;
+    assert!(
+        player
+            .flight_step(&session, player.velocity, false)?
+            .unwrap()
+            .horizontal
+    );
+    player.tick_riptide(&mut session, false)?;
+    assert!(!player.spinning());
+
+    world.drop_stacks(
+        &session.view,
+        None,
+        crate::play::world::ground::Source::Mob(pose.pos),
+        vec![Item::new("stone", 1)?],
+    )?;
+    launch(&mut player)?;
+    player.tick_riptide(&mut session, false)?;
+    assert!(player.spinning());
+    assert_eq!(player.motion.spin.as_ref().unwrap().remaining, 19);
+
+    let drops = world.drops(pose.chunk(), 0);
+    let dropped = drops.items.values().next().unwrap().uuid();
+    let viewers = roster.entities_for(slot.dimension());
+    assert!(viewers.set_mob_visibility(slot.id, dropped, false));
+    player.velocity = [1., 0., 0.];
+    player.tick_riptide(&mut session, false)?;
+    assert!(!player.spinning());
+
+    assert!(viewers.set_mob_visibility(slot.id, dropped, true));
+    launch(&mut player)?;
+    player.motion.spin.as_mut().unwrap().remaining = 1;
+    player.tick_riptide(&mut session, false)?;
+    assert!(!player.spinning());
+    drop(session);
     executor.shutdown().unwrap();
     Ok(())
 }

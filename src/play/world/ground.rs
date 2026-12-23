@@ -1147,6 +1147,24 @@ impl Ground {
         }
     }
 
+    pub(super) fn spin_overlaps(
+        &self,
+        keys: &[ChunkPos],
+        overlaps: impl Fn([u8; 16], crate::registry::CollisionBox) -> bool,
+    ) -> bool {
+        let state = self.state.lock().unwrap();
+        keys.iter().any(|key| {
+            state.items.get(key).is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| !item.is_removed() && overlaps(item.uuid(), item.bounds()))
+            }) || state.orbs.get(key).is_some_and(|orbs| {
+                orbs.iter()
+                    .any(|orb| !orb.is_removed() && overlaps(orb.uuid(), orb.bounds()))
+            })
+        })
+    }
+
     pub(super) fn intersects_crystal(
         &self,
         center: ChunkPos,

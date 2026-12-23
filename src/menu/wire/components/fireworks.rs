@@ -45,16 +45,28 @@ fn read_explosion(data: &mut &[u8], budget: &mut usize) -> io::Result<Option<Exp
     }))
 }
 
-pub(super) fn read(data: &mut &[u8], component: &str, item: &mut Item) -> io::Result<bool> {
+pub(super) fn read(
+    data: &mut &[u8],
+    component: &str,
+    item: &mut Item,
+    creative: bool,
+) -> io::Result<bool> {
     let mut budget = color_budget();
-    match (component, item.id.as_str()) {
-        (EXPLOSION, STAR) => {
+    match component {
+        EXPLOSION if creative || item.id == STAR => {
             let Some(explosion) = read_explosion(data, &mut budget)? else {
                 return Ok(false);
             };
-            item.set_explosion(&explosion)?;
+            if item.id == STAR {
+                item.set_explosion(&explosion)?;
+            } else {
+                let Some(value) = explosion.to_nbt() else {
+                    return Ok(false);
+                };
+                item.insert_patch_component(component, value);
+            }
         }
-        (FIREWORKS, ROCKET) => {
+        FIREWORKS if creative || item.id == ROCKET => {
             // The network carries a VarInt but persistent flight duration
             // must be representable by the unsigned byte codec.
             let Ok(flight_duration) = u8::try_from(varint(data, 5)?) else {
@@ -71,10 +83,18 @@ pub(super) fn read(data: &mut &[u8], component: &str, item: &mut Item) -> io::Re
                 };
                 explosions.push(explosion);
             }
-            item.set_fireworks(&Fireworks {
+            let fireworks = Fireworks {
                 flight_duration,
                 explosions,
-            })?;
+            };
+            if item.id == ROCKET {
+                item.set_fireworks(&fireworks)?;
+            } else {
+                let value = fireworks
+                    .to_nbt()
+                    .unwrap_or_else(|| Tag::Compound(Default::default()));
+                item.insert_patch_component(component, value);
+            }
         }
         _ => return Ok(false),
     }

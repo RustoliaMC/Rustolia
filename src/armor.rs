@@ -456,20 +456,16 @@ impl Armor {
             if !menu::supported_with_registry(item, registry)
                 || !meta.enabled
                 || item.damage() > meta.max_damage
-                || if overrides_attributes(item) {
-                    item.count > meta.max_stack_size
-                } else {
-                    item.count != 1 || meta.equipment_slot != Some((i + 2) as u8)
-                }
+                || item.count > meta.max_stack_size
             {
                 return Err(invalid("invalid or unsupported equipped item"));
             }
             let piece = self.pieces.get(id as usize).copied().flatten();
             let mut piece = if item.components().get(Item::EQUIPPABLE).is_some() {
                 let gear = item
-                    .player_equipment(registry)
-                    .filter(|gear| gear.slot == EQUIPMENT_SLOTS[i + 2])
-                    .ok_or_else(|| invalid("invalid player equipment slot"))?;
+                    .equippable(registry)
+                    .ok_or_else(|| invalid("invalid player equipment"))?;
+                let matches_slot = gear.slot == EQUIPMENT_SLOTS[i + 2];
                 // A relocated item keeps its own resistances, but its native
                 // armor modifiers only apply to their original slot.
                 Piece {
@@ -478,14 +474,20 @@ impl Armor {
                     armor_enchantable: piece.is_some_and(|p| p.armor_enchantable),
                     durability: meta.max_damage,
                     resistant: piece.map_or(0, |p| p.resistant),
-                    modifiers: piece.filter(|p| p.slot == i).and_then(|p| p.modifiers),
+                    modifiers: piece
+                        .filter(|p| matches_slot && p.slot == i)
+                        .and_then(|p| p.modifiers),
                 }
-            } else if let Some(piece) = piece.filter(|p| p.slot == i) {
+            } else if let Some(mut piece) = piece {
+                if piece.slot != i {
+                    piece.modifiers = None;
+                }
+                piece.wear &= meta.equipment_slot.is_some();
                 piece
-            } else if overrides_attributes(item) {
-                continue;
             } else {
-                return Err(invalid("missing armor rule"));
+                // EquipmentDispenseItemBehavior can place an edited stack
+                // into the slot selected from the original item.
+                continue;
             };
             piece.durability = meta.max_damage;
             piece.wear &= !item.unbreakable() && piece.durability > 0;
@@ -701,4 +703,44 @@ fn mitigation_orders_cooldown_helmet_shield_breach_effects_and_absorption() {
         (10., 10., 6.)
     );
     assert!((result.damage - (physical * 0.8 * 0.6 - 1.)).abs() < 1e-5);
+}
+
+#[test]
+fn dispenser_replacement_in_original_armor_slot_keeps_slot_specific_attributes() -> io::Result<()> {
+    let mut registry = crate::registry::component_test_registry();
+    registry.test_items(&[("minecraft:diamond_boots", 1, 429)]);
+    registry.test_table(
+        "minecraft:sound_event",
+        &[
+            "minecraft:item.armor.equip_generic",
+            "minecraft:item.shears.snip",
+        ],
+    );
+    let table = Armor {
+        pieces: vec![Some(Piece {
+            slot: 0,
+            wear: true,
+            armor_enchantable: true,
+            durability: 429,
+            resistant: 0,
+            modifiers: Some([3., 2., 0.]),
+        })],
+    };
+    let mut boots = Item::new("diamond_boots", 1)?;
+    boots.insert_patch_component(
+        Item::EQUIPPABLE,
+        crate::nbt::Tag::Compound(
+            [("slot", crate::nbt::Tag::String("feet".into()))]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    let mut inventory = std::array::from_fn(|_| None);
+    inventory[39] = Some(boots);
+    let (pieces, stats) = table.equipped(&inventory, &registry)?;
+    assert_eq!(stats.armor, 0);
+    assert!(pieces[3].is_some_and(|piece| piece.wear));
+    inventory[36] = inventory[39].take();
+    assert_eq!(table.stats(&inventory, &registry)?.armor, 3);
+    Ok(())
 }

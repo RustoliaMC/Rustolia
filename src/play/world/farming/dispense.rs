@@ -70,6 +70,10 @@ impl Actor {
 }
 
 pub(in crate::play::world) fn supported(item: &Item, registry: &RegistrySnapshot) -> bool {
+    registered_behavior(item) || equipment::can_dispense(item, registry)
+}
+
+fn registered_behavior(item: &Item) -> bool {
     item.is_shulker_box()
         || Boat::dispense_kind(item).is_some()
         || Thrown::dispense_sound(&item.id).is_some()
@@ -77,7 +81,6 @@ pub(in crate::play::world) fn supported(item: &Item, registry: &RegistrySnapshot
         || item.id == SKULL
         || egg_kind(item).is_some()
         || item.fish_kind().is_some()
-        || equipment::can_dispense(item, registry)
         || matches!(
             item.id.as_str(),
             WATER
@@ -355,12 +358,14 @@ impl Patch<'_> {
 
 impl Device<'_> {
     fn effects(&self, chunks: &Chunks, success: bool) {
+        let item = self.slots[self.slot].as_ref().unwrap();
+        self.effects_for(chunks, success, item);
+    }
+
+    fn effects_for(&self, chunks: &Chunks, success: bool, item: &Item) {
         let effects = &chunks[&cell(self.pos)].effects;
         let event = if success {
-            self.slots[self.slot]
-                .as_ref()
-                .and_then(|item| Thrown::dispense_sound(&item.id))
-                .unwrap_or(1000)
+            Thrown::dispense_sound(&item.id).unwrap_or(1000)
         } else {
             1001
         };
@@ -374,6 +379,7 @@ impl Device<'_> {
         chunks: &Chunks,
         live: &Arc<TickWorld>,
         old: &BlockState,
+        item: &Item,
     ) -> io::Result<Option<Batch>> {
         let pos @ [x, y, z] = offset(self.pos, self.face);
         let key = cell(pos);
@@ -398,7 +404,6 @@ impl Device<'_> {
                 .and_then(|s| registry.chunk_metadata(s))
                 .is_some_and(|m| m.is_air);
         let face = if unsupported { self.face } else { 1 };
-        let item = self.slots[self.slot].as_ref().unwrap();
         let state = BlockState::new(item.id.as_str()).with_property(
             "facing",
             ["down", "up", "north", "south", "west", "east"][face],
@@ -464,6 +469,21 @@ impl Device<'_> {
         power: &circuit::Simulation,
         live: &Arc<TickWorld>,
     ) -> io::Result<Outcome> {
+        let stack = self.slots[self.slot].as_ref().unwrap();
+        self.run_stack(farm, chunks, ground, power, live, stack, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_stack(
+        &self,
+        farm: Scheduled<'_>,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        power: &circuit::Simulation,
+        live: &Arc<TickWorld>,
+        stack: &Item,
+        chain_depth: u8,
+    ) -> io::Result<Outcome> {
         let Scheduled { sim, flow } = farm;
         let in_place_java = ground.in_place_java;
         let unavailable = |loaded: &crate::play::world::Loaded| {
@@ -472,7 +492,6 @@ impl Device<'_> {
                 || loaded.writing.strong_count() != 0
         };
         let at @ [x, y, z] = offset(self.pos, self.face);
-        let stack = self.slots[self.slot].as_ref().unwrap();
         let target = chunks[&cell(at)].chunk.read().unwrap().clone();
         let old = match target.block(x, y, z).cloned() {
             Some(state) => state,
@@ -480,18 +499,34 @@ impl Device<'_> {
             None => return Ok(Outcome::Fallback(1)),
         };
         if stack.id == BRUSH {
-            return self.brush(sim, chunks, ground, power, live);
+            return self.brush(sim, chunks, ground, power, live, stack, chain_depth != 0);
         }
-        if stack.id != SHEARS
-            && equipment::can_dispense(stack, &sim.registry)
-            && (!matches!(stack.id.as_str(), PUMPKIN | SKULL) || !sim.registry.is_air(&old))
+        if equipment::can_dispense(stack, &sim.registry)
+            && (!registered_behavior(stack)
+                || matches!(stack.id.as_str(), PUMPKIN | SKULL) && !sim.registry.is_air(&old))
         {
-            return self.equip(sim, chunks, live);
+            return self.equip(
+                Scheduled { sim, flow },
+                chunks,
+                ground,
+                power,
+                live,
+                stack,
+                chain_depth,
+            );
         }
         let mut use_item = if stack.id == SKULL {
             let mut patch = Patch::new(sim, chunks, ground);
             if !golem::wither::dispense(&mut patch, at, self.face)? {
-                return self.equip(sim, chunks, live);
+                return self.equip(
+                    Scheduled { sim, flow },
+                    chunks,
+                    ground,
+                    power,
+                    live,
+                    stack,
+                    chain_depth,
+                );
             }
             Use::Skull(Box::new(patch.finish(chunks)?))
         } else if Thrown::dispense_sound(&stack.id).is_some() {
@@ -552,7 +587,15 @@ impl Device<'_> {
             let Some(blocks) =
                 golem::find(&patch, at).filter(|b| b[if b.len() == 9 { 3 } else { 0 }] == at)
             else {
-                return self.equip(sim, chunks, live);
+                return self.equip(
+                    Scheduled { sim, flow },
+                    chunks,
+                    ground,
+                    power,
+                    live,
+                    stack,
+                    chain_depth,
+                );
             };
             if blocks.iter().any(|&p| !live.owns(cell(p))) {
                 return Ok(Outcome::Handled);
@@ -688,19 +731,19 @@ impl Device<'_> {
                     },
                     target.clone(),
                 ) {
-                    self.effects(chunks, true);
+                    self.effects_for(chunks, true, stack);
                     return Ok(Outcome::Handled);
                 }
                 let actor = if let Some(kind) = egg {
                     let Some(mob) = sim.dispensed_egg(chunks, live, at, self.face, kind, stack)?
                     else {
-                        self.effects(chunks, true);
+                        self.effects_for(chunks, true, stack);
                         return Ok(Outcome::Handled);
                     };
                     Actor::Egg(Box::new(mob))
                 } else {
                     let Some(stand) = sim.dispensed_stand(at, self.face, stack)? else {
-                        self.effects(chunks, true);
+                        self.effects_for(chunks, true, stack);
                         return Ok(Outcome::Handled);
                     };
                     if !approved(
@@ -713,7 +756,7 @@ impl Device<'_> {
                         },
                         self.source.clone(),
                     ) {
-                        self.effects(chunks, true);
+                        self.effects_for(chunks, true, stack);
                         return Ok(Outcome::Handled);
                     }
                     Actor::Stand(Box::new(stand))
@@ -764,7 +807,7 @@ impl Device<'_> {
                     || !live.owns(pose.chunk())
                     || chunks.get(&pose.chunk()).is_none_or(unavailable)
                 {
-                    self.effects(chunks, true);
+                    self.effects_for(chunks, true, stack);
                     return Ok(Outcome::Handled);
                 }
                 let mut vehicle = sim.prepare_vehicle(kind, pose)?;
@@ -850,7 +893,7 @@ impl Device<'_> {
                 remainder = Some(crate::fluids::containers::water_bottle(&sim.registry)?);
             }
             Use::PlaceBox => {
-                let Some(placement) = self.place_box(sim, chunks, live, &old)? else {
+                let Some(placement) = self.place_box(sim, chunks, live, &old, stack)? else {
                     self.effects(chunks, false);
                     return Ok(Outcome::Handled);
                 };
@@ -924,41 +967,48 @@ impl Device<'_> {
         }
 
         let mut slots = self.slots.to_vec();
-        let selected = slots[self.slot].as_mut().unwrap();
-        if selected.id == SHEARS || selected.id == FLINT {
-            let limit = crate::menu::metadata(&sim.registry, selected)?.max_damage;
-            let damage = precipitation::with_level_random(|rng| {
-                if selected.id == SHEARS {
-                    crate::enchantments::tool_wear_with_registry(selected, 1, &sim.registry, rng)
-                } else {
-                    Ok(crate::enchantments::tool_wear(selected, 1, rng))
-                }
-            })?;
-            let next = selected.damage().saturating_add(damage);
-            if damage != 0 {
-                if next >= limit {
-                    if selected.id == SHEARS && selected.count > 1 {
-                        selected.count -= 1;
-                        selected.set_damage(0)?;
+        if chain_depth == 0 {
+            let selected = slots[self.slot].as_mut().unwrap();
+            if selected.id == SHEARS || selected.id == FLINT {
+                let limit = crate::menu::metadata(&sim.registry, selected)?.max_damage;
+                let damage = precipitation::with_level_random(|rng| {
+                    if selected.id == SHEARS {
+                        crate::enchantments::tool_wear_with_registry(
+                            selected,
+                            1,
+                            &sim.registry,
+                            rng,
+                        )
                     } else {
-                        slots[self.slot] = None;
+                        Ok(crate::enchantments::tool_wear(selected, 1, rng))
                     }
-                } else {
-                    selected.set_damage(next)?;
+                })?;
+                let next = selected.damage().saturating_add(damage);
+                if damage != 0 {
+                    if next >= limit {
+                        if selected.id == SHEARS && selected.count > 1 {
+                            selected.count -= 1;
+                            selected.set_damage(0)?;
+                        } else {
+                            slots[self.slot] = None;
+                        }
+                    } else {
+                        selected.set_damage(next)?;
+                    }
                 }
-            }
-        } else {
-            selected.count -= 1;
-            if selected.count == 0 {
-                slots[self.slot] = None;
+            } else {
+                selected.count -= 1;
+                if selected.count == 0 {
+                    slots[self.slot] = None;
+                }
             }
         }
         let mut overflow = false;
-        if let Some(result) = remainder {
+        if let Some(result) = remainder.filter(|_| chain_depth == 0 || stack.count > 1) {
             // DispenserBlockEntity.insertItem visits slots in order. An
             // earlier empty slot wins over a later matching honey stack.
             let max = crate::drops::stack_limit(&result, &sim.registry)?;
-            if slots[self.slot].is_none() {
+            if chain_depth == 0 && slots[self.slot].is_none() {
                 slots[self.slot] = Some(result);
             } else if let Some(into) = slots.iter_mut().find(|s| {
                 s.as_ref().is_none_or(|i| {
@@ -1103,9 +1153,9 @@ impl Device<'_> {
             sim.release_fish(chunks, live, at, stack, None, evaporating)?;
         }
         if overflow {
-            self.effects(chunks, true);
+            self.effects_for(chunks, true, stack);
         }
-        self.effects(chunks, true);
+        self.effects_for(chunks, true, stack);
         Ok(Outcome::Handled)
     }
 }

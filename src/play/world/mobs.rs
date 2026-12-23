@@ -4573,6 +4573,128 @@ impl World {
         count.rolls_damage(limit, random)
     }
 
+    pub(in crate::play) fn spin_overlaps_nonliving(
+        &self,
+        bounds: crate::registry::CollisionBox,
+        hidden: &std::collections::HashSet<[u8; 16]>,
+    ) -> bool {
+        // Include neighboring sections for bodies that straddle a chunk edge.
+        let chunk = |v: f64| (v.floor() as i32) >> 4;
+        let keys: Vec<_> = (chunk(bounds.min[0] - 2.)..=chunk(bounds.max[0] + 2.))
+            .flat_map(|x| {
+                (chunk(bounds.min[2] - 2.)..=chunk(bounds.max[2] + 2.))
+                    .map(move |z| ChunkPos::new(x, z))
+            })
+            .collect();
+        let overlaps = |uuid, body| !hidden.contains(&uuid) && bounds.intersects_entity(&body);
+        let centered_body = |[x, y, z]: [f64; 3], half, height| crate::registry::CollisionBox {
+            min: [x - half, y, z - half],
+            max: [x + half, y + height, z + half],
+        };
+        if self
+            .ground
+            .get()
+            .is_some_and(|ground| ground.spin_overlaps(&keys, overlaps))
+        {
+            return true;
+        }
+        let Some(sim) = self.mobs.get() else {
+            return false;
+        };
+        // Keep the locks independent of one another and of player callbacks.
+        macro_rules! overlaps_groups {
+            ($field:ident, $entity:ident, $check:expr) => {{
+                let groups = sim.$field.lock().unwrap();
+                keys.iter()
+                    .filter_map(|key| groups.get(key))
+                    .flat_map(|group| group.iter())
+                    .any(|$entity| $check)
+            }};
+        }
+        let overlaps_knot = |leash: Option<crate::mobs::Leash>| {
+            leash
+                .and_then(crate::mobs::Leash::knot)
+                .is_some_and(|knot| overlaps(knot.uuid, knot.target().body))
+        };
+        let center = ChunkPos::new(chunk(bounds.min[0]), chunk(bounds.min[2]));
+        overlaps_groups!(
+            boats,
+            boat,
+            overlaps(boat.uuid, boat.body()) || overlaps_knot(boat.leash)
+        ) || overlaps_groups!(falls, fall, overlaps(fall.uuid, fall.body()))
+            || overlaps_groups!(tnt, tnt, overlaps(tnt.uuid, tnt.body()))
+            || overlaps_groups!(
+                shots,
+                flight,
+                !flight.pending_launch && overlaps(flight.shot.uuid, flight.shot.body())
+            )
+            || overlaps_groups!(clouds, cloud, overlaps(cloud.uuid, cloud.body()))
+            || overlaps_groups!(bullets, bullet, overlaps(bullet.uuid, bullet.body()))
+            || overlaps_groups!(
+                eyes,
+                eye,
+                overlaps(eye.uuid, centered_body(eye.pose.pos, 0.125, 0.25))
+            )
+            || {
+                let fangs = sim.fangs.lock().unwrap();
+                fangs.values().any(|fang| {
+                    overlaps(
+                        fang.uuid,
+                        centered_body(fang.pose.pos, 0.25, f64::from(0.8f32)),
+                    )
+                })
+            }
+            || {
+                let spawners = sim.ominous.lock().unwrap();
+                spawners.values().any(|spawner| {
+                    overlaps(spawner.uuid, centered_body(spawner.pose.pos, 0.125, 0.25))
+                })
+            }
+            || self
+                .bobbers(center)
+                .iter()
+                .any(|bobber| overlaps(bobber.uuid, centered_body(bobber.pose.pos, 0.125, 0.25)))
+            || {
+                let frames = sim.frames.lock().unwrap();
+                frames
+                    .values()
+                    .flatten()
+                    .any(|frame| overlaps(frame.uuid, frame.bounds()))
+            }
+            || {
+                let paintings = sim.paintings.lock().unwrap();
+                paintings
+                    .values()
+                    .any(|painting| overlaps(painting.uuid, painting.bounds()))
+            }
+            || {
+                let cushions = sim.cushions.lock().unwrap();
+                cushions
+                    .values()
+                    .any(|cushion| overlaps(cushion.uuid, cushion.body()))
+            }
+            || {
+                let displays = sim.displays.lock().unwrap();
+                displays
+                    .values()
+                    .flatten()
+                    .any(|display| overlaps(display.uuid, display.body()))
+            }
+            || self
+                .lightning_snapshot(center)
+                .iter()
+                .any(|(_, uuid, pose)| overlaps(*uuid, centered_body(pose.pos, 0., 0.)))
+            || sim
+                .mob_snapshot(center)
+                .iter()
+                .flat_map(|group| group.iter())
+                .any(|mob| overlaps_knot(mob.leash))
+            || self
+                .crystals()
+                .into_iter()
+                .any(|crystal| overlaps(crystal.uuid, crystal.bounds()))
+    }
+
     pub(in crate::play) fn mob_snapshot(&self, center: ChunkPos) -> Vec<Arc<Vec<Mob>>> {
         self.mobs
             .get()

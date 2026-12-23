@@ -134,7 +134,8 @@ impl Player {
         }
         let sound = request
             .worn()
-            .player_equipment(session.registry)
+            .equippable(session.registry)
+            .filter(|gear| gear.slot == crate::armor::EQUIPMENT_SLOTS[request.ordinal])
             .map(|gear| gear.equip_sound);
         if !request.replaced()
             && !request

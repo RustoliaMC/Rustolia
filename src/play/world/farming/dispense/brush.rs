@@ -18,6 +18,7 @@ fn worn(brush: &Item, wear: u32, max_damage: u32) -> io::Result<Option<Item>> {
 }
 
 impl Device<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn brush(
         &self,
         sim: &mobs::Simulation,
@@ -25,6 +26,8 @@ impl Device<'_> {
         ground: &ground::Ground,
         power: &circuit::Simulation,
         live: &Arc<TickWorld>,
+        brush: &Item,
+        detached: bool,
     ) -> io::Result<Outcome> {
         let dest = offset(self.pos, self.face);
         let min = dest.map(f64::from);
@@ -49,7 +52,6 @@ impl Device<'_> {
             self.effects(chunks, false);
             return Ok(Outcome::Handled);
         };
-        let brush = self.slots[self.slot].as_ref().unwrap();
         let max_damage = crate::menu::metadata(&sim.registry, brush)?.max_damage;
         let allow = sim.dispense_events.as_ref().is_none_or(|callback| {
             matches!(
@@ -69,24 +71,28 @@ impl Device<'_> {
             self.effects(chunks, false);
             return Ok(Outcome::Handled);
         }
-        let wear = precipitation::with_level_random(|rng| {
-            Ok(crate::enchantments::tool_wear(brush, WEAR, rng))
-        })?;
-        let stage = if wear == 0 {
+        let stage = if detached {
             None
         } else {
-            let mut slots = self.slots.to_vec();
-            slots[self.slot] = worn(brush, wear, max_damage)?;
-            let mut stage = self.source.clone();
-            if !StorageGrid::DISPENSER.write(
-                Arc::make_mut(&mut stage),
-                self.pos,
-                &slots,
-                &sim.registry,
-            )? {
-                return Ok(Outcome::Handled);
+            let wear = precipitation::with_level_random(|rng| {
+                Ok(crate::enchantments::tool_wear(brush, WEAR, rng))
+            })?;
+            if wear == 0 {
+                None
+            } else {
+                let mut slots = self.slots.to_vec();
+                slots[self.slot] = worn(brush, wear, max_damage)?;
+                let mut stage = self.source.clone();
+                if !StorageGrid::DISPENSER.write(
+                    Arc::make_mut(&mut stage),
+                    self.pos,
+                    &slots,
+                    &sim.registry,
+                )? {
+                    return Ok(Outcome::Handled);
+                }
+                Some(stage)
             }
-            Some(stage)
         };
         let drops = ground.prepare(
             chunks,
