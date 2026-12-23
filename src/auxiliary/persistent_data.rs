@@ -1,3 +1,4 @@
+use super::EntityTags;
 use crate::nbt::{Compound, Tag};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -45,6 +46,9 @@ struct Holder {
     key: Key,
     uuid: [u8; 16],
     data: Mutex<PersistentData>,
+    // The launch/drop callback and in-flight simulation copies must agree
+    // on Tags even before the entity is visible in a published group.
+    tags: Mutex<EntityTags>,
 }
 
 impl Drop for Holder {
@@ -64,12 +68,13 @@ pub(crate) struct EventData(Arc<Holder>);
 
 impl PartialEq for EventData {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.snapshot() == other.snapshot()
+        Arc::ptr_eq(&self.0, &other.0)
+            || (self.snapshot() == other.snapshot() && self.tags(None) == other.tags(None))
     }
 }
 
 impl EventData {
-    fn key(id: i32, uuid: [u8; 16]) -> Key {
+    pub(crate) fn key(id: i32, uuid: [u8; 16]) -> (i32, i32) {
         // java.util.UUID.hashCode, paired with the runtime entity ID.
         (
             id,
@@ -96,6 +101,7 @@ impl EventData {
             key,
             uuid,
             data: Mutex::new(PersistentData::read(fields, PersistentData::ENTITY_KEY)),
+            tags: Mutex::new(EntityTags::read(fields)),
         });
         ACTIVE.lock().unwrap().insert(key, Arc::downgrade(&holder));
         Self(holder)
@@ -113,11 +119,40 @@ impl EventData {
         self.0.data.lock().unwrap().replace(data);
     }
 
+    pub fn tags(&self, replacement: Option<EntityTags>) -> EntityTags {
+        let mut tags = self.0.tags.lock().unwrap();
+        if let Some(next) = replacement {
+            *tags = next;
+        }
+        tags.clone()
+    }
+
     pub fn write(&self, fields: &mut Compound) {
+        self.0.tags.lock().unwrap().write(fields);
         self.0
             .data
             .lock()
             .unwrap()
             .write(fields, PersistentData::ENTITY_KEY);
     }
+}
+
+#[test]
+fn launch_tags_follow_the_entity_across_event_views_and_reload() {
+    let uuid = [91; 16];
+    let id = 988_466;
+    let actor = EventData::new(id, uuid);
+    let view = EventData::find(id, EventData::key(id, uuid).1).unwrap();
+    let mut tags = EntityTags::default();
+    assert!(tags.add("launched"));
+    assert!(!tags.add("launched"));
+    view.tags(Some(tags));
+    let mut fields = Compound::new();
+    actor.write(&mut fields);
+    assert!(fields.get("BukkitValues").is_none());
+    let restored = EventData::load(id + 1, uuid, &fields);
+    assert_eq!(restored.tags(None).names(), ["launched"]);
+    restored.tags(Some(EntityTags::default()));
+    restored.write(&mut fields);
+    assert!(fields.get("Tags").is_none());
 }

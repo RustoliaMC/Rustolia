@@ -72,7 +72,7 @@ final class RustApiBridge {
     private final MethodHandle playerVelocity, playerPing, checkPlayerOwner, setPlayerVelocity, swingPlayer;
     private final MethodHandle receiveEffect, decideEffect;
     private final MethodHandle menuOpen, menuClose, menuWord, menuSnapshot, inventoryWord, menuCursor;
-    enum PersistentHolder { PLAYER, ENTITY, CHUNK, WORLD, EVENT }
+    enum PersistentHolder { PLAYER, ENTITY, CHUNK, WORLD, EVENT, TAGS, LIGHTNING }
     static final int PDC_LIMIT = 1024 * 1024;
     private final MethodHandle pdcRead, pdcWrite, tileRead, tileWrite;
 

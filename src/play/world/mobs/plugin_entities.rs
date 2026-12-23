@@ -1,4 +1,5 @@
 use super::*;
+use crate::auxiliary::{EventData, EntityTags};
 use crate::mobs::Leash;
 use crate::player_data::Item;
 
@@ -755,7 +756,204 @@ fn metadata_flags(visible: bool, glowing: bool, silent: bool, invulnerable: bool
         | (u8::from(invulnerable) << 3)
 }
 
+// A callback may already hold a simulation lock. Resolve compact residents
+// independently so an unrelated busy group never prevents a tag operation.
+impl Simulation {
+    fn plugin_tag_object(&self, id: i32) -> Option<(ChunkPos, [u8; 16])> {
+        if let Ok(frames) = self.frames.try_lock()
+            && let Some(frame) = frames.values().flatten().find(|frame| frame.id == id)
+        {
+            return Some((frame.pose().chunk(), frame.uuid));
+        }
+        macro_rules! indexed {
+            ($index:ident) => {
+                if let Ok(index) = self.$index.try_lock()
+                    && let Some(actor) = index.get(&id)
+                {
+                    return Some((actor.pose.chunk(), actor.uuid));
+                }
+            };
+        }
+        indexed!(paintings);
+        indexed!(cushions);
+        indexed!(fangs);
+        indexed!(ominous);
+        if let Ok(placed) = self.placed_crystals.try_lock()
+            && let Some(crystal) = placed.entities().find(|crystal| crystal.id == id)
+        {
+            return Some((crystal.pose.chunk(), crystal.uuid));
+        }
+        macro_rules! grouped {
+            ($groups:ident) => {
+                if let Ok(groups) = self.$groups.try_lock() {
+                    for (&key, group) in &*groups {
+                        if let Some(actor) = group.iter().find(|actor| actor.id == id) {
+                            return Some((key, actor.uuid));
+                        }
+                    }
+                }
+            };
+        }
+        grouped!(tnt);
+        grouped!(bullets);
+        grouped!(falls);
+        grouped!(eyes);
+        grouped!(clouds);
+        let mut hooks = Vec::new();
+        self.plugin_fishing_views(id, &mut hooks);
+        hooks.first().map(|hook| (hook.pose.chunk(), hook.uuid))
+    }
+}
+
 impl WorldAccess {
+    pub fn plugin_scoreboard_tags(
+        &self,
+        id: i32,
+        hash: i32,
+        replacement: Option<crate::nbt::Compound>,
+        in_callback: bool,
+    ) -> Result<crate::nbt::Compound, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        let next = replacement.as_ref().map(EntityTags::read);
+        if let (Some(fields), Some(tags)) = (&replacement, &next)
+            && (fields.len() != 1 || !matches!(fields.get("Tags"),
+                Some(crate::nbt::Tag::List(list)) if list.len() == tags.names().len()))
+        {
+            return Err(Unavailable);
+        }
+        let encode = |tags: &EntityTags| {
+            let mut fields = crate::nbt::Compound::new();
+            tags.write(&mut fields);
+            Ok(fields)
+        };
+        if let Some(data) = EventData::find(id, hash) {
+            if next.is_some() && self.live.local_data_owner().is_none() {
+                return Err(WrongOwner);
+            }
+            return encode(&data.tags(next));
+        }
+        if let Some(tags) = self.plugin_bolt_tags(id, hash, next.as_ref()) {
+            return encode(&tags?);
+        }
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let matches = |other, uuid| id == other && EventData::key(other, uuid).1 == hash;
+        let apply = |key, tags: &mut EntityTags| {
+            if let Some(next) = &next {
+                if !self.live.owns(key) {
+                    return Err(WrongOwner);
+                }
+                tags.clone_from(next);
+            }
+            encode(tags)
+        };
+        let mut post = None;
+        let mut check_leash = |leash: Option<Leash>| {
+            if let Some(knot) = leash.and_then(Leash::knot)
+                && matches(knot.entity, knot.uuid)
+            {
+                let pose = EntityPose {
+                    pos: knot.target().pos,
+                    ..Default::default()
+                };
+                post = Some((pose.chunk(), knot.uuid));
+            }
+        };
+        // Event callbacks can run inside a simulation lock. Never re-enter
+        // such a lock, or clone a published chunk group just for a read.
+        if let Ok(mut state) = sim.state.try_lock() {
+            for (&key, group) in &mut state.by_chunk {
+                if let Some(i) = group.iter().position(|m| {
+                    check_leash(m.leash);
+                    matches(m.id, m.uuid) && m.health > 0.
+                }) {
+                    if next.is_none() {
+                        return encode(&group[i].scoreboard_tags);
+                    }
+                    if !self.live.owns(key) {
+                        return Err(WrongOwner);
+                    }
+                    return apply(key, &mut Arc::make_mut(group)[i].scoreboard_tags);
+                }
+            }
+        }
+        if let Ok(mut stands) = sim.stands.try_lock() {
+            for (&key, group) in &mut *stands {
+                if let Some(stand) = group
+                    .iter_mut()
+                    .find(|s| matches(s.id, s.uuid) && s.health > 0.)
+                {
+                    return apply(key, &mut stand.scoreboard_tags);
+                }
+            }
+        }
+        if let Ok(mut boats) = sim.boats.try_lock() {
+            for (&key, group) in &mut *boats {
+                if let Some(boat) = group.iter_mut().find(|b| {
+                    check_leash(b.leash);
+                    matches(b.id, b.uuid)
+                }) {
+                    return apply(key, &mut boat.scoreboard_tags);
+                }
+            }
+        }
+        if let Some(ground) = self.ground.upgrade()
+            && let Some(ground) = ground.get()
+            && let Some(tags) = ground.plugin_tags(&self.live, id, hash, next.as_ref())
+        {
+            return encode(&tags?);
+        }
+        // Compact residents share the UUID overlay used by /tag and Java
+        // save records. Generated spikes and dragons have separate indexes.
+        let (key, uuid) = if let Some(actor) = post.or_else(|| sim.plugin_tag_object(id)) {
+            actor
+        } else {
+            if in_callback {
+                return Err(Unavailable);
+            }
+            if let Some(crystal) = sim.spike_crystals().into_iter().find(|c| c.id == id) {
+                (crystal.pose.chunk(), crystal.uuid)
+            } else {
+                let dragon = sim.dragon.upgrade().ok_or(Unavailable)?;
+                let key = dragon.command_owner(id).ok_or(Unavailable)?;
+                if next.is_some() && !self.live.owns(key) {
+                    return Err(WrongOwner);
+                }
+                let body = dragon
+                    .bodies()
+                    .into_iter()
+                    .find(|body| matches(body.id, body.uuid))
+                    .ok_or(Unavailable)?;
+                let mut actor = None;
+                crate::commands::data::Selector::Uuid(body.uuid).consider(
+                    &mut actor,
+                    [0.; 3],
+                    body.pose.pos,
+                    id,
+                    body.uuid,
+                    "minecraft:ender_dragon",
+                    None,
+                );
+                let data = dragon
+                    .command_record(actor.ok_or(Unavailable)?, next.as_ref())
+                    .map_err(|_| Unavailable)?;
+                return encode(&EntityTags::read(&data));
+            }
+        };
+        if !matches(id, uuid) {
+            return Err(Unavailable);
+        }
+        let mut stored = sim.object_tags.lock().unwrap();
+        if let Some(next) = next {
+            if !self.live.owns(key) {
+                return Err(WrongOwner);
+            }
+            stored.insert(uuid, next);
+        }
+        encode(&stored.get(&uuid).cloned().unwrap_or_default())
+    }
+
     pub fn plugin_check_entity_owner(&self, id: i32) -> Result<bool, PluginBlockError> {
         let mobs = self.mobs.upgrade().ok_or(PluginBlockError::Unavailable)?;
         let sim = mobs.get().ok_or(PluginBlockError::Unavailable)?;

@@ -65,7 +65,6 @@ impl GroundItem {
         Ok(Self {
             pickup_order: id as u64,
             event_data: crate::auxiliary::EventData::load(id, record.uuid, root),
-            scoreboard_tags: crate::auxiliary::EntityTags::read(root),
             id,
             uuid: record.uuid,
             resistance: item.resolved_resistance(registry)?,
@@ -141,7 +140,6 @@ impl GroundItem {
         }
         root.insert("Item", item.compound(None));
         self.event_data.write(&mut root);
-        self.scoreboard_tags.write(&mut root);
         Ok(root)
     }
 }

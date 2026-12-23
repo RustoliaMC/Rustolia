@@ -75,7 +75,6 @@ impl Thrown {
             data.insert("Rustolia.Yield", Tag::Float(radius.to_bits()));
             data.insert("Rustolia.Fire", Tag::Byte(fire.into()));
         }
-        self.scoreboard_tags.write(&mut data);
         if shooter == [0; 16] {
             data.insert("Rustolia.Ownerless", Tag::Byte(1));
         } else {
@@ -223,7 +222,6 @@ impl Thrown {
         let launched = shot.left_owner || data.get("HasBeenShot") == Some(&Tag::Byte(1));
         shot.ticks = record.ticks_lived.max(i32::from(launched));
         shot.event_data = crate::auxiliary::EventData::load(id, uuid, &data);
-        shot.scoreboard_tags = crate::auxiliary::EntityTags::read(&data);
         shot.portal_cooldown = u16::try_from(record.state.portal_cooldown)
             .ok()
             .filter(|n| *n <= 300)
@@ -390,7 +388,6 @@ impl Thrown {
             },
             in_water: fields.get("Rustolia.InWater") == Some(&Tag::Byte(1)),
             event_data: crate::auxiliary::EventData::load(id, record.uuid, fields),
-            scoreboard_tags: crate::auxiliary::EntityTags::read(fields),
             portal_cooldown: u16::try_from(record.state.portal_cooldown)
                 .ok()
                 .filter(|v| *v <= 300)

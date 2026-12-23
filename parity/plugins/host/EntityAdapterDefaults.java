@@ -1,5 +1,9 @@
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.AbstractSet;
+import java.util.Collection;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.EnumMap;
@@ -43,6 +47,9 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.metadata.MetadataStore;
+import org.bukkit.metadata.MetadataValue;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.SoundCategory;
 import org.bukkit.block.Block;
 import org.bukkit.block.PistonMoveReaction;
@@ -142,6 +149,107 @@ final class EntityAdapterDefaults {
         };
     }
 
+    static void stageTags(Entity entity) {
+        state(entity).localTags = new LinkedHashSet<>();
+    }
+
+    static void publishTags(Entity entity) {
+        var state = state(entity);
+        var pending = state.localTags;
+        state.localTags = null;
+        if (pending != null && !pending.isEmpty()) new Tags(entity).write(pending);
+    }
+
+    private static Set<String> tags(Entity entity) {
+        return new io.papermc.paper.util.SizeLimitedSet<>(new Tags(entity), 1024);
+    }
+
+    // A retained set resolves its current dimension on every operation.
+    // Only detached probes and the pre-publication spawn consumer use local data.
+    private static final class Tags extends AbstractSet<String> {
+        private final Entity entity;
+
+        Tags(Entity entity) {
+            this.entity = entity;
+        }
+
+        private Set<String> snapshot() {
+            var state = state(entity);
+            var level = RustWorld.liveLevel(entity.getWorld());
+            if ((level == null || entity.getEntityId() <= 0) && state.localTags == null) state.localTags = new LinkedHashSet<>();
+            if (state.localTags != null) return new LinkedHashSet<>(state.localTags);
+            var fields = level.entityFields(entity, RustApiBridge.PersistentHolder.TAGS);
+            if (fields == null) throw new IllegalStateException("Entity tags are unavailable");
+            var tags = new LinkedHashSet<String>();
+            for (var tag : fields.getListOrEmpty("Tags")) tags.add(tag.asString().orElseThrow());
+            return tags;
+        }
+
+        private void write(Set<String> tags) {
+            var state = state(entity);
+            if (state.localTags != null) {
+                state.localTags = tags;
+                return;
+            }
+            var fields = new net.minecraft.nbt.CompoundTag();
+            var list = new net.minecraft.nbt.ListTag();
+            for (var tag : tags) list.add(net.minecraft.nbt.StringTag.valueOf(tag));
+            fields.put("Tags", list);
+            var level = RustWorld.liveLevel(entity.getWorld());
+            if (eventHolder(entity)) {
+                var at = entity.getLocation();
+                if (!Bukkit.isOwnedByCurrentRegion(at.getWorld(), at.getBlockX() >> 4, at.getBlockZ() >> 4))
+                    throw new IllegalStateException("Wrong scoreboard tag owner");
+            }
+            level.editEntityFields(entity, RustApiBridge.PersistentHolder.TAGS, fields);
+        }
+
+        @Override public Iterator<String> iterator() { return Collections.unmodifiableSet(snapshot()).iterator(); }
+        @Override public int size() { return snapshot().size(); }
+        @Override public boolean add(String value) {
+            var tags = snapshot();
+            if (!tags.add(Objects.requireNonNull(value))) return false;
+            write(tags);
+            return true;
+        }
+        @Override public boolean remove(Object value) { return removeIf(tag -> tag.equals(value)); }
+        @Override public boolean removeAll(Collection<?> values) { return removeIf(values::contains); }
+        @Override public boolean retainAll(Collection<?> values) { return removeIf(tag -> !values.contains(tag)); }
+        @Override public void clear() { removeIf(tag -> true); }
+        @Override public boolean removeIf(Predicate<? super String> filter) {
+            var tags = snapshot();
+            if (!tags.removeIf(filter)) return false;
+            write(tags);
+            return true;
+        }
+    }
+
+    private static Object metadata(Entity entity, String method, Object[] args) {
+        var server = (org.bukkit.craftbukkit.CraftServer) Bukkit.getServer();
+        return entity instanceof Player player
+            ? metadata(server.getPlayerMetadata(), player, method, args)
+            : metadata(server.getEntityMetadata(), entity, method, args);
+    }
+
+    private static <T> Object metadata(MetadataStore<T> store, T subject, String method, Object[] args) {
+        String key = (String) args[0];
+        synchronized (store) {
+            return switch (method) {
+                case "getMetadata" -> store.getMetadata(subject, key);
+                case "hasMetadata" -> store.hasMetadata(subject, key);
+                case "setMetadata" -> {
+                    store.setMetadata(subject, key, (MetadataValue) args[1]);
+                    yield null;
+                }
+                case "removeMetadata" -> {
+                    store.removeMetadata(subject, key, (Plugin) args[1]);
+                    yield null;
+                }
+                default -> throw new IllegalArgumentException(method);
+            };
+        }
+    }
+
     static Object mockDefault(InvocationOnMock call) throws Throwable {
         return switch (call.getMethod().getName()) {
             case "saveData", "loadData" -> throw new IllegalStateException("Player data requires a live login owner");
@@ -149,9 +257,9 @@ final class EntityAdapterDefaults {
             case "isAware", "setAware", "getTarget", "setTarget", "isAggressive", "setAggressive" ->
                 call.getMock() instanceof Mob mob ? mobAI(mob, call.getMethod().getName(), call.getArguments())
                     : RETURNS_DEFAULTS.answer(call);
-            case "getMetadata" -> List.of();
-            case "hasMetadata" -> false;
-            case "getScoreboardTags" -> Set.of();
+            case "getMetadata", "hasMetadata", "setMetadata", "removeMetadata",
+                "getScoreboardEntryName", "getScoreboardTags", "addScoreboardTag", "removeScoreboardTag" ->
+                read(call.getMock(), call.getMethod(), call.getArguments());
             default -> RETURNS_DEFAULTS.answer(call);
         };
     }
@@ -161,6 +269,7 @@ final class EntityAdapterDefaults {
     }
 
     private static final class EntityState {
+        volatile Set<String> localTags;
         final Map<Key, Predicate<Entity>> alliedRules = new ConcurrentHashMap<>();
         volatile boolean freezeLocked, noPhysics, sneaking;
         volatile int portalCooldown, invulnerableTime;
@@ -320,6 +429,8 @@ final class EntityAdapterDefaults {
     static Object read(Object proxy, Method method, Object... args) {
         if (args == null) args = new Object[0];
         var entity = (Entity) proxy;
+        if (entity instanceof org.bukkit.entity.LightningStrike strike && LightningEvents.handles(method.getName()))
+            return LightningEvents.property(strike, method.getName(), args);
         var value = entity(entity, method.getName(), args);
         if (value != UNHANDLED) return value;
         switch (method.getName()) {
@@ -344,8 +455,13 @@ final class EntityAdapterDefaults {
             case "isAlliedTo": return args.length > 0 && alliedTo(entity, (Entity) args[0]);
             case "collidesAt": return args.length > 0 && collidesAt(entity, (Location) args[0]);
             case "wouldCollideUsing": return args.length > 0 && collides(entity, (BoundingBox) args[0]);
-            case "addScoreboardTag", "removeScoreboardTag":
-                return false;
+            case "getMetadata", "hasMetadata", "setMetadata", "removeMetadata":
+                return metadata(entity, method.getName(), args);
+            case "getScoreboardEntryName":
+                return entity instanceof Player player ? player.getName() : entity.getUniqueId().toString();
+            case "getScoreboardTags": return tags(entity);
+            case "addScoreboardTag": return tags(entity).add((String) args[0]);
+            case "removeScoreboardTag": return tags(entity).remove(args[0]);
             case "broadcastHurtAnimation":
                 if (args.length > 0) {
                     @SuppressWarnings("unchecked")
@@ -396,8 +512,7 @@ final class EntityAdapterDefaults {
                     var name = entity.customName();
                     yield name == null ? Component.text(entity.getName()) : name;
                 }
-                case "getScoreboardEntryName" -> entity.getUniqueId().toString();
-                case "getScoreboardTags", "getTrackedBy", "getTrackedPlayers" -> Set.of();
+                case "getTrackedBy", "getTrackedPlayers" -> Set.of();
                 case "getChunk" -> entity.getLocation().getChunk();
                 case "getServer" -> Bukkit.getServer();
                 case "getFacing" -> CraftBlock.notchToBlockFace(Direction.fromYRot(entity.getYaw()));
@@ -415,13 +530,6 @@ final class EntityAdapterDefaults {
                 case "getYield" -> entity instanceof TNTPrimed || entity instanceof ExplosiveMinecart ? 4.0F
                     : entity instanceof Fireball ? 1.0F : 0.0F;
                 case "getExplosionSpeedFactor" -> 1.0F;
-                default -> throw new UnsupportedOperationException(method.toString());
-            };
-        }
-        if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == String.class) {
-            return switch (method.getName()) {
-                case "getMetadata" -> List.of();
-                case "hasMetadata" -> false;
                 default -> throw new UnsupportedOperationException(method.toString());
             };
         }

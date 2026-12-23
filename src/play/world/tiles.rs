@@ -19,6 +19,18 @@ pub(super) fn entity_kind(material: &str) -> Option<&str> {
     }
 }
 
+fn tile_snapshot(
+    chunk: &ChunkData,
+    pos: [i32; 3],
+    state: &BlockState,
+) -> Result<Compound, PluginBlockError> {
+    let kind = crate::chunk::command_entity_type(state);
+    chunk
+        .find_block_entity_id(pos, &kind)
+        .map(|record| record.map(|(_, fields)| fields.clone()).unwrap_or_default())
+        .map_err(|_| Unavailable)
+}
+
 impl WorldAccess {
     pub fn plugin_tile_owner(&self, [x, y, z]: [i32; 3]) -> Result<ChunkPos, PluginBlockError> {
         if !self.dimension.build_range().contains(&y)
@@ -45,7 +57,11 @@ impl WorldAccess {
         if *state.name() != material {
             return Err(Unavailable);
         }
-        let kind = entity_kind(material).ok_or(Unavailable)?;
+        let Some(kind) = entity_kind(material) else {
+            // Other Craft states consume the complete record, including item
+            // components. A newly placed tile can have no saved fields yet.
+            return tile_snapshot(&chunk, pos, state);
+        };
         let root = chunk.tile_record(pos, kind).map_err(|_| Unavailable)?;
         let mut snapshot = if Sign::entity_id(material).is_some() {
             Sign::client_tag(root, kind).map_err(|_| Unavailable)?
@@ -176,4 +192,25 @@ impl WorldAccess {
         }
         Ok(true)
     }
+}
+
+#[test]
+fn plugin_tile_reads_the_current_spawner_record_without_aliasing() -> io::Result<()> {
+    let mut chunk = crate::storage::flat_chunk(ChunkPos::new(2, 2));
+    let pos = [40, 72, 40];
+    let state = BlockState::new("minecraft:spawner");
+    chunk.set_block(40, 72, 40, state.clone()).unwrap();
+    chunk.place_spawner(pos, &Default::default())?;
+    chunk.set_spawner_entity(pos, "minecraft:cow")?;
+    let before = tile_snapshot(&chunk, pos, &state).unwrap();
+    let mut spawner = chunk.spawner(pos)?;
+    spawner.delay = 48_000;
+    chunk.save_spawner_tick(&spawner, false)?;
+    let after = tile_snapshot(&chunk, pos, &state).unwrap();
+    assert_eq!(before.get("Delay"), Some(&Tag::Short(20)));
+    assert_eq!(after.get("Paper.Delay"), Some(&Tag::Int(48_000)));
+    assert_eq!(&after, chunk.tile_record(pos, "minecraft:mob_spawner")?);
+    assert!(after.get("SpawnData").is_some());
+    assert!(tile_snapshot(&chunk, pos, &BlockState::new("minecraft:jukebox")).is_err());
+    Ok(())
 }

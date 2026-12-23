@@ -428,6 +428,15 @@ final class CraftHandles {
                 // from Rust's storage so NMS callers cannot write through the proxy.
                 BlockEntity tile = state != null && state.getBlock() instanceof EntityBlock entity
                     ? entity.newBlockEntity(pos, state) : null;
+                // Some Craft getters (notably Jukebox.isPlaying) resolve the
+                // current tile again through the level even on a snapshot.
+                var mounted = RustWorld.liveLevel(world);
+                if (tile != null && mounted != null && !BlockContainers.supports(state.getBukkitMaterial())
+                        && BlockSigns.stateType(state) == null) {
+                    var fields = mounted.tileFields(pos, state);
+                    if (!fields.isEmpty())
+                        tile = BlockEntity.loadStatic(pos, state, fields, CraftRegistry.getMinecraftRegistry());
+                }
                 if (call.getMethod().getReturnType() != Optional.class) yield tile;
                 BlockEntityType<?> type = call.getArgument(1);
                 yield tile != null && tile.getType() == type ? Optional.of(tile) : Optional.empty();

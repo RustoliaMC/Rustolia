@@ -162,6 +162,32 @@ impl Ground {
         Some(true)
     }
 
+    pub(in crate::play::world) fn plugin_tags(
+        &self,
+        live: &TickWorld,
+        id: i32,
+        hash: i32,
+        next: Option<&crate::auxiliary::EntityTags>,
+    ) -> Option<Result<crate::auxiliary::EntityTags, PluginBlockError>> {
+        let mut state = self.state.try_lock().ok()?;
+        for (&key, group) in &mut state.orbs {
+            if let Some(i) = group.iter().position(|orb| {
+                !orb.is_removed()
+                    && orb.id() == id
+                    && crate::auxiliary::EventData::key(id, orb.uuid()).1 == hash
+            }) {
+                if let Some(tags) = next {
+                    if !live.owns(key) {
+                        return Some(Err(PluginBlockError::WrongOwner));
+                    }
+                    Arc::make_mut(group)[i].scoreboard_tags.clone_from(tags);
+                }
+                return Some(Ok(group[i].scoreboard_tags.clone()));
+            }
+        }
+        None
+    }
+
     pub(in crate::play::world) fn actor_tags(
         &self,
         key: ChunkPos,
@@ -169,23 +195,20 @@ impl Ground {
         next: Option<crate::auxiliary::EntityTags>,
     ) -> Option<crate::auxiliary::EntityTags> {
         let mut state = self.state.lock().unwrap();
-        macro_rules! tags {
-            ($groups:ident) => {{
-                let list = state.$groups.get_mut(&key)?;
-                let index = list.iter().position(|v| {
-                    !v.is_removed() && v.id() == actor.id && v.uuid() == actor.uuid
-                })?;
-                if let Some(tags) = next {
-                    Arc::make_mut(list)[index].scoreboard_tags = tags;
-                }
-                Some(list[index].scoreboard_tags.clone())
-            }};
-        }
         if actor.kind == "minecraft:item" {
-            tags!(items)
-        } else {
-            tags!(orbs)
+            let item = state.items.get(&key)?.iter().find(|v| {
+                !v.is_removed() && v.id() == actor.id && v.uuid() == actor.uuid
+            })?;
+            return Some(item.event_data.tags(next));
         }
+        let list = state.orbs.get_mut(&key)?;
+        let index = list.iter().position(|v| {
+            !v.is_removed() && v.id() == actor.id && v.uuid() == actor.uuid
+        })?;
+        if let Some(tags) = next {
+            Arc::make_mut(list)[index].scoreboard_tags = tags;
+        }
+        Some(list[index].scoreboard_tags.clone())
     }
 
     pub(in crate::play::world) fn data_fields(

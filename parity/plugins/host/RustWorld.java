@@ -1299,6 +1299,16 @@ final class RustWorld {
         return entityHandle(view);
     }
 
+    net.minecraft.nbt.CompoundTag entityFields(Entity entity, RustApiBridge.PersistentHolder kind) {
+        var bytes = api.persistentDataIfAvailable(kind, dimension, entity.getEntityId(), entity.getUniqueId().hashCode());
+        return bytes == null ? null : LivePersistentData.decode(bytes);
+    }
+
+    void editEntityFields(Entity entity, RustApiBridge.PersistentHolder kind, net.minecraft.nbt.CompoundTag fields) {
+        api.setPersistentData(kind, dimension, entity.getEntityId(), entity.getUniqueId().hashCode(),
+            LivePersistentData.encode(fields));
+    }
+
     org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer entityPersistentData(Entity entity) {
         // An unpublished entity or a simulation lock held by the callback can make native data unavailable.
         var holder = RustApiBridge.PersistentHolder.ENTITY;
@@ -1613,6 +1623,7 @@ final class RustWorld {
             try {
                 result = api.spawnInitialized(dimension, at, mode, request, draft -> {
                     preview = draft;
+                    EntityAdapterDefaults.stageTags(entity);
                     id = draft.id();
                     uuid = draft.uuid();
                     at.setX(draft.x());
@@ -1660,6 +1671,7 @@ final class RustWorld {
             var view = api.entityViews(dimension, result).getFirst();
             if (result != id || !uuid.equals(view.uuid())) throw new IllegalStateException("Entity identity changed");
             liveHandler = entityHandler(view, type);
+            if (preview != null) EntityAdapterDefaults.publishTags(entity);
             cacheEntity(uuid, entity);
             if (!visible) entity.setVisibleByDefault(false);
             PlayerEntityExtraEvents.addedToWorld(Bukkit.getPluginManager(), entity, world);
@@ -2636,6 +2648,11 @@ final class RustWorld {
         return (flags & RustApiBridge.TILE_ENTITY_SNAPSHOTS) != 0;
     }
 
+    net.minecraft.nbt.CompoundTag tileFields(BlockPos pos, BlockState state) {
+        int id = net.minecraft.world.level.block.Block.getId(state);
+        return LivePersistentData.decode(api.tileData(dimension, pos.getX(), pos.getY(), pos.getZ(), id));
+    }
+
     private org.bukkit.block.BlockState blockState(Block target, BlockState state, Object[] args) throws Throwable {
         boolean tile = state.hasBlockEntity() || state.getBlock() instanceof net.minecraft.world.level.block.BedBlock;
         boolean detached = tile && (!live || useSnapshot(args));
@@ -2644,8 +2661,11 @@ final class RustWorld {
             ? new BlockContainers(api, dimension, target, state, detached) : null;
         var sign = live && BlockSigns.stateType(state) != null
             ? new BlockSigns(api, dimension, target, state, detached) : null;
+        var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
         return tileStates.create(target, state, detached, live, container, sign,
-            live ? tileEventView(target, state, detached) : null, captured -> {
+            live ? tileEventView(target, state, detached) : null,
+            live && state.hasBlockEntity() && container == null && sign == null ? () -> tileFields(pos, state) : null,
+            captured -> {
                 if (!live) return;
                 switch (captured) {
                     case org.bukkit.block.Furnace furnace -> {

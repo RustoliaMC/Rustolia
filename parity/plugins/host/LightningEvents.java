@@ -2,6 +2,8 @@ import io.netty.buffer.Unpooled;
 import java.nio.ByteBuffer;
 import net.minecraft.network.FriendlyByteBuf;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.LightningStrike;
+import net.minecraft.nbt.CompoundTag;
 import org.bukkit.event.block.BlockIgniteEvent;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityCombustByEntityEvent;
@@ -150,6 +152,58 @@ final class LightningEvents {
         }
     }
 
+    static boolean handles(String name) {
+        return switch (name) {
+            case "getFlashes", "setFlashes", "getFlashCount", "setFlashCount", "getLifeTicks", "setLifeTicks",
+                "getCausingPlayer", "getCausingEntity", "setCausingPlayer" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean published(LightningStrike bolt) {
+        var level = RustWorld.liveLevel(bolt.getWorld());
+        if (level == null) return false;
+        var fields = level.entityFields(bolt, RustApiBridge.PersistentHolder.LIGHTNING);
+        return fields != null && fields.getIntOr("Published", 0) == 1;
+    }
+
+    static Object property(LightningStrike bolt, String name, Object[] args) {
+        var level = RustWorld.liveLevel(bolt.getWorld());
+        if (level == null) throw new IllegalStateException("Lightning requires a mounted world");
+        var kind = RustApiBridge.PersistentHolder.LIGHTNING;
+        if (name.startsWith("set")) {
+            var edit = new CompoundTag();
+            switch (name) {
+                case "setLifeTicks" -> edit.putInt("Life", (int) args[0]);
+                case "setFlashes", "setFlashCount" -> {
+                    int flashes = (int) args[0];
+                    if (name.equals("setFlashCount") && flashes < 0)
+                        throw new IllegalArgumentException("Negative flash count");
+                    edit.putInt("Flashes", flashes);
+                }
+                case "setCausingPlayer" -> {
+                    var player = (Player) args[0];
+                    edit.putInt("Cause", player == null ? 0 : player.getEntityId());
+                }
+                default -> throw new IllegalArgumentException(name);
+            }
+            level.editEntityFields(bolt, kind, edit);
+            return null;
+        }
+        var fields = level.entityFields(bolt, kind);
+        if (fields == null) throw new IllegalStateException("Lightning is no longer available on this owner");
+        return switch (name) {
+            case "getLifeTicks" -> fields.getIntOr("Life", 0);
+            case "getFlashes", "getFlashCount" -> fields.getIntOr("Flashes", 0);
+            case "getCausingPlayer", "getCausingEntity" -> {
+                int id = fields.getIntOr("Cause", 0);
+                yield id == 0 ? null : level.host().onlinePlayers().stream()
+                    .filter(player -> player.getEntityId() == id).findFirst().orElse(null);
+            }
+            default -> throw new IllegalArgumentException(name);
+        };
+    }
+
     static CraftLightningStrike read(LiveHost host, World world, ByteBuffer input, boolean placed) {
         int id = input.getInt();
         var uuid = new UUID(input.getLong(), input.getLong());
@@ -162,7 +216,10 @@ final class LightningEvents {
         if (id <= 0 || current.get() != null || !host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4))
             throw new IllegalArgumentException("Invalid lightning strike");
         var handle = mock(LightningBolt.class, withSettings().stubOnly());
-        var bolt = mock(CraftLightningStrike.class, EntityAdapterDefaults.mockSettings());
+        var bolt = mock(CraftLightningStrike.class, EntityAdapterDefaults.mockSettings().defaultAnswer(call ->
+            handles(call.getMethod().getName())
+                ? property((LightningStrike) call.getMock(), call.getMethod().getName(), call.getArguments())
+                : EntityAdapterDefaults.mockDefault(call)));
         doReturn(bolt).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();
@@ -179,8 +236,9 @@ final class LightningEvents {
         doReturn(at.getZ()).when(bolt).getZ();
         doReturn(at.getYaw()).when(bolt).getYaw();
         doReturn(at.getPitch()).when(bolt).getPitch();
-        doAnswer(call -> placed && current.get() == bolt).when(bolt).isValid();
-        doAnswer(call -> placed && current.get() == bolt).when(bolt).isInWorld();
+        doAnswer(call -> current.get() == bolt ? placed : published(bolt)).when(bolt).isValid();
+        doAnswer(call -> bolt.isValid()).when(bolt).isInWorld();
+        doAnswer(call -> current.get() != bolt && !published(bolt)).when(bolt).isDead();
         return bolt;
     }
 }

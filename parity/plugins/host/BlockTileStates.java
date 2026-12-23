@@ -30,15 +30,14 @@ import org.bukkit.persistence.PersistentDataContainer;
 /** Bukkit snapshots over the block data and tile interfaces registered by Canvas. */
 final class BlockTileStates {
     private static final String PDC = "PublicBukkitValues";
-    private record Saved(Material type, CompoundTag fields) {}
+    private record Saved(Material type, CompoundTag fields, CompoundTag source) {}
 
     @FunctionalInterface
     interface Initialize {
         void accept(CraftBlockState state) throws Throwable;
     }
 
-    // The native bridge stores signs and legacy container data. Keep fields
-    // outside that bridge in the mounted world's Java state.
+    // Keep local updates only while the underlying record is unchanged.
     private final ConcurrentHashMap<BlockPos, Saved> saved = new ConcurrentHashMap<>();
 
     void invalidate(BlockPos pos) {
@@ -48,7 +47,7 @@ final class BlockTileStates {
     org.bukkit.block.BlockState create(Block block, BlockState initial, boolean snapshot, boolean writable,
             BlockContainers container, BlockSigns sign, Supplier<? extends TileState> eventView) {
         try {
-            return create(block, initial, snapshot, writable, container, sign, eventView, ignored -> {});
+            return create(block, initial, snapshot, writable, container, sign, eventView, null, ignored -> {});
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
@@ -58,14 +57,22 @@ final class BlockTileStates {
 
     org.bukkit.block.BlockState create(Block block, BlockState initial, boolean snapshot, boolean writable,
             BlockContainers container, BlockSigns sign, Supplier<? extends TileState> eventView,
-            Initialize initialize) throws Throwable {
+            Supplier<CompoundTag> source, Initialize initialize) throws Throwable {
         var pos = new BlockPos(block.getX(), block.getY(), block.getZ());
         var value = createState(initial, pos, block.getWorld());
-        var stored = saved.computeIfPresent(pos, (key, current) -> current.type() == value.getType() ? current : null);
+        var record = source == null ? null : source.get();
+        var stored = saved.computeIfPresent(pos, (key, current) -> current.type() == value.getType()
+            && Objects.equals(current.source(), record) ? current : null);
         if (stored != null) load(value, stored.fields());
-        else initialize.accept(value);
-        return new View(block, block.getLocation(), value, initial.getBukkitMaterial(), snapshot, writable,
-            container, sign, eventView, !snapshot && stored == null ? initialize : null).proxy();
+        else {
+            if (record != null && !record.isEmpty()) load(value, record);
+            initialize.accept(value);
+        }
+        var view = new View(block, block.getLocation(), value, initial.getBukkitMaterial(), snapshot, writable,
+            container, sign, eventView, !snapshot && stored == null ? initialize : null);
+        view.record = record;
+        if (!snapshot) view.source = source;
+        return view.proxy();
     }
 
     private static CraftBlockState createState(BlockState initial, BlockPos pos, org.bukkit.World world) {
@@ -155,7 +162,9 @@ final class BlockTileStates {
     private final class View implements InvocationHandler {
         private final Block block;
         private final Location location;
-        private final CraftBlockState state;
+        private CraftBlockState state;
+        private Supplier<CompoundTag> source;
+        private CompoundTag record;
         private final Material original;
         private final boolean snapshot, writable;
         private final BlockContainers container;
@@ -210,7 +219,10 @@ final class BlockTileStates {
                 }
                 case "copy" -> copy(args);
                 case "update" -> update(args);
-                case "getPersistentDataContainer" -> persistentData();
+                case "getPersistentDataContainer" -> {
+                    refreshRecord();
+                    yield persistentData();
+                }
                 case "getSide" -> sign == null ? call(state, method, args) : sign.side((Side) args[0]);
                 case "isWaxed" -> sign == null ? call(state, method, args) : sign.isWaxed();
                 case "setWaxed" -> {
@@ -223,6 +235,7 @@ final class BlockTileStates {
                     yield container.inventory((org.bukkit.block.Container) proxy, method.getName().equals("getSnapshotInventory"));
                 }
                 case "getExitLocation" -> {
+                    refreshRecord();
                     var exit = (Location) call(state, method, args);
                     if (exit != null) exit.setWorld(location.getWorld());
                     yield exit;
@@ -258,9 +271,21 @@ final class BlockTileStates {
             return target;
         }
 
+        private void refreshRecord() throws Throwable {
+            if (source == null) return;
+            var latest = source.get();
+            if (latest.equals(record)) return;
+            var next = createState(state.getHandle(), state.getPosition(), location.getWorld());
+            if (!latest.isEmpty()) load(next, latest);
+            if (refresh != null) refresh.accept(next);
+            state = next;
+            record = latest;
+        }
+
         private Object property(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
             if (sign != null && method.isDefault()) return InvocationHandler.invokeDefault(proxy, method, args);
+            if (name.startsWith("get") || name.startsWith("is") || name.startsWith("has")) refreshRecord();
             if (refresh != null) {
                 switch (name) {
                     case "getTier", "getPrimaryEffect", "getSecondaryEffect", "getEffectRange", "getBrewingTime",
@@ -308,13 +333,15 @@ final class BlockTileStates {
             return new LivePersistentData(() -> {
                 if (block.getType() != original) throw new IllegalStateException("Tile type changed");
                 var current = saved.get(pos);
-                return current == null ? captured.toTagCompound() : current.fields().getCompoundOrEmpty(PDC).copy();
+                return current == null || !Objects.equals(current.source(), record)
+                    ? captured.toTagCompound() : current.fields().getCompoundOrEmpty(PDC).copy();
             }, data -> {
                 if (block.getType() != original) throw new IllegalStateException("Tile type changed");
                 saved.compute(pos, (key, current) -> {
-                    var fields = current == null ? fields(state) : current.fields().copy();
+                    var fields = current == null || !Objects.equals(current.source(), record)
+                        ? fields(state) : current.fields().copy();
                     fields.put(PDC, data.copy());
-                    return new Saved(original, fields);
+                    return new Saved(original, fields, record);
                 });
             });
         }
@@ -371,7 +398,7 @@ final class BlockTileStates {
                     if (!snapshot && sign == null && container == null && current != null && current.type() == original) {
                         fields.put(PDC, current.fields().getCompoundOrEmpty(PDC).copy());
                     }
-                    return new Saved(original, fields);
+                    return new Saved(original, fields, record);
                 });
             }
             return true;

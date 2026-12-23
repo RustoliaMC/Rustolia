@@ -437,7 +437,7 @@ impl Simulation {
                 .ok_or_else(|| invalid(MISSING))?
                 .data_item(key, t, |item| {
                     item.replace_stack(Some(stack), &self.registry)?;
-                    item.scoreboard_tags = tags;
+                    item.event_data.tags(Some(tags));
                     item.set_age(i32::from(age));
                     item.set_pickup_delay(delay);
                     Ok(())
@@ -506,7 +506,7 @@ impl Simulation {
                 .iter()
                 .position(|f| same(f.shot.id, f.shot.uuid) && f.shot.hit.is_none())
                 .ok_or_else(|| invalid(MISSING))?;
-            Arc::make_mut(flights)[i].shot.scoreboard_tags = tags;
+            flights[i].shot.event_data.tags(Some(tags));
             return Ok(());
         }
         let mut state = self.state.lock().unwrap();
@@ -727,7 +727,7 @@ impl World {
             return Some((
                 flight.shot.pose.rotation,
                 [0.25; 2],
-                flight.shot.scoreboard_tags.clone(),
+                flight.shot.event_data.tags(None),
             ));
         }
         let size = match actor.kind {

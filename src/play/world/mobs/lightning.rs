@@ -1,6 +1,7 @@
 //! Lightning bolts have no save record. A strike has two active ticks,
 //! then one to three further flashes, each following a new random pause.
 use super::*;
+use crate::nbt::{Compound, Tag};
 use crate::random::{RandomSource, XoroshiroRandomSource};
 use crate::registry::CollisionBox;
 
@@ -8,14 +9,112 @@ use crate::registry::CollisionBox;
 pub(super) struct Bolt {
     pub(super) source: LightningSource,
     pub(super) cell: Weak<Snapshot>,
-    life: i32,
-    flashes: i32,
+    fields: Arc<Mutex<BoltFields>>,
     visual_only: bool,
     pub(super) effect_only: bool,
     random: XoroshiroRandomSource,
 }
 
+struct BoltFields {
+    life: i32,
+    flashes: i32,
+    cause: Option<i32>,
+    tags: crate::auxiliary::EntityTags,
+}
+
+// An unpublished bolt is visible only to its synchronous owner callback.
+// The scope also restores the outer transaction after a nested strike.
+thread_local! {
+    static PENDING: std::cell::RefCell<Option<(Weak<TickWorld>, Bolt)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct StrikeScope(Option<(Weak<TickWorld>, Bolt)>);
+
+impl Drop for StrikeScope {
+    fn drop(&mut self) {
+        PENDING.set(self.0.take());
+    }
+}
+
 impl WorldAccess {
+    fn plugin_bolt(&self, id: i32, hash: i32) -> Option<(Bolt, bool)> {
+        let pending = PENDING.with_borrow(|draft| {
+            let (owner, bolt) = draft.as_ref()?;
+            (owner.ptr_eq(&Arc::downgrade(&self.live)) && bolt.source.0 == id)
+                .then(|| bolt.clone())
+        });
+        let published = pending.is_none();
+        let bolt = pending.or_else(|| {
+            let mobs = self.mobs.upgrade()?;
+            mobs.get()?.lightning.lock().ok()?.get(&id).cloned()
+        })?;
+        (bolt.cell.strong_count() > 0 && crate::auxiliary::EventData::key(id, bolt.source.1).1 == hash)
+            .then_some((bolt, published))
+    }
+
+    pub(super) fn plugin_bolt_tags(
+        &self,
+        id: i32,
+        hash: i32,
+        next: Option<&crate::auxiliary::EntityTags>,
+    ) -> Option<Result<crate::auxiliary::EntityTags, PluginBlockError>> {
+        let (bolt, _) = self.plugin_bolt(id, hash)?;
+        let mut fields = bolt.fields.lock().unwrap();
+        if let Some(tags) = next {
+            if !self.live.owns(bolt.source.2.chunk()) {
+                return Some(Err(PluginBlockError::WrongOwner));
+            }
+            fields.tags.clone_from(tags);
+        }
+        Some(Ok(fields.tags.clone()))
+    }
+
+    pub fn plugin_lightning_fields(
+        &self,
+        id: i32,
+        hash: i32,
+        edit: Option<Compound>,
+    ) -> Result<Compound, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        let (bolt, published) = self.plugin_bolt(id, hash).ok_or(Unavailable)?;
+        if !self.live.owns(bolt.source.2.chunk()) {
+            return Err(WrongOwner);
+        }
+        let mut fields = bolt.fields.lock().unwrap();
+        if let Some(edit) = edit {
+            if edit.len() != 1 {
+                return Err(Unavailable);
+            }
+            if let Some(&Tag::Int(life)) = edit.get("Life") {
+                fields.life = life;
+            } else if let Some(&Tag::Int(flashes)) = edit.get("Flashes") {
+                fields.flashes = flashes;
+            } else if let Some(&Tag::Int(cause)) = edit.get("Cause") {
+                if cause != 0 {
+                    let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+                    mobs.get()
+                        .ok_or(Unavailable)?
+                        .players
+                        .plugin_player_uuid(cause)
+                        .ok_or(Unavailable)?;
+                }
+                fields.cause = (cause != 0).then_some(cause);
+            } else {
+                return Err(Unavailable);
+            }
+        }
+        Ok([
+            ("Life", Tag::Int(fields.life)),
+            ("Flashes", Tag::Int(fields.flashes)),
+            ("Cause", Tag::Int(fields.cause.unwrap_or_default())),
+            ("Published", Tag::Int(i32::from(published))),
+        ]
+        .into_iter()
+        .collect())
+    }
+
     pub(in crate::play::world) fn strike_plugin_bolt(
         &self,
         pos: [f64; 3],
@@ -142,8 +241,12 @@ impl Simulation {
         let bolt = Bolt {
             source,
             cell: Arc::downgrade(&loaded.chunk),
-            life: 2,
-            flashes: random.next_bounded(3) + 1,
+            fields: Arc::new(Mutex::new(BoltFields {
+                life: 2,
+                flashes: random.next_bounded(3) + 1,
+                cause: None,
+                tags: Default::default(),
+            })),
             visual_only: matches!(
                 &action,
                 LightningAction::Trap | LightningAction::WeatherTrap
@@ -151,7 +254,11 @@ impl Simulation {
             effect_only,
             random,
         };
-        if self.bolt_event(&live, loaded, source, action).is_some() {
+        let accepted = {
+            let _scope = StrikeScope(PENDING.replace(Some((Arc::downgrade(&live), bolt.clone()))));
+            self.bolt_event(&live, loaded, source, action).is_some()
+        };
+        if accepted {
             let mut bolts = self.lightning.lock().unwrap();
             bolts.prune(|b| b.cell.strong_count() == 0);
             bolts.insert(id, key, bolt);
@@ -201,20 +308,26 @@ impl Simulation {
             return Ok(());
         }
         for bolt in &mut local {
-            let first = bolt.life == 2;
-            bolt.life -= 1;
-            if bolt.life < 0 {
-                if bolt.flashes == 0 || bolt.life >= -bolt.random.next_bounded(10) {
-                    continue;
+            // The indexed bolt and this tick's copy share their mutable fields.
+            // Release the lock before any block or entity callbacks.
+            let (first, life) = {
+                let mut fields = bolt.fields.lock().unwrap();
+                let first = fields.life == 2;
+                fields.life = fields.life.wrapping_sub(1);
+                if fields.life < 0 {
+                    if fields.flashes == 0 || fields.life >= -bolt.random.next_bounded(10) {
+                        continue;
+                    }
+                    fields.flashes = fields.flashes.wrapping_sub(1);
+                    fields.life = 1;
+                    bolt.random.next_long();
                 }
-                bolt.flashes -= 1;
-                bolt.life = 1;
-                bolt.random.next_long();
-            }
+                (first, fields.life)
+            };
             if bolt.effect_only {
                 continue;
             }
-            if bolt.life == 1 {
+            if life == 1 {
                 farming::lightning(
                     self,
                     chunks,
@@ -240,7 +353,11 @@ impl Simulation {
         for bolt in local {
             let id = bolt.source.0;
             if bolts.get(&id).is_some() {
-                if bolt.life < 0 && bolt.flashes == 0 {
+                let expired = {
+                    let fields = bolt.fields.lock().unwrap();
+                    fields.life < 0 && fields.flashes == 0
+                };
+                if expired {
                     bolts.remove(&id);
                 } else {
                     bolts.insert(id, bolt.source.2.chunk(), bolt);

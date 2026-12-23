@@ -14,6 +14,8 @@ enum Holder {
     Player(i32),
     Entity(i32, i32),
     Event(i32, i32, i32),
+    Tags(i32, i32, i32),
+    Lightning(i32, i32, i32),
     Chunk(i32, ChunkPos),
     World(i32),
 }
@@ -29,6 +31,8 @@ impl Holder {
                 Some(Self::Chunk(dimension, ChunkPos::new(x, z)))
             }
             4 if mounted && x > 0 => Some(Self::Event(dimension, x, z)),
+            5 if mounted && x > 0 => Some(Self::Tags(dimension, x, z)),
+            6 if mounted && x > 0 => Some(Self::Lightning(dimension, x, z)),
             3 if mounted && x == 0 && z == 0 => Some(Self::World(dimension)),
             _ => None,
         }
@@ -43,6 +47,14 @@ impl Holder {
                 .dimension(dimension)
                 .ok_or(Unavailable)?
                 .plugin_event_persistent_data(id, hash, replacement),
+            Self::Tags(dimension, id, hash) => live
+                .dimension(dimension)
+                .ok_or(Unavailable)?
+                .plugin_scoreboard_tags(id, hash, replacement, crate::live::in_event_frame()),
+            Self::Lightning(dimension, id, hash) => live
+                .dimension(dimension)
+                .ok_or(Unavailable)?
+                .plugin_lightning_fields(id, hash, replacement),
             Self::Entity(dimension, id) => live
                 .dimension(dimension)
                 .ok_or(Unavailable)?

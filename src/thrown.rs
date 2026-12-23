@@ -374,7 +374,6 @@ pub(crate) struct Thrown {
     pub left_owner: bool,
     pub(crate) in_water: bool,
     pub(crate) last_state: Option<Box<crate::chunk::BlockState>>,
-    pub scoreboard_tags: crate::auxiliary::EntityTags,
     pub portal_cooldown: u16,
     unsupported_portal: bool,
 }
@@ -704,7 +703,6 @@ impl Thrown {
             last_state: None,
             in_water: false,
             event_data: crate::auxiliary::EventData::new(id, uuid),
-            scoreboard_tags: Default::default(),
             portal_cooldown: 0,
             unsupported_portal: false,
         }

@@ -82,7 +82,6 @@ pub struct GroundItem {
     /// Runtime-only insertion rank in the current Moonrise section.
     pub(crate) event_data: crate::auxiliary::EventData,
     pub(crate) pickup_order: u64,
-    pub(crate) scoreboard_tags: crate::auxiliary::EntityTags,
     id: i32,
     uuid: [u8; 16],
     item: Option<Item>,
@@ -150,7 +149,6 @@ impl GroundItem {
         Ok(Self {
             pickup_order: id as u64,
             event_data: crate::auxiliary::EventData::new(id, uuid),
-            scoreboard_tags: Default::default(),
             id,
             uuid,
             resistance: item.resolved_resistance(registry)?,
