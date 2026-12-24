@@ -1682,6 +1682,212 @@ final class PaperExtraEvents {
         return event;
     }
 
+    private static final int STRUCTURE_ENTITY_LIMIT = 256 * 1024;
+    private static final java.util.concurrent.atomic.AtomicInteger placementIds = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, StructureWrite> placements =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String structurePlacement(LiveHost host, ByteBuffer input) throws Throwable {
+        int op = Byte.toUnsignedInt(input.get());
+        if (op == 0) {
+            if (!listening(AsyncStructureGenerateEvent.getHandlerList())) return "allow";
+            var level = host.worlds.level(Byte.toUnsignedInt(input.get()));
+            if (level == null) return "allow";
+            int chunkX = input.getInt(), chunkZ = input.getInt();
+            var bounds = new BoundingBox(input.getInt(), input.getInt(), input.getInt(),
+                input.getInt(), input.getInt(), input.getInt());
+            var name = java.nio.charset.StandardCharsets.US_ASCII.decode(input).toString();
+            var event = asyncStructureGenerate(host.manager, level.world, true,
+                AsyncStructureGenerateEvent.Cause.WORLD_GENERATION, StructureEvents.structure(name),
+                bounds, chunkX, chunkZ);
+            if (event == null) return "allow";
+            var placement = new StructureWrite(host, event);
+            int flags = (placement.blocks.isEmpty() ? 0 : 1) | (placement.entities.isEmpty() ? 0 : 2);
+            if (flags == 0) return "allow";
+            int id = placementIds.incrementAndGet();
+            placements.put(id, placement);
+            return id + " " + flags;
+        }
+        int id = input.getInt();
+        if (op == 3) {
+            var placement = placements.remove(id);
+            if (placement != null) placement.closed = true;
+            return "allow";
+        }
+        var placement = placements.get(id);
+        if (placement == null || placement.host != host) return "allow";
+        placement.active = Thread.currentThread();
+        try {
+            return switch (op) {
+                case 1 -> placement.block(input.getInt(), input.getInt(), input.getInt(), input.getInt());
+                case 2 -> placement.entity(input);
+                default -> "allow";
+            };
+        } finally {
+            placement.active = null;
+        }
+    }
+
+    private static final class StructureWrite {
+        private final LiveHost host;
+        private final World world;
+        private final int minX, minY, minZ, maxY;
+        private final List<org.bukkit.util.BlockTransformer> blocks;
+        private final List<org.bukkit.util.EntityTransformer> entities;
+        private final org.bukkit.generator.LimitedRegion region;
+        private volatile Thread active;
+        private volatile boolean closed;
+
+        StructureWrite(LiveHost host, AsyncStructureGenerateEvent event) {
+            this.host = host;
+            world = event.getWorld();
+            var bounds = event.getBoundingBox();
+            minX = (event.getChunkX() << 4) - 16;
+            minY = (int) bounds.getMinY() - 1;
+            minZ = (event.getChunkZ() << 4) - 16;
+            maxY = (int) bounds.getMaxY();
+            blocks = List.copyOf(event.getBlockTransformers().values());
+            entities = List.copyOf(event.getEntityTransformers().values());
+            region = (org.bukkit.generator.LimitedRegion) java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.generator.LimitedRegion.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.generator.LimitedRegion.class}, this::regionMethod);
+        }
+
+        private boolean contains(int x, int y, int z) {
+            return x >= minX && x < minX + 48 && y >= minY && y <= maxY && z >= minZ && z < minZ + 48;
+        }
+
+        private net.minecraft.world.level.block.state.BlockState read(int x, int y, int z) throws Throwable {
+            if (!contains(x, y, z)) throw new IllegalArgumentException("Block outside structure region");
+            int state = host.structureBlock(x - minX, y - minY, z - minZ);
+            if (state < 0) throw new IllegalStateException("Structure region is unavailable");
+            return net.minecraft.world.level.block.Block.stateById(state);
+        }
+
+        private BlockState state(int x, int y, int z, net.minecraft.world.level.block.state.BlockState data) {
+            return org.bukkit.craftbukkit.block.CraftBlockStates.getBlockState(world,
+                new net.minecraft.core.BlockPos(x, y, z), data, null);
+        }
+
+        private Object regionMethod(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
+            if (closed || active != Thread.currentThread()) {
+                throw new IllegalStateException("Structure region is only available during its transformer");
+            }
+            String name = method.getName();
+            switch (name) {
+                case "getBuffer": return 16;
+                case "getWorld": return world;
+                case "getEntities", "getLivingEntities", "getTileEntities": return List.of();
+                case "getHighestBlockYAt": {
+                    int x = args[0] instanceof Location loc ? loc.getBlockX() : (int) args[0];
+                    int z = args[0] instanceof Location loc ? loc.getBlockZ() : (int) args[1];
+                    var heightMap = args[args.length - 1] instanceof org.bukkit.HeightMap map
+                        ? map : org.bukkit.HeightMap.MOTION_BLOCKING;
+                    var nms = org.bukkit.craftbukkit.CraftHeightMap.toNMS(heightMap);
+                    for (int y = maxY; y >= minY; y--) {
+                        if (nms.isOpaque().test(read(x, y, z))) return y;
+                    }
+                    return minY;
+                }
+                case "getBlockData", "getType", "getBlockState", "isInRegion": {
+                    int x, y, z;
+                    if (args[0] instanceof Location loc) {
+                        x = loc.getBlockX();
+                        y = loc.getBlockY();
+                        z = loc.getBlockZ();
+                    } else {
+                        x = (int) args[0];
+                        y = (int) args[1];
+                        z = (int) args[2];
+                    }
+                    if (name.equals("isInRegion")) return contains(x, y, z);
+                    var data = read(x, y, z);
+                    return switch (name) {
+                        case "getBlockData" -> data.asBlockData();
+                        case "getType" -> data.asBlockData().getMaterial();
+                        default -> state(x, y, z, data);
+                    };
+                }
+                default: throw new UnsupportedOperationException(name + " in a structure transformer");
+            }
+        }
+
+        String block(int x, int y, int z, int raw) throws Throwable {
+            var proposed = net.minecraft.world.level.block.Block.stateById(raw);
+            var original = state(x, y, z, proposed);
+            var previous = state(x, y, z, read(x, y, z));
+            BlockState current = original.copy();
+            for (var transformer : blocks) {
+                var snapshots = new org.bukkit.util.BlockTransformer.TransformationState() {
+                    private BlockState originalCopy, previousCopy;
+                    public BlockState getOriginal() {
+                        if (originalCopy == null) originalCopy = original.copy();
+                        return originalCopy;
+                    }
+                    public BlockState getWorld() {
+                        if (previousCopy == null) previousCopy = previous.copy();
+                        return previousCopy;
+                    }
+                };
+                current = java.util.Objects.requireNonNull(transformer.transform(region, x, y, z, current, snapshots));
+            }
+            var result = ((org.bukkit.craftbukkit.block.data.CraftBlockData) current.getBlockData()).getState();
+            return Integer.toString(net.minecraft.world.level.block.Block.getId(result));
+        }
+
+        String entity(ByteBuffer input) throws java.io.IOException {
+            var bytes = new byte[input.remaining()];
+            input.get(bytes);
+            var nbt = (net.minecraft.nbt.CompoundTag) net.minecraft.nbt.NbtIo.readAnyTag(
+                new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes)),
+                net.minecraft.nbt.NbtAccounter.create(STRUCTURE_ENTITY_LIMIT));
+            var tag = nbt.getCompound("entity").orElse(nbt);
+            boolean simple = !tag.contains("Pos");
+            if (simple) {
+                var anchor = nbt.getIntArray("block").orElseThrow();
+                tag = tag.copy();
+                var pos = new net.minecraft.nbt.ListTag();
+                pos.add(net.minecraft.nbt.DoubleTag.valueOf(anchor[0] + 0.5));
+                pos.add(net.minecraft.nbt.DoubleTag.valueOf(anchor[1]));
+                pos.add(net.minecraft.nbt.DoubleTag.valueOf(anchor[2] + 0.5));
+                tag.put("Pos", pos);
+            }
+            var level = ((org.bukkit.craftbukkit.CraftWorld) world).getHandle();
+            var entity = net.minecraft.world.entity.EntityType.loadEntityRecursive(tag, level,
+                new net.minecraft.world.entity.EntitySpawnRequest(net.minecraft.world.entity.EntitySpawnReason.STRUCTURE, false),
+                value -> value);
+            if (entity == null) return "allow";
+            entity.generation = true;
+            var bukkit = entity.getBukkitEntity();
+            var before = saveEntity(entity);
+            int x = entity.getBlockX(), y = entity.getBlockY(), z = entity.getBlockZ();
+            boolean allowed = true;
+            for (var transformer : entities) {
+                allowed = transformer.transform(region, x, y, z, bukkit, allowed);
+            }
+            if (!allowed) return "cancel";
+            if (simple) return "allow";
+            var edited = saveEntity(entity);
+            if (edited.equals(before)) return "allow";
+            for (var key : edited.keySet()) {
+                if (!java.util.Objects.equals(edited.get(key), before.get(key))) tag.put(key, edited.get(key));
+            }
+            for (var key : before.keySet()) {
+                if (!edited.contains(key)) tag.remove(key);
+            }
+            var output = new java.io.ByteArrayOutputStream();
+            net.minecraft.nbt.NbtIo.writeAnyTag(nbt, new java.io.DataOutputStream(output));
+            return output.size() <= STRUCTURE_ENTITY_LIMIT - 1 ? java.util.HexFormat.of().formatHex(output.toByteArray()) : "allow";
+        }
+
+        private static net.minecraft.nbt.CompoundTag saveEntity(net.minecraft.world.entity.Entity entity) {
+            var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, entity.registryAccess());
+            entity.saveWithoutId(output);
+            return output.buildResult();
+        }
+    }
+
     static String structureSpawn(LiveHost host, ByteBuffer input) {
         if (!listening(AsyncStructureSpawnEvent.getHandlerList())) return "allow";
         if (input.remaining() <= 1 + 8 * Integer.BYTES) return "allow";

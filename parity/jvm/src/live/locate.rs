@@ -5,7 +5,7 @@ use crate::commands::Dispatch;
 use rustolia::play::{StructuresLocateEvent, StructuresLocateEvents, StructuresLocateReply};
 use std::sync::Arc;
 
-pub(super) fn structure_spawns(server: &rustolia::play::LocalServer, callback: Dispatch) {
+pub(super) fn structure_events(server: &rustolia::play::LocalServer, callback: Dispatch) {
     for &dimension in server.dimensions() {
         let Some(world) = server.dimension_access(dimension) else {
             continue;
@@ -22,6 +22,10 @@ pub(super) fn structure_spawns(server: &rustolia::play::LocalServer, callback: D
             crate::commands::exchange_bytes(callback, -1, 267, payload)
                 .is_none_or(|reply| reply != ["cancel"])
         }));
+        world.set_structure_placement_events(placement_events(
+            super::dimensions::code(dimension),
+            callback,
+        ));
     }
 }
 
@@ -75,4 +79,145 @@ pub(super) fn provider(callback: Dispatch) -> StructuresLocateEvents {
             _ => None,
         }
     })
+}
+
+use rustolia::nbt::{self, Compound, Tag};
+use rustolia::terrain::structure::{StructureRegion, StructureTransformer};
+
+fn placement_events(
+    dimension: u8,
+    callback: Dispatch,
+) -> rustolia::terrain::structure::StructurePlacementEvents {
+    Arc::new(move |placement| {
+        let mut payload = vec![0, dimension];
+        for value in [placement.chunk.x, placement.chunk.z]
+            .into_iter()
+            .chain(placement.bounds)
+        {
+            payload.extend(value.to_be_bytes());
+        }
+        payload.extend(placement.structure.bytes());
+        let reply = crate::commands::exchange_bytes(callback, -1, 280, payload)?;
+        let [reply] = reply.as_slice() else {
+            return None;
+        };
+        let (id, flags) = reply.split_once(' ')?;
+        Some(Box::new(PlacementBridge {
+            callback,
+            id: id.parse().ok()?,
+            flags: flags.parse().ok()?,
+        }))
+    })
+}
+
+struct PlacementBridge {
+    callback: Dispatch,
+    id: i32,
+    flags: u8,
+}
+
+impl PlacementBridge {
+    fn exchange(&self, op: u8, data: impl IntoIterator<Item = u8>) -> Option<String> {
+        let mut payload = vec![op];
+        payload.extend(self.id.to_be_bytes());
+        payload.extend(data);
+        crate::commands::exchange_bytes(self.callback, -1, 280, payload)?.pop()
+    }
+}
+
+impl Drop for PlacementBridge {
+    fn drop(&mut self) {
+        self.exchange(3, []);
+    }
+}
+
+impl StructureTransformer for PlacementBridge {
+    fn block(&mut self, region: &StructureRegion<'_>, pos: [i32; 3], state: u32) -> u32 {
+        if self.flags & 1 == 0 {
+            return state;
+        }
+        region.with_bridge(|| {
+            let bytes = pos
+                .into_iter()
+                .flat_map(i32::to_be_bytes)
+                .chain(state.to_be_bytes());
+            self.exchange(1, bytes)
+                .and_then(|reply| reply.parse().ok())
+                .unwrap_or(state)
+        })
+    }
+
+    fn entity(&mut self, region: &StructureRegion<'_>, entity: &mut Compound) -> bool {
+        if self.flags & 2 == 0 {
+            return true;
+        }
+        let Ok(bytes) = nbt::write_network(&Tag::Compound(entity.clone())) else {
+            return true;
+        };
+        let Some(reply) = region.with_bridge(|| self.exchange(2, bytes)) else {
+            return true;
+        };
+        if reply == "cancel" {
+            return false;
+        }
+        if let Some(bytes) = crate::commands::decode_hex_bounded(&reply, 256 * 1024)
+            && let Ok(Tag::Compound(replacement)) =
+                nbt::read_network(&bytes, nbt::Limits::default())
+        {
+            *entity = replacement;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{rustolia_command_read, rustolia_command_write};
+    use rustolia::terrain::structure::StructurePlacement;
+
+    thread_local! {
+        static CALLS: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn exchange(_: i32, action: i32, length: i32) -> i32 {
+        if action != 280 {
+            return 0;
+        }
+        let mut bytes = Vec::new();
+        for offset in (0..length).step_by(8) {
+            bytes.extend(rustolia_command_read(offset).to_be_bytes());
+        }
+        bytes.truncate(length as usize);
+        let open = bytes.first() == Some(&0);
+        CALLS.with_borrow_mut(|calls| calls.push(bytes));
+        if open {
+            rustolia_command_write(i64::from_be_bytes(*b"17 3\0\0\0\0"), 4);
+        }
+        rustolia_command_write(0, 0);
+        1
+    }
+
+    #[test]
+    fn structure_placement_bridge_uses_destination_clip_and_releases_transformers() {
+        let hook = placement_events(2, exchange);
+        let chunk = ChunkPos::new(-1, 4);
+        let bounds = [-16, 1, 64, -1, 255, 79];
+        let bridge = hook(StructurePlacement {
+            structure: "minecraft:fortress",
+            start: ChunkPos::new(-3, 7),
+            chunk,
+            bounds,
+        })
+        .unwrap();
+        drop(bridge);
+        let mut expected = vec![0, 2];
+        for value in [chunk.x, chunk.z].into_iter().chain(bounds) {
+            expected.extend(value.to_be_bytes());
+        }
+        expected.extend_from_slice(b"minecraft:fortress");
+        CALLS.with_borrow_mut(|calls| {
+            assert_eq!(std::mem::take(calls), [expected, vec![3, 0, 0, 0, 17]]);
+        });
+    }
 }

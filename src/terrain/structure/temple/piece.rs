@@ -46,7 +46,15 @@ impl TempleStart {
                 self.source.x + (i % width) as i32,
                 self.source.z + (i / width) as i32,
             );
-            slices.push(self.place_in(catalog, registry, target, cells, height, &mut progress)?);
+            slices.push(self.place_in(
+                catalog,
+                registry,
+                target,
+                cells,
+                height,
+                &mut progress,
+                None,
+            )?);
         }
         Ok(slices)
     }
@@ -67,16 +75,19 @@ impl TempleStart {
         }
     }
 
-    fn place_in(
+    #[allow(clippy::too_many_arguments)]
+    fn place_in<'a>(
         &self,
         catalog: &TempleCatalog,
-        registry: &RegistrySnapshot,
+        registry: &'a RegistrySnapshot,
         target: ChunkPos,
-        cells: &mut SurfaceChunk,
+        cells: &'a mut SurfaceChunk,
         height: i32,
         progress: &mut Progress,
+        placement: Option<crate::terrain::structure::SurfacePlacement<'a>>,
     ) -> io::Result<TempleSlice> {
         let mut level = Level::new(cells, registry)?;
+        level.placement = placement;
         let mut random = WorldgenRandom::new(XoroshiroRandomSource::new(0));
         let seed = random.set_decoration_seed(self.seed, target.x << 4, target.z << 4);
         random.set_feature_seed(seed, self.index, self.step);
@@ -285,12 +296,17 @@ impl TempleReplay {
             && (0..=span).contains(&(chunk.z - self.start.source.z))
     }
 
-    pub(in crate::terrain) fn apply(
+    pub(in crate::terrain) fn source(&self) -> ChunkPos {
+        self.start.source
+    }
+
+    pub(in crate::terrain) fn apply<'a>(
         &mut self,
         catalog: &TempleCatalog,
-        registry: &RegistrySnapshot,
+        registry: &'a RegistrySnapshot,
         target: ChunkPos,
-        cells: &mut SurfaceChunk,
+        cells: &'a mut SurfaceChunk,
+        placement: Option<crate::terrain::structure::SurfacePlacement<'a>>,
     ) -> io::Result<TempleSlice> {
         self.start.place_in(
             catalog,
@@ -299,6 +315,7 @@ impl TempleReplay {
             cells,
             self.height,
             &mut self.progress,
+            placement,
         )
     }
 }

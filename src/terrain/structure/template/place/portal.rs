@@ -104,11 +104,22 @@ impl PortalStart<'_> {
         target: ChunkPos,
         read: impl Fn(Pos) -> u32,
     ) -> io::Result<TemplateSlice> {
+        self.place_transformed(registry, target, read, None)
+    }
+
+    pub(in crate::terrain) fn place_transformed(
+        &self,
+        registry: &RegistrySnapshot,
+        target: ChunkPos,
+        read: impl Fn(Pos) -> u32,
+        placement: Option<crate::terrain::structure::PlacementScope>,
+    ) -> io::Result<TemplateSlice> {
         let center = self.center_chunk();
         let mut random = WorldgenRandom::new(XoroshiroRandomSource::new(0));
         let base = random.set_decoration_seed(self.seed, center.x << 4, center.z << 4);
         random.set_feature_seed(base, self.index, self.step);
         let mut world = World::new(registry, &read, self.seed)?;
+        world.placement = placement;
         world.nether = self.vertical == Vertical::Nether;
         self.template(&mut world, &mut random)?;
         self.scatter(&mut world, &mut random)?;

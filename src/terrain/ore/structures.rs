@@ -3,9 +3,10 @@
 use super::*;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::TerrainSampler;
+use crate::terrain::structure::StructurePlacementEvents;
 use crate::terrain::structure::{
     BastionStart, FortressStart, GeneratedStructures, GeneratedTreasure, PlacementScope,
-    StructurePlacement, StructurePlan, StructureProfile, VillageStart,
+    StructurePlacement, StructurePlan, StructureProfile, SurfacePlacement, VillageStart,
 };
 use crate::terrain::structure::{
     TemplateKind, TemplateSlice, TempleKind, mineshaft,
@@ -42,6 +43,7 @@ pub(super) struct StructurePass<'a> {
     portal: Option<crate::terrain::structure::PortalStart<'a>>,
     villages: Vec<VillageStart<'a>>,
     fortresses: Vec<FortressStart<'a>>,
+    bastions: Vec<BastionStart<'a>>,
     strongholds: Vec<Arc<crate::terrain::structure::stronghold::Start>>,
 }
 
@@ -121,6 +123,93 @@ impl mineshaft::Level for Grid<'_, '_> {
 }
 
 impl Grid<'_, '_> {
+    fn placement(
+        &self,
+        events: Option<&StructurePlacementEvents>,
+        structure: &'static str,
+        start: ChunkPos,
+        source: ChunkPos,
+    ) -> Option<PlacementScope> {
+        PlacementScope::begin(
+            events,
+            StructurePlacement::natural(
+                structure,
+                start,
+                source,
+                self.generation_min,
+                self.decorator.min_y + self.decorator.height as i32 - 1,
+            ),
+        )
+    }
+
+    fn surface_structure<T>(
+        &mut self,
+        placement: Option<PlacementScope>,
+        run: impl FnOnce(&mut SurfaceChunk, Option<SurfacePlacement<'_>>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let [left, center, right] = {
+            let (left, tail) = self.chunks.split_at_mut(self.center);
+            let (center, right) = tail.split_at_mut(1);
+            [left, center, right]
+        };
+        let (nw_x, nw_z, width) = (self.nw_x, self.nw_z, self.width);
+        let neighbor = |[x, y, z]: [i32; 3]| {
+            if !(-64..320).contains(&y) {
+                return 0;
+            }
+            let chunk = ((z >> 4) - nw_z) as usize * width + ((x >> 4) - nw_x) as usize;
+            let cell = ((x & 15) + 16 * (z & 15)) as usize * 384 + (y + 64) as usize;
+            if chunk < left.len() {
+                left[chunk].state(cell)
+            } else {
+                right[chunk - left.len() - 1].state(cell)
+            }
+        };
+        run(
+            center[0].cells_mut(),
+            placement.map(|scope| SurfacePlacement {
+                scope,
+                neighbor: &neighbor,
+            }),
+        )
+    }
+
+    fn transform_slice(
+        &mut self,
+        events: Option<&StructurePlacementEvents>,
+        source: ChunkPos,
+        slice: &mut TemplateSlice,
+    ) -> bool {
+        if slice.blocks.is_empty() {
+            return false;
+        }
+        let Some(mut scope) = self.placement(events, slice.kind.name(), slice.source, source)
+        else {
+            return false;
+        };
+        for (pos, state) in &mut slice.blocks {
+            let transformed = scope.block(|p| self.state_id(p), *pos, *state);
+            if (transformed as usize) < self.decorator.states.len() {
+                *state = transformed;
+            }
+            self.village_block(*pos, *state);
+        }
+        true
+    }
+
+    fn commit_slice(&mut self, slice: &TemplateSlice) {
+        for &([x, y, z], id) in &slice.blocks {
+            let dy = (y - self.decorator.min_y) as usize;
+            // Earlier profiles merge high Nether pieces after decoration.
+            if dy < self.decorator.height {
+                let index = ((x & 15) + 16 * (z & 15)) as usize * self.decorator.height + dy;
+                self.chunks[self.center].write_state(index, id);
+                self.chunks[self.center].clear_update(index);
+            }
+        }
+        self.template_ticks(slice);
+    }
+
     fn template_ticks(&mut self, slice: &TemplateSlice) {
         self.fluid_ticks.extend_from_slice(&slice.fluid_ticks);
         self.block_ticks.extend_from_slice(&slice.block_ticks);
@@ -186,8 +275,9 @@ impl StructurePass<'_> {
                         e.insert(load(p.x, p.z)?);
                     }
                 }
-                self.templates
-                    .extend(start.place(self.registry, |[x, y, z]| {
+                self.templates.extend(start.place_window_transformed(
+                    self.registry,
+                    |[x, y, z]| {
                         let p = ChunkPos::new(x >> 4, z >> 4);
                         let column = ((x & 15) + 16 * (z & 15)) as usize;
                         slot(p)
@@ -202,7 +292,24 @@ impl StructurePass<'_> {
                             })
                             .copied()
                             .unwrap_or(u32::MAX)
-                    })?);
+                    },
+                    None,
+                    |chunk| {
+                        if (chunk.x - target.x).abs() > 1 || (chunk.z - target.z).abs() > 1 {
+                            return None;
+                        }
+                        PlacementScope::begin(
+                            self.plan.placement_events,
+                            StructurePlacement::natural(
+                                start.kind().name(),
+                                start.source(),
+                                chunk,
+                                shape.min_y,
+                                shape.min_y + shape.height as i32 - 1,
+                            ),
+                        )
+                    },
+                )?);
             }
         }
         Ok(())
@@ -252,7 +359,20 @@ impl StructurePass<'_> {
                 {
                     continue;
                 }
-                for slice in start.place_window(self.registry, read, Some(target))? {
+                for slice in
+                    start.place_window_transformed(self.registry, read, Some(target), |chunk| {
+                        ((chunk.x - target.x).abs() <= 1 && (chunk.z - target.z).abs() <= 1)
+                            .then(|| {
+                                grid.placement(
+                                    self.plan.placement_events,
+                                    start.kind().name(),
+                                    start.source(),
+                                    chunk,
+                                )
+                            })
+                            .flatten()
+                    })?
+                {
                     by_destination.entry(slice.chunk).or_default().push(slice);
                 }
             }
@@ -301,7 +421,6 @@ impl StructurePass<'_> {
                 .order
                 .iter()
                 .any(|(_, _, p)| matches!(p, Piece::Template(TemplateKind::Bastion)));
-            let mut bastions = vec![];
             // Each of the nine feature sources checks an eight-chunk radius.
             for x in self.target.x - 9..=self.target.x + 9 {
                 for z in self.target.z - 9..=self.target.z + 9 {
@@ -316,32 +435,7 @@ impl StructurePass<'_> {
                             self.plan.bastion_start(self.terrain, ChunkPos::new(x, z))?
                         && start.intersects(self.target, 1)
                     {
-                        bastions.push(start);
-                    }
-                }
-            }
-            // Rigid bastion processors never inspect the existing terrain,
-            // so the pieces can be prepared before the feature replay.
-            if !bastions.is_empty() {
-                for x in self.target.x - 1..=self.target.x + 1 {
-                    for z in self.target.z - 1..=self.target.z + 1 {
-                        let chunk = ChunkPos::new(x, z);
-                        let mut starts = bastions
-                            .iter()
-                            .filter(|s| s.intersects(chunk, 0))
-                            .collect::<Vec<_>>();
-                        if starts.is_empty() {
-                            continue;
-                        }
-                        BastionStart::order(&mut starts);
-                        let mut rng = starts[0].random(chunk);
-                        for start in starts {
-                            self.templates.push(start.place_with(
-                                self.registry,
-                                chunk,
-                                &mut rng,
-                            )?);
-                        }
+                        self.bastions.push(start);
                     }
                 }
             }
@@ -396,11 +490,28 @@ impl StructurePass<'_> {
                     .into_iter()
                     .flatten()
                     {
-                        self.templates.extend(start.place(self.registry, |pos| {
-                            let (chunk, index) =
-                                grid.index(pos).expect("checked template position");
-                            grid.chunks[chunk].state(index)
-                        })?);
+                        self.templates.extend(start.place_window_transformed(
+                            self.registry,
+                            |pos| {
+                                let (chunk, index) =
+                                    grid.index(pos).expect("checked template position");
+                                grid.chunks[chunk].state(index)
+                            },
+                            None,
+                            |chunk| {
+                                ((chunk.x - self.target.x).abs() <= 1
+                                    && (chunk.z - self.target.z).abs() <= 1)
+                                    .then(|| {
+                                        grid.placement(
+                                            self.plan.placement_events,
+                                            start.kind().name(),
+                                            start.source(),
+                                            chunk,
+                                        )
+                                    })
+                                    .flatten()
+                            },
+                        )?);
                     }
                 }
             }
@@ -439,8 +550,18 @@ impl StructurePass<'_> {
                     if source != portal.center_chunk() {
                         continue;
                     }
-                    let mut slice =
-                        portal.place(self.registry, self.target, |p| grid.state_id(p))?;
+                    let placement = grid.placement(
+                        self.plan.placement_events,
+                        portal.kind.name(),
+                        portal.source,
+                        source,
+                    );
+                    let mut slice = portal.place_transformed(
+                        self.registry,
+                        self.target,
+                        |p| grid.state_id(p),
+                        placement,
+                    )?;
                     for &(pos, state) in &slice.blocks {
                         if let Some((chunk, index)) = grid.index(pos) {
                             grid.set(pos, state);
@@ -468,12 +589,10 @@ impl StructurePass<'_> {
                     for start in starts {
                         let mut slice =
                             start.replay_fossil(self.registry, source, |p| grid.state_id(p))?;
-                        for &(p, id) in &slice.blocks {
-                            let Some((chunk, cell)) = grid.index(p) else {
-                                continue;
-                            };
-                            grid.set(p, id);
-                            grid.chunks[chunk].clear_update(cell);
+                        if !grid.transform_slice(self.plan.placement_events, source, &mut slice) {
+                            for &(p, id) in &slice.blocks {
+                                grid.village_block(p, id);
+                            }
                         }
                         grid.template_ticks(&slice);
                         if source == self.target {
@@ -498,11 +617,18 @@ impl StructurePass<'_> {
                     Start::order(&mut starts);
                     let mut rng = starts[0].random(source);
                     for start in starts {
-                        let slice = start.place_with(
+                        let placement = grid.placement(
+                            self.plan.placement_events,
+                            TemplateKind::Stronghold.name(),
+                            start.source(),
+                            source,
+                        );
+                        let slice = start.place_transformed(
                             self.registry,
                             source,
                             |p| grid.state_id(p),
                             &mut rng,
+                            placement,
                         )?;
                         for &(p, id) in &slice.template.blocks {
                             grid.set(p, id);
@@ -533,11 +659,18 @@ impl StructurePass<'_> {
                     // structure type within one destination chunk.
                     let mut rng = starts[0].random(source);
                     for start in starts {
-                        let slice = start.place_with(
+                        let placement = grid.placement(
+                            self.plan.placement_events,
+                            TemplateKind::Fortress.name(),
+                            start.source(),
+                            source,
+                        );
+                        let slice = start.place_transformed(
                             self.registry,
                             source,
                             |p| grid.state_id(p),
                             &mut rng,
+                            placement,
                         )?;
                         let cells = grid.chunks[grid.center].cells_mut();
                         for &([x, y, z], id) in &slice.template.blocks {
@@ -557,8 +690,15 @@ impl StructurePass<'_> {
                     let Some(start) = self.plan.buried_treasure_start(self.terrain, source)? else {
                         continue;
                     };
-                    let generated =
-                        start.place(grid.chunks[grid.center].cells_mut(), self.registry)?;
+                    let placement = grid.placement(
+                        self.plan.placement_events,
+                        "minecraft:buried_treasure",
+                        start.source(),
+                        source,
+                    );
+                    let generated = grid.surface_structure(placement, |cells, placement| {
+                        start.place_transformed(cells, self.registry, placement)
+                    })?;
                     if source == self.target {
                         self.generated.treasure = Some(generated);
                     }
@@ -579,12 +719,15 @@ impl StructurePass<'_> {
                         .temples
                         .ok_or_else(|| invalid("missing temple geometry"))?;
                     for replay in self.temples.iter_mut().filter(|t| t.touches(kind, source)) {
-                        let slice = replay.apply(
-                            catalog,
-                            self.registry,
+                        let placement = grid.placement(
+                            self.plan.placement_events,
+                            kind.name(),
+                            replay.source(),
                             source,
-                            grid.chunks[grid.center].cells_mut(),
-                        )?;
+                        );
+                        let slice = grid.surface_structure(placement, |cells, placement| {
+                            replay.apply(catalog, self.registry, source, cells, placement)
+                        })?;
                         if source == self.target {
                             self.generated.temples.push(slice);
                         }
@@ -615,17 +758,45 @@ impl StructurePass<'_> {
                     for start in starts {
                         // FeaturePoolElement writes into the same live grid
                         // that the next template's processors will sample.
-                        grid.structure_placement = PlacementScope::begin(
+                        grid.structure_placement = grid.placement(
                             self.plan.placement_events,
-                            StructurePlacement::natural(
-                                start.kind.name(), start.source, source, grid.generation_min,
-                                grid.decorator.min_y + grid.decorator.height as i32 - 1,
-                            ),
+                            start.kind.name(),
+                            start.source,
+                            source,
                         );
                         let result = start.place_with(self.registry, source, &mut rng, grid);
                         grid.structure_placement = None;
                         let slice = result?;
                         grid.template_ticks(&slice);
+                        self.generated.record_template(self.target, slice)?;
+                    }
+                }
+                Piece::Template(TemplateKind::Bastion) => {
+                    let mut starts = self
+                        .bastions
+                        .iter()
+                        .filter(|start| start.intersects(source, 0))
+                        .collect::<Vec<_>>();
+                    if starts.is_empty() {
+                        continue;
+                    }
+                    BastionStart::order(&mut starts);
+                    let mut rng = starts[0].random(source);
+                    for start in starts {
+                        let placement = grid.placement(
+                            self.plan.placement_events,
+                            TemplateKind::Bastion.name(),
+                            start.source(),
+                            source,
+                        );
+                        let slice = start.place_transformed(
+                            self.registry,
+                            source,
+                            &mut rng,
+                            |p| grid.state_id(p),
+                            placement,
+                        )?;
+                        grid.commit_slice(&slice);
                         self.generated.record_template(self.target, slice)?;
                     }
                 }
@@ -636,21 +807,17 @@ impl StructurePass<'_> {
                         .iter()
                         .position(|s| s.kind == kind && s.chunk == source)
                     {
-                        let slice = self.templates.remove(i);
-                        for &([x, y, z], id) in &slice.blocks {
-                            let dy = (y - grid.decorator.min_y) as usize;
-                            // Earlier profiles merge high Nether pieces
-                            // into the final volume after decoration.
-                            if dy >= grid.decorator.height {
-                                continue;
+                        let mut slice = self.templates.remove(i);
+                        if kind == TemplateKind::NetherFossil {
+                            if !grid.transform_slice(self.plan.placement_events, source, &mut slice)
+                            {
+                                grid.commit_slice(&slice);
+                            } else {
+                                grid.template_ticks(&slice);
                             }
-                            let index =
-                                ((x & 15) + 16 * (z & 15)) as usize * grid.decorator.height + dy;
-                            grid.chunks[grid.center].write_state(index, id);
-                            grid.chunks[grid.center].clear_update(index);
+                        } else {
+                            grid.commit_slice(&slice);
                         }
-                        grid.fluid_ticks.extend_from_slice(&slice.fluid_ticks);
-                        grid.block_ticks.extend_from_slice(&slice.block_ticks);
                         self.generated.record_template(self.target, slice)?;
                         touched = true;
                     }
@@ -665,8 +832,18 @@ impl StructurePass<'_> {
                         {
                             continue;
                         }
-                        let slice =
-                            start.place_mansion(self.registry, source, |p| grid.state_id(p))?;
+                        let placement = grid.placement(
+                            self.plan.placement_events,
+                            start.kind().name(),
+                            start.source(),
+                            source,
+                        );
+                        let slice = start.place_mansion_transformed(
+                            self.registry,
+                            source,
+                            |p| grid.state_id(p),
+                            placement,
+                        )?;
                         for &(pos, id) in &slice.blocks {
                             if let Some((chunk, index)) = grid.index(pos) {
                                 grid.set(pos, id);
@@ -684,12 +861,23 @@ impl StructurePass<'_> {
                         if !start.intersects(source) {
                             continue;
                         }
-                        let slice = start.place(
-                            grid.chunks[grid.center].cells_mut(),
-                            self.registry,
+                        let placement = grid.placement(
+                            self.plan.placement_events,
+                            "minecraft:monument",
+                            start.source(),
                             source,
-                            &mut grid.fluid_ticks,
-                        )?;
+                        );
+                        let mut ticks = Vec::new();
+                        let slice = grid.surface_structure(placement, |cells, placement| {
+                            start.place_transformed(
+                                cells,
+                                self.registry,
+                                source,
+                                &mut ticks,
+                                placement,
+                            )
+                        })?;
+                        grid.fluid_ticks.extend(ticks);
                         if source == self.target {
                             self.generated.templates.push(slice);
                         }
@@ -699,8 +887,15 @@ impl StructurePass<'_> {
                     let Some(start) = self.plan.swamp_hut_start(self.terrain, source)? else {
                         continue;
                     };
-                    let generated =
-                        start.place(grid.chunks[grid.center].cells_mut(), self.registry)?;
+                    let placement = grid.placement(
+                        self.plan.placement_events,
+                        "minecraft:swamp_hut",
+                        start.source(),
+                        source,
+                    );
+                    let generated = grid.surface_structure(placement, |cells, placement| {
+                        start.place_transformed(cells, self.registry, placement)
+                    })?;
                     grid.post_processing
                         .extend_from_slice(&generated.post_processing);
                     if source == self.target {
@@ -976,6 +1171,7 @@ impl TerrainDecorator {
             templates: vec![],
             portal,
             fortresses: vec![],
+            bastions: vec![],
             villages,
             strongholds,
         };

@@ -1184,7 +1184,9 @@ impl Generator {
 
     /// Supply native write hooks for the supported structure replay writers.
     pub fn with_structure_placement_events(&self, events: StructurePlacementEvents) {
-        let _ = self.structure_placement_events.set(events);
+        let _ = self.structure_placement_events.set(
+            crate::terrain::structure::canonical_placement_events(events),
+        );
     }
 
     /// NoiseBasedChunkGenerator.getOrigin runs independently of the switch

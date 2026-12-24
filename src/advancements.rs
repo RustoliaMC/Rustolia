@@ -310,7 +310,11 @@ impl Advancements {
                     Some(Trigger::Blocked { .. })
                     | Some(Trigger::Event {
                         event:
-                            Event::Breed | Event::Death | Event::GhastKill | Event::KillNearCatalyst,
+                            Event::Breed
+                            | Event::Death
+                            | Event::GhastKill
+                            | Event::KillNearCatalyst
+                            | Event::Kill,
                         ..
                     }) => {
                         tree.restore_snapshot_criterion(
@@ -319,26 +323,6 @@ impl Advancements {
                             criteria.last().unwrap(),
                             &mut vanilla,
                         )?;
-                    }
-                    Some(Trigger::Event {
-                        event: Event::Kill,
-                        key,
-                    }) => {
-                        tree.restore_snapshot_criterion(
-                            target,
-                            &row.id,
-                            criteria.last().unwrap(),
-                            &mut vanilla,
-                        )?;
-                        // The dragon runtime also uses the legacy kill index.
-                        if key.is_empty() || key == "minecraft:ender_dragon" {
-                            tree.events
-                                .entry(Event::Kill)
-                                .or_default()
-                                .entry(key)
-                                .or_default()
-                                .push(target);
-                        }
                     }
                     Some(Trigger::Event { event, key }) => tree
                         .events

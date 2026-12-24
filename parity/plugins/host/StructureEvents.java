@@ -11,7 +11,7 @@ import org.bukkit.craftbukkit.generator.structure.CraftStructure;
 import org.bukkit.generator.structure.Structure;
 
 final class StructureEvents {
-    private static Structure structure(String name) {
+    static Structure structure(String name) {
         var key = ResourceKey.create(Registries.STRUCTURE, Identifier.parse(name));
         var holder = CraftRegistry.getMinecraftRegistry().lookupOrThrow(Registries.STRUCTURE).getOrThrow(key);
         return CraftStructure.minecraftHolderToBukkit(holder);

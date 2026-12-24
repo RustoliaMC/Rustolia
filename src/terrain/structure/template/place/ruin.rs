@@ -163,7 +163,7 @@ impl Piece<'_> {
                     id: "minecraft:drowned",
                     block: pos,
                 };
-                world.spawns.push((pos, spawn.request_nbt()));
+                world.spawn(pos, spawn.request_nbt());
             }
             _ => return Err(invalid("unexpected ocean ruin data marker")),
         }

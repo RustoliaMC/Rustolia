@@ -72,6 +72,7 @@ pub(super) struct Level<'a> {
     pub(super) registry: &'a RegistrySnapshot,
     cells: &'a mut SurfaceChunk,
     air: u32,
+    pub(super) placement: Option<SurfacePlacement<'a>>,
 }
 
 impl<'a> Level<'a> {
@@ -91,6 +92,7 @@ impl<'a> Level<'a> {
         Ok(Self {
             registry,
             cells,
+            placement: None,
             air: registry
                 .default_block_state("minecraft:air")
                 .ok_or_else(|| invalid("missing air"))?,
@@ -109,9 +111,45 @@ impl<'a> Level<'a> {
 
     pub(super) fn set(&mut self, pos: [i32; 3], state: u32) {
         if let Some(i) = Self::index(pos) {
+            let state = if let Some(mut placement) = self.placement.take() {
+                let read = self.placement_reader(&placement);
+                let transformed = placement.scope.block(read, pos, state);
+                self.placement = Some(placement);
+                self.registry
+                    .block_state(transformed)
+                    .map_or(state, |_| transformed)
+            } else {
+                state
+            };
             self.cells.states[i] = state;
             self.cells.updates[i] = false;
         }
+    }
+
+    fn placement_reader(
+        &self,
+        placement: &SurfacePlacement<'a>,
+    ) -> impl Fn([i32; 3]) -> u32 + use<'_, 'a> {
+        let chunk = placement.scope.placement.chunk;
+        let neighbor = placement.neighbor;
+        move |pos @ [x, _, z]| {
+            if ChunkPos::new(x >> 4, z >> 4) == chunk {
+                self.get(pos)
+            } else {
+                neighbor(pos)
+            }
+        }
+    }
+
+    pub(super) fn spawn(&mut self, entity: &mut Compound) -> bool {
+        let Some(mut placement) = self.placement.take() else {
+            return true;
+        };
+        let allowed = placement
+            .scope
+            .entity(self.placement_reader(&placement), entity);
+        self.placement = Some(placement);
+        allowed
     }
 
     pub(super) fn replaceable(&self, pos: [i32; 3]) -> bool {

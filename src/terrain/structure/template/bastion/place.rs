@@ -67,6 +67,21 @@ impl BastionStart<'_> {
         chunk: ChunkPos,
         rng: &mut Draws,
     ) -> io::Result<TemplateSlice> {
+        self.place_transformed(registry, chunk, rng, |_| 0, None)
+    }
+
+    pub(in crate::terrain) fn source(&self) -> ChunkPos {
+        self.source
+    }
+
+    pub(in crate::terrain) fn place_transformed(
+        &self,
+        registry: &RegistrySnapshot,
+        chunk: ChunkPos,
+        rng: &mut Draws,
+        read: impl Fn(Pos) -> u32,
+        mut placement: Option<crate::terrain::structure::PlacementScope>,
+    ) -> io::Result<TemplateSlice> {
         if !self.intersects(chunk, 0) {
             return Err(invalid("outside bastion references"));
         }
@@ -94,6 +109,14 @@ impl BastionStart<'_> {
                     .block_state(id)
                     .ok_or_else(|| invalid("missing bastion state"))?;
                 let output = process(rules, &state.name, pos, reference_y, id);
+                let output = placement.as_mut().map_or(output, |scope| {
+                    let edit = scope.block(
+                        |p| blocks.get(&p).copied().unwrap_or_else(|| read(p)),
+                        pos,
+                        output,
+                    );
+                    registry.block_state(edit).map_or(output, |_| edit)
+                });
                 blocks.insert(pos, output);
                 containers.remove(&pos);
                 if let Some(tag) = shape.containers.get(&i)
@@ -112,7 +135,15 @@ impl BastionStart<'_> {
             for entity in &shape.entities {
                 let block = piece.transform(entity.block);
                 if inside(block) {
-                    pending_spawns.push(entity.spawn(block, piece.turn, [0; 3], piece.origin));
+                    let mut request = entity.spawn(block, piece.turn, [0; 3], piece.origin);
+                    if placement.as_mut().is_none_or(|scope| {
+                        scope.entity(
+                            |p| blocks.get(&p).copied().unwrap_or_else(|| read(p)),
+                            &mut request,
+                        )
+                    }) {
+                        pending_spawns.push(request);
+                    }
                 }
             }
         }

@@ -420,22 +420,9 @@ impl Simulation {
             _ => "minecraft:explosion",
         };
         if let Some(runtime) = dragon_runtime {
-            let (attacker, credit) = match blast {
-                BlastSource::Tnt { source, owner, .. } => (source.player, owner),
-                BlastSource::Fireball { shot, .. } => {
-                    (shot.owner, shot.player().then_some(shot.shooter))
-                }
-                BlastSource::Creeper { entity, .. } => (entity, None),
-                _ => (0, None),
-            };
-            if credit.is_some()
-                || crate::armor::tags::DamageTags::new(&self.registry, cause)
-                    .has("minecraft:always_hurts_ender_dragons")
-            {
-                for dragon in dragons {
-                    if let Some(damage) = gust.dragon_damage(&dragon) {
-                        runtime.blast_hit(live, dragon, damage, attacker, credit);
-                    }
+            for dragon in dragons {
+                if let Some(damage) = gust.dragon_damage(&dragon) {
+                    runtime.blast_hit(live, self, dragon, damage, blast, cause, center);
                 }
             }
         }

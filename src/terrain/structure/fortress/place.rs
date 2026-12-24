@@ -4,6 +4,7 @@ use crate::random::XoroshiroRandomSource;
 type Draws = WorldgenRandom<XoroshiroRandomSource>;
 
 struct Patch<'a> {
+    placement: Option<crate::terrain::structure::PlacementScope>,
     registry: &'a RegistrySnapshot,
     read: &'a dyn Fn(Pos) -> u32,
     chunk: ChunkPos,
@@ -29,6 +30,15 @@ impl Patch<'_> {
         Ok(id)
     }
     fn set(&mut self, pos: Pos, id: u32) {
+        let id = if let Some(mut scope) = self.placement.take() {
+            let transformed = scope.block(|p| self.get(p).unwrap_or(0), pos, id);
+            self.placement = Some(scope);
+            self.registry
+                .block_state(transformed)
+                .map_or(id, |_| transformed)
+        } else {
+            id
+        };
         self.blocks.insert(pos, id);
         self.entities.remove(&pos);
     }
@@ -195,10 +205,26 @@ impl FortressStart<'_> {
         read: impl Fn(Pos) -> u32,
         rng: &mut Draws,
     ) -> io::Result<FortressSlice> {
+        self.place_transformed(registry, chunk, read, rng, None)
+    }
+
+    pub(in crate::terrain) fn source(&self) -> ChunkPos {
+        self.source
+    }
+
+    pub(in crate::terrain) fn place_transformed(
+        &self,
+        registry: &RegistrySnapshot,
+        chunk: ChunkPos,
+        read: impl Fn(Pos) -> u32,
+        rng: &mut Draws,
+        placement: Option<crate::terrain::structure::PlacementScope>,
+    ) -> io::Result<FortressSlice> {
         if !self.intersects(chunk, 0) {
             return Err(invalid("outside fortress references"));
         }
         let mut patch = Patch {
+            placement,
             registry,
             read: &read,
             chunk,

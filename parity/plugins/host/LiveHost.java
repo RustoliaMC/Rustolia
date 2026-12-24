@@ -665,10 +665,12 @@ abstract class LiveHost {
             if (action == 79 && length == 3 && WorldLifecycleEvents.listeningForPortalReady()) {
                 return preparePortal(id);
             }
-            if (action == 267) {
+            if (action == 267 || action == 280) {
                 var previous = enterEvent(false);
                 try {
-                    commandLine(PaperExtraEvents.structureSpawn(this, ByteBuffer.wrap(commandBytes(length))));
+                    var input = ByteBuffer.wrap(commandBytes(length));
+                    commandLine(action == 267 ? PaperExtraEvents.structureSpawn(this, input)
+                        : PaperExtraEvents.structurePlacement(this, input));
                     return 1;
                 } finally {
                     leaveEvent(previous);
@@ -733,6 +735,10 @@ abstract class LiveHost {
             payload.putLong((long) commandRead.invokeExact(offset));
         }
         return java.util.Arrays.copyOf(payload.array(), length);
+    }
+
+    int structureBlock(int x, int y, int z) throws Throwable {
+        return (int) (long) commandRead.invokeExact(Integer.MIN_VALUE | y << 12 | z << 6 | x);
     }
 
     private void commandLine(String reply) throws Throwable {

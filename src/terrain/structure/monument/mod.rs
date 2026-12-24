@@ -157,6 +157,10 @@ impl Start {
         [west + dx, base + y, north + dz]
     }
 
+    pub(in crate::terrain) fn source(&self) -> ChunkPos {
+        self.source
+    }
+
     pub(in crate::terrain) fn place(
         &self,
         cells: &mut SurfaceChunk,
@@ -164,11 +168,22 @@ impl Start {
         chunk: ChunkPos,
         ticks: &mut Vec<SpringTick>,
     ) -> io::Result<TemplateSlice> {
+        self.place_transformed(cells, registry, chunk, ticks, None)
+    }
+
+    pub(in crate::terrain) fn place_transformed<'a>(
+        &'a self,
+        cells: &'a mut SurfaceChunk,
+        registry: &'a RegistrySnapshot,
+        chunk: ChunkPos,
+        ticks: &'a mut Vec<SpringTick>,
+        placement: Option<super::SurfacePlacement<'a>>,
+    ) -> io::Result<TemplateSlice> {
         let mut rng = WorldgenRandom::new(XoroshiroRandomSource::new(0));
         let decoration = rng.set_decoration_seed(self.seed, chunk.x << 4, chunk.z << 4);
         rng.set_feature_seed(decoration, self.index, self.step);
         let before = rng.count();
-        let mut builder = piece::Builder::new(self, registry, cells, chunk, ticks)?;
+        let mut builder = piece::Builder::new(self, registry, cells, chunk, ticks, placement)?;
         builder.exterior();
         for room in &self.layout.pieces {
             builder.room(room, &self.layout, &mut rng);

@@ -162,7 +162,17 @@ impl SwampHutStart {
         cells: &mut SurfaceChunk,
         registry: &RegistrySnapshot,
     ) -> io::Result<GeneratedSwampHut> {
+        self.place_transformed(cells, registry, None)
+    }
+
+    pub(in crate::terrain) fn place_transformed<'a>(
+        &self,
+        cells: &'a mut SurfaceChunk,
+        registry: &'a RegistrySnapshot,
+        placement: Option<super::SurfacePlacement<'a>>,
+    ) -> io::Result<GeneratedSwampHut> {
         let mut level = Level::new(cells, registry)?;
+        level.placement = placement;
         let ground = self.average_ground(&level);
         let pos = |p| self.world(ground, p);
         let id = |name| {
@@ -257,7 +267,10 @@ impl SwampHutStart {
         let mut spawn_requests = vec![];
         if (-63..=319).contains(&block[1]) {
             for id in ["minecraft:witch", "minecraft:cat"] {
-                spawn_requests.push(StructureSpawn { id, block });
+                let spawn = StructureSpawn { id, block };
+                if level.spawn(&mut spawn.request_nbt()) {
+                    spawn_requests.push(spawn);
+                }
             }
         }
         Ok(GeneratedSwampHut {

@@ -148,10 +148,6 @@ impl PlayerEntities {
             peer.stat_awards
                 .credit("minecraft:custom", "minecraft:mob_kills", 1);
             peer.stat_awards.credit("minecraft:killed", entity, 1);
-            if entity == "minecraft:ender_dragon" {
-                peer.stat_awards
-                    .trigger((Event::Kill, entity, peer.dimension));
-            }
         }
     }
 

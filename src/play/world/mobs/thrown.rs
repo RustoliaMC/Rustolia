@@ -1363,7 +1363,7 @@ impl Simulation {
                                 _ => "minecraft:thrown",
                             };
                             runtime.projectile_hit(
-                                &self.registry,
+                                self,
                                 live,
                                 shot,
                                 raw,

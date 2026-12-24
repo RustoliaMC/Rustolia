@@ -494,7 +494,7 @@ impl Simulation {
         };
         if let Some(runtime) = self.dragon.upgrade()
             && let Some(accepted) = runtime.projectile_hit(
-                &self.registry,
+                self,
                 live,
                 shot,
                 hit.impact_damage(&self.registry, "minecraft:ender_dragon"),

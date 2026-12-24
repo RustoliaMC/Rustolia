@@ -320,6 +320,7 @@ pub(super) struct Actor {
     invulnerable: i32,
     last_hurt: f32,
     credit: Option<[u8; 16]>,
+    killing_blow: Option<([u8; 16], runtime::CriterionSource)>,
     xp: i32,
     random: XoroshiroRandomSource,
 }
@@ -445,6 +446,7 @@ impl Actor {
             invulnerable: 0,
             last_hurt: 0.,
             credit: None,
+            killing_blow: None,
             xp,
         })
     }

@@ -35,6 +35,7 @@ impl<'a> Builder<'a> {
         cells: &'a mut SurfaceChunk,
         chunk: ChunkPos,
         ticks: &'a mut Vec<SpringTick>,
+        placement: Option<crate::terrain::structure::SurfacePlacement<'a>>,
     ) -> io::Result<Self> {
         let id = |name| {
             registry
@@ -59,9 +60,11 @@ impl<'a> Builder<'a> {
             2 => (dx, dz),
             _ => (dz, 42 - dx),
         };
+        let mut level = site::Level::new(cells, registry)?;
+        level.placement = placement;
         Ok(Self {
             start,
-            level: site::Level::new(cells, registry)?,
+            level,
             ticks,
             palette,
             clip: [x, z, x + 15, z + 15],
@@ -104,13 +107,14 @@ impl<'a> Builder<'a> {
     }
     pub(super) fn elder(&mut self, x: i32, y: i32, z: i32) {
         if self.intersects(x, z, x, z) {
-            self.elders.push(
-                StructureSpawn {
-                    id: "minecraft:elder_guardian",
-                    block: self.world([x, y, z]),
-                }
-                .request_nbt(),
-            );
+            let mut request = StructureSpawn {
+                id: "minecraft:elder_guardian",
+                block: self.world([x, y, z]),
+            }
+            .request_nbt();
+            if self.level.spawn(&mut request) {
+                self.elders.push(request);
+            }
         }
     }
     pub(super) fn support(&mut self, x: i32, z: i32) {

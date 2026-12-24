@@ -698,7 +698,8 @@ pub(super) fn exchange_bytes(
         | 255
         | 258..=265
         | 270..=272
-        | 277 => 256 * 1024, // Whole inventories, including component-bearing stacks.
+        | 277
+        | 280 => 256 * 1024, // Whole inventories, including component-bearing stacks.
         204 | 231 => crate::live::explosion::MAX_ENTITY_INPUT,
         34 => crate::live::growth::MAX_INPUT,
         78 => crate::live::portal_creation::MAX_INPUT,
@@ -737,6 +738,8 @@ pub(super) fn exchange_bytes(
             4 * crate::api_bridge::menus::LIMIT + 32 // Two hex-encoded stacks and decision tokens.
         } else if matches!(kind, 23 | 93 | 150 | 154 | 187) {
             2 * 256 * 1024 + 64
+        } else if kind == 280 {
+            2 * 256 * 1024
         } else if kind == 265 && input.first() == Some(&6) {
             256 * 1024
         } else {
@@ -1800,6 +1803,13 @@ pub extern "C" fn rustolia_live_player_state(id: i32) -> i64 {
 // SAFETY: this library owns this symbol with this C ABI.
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_command_read(offset: i32) -> i64 {
+    // The structure transformer packs coordinates relative to its buffered
+    // region into the low bits of a negative read request.
+    if offset < 0 {
+        let pos = [offset & 63, (offset >> 12) & 511, (offset >> 6) & 63];
+        return rustolia::terrain::structure::StructureRegion::bridged_block(pos)
+            .map_or(-1, i64::from);
+    }
     FRAME.with_borrow(|frame| {
         let Some(data) = frame.as_ref().and_then(|e| e.input.get(offset as usize..)) else {
             return 0;

@@ -9,7 +9,18 @@ impl TemplateStart<'_> {
         chunk: ChunkPos,
         read: impl Fn(Pos) -> u32,
     ) -> io::Result<TemplateSlice> {
+        self.place_mansion_transformed(registry, chunk, read, None)
+    }
+
+    pub(in crate::terrain) fn place_mansion_transformed(
+        &self,
+        registry: &RegistrySnapshot,
+        chunk: ChunkPos,
+        read: impl Fn(Pos) -> u32,
+        placement: Option<crate::terrain::structure::PlacementScope>,
+    ) -> io::Result<TemplateSlice> {
         let mut world = World::new(registry, &read, self.seed)?;
+        world.placement = placement;
         let mut rng = WorldgenRandom::new(XoroshiroRandomSource::new(0));
         let decoration = rng.set_decoration_seed(self.seed, chunk.x << 4, chunk.z << 4);
         rng.set_feature_seed(decoration, self.index, self.step);
@@ -29,6 +40,7 @@ impl TemplateStart<'_> {
                 boxes.push(bounds);
             }
         }
+        world.placement = None;
         if lowest < 320 {
             let stone = registry
                 .default_block_state("minecraft:cobblestone")
@@ -117,9 +129,7 @@ impl Piece<'_> {
             Marker::Resident(id) => {
                 // One allay marker represents a group. The owner, not the
                 // structure random, draws its size when first activated.
-                world
-                    .spawns
-                    .push((pos, StructureSpawn { id, block: pos }.request_nbt()));
+                world.spawn(pos, StructureSpawn { id, block: pos }.request_nbt());
                 world.set(pos, world.air);
             }
             _ => return Err(invalid("invalid mansion marker")),

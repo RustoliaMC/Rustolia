@@ -19,8 +19,11 @@ pub(super) mod monument;
 pub use hut::{GeneratedSwampHut, StructureSpawn, SwampHutStart};
 pub(crate) use monument::monument_box;
 mod placement;
-pub use placement::{StructurePlacement, StructurePlacementEvents, StructureRegion, StructureTransformer};
-pub(in crate::terrain) use placement::PlacementScope;
+pub(crate) use placement::canonical_placement_events;
+pub(in crate::terrain) use placement::{PlacementScope, SurfacePlacement};
+pub use placement::{
+    StructurePlacement, StructurePlacementEvents, StructureRegion, StructureTransformer,
+};
 mod rings;
 pub(crate) use rings::RingSearch;
 mod site;

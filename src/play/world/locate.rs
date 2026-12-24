@@ -124,6 +124,18 @@ impl WorldAccess {
         }));
     }
 
+    /// Install the placement factory on the generator for this mounted world.
+    pub fn set_structure_placement_events(
+        &self,
+        events: crate::terrain::structure::StructurePlacementEvents,
+    ) {
+        if let Some(world) = self.world.upgrade()
+            && let Some(generator) = world.save.generator()
+        {
+            generator.with_structure_placement_events(events);
+        }
+    }
+
     /// Only the owner can dispatch a map lookup. A plugin may supply
     /// a concrete destination or narrow the search before allocation.
     pub(crate) fn map_search(

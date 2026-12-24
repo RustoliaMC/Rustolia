@@ -385,8 +385,8 @@ impl ChunkData {
         Ok(result)
     }
 
-    /// A hut fits in its start chunk and queues its witch then its cat at
-    /// the same block. Keep the records intact for durable spawn tracking.
+    /// A hut fits in its start chunk. Its requests are ordered witch then
+    /// cat, with either spawn possibly vetoed by a structure transformer.
     pub(crate) fn hut_spawns(&self) -> io::Result<Vec<(&'static str, [f64; 3])>> {
         let entries = match self.fields.get(PENDING) {
             None => return Ok(Vec::new()),
@@ -413,19 +413,16 @@ impl ChunkData {
         if pair.is_empty() {
             return Ok(Vec::new());
         }
-        if pair.len() != HUT_MOBS.len() {
-            return Err(invalid_hut());
-        }
         let (block, _) = self.hut().ok_or_else(invalid_hut)?;
-        HUT_MOBS
-            .into_iter()
-            .zip(pair)
-            .map(|(id, request)| {
-                let spawn = StructureSpawn { id, block };
-                if request != &spawn.request_nbt() {
-                    return Err(invalid_hut());
-                }
-                Ok((id, spawn.position()))
+        let mut expected = HUT_MOBS.into_iter();
+        pair.into_iter()
+            .map(|request| {
+                expected
+                    .find_map(|id| {
+                        let spawn = StructureSpawn { id, block };
+                        (request == &spawn.request_nbt()).then(|| (id, spawn.position()))
+                    })
+                    .ok_or_else(invalid_hut)
             })
             .collect()
     }

@@ -1,6 +1,40 @@
 use super::*;
 use crate::auxiliary::{EntityTags, EventData};
 use crate::experience::OrbOrigin;
+pub(super) use crate::play::game::advancements::gameplay::Source as CriterionSource;
+use crate::play::game::advancements::gameplay::{
+    Damage as CriterionDamage, Entity as CriterionEntity, OwnerEvent,
+};
+use crate::play::roster::PlayerEntities;
+
+struct AdvancementHit<'a> {
+    players: &'a PlayerEntities,
+    source: CriterionSource,
+}
+
+impl<'a> AdvancementHit<'a> {
+    fn player(
+        sim: &'a mobs::Simulation,
+        credit: [u8; 16],
+        cause: &'static str,
+        projectile: Option<CriterionEntity>,
+    ) -> Option<Self> {
+        let player = sim.players.loot_player(credit)?;
+        Some(Self {
+            players: &sim.players,
+            source: CriterionSource {
+                cause,
+                attacker: Some(CriterionEntity::Player(Arc::new(player))),
+                direct: projectile.is_none(),
+                projectile,
+            },
+        })
+    }
+}
+
+fn criterion_dragon(dragon: Dragon) -> CriterionEntity {
+    CriterionEntity::identity(dragon.id, "minecraft:ender_dragon", dragon.pose.pos)
+}
 use std::cell::RefCell;
 use std::sync::atomic::AtomicUsize;
 
@@ -308,6 +342,7 @@ impl World {
             .ok_or_else(|| crate::protocol::invalid("missing dragon registry"))?;
         let always_hurts = crate::armor::tags::DamageTags::new(registry, source.kind)
             .has("minecraft:always_hurts_ender_dragons");
+        let residents = self.mobs.clone();
         let result = self.call(key, move |_| {
             let mut guard = handle.lock().unwrap();
             let dragon = guard.as_mut().filter(|a| {
@@ -324,11 +359,29 @@ impl World {
             }
             let player = source.cause_player();
             if player.is_some() || always_hurts {
+                let credit = player.map(|t| t.actor.uuid);
+                let projectile = source
+                    .direct
+                    .as_ref()
+                    .filter(|direct| {
+                        source
+                            .cause
+                            .as_ref()
+                            .is_none_or(|cause| cause.actor.uuid != direct.actor.uuid)
+                    })
+                    .map(|direct| {
+                        let actor = direct.actor;
+                        CriterionEntity::identity(actor.id, actor.kind, actor.pos)
+                    });
+                let advancement = residents.get().zip(credit).and_then(|(sim, credit)| {
+                    AdvancementHit::player(sim, credit, source.kind, projectile)
+                });
                 dragon.hurt(
                     target.id,
                     source.amount,
                     player.map_or(0, |t| t.actor.id),
-                    player.map(|t| t.actor.uuid),
+                    credit,
+                    advancement,
                 );
             }
             Some((true, false))
@@ -370,7 +423,8 @@ impl World {
             }
             let mut guard = handle.lock().unwrap();
             let actor = guard.as_mut().filter(|a| a.body.uuid == before.uuid)?;
-            let applied = actor.hurt(id, damage, attacker, Some(credit));
+            let advancement = AdvancementHit::player(sim, credit, "minecraft:player_attack", None);
+            let applied = actor.hurt(id, damage, attacker, Some(credit), advancement);
             Some((actor.body, applied))
         })
     }
@@ -680,11 +734,11 @@ impl Runtime {
 
     pub(in crate::play::world) fn projectile_hit(
         &self,
-        registry: &RegistrySnapshot,
+        sim: &mobs::Simulation,
         live: &TickWorld,
         shot: &mut crate::thrown::Thrown,
         damage: f32,
-        cause: &str,
+        cause: &'static str,
         player: bool,
         credit: Option<[u8; 16]>,
     ) -> Option<bool> {
@@ -697,17 +751,74 @@ impl Runtime {
         }
         let mut guard = handle.lock().unwrap();
         let actor = guard.as_mut().filter(|a| a.body.health > 0.)?;
-        Some(actor.projectile_hit(registry, id, shot, damage, cause, player, credit))
+        let advancement = credit.and_then(|uuid| {
+            AdvancementHit::player(
+                sim,
+                uuid,
+                cause,
+                Some(CriterionEntity::identity(
+                    shot.id,
+                    shot.kind.id(),
+                    shot.pose.pos,
+                )),
+            )
+        });
+        Some(actor.projectile_hit(
+            &sim.registry,
+            id,
+            shot,
+            damage,
+            cause,
+            player,
+            (credit, advancement),
+        ))
     }
 
     pub(in crate::play::world) fn blast_hit(
         &self,
         live: &TickWorld,
+        sim: &mobs::Simulation,
         body: Dragon,
         damage: [Option<f32>; 8],
-        attacker: i32,
-        credit: Option<[u8; 16]>,
+        source: crate::play::world::farming::blast::BlastSource<'_>,
+        cause: &'static str,
+        center: Point,
     ) {
+        use crate::play::world::farming::blast::BlastSource;
+        let (attacker, credit, direct) = match source {
+            BlastSource::Tnt { source, owner, .. } => (
+                source.player,
+                owner,
+                Some((
+                    source.id,
+                    if source.minecart {
+                        "minecraft:tnt_minecart"
+                    } else {
+                        "minecraft:tnt"
+                    },
+                )),
+            ),
+            BlastSource::Fireball { shot, .. } => (
+                shot.owner,
+                shot.player().then_some(shot.shooter),
+                Some((
+                    shot.id,
+                    if shot.wither.is_some() {
+                        "minecraft:wither_skull"
+                    } else {
+                        "minecraft:fireball"
+                    },
+                )),
+            ),
+            BlastSource::Creeper { entity, .. } => (entity, None, None),
+            _ => (0, None, None),
+        };
+        if credit.is_none()
+            && !crate::armor::tags::DamageTags::new(&sim.registry, cause)
+                .has("minecraft:always_hurts_ender_dragons")
+        {
+            return;
+        }
         let Some((key, handle)) = self.locate(body.id) else {
             return;
         };
@@ -723,7 +834,18 @@ impl Runtime {
         };
         for (i, amount) in damage.into_iter().enumerate() {
             if let Some(amount) = amount {
-                actor.hurt(body.id + 1 + i as i32, amount, attacker, credit);
+                let advancement = credit.and_then(|uuid| {
+                    let projectile =
+                        direct.map(|(id, kind)| CriterionEntity::identity(id, kind, center));
+                    AdvancementHit::player(sim, uuid, cause, projectile)
+                });
+                actor.hurt(
+                    body.id + 1 + i as i32,
+                    amount,
+                    attacker,
+                    credit,
+                    advancement,
+                );
             }
         }
     }
@@ -896,11 +1018,16 @@ impl Runtime {
         let after = actor.body.pose.pos;
         let source = actor.body.uuid;
         let credit = actor.credit;
+        let killed = t == 1;
+        let criterion = killed.then(|| actor.take_kill_criterion()).flatten();
         let origin = credit.map_or(OrbOrigin::EnvironmentalDeath(source), |trigger| {
             OrbOrigin::MobDeath { source, trigger }
         });
         drop(guard);
-        if t == 1 {
+        if killed {
+            if let Some((killer, event)) = criterion {
+                sim.players.credit_gameplay(killer, || event);
+            }
             if let Some(killer) = credit {
                 sim.players.credit_mob(killer, "minecraft:ender_dragon");
             }
@@ -926,7 +1053,7 @@ impl Actor {
         damage: f32,
         cause: &str,
         player: bool,
-        credit: Option<[u8; 16]>,
+        (credit, advancement): (Option<[u8; 16]>, Option<AdvancementHit<'_>>),
     ) -> bool {
         use crate::thrown::Kind;
         if self.body.phase == 9 {
@@ -951,7 +1078,7 @@ impl Actor {
             || crate::armor::tags::DamageTags::new(registry, cause)
                 .has("minecraft:always_hurts_ender_dragons")
         {
-            self.hurt(id, damage, shot.owner, credit);
+            self.hurt(id, damage, shot.owner, credit, advancement);
         }
         true
     }
@@ -964,7 +1091,14 @@ impl Actor {
         }
     }
 
-    fn hurt(&mut self, id: i32, raw: f32, player: i32, credit: Option<[u8; 16]>) -> Option<f32> {
+    fn hurt(
+        &mut self,
+        id: i32,
+        raw: f32,
+        player: i32,
+        credit: Option<[u8; 16]>,
+        advancement: Option<AdvancementHit<'_>>,
+    ) -> Option<f32> {
         let damage = self.part_damage(id, raw);
         if self.body.health <= 0. || self.body.phase == 9 || damage < 0.01 {
             return None;
@@ -998,7 +1132,37 @@ impl Actor {
             self.body.health = 1.;
             self.change(9);
         }
+        self.killing_blow = None;
+        if let Some((credit, hit)) = credit.zip(advancement) {
+            hit.players.credit_gameplay(credit, || OwnerEvent::Hurt {
+                victim: criterion_dragon(self.body),
+                source: hit.source.clone(),
+                damage: CriterionDamage {
+                    dealt: damage,
+                    taken: applied,
+                    blocked: false,
+                },
+            });
+            if self.body.health == 0. || self.body.phase == 9 {
+                self.killing_blow = Some((credit, hit.source));
+            }
+        }
         Some(previous - self.body.health)
+    }
+
+    fn take_kill_criterion(&mut self) -> Option<([u8; 16], OwnerEvent)> {
+        if self.body.health != 0. {
+            return None;
+        }
+        let (player, source) = self.killing_blow.take()?;
+        Some((
+            player,
+            OwnerEvent::Killed {
+                victim: criterion_dragon(self.body),
+                source,
+                near_catalyst: false,
+            },
+        ))
     }
 
     fn on_crystal_destroyed(
@@ -1009,6 +1173,7 @@ impl Actor {
         attacker: i32,
         owners: &std::collections::HashMap<[u8; 16], i32>,
         crystals: usize,
+        advancement: Option<AdvancementHit<'_>>,
     ) {
         if self.nearest.is_some_and(|(crystal, _)| crystal == id) {
             self.nearest = None;
@@ -1026,7 +1191,7 @@ impl Actor {
                 || crate::armor::tags::DamageTags::new(registry, damage)
                     .has("minecraft:always_hurts_ender_dragons")
             {
-                self.hurt(self.body.id + 1, 10., cause, credit);
+                self.hurt(self.body.id + 1, 10., cause, credit, advancement);
             }
             if prior != self.body.hurts {
                 self.body.crystal = Some(id);
@@ -1095,6 +1260,22 @@ impl mobs::Simulation {
             attacker,
             self.difficulty() == crate::properties::Difficulty::Peaceful,
         );
+        let player = holding_player.map_or(attacker, |p| p.id);
+        let advancement = owners
+            .iter()
+            .find_map(|(uuid, actor)| (*actor == player).then_some(*uuid))
+            .and_then(|uuid| {
+                AdvancementHit::player(
+                    self,
+                    uuid,
+                    "minecraft:player_explosion",
+                    Some(CriterionEntity::identity(
+                        id,
+                        "minecraft:end_crystal",
+                        position,
+                    )),
+                )
+            });
         actor.on_crystal_destroyed(
             &self.registry,
             id,
@@ -1102,6 +1283,7 @@ impl mobs::Simulation {
             attacker,
             &owners,
             crystals,
+            advancement,
         );
     }
 }
@@ -1591,7 +1773,7 @@ mod tests {
         let players = [player(1, -160.), player(2, 180.)];
         let destroyed = [100.8, 64., 0.];
         let resolved = crystal_destroyer(&players, destroyed, -1, false);
-        actor.on_crystal_destroyed(&registry, 21, resolved, -1, &Default::default(), 1);
+        actor.on_crystal_destroyed(&registry, 21, resolved, -1, &Default::default(), 1, None);
         assert_eq!(actor.body.phase, 1);
         assert_eq!(actor.prey, Some(2));
         assert_eq!(actor.nearest, Some(linked));
@@ -1601,6 +1783,89 @@ mod tests {
             1
         );
         assert!(crystal_destroyer(&players, destroyed, -1, true).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn dragon_killing_blow_preserves_the_accepted_source_through_dying_phase() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let fields =
+            EntityRecord::create("minecraft:ender_dragon", [1; 16], EntityPose::default())?;
+        let mut dragon = Actor::independent(100, &fields, &registry, false)?;
+        dragon.change(0);
+        let root = tempfile::tempdir()?;
+        let (world, executor) = World::configured(root.path(), &PlaySettings::default())?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        let credit = [2; 16];
+        let slot = roster
+            .reserve(
+                &world,
+                &crate::play::Profile {
+                    id: credit,
+                    name: "DragonCriteria".into(),
+                    properties: vec![],
+                },
+            )?
+            .unwrap();
+        let hit = || AdvancementHit {
+            players: &players,
+            source: CriterionSource {
+                cause: "minecraft:arrow",
+                attacker: Some(CriterionEntity::identity(3, "minecraft:player", [0.; 3])),
+                projectile: Some(CriterionEntity::identity(4, "minecraft:arrow", [0.; 3])),
+                direct: false,
+            },
+        };
+        dragon.body.health = 10.;
+        assert_eq!(dragon.hurt(101, 4., 3, Some(credit), Some(hit())), Some(4.));
+        assert_eq!(dragon.hurt(101, 4., 3, Some(credit), Some(hit())), Some(0.));
+        assert!(dragon.killing_blow.is_none());
+        assert_eq!(
+            dragon.hurt(101, 12., 3, Some(credit), Some(hit())),
+            Some(5.)
+        );
+        assert_eq!(dragon.body.phase, 9);
+        assert_eq!(dragon.hurt(101, 20., 3, Some(credit), Some(hit())), None);
+        assert!(dragon.take_kill_criterion().is_none());
+        dragon.body.health = 0.;
+        let (killer, kill) = dragon.take_kill_criterion().unwrap();
+        assert_eq!(killer, credit);
+        players.credit_gameplay(killer, || kill);
+        assert!(dragon.take_kill_criterion().is_none());
+
+        let events = slot.take_gameplay_criteria();
+        let [(_, first), (_, lethal), (_, killed)] = events.as_slice() else {
+            panic!("expected two accepted hits and one kill");
+        };
+        for (event, dealt, taken) in [(first, 4., 4.), (lethal, 12., 8.)] {
+            let OwnerEvent::Hurt {
+                victim: CriterionEntity::Other(victim),
+                source,
+                damage,
+            } = event
+            else {
+                panic!("expected typed dragon damage");
+            };
+            assert_eq!(victim.kind, "minecraft:ender_dragon");
+            assert_eq!(damage.dealt, dealt);
+            assert_eq!(damage.taken, taken);
+            assert!(!damage.blocked);
+            assert!(!source.direct);
+        }
+        let OwnerEvent::Killed {
+            victim: CriterionEntity::Other(victim),
+            source,
+            near_catalyst: false,
+        } = killed
+        else {
+            panic!("expected typed dragon kill");
+        };
+        assert_eq!(victim.kind, "minecraft:ender_dragon");
+        assert_eq!(source.cause, "minecraft:arrow");
+        assert!(!source.direct);
+        assert!(source.projectile.is_some());
+        executor.shutdown().unwrap();
         Ok(())
     }
 
@@ -1663,7 +1928,7 @@ mod tests {
             8.,
             "minecraft:arrow",
             true,
-            Some([2; 16])
+            (Some([2; 16]), None)
         ));
         assert_eq!(dragon.body.health, 192.);
         dragon.invulnerable = 0;
@@ -1674,7 +1939,7 @@ mod tests {
             8.,
             "minecraft:arrow",
             true,
-            None
+            (None, None)
         ));
         assert_eq!(dragon.body.health, 189.);
 
@@ -1686,7 +1951,7 @@ mod tests {
             10.,
             "minecraft:trident",
             true,
-            None
+            (None, None)
         ));
         assert!(matches!(trident.kind, Kind::Arrow(a) if a.fire == 20));
         assert_eq!(dragon.body.health, 189.);
@@ -1699,7 +1964,7 @@ mod tests {
             8.,
             "minecraft:arrow",
             true,
-            None
+            (None, None)
         ));
         assert_eq!(dragon.body.health, 181.);
         Ok(())

@@ -89,7 +89,17 @@ impl BuriedTreasureStart {
         cells: &mut SurfaceChunk,
         registry: &RegistrySnapshot,
     ) -> io::Result<GeneratedTreasure> {
+        self.place_transformed(cells, registry, None)
+    }
+
+    pub(in crate::terrain) fn place_transformed<'a>(
+        &self,
+        cells: &'a mut SurfaceChunk,
+        registry: &'a RegistrySnapshot,
+        placement: Option<super::SurfacePlacement<'a>>,
+    ) -> io::Result<GeneratedTreasure> {
         let mut level = Level::new(cells, registry)?;
+        level.placement = placement;
         let mut result = GeneratedTreasure {
             source: self.source,
             pos: self.initial(),

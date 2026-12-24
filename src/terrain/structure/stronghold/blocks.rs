@@ -58,6 +58,15 @@ impl Builder<'_> {
     }
 
     fn put(&mut self, p: Pos, id: u32, short: &str) {
+        let id = if let Some(mut scope) = self.surface.placement.take() {
+            let transformed = scope.block(|pos| self.get(pos), p, id);
+            self.surface.placement = Some(scope);
+            self.registry
+                .block_state(transformed)
+                .map_or(id, |_| transformed)
+        } else {
+            id
+        };
         self.surface.blocks.insert(p, id);
         self.surface.entities.remove(&p);
         if matches!(

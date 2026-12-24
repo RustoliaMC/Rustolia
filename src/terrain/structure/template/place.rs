@@ -11,6 +11,7 @@ use crate::terrain::ore::liquids::{Source, Waterlogging};
 use std::collections::HashSet;
 
 struct World<'a> {
+    placement: Option<crate::terrain::structure::PlacementScope>,
     registry: &'a RegistrySnapshot,
     city_solid: Option<&'a [bool]>,
     seed: i64,
@@ -77,6 +78,7 @@ impl<'a> World<'a> {
         seed: i64,
     ) -> io::Result<Self> {
         Ok(Self {
+            placement: None,
             registry,
             city_solid: None,
             seed,
@@ -149,6 +151,15 @@ impl<'a> World<'a> {
         if !(-64..320).contains(&p[1]) {
             return;
         }
+        let id = if let Some(mut scope) = self.placement.take() {
+            let transformed = scope.block(|pos| self.get(pos).unwrap_or(self.air), p, id);
+            self.placement = Some(scope);
+            self.registry
+                .block_state(transformed)
+                .map_or(id, |_| transformed)
+        } else {
+            id
+        };
         self.blocks.insert(p, id);
         if self
             .entities
@@ -157,6 +168,17 @@ impl<'a> World<'a> {
         {
             self.entities.remove(&p);
         }
+    }
+
+    fn spawn(&mut self, pos: Pos, mut entity: Compound) {
+        if let Some(mut scope) = self.placement.take() {
+            let allowed = scope.entity(|p| self.get(p).unwrap_or(self.air), &mut entity);
+            self.placement = Some(scope);
+            if !allowed {
+                return;
+            }
+        }
+        self.spawns.push((pos, entity));
     }
 
     fn restore(
@@ -271,6 +293,16 @@ impl TemplateStart<'_> {
         read: impl Fn(Pos) -> u32,
         target: Option<ChunkPos>,
     ) -> io::Result<Vec<TemplateSlice>> {
+        self.place_window_transformed(registry, read, target, |_| None)
+    }
+
+    pub(in crate::terrain) fn place_window_transformed(
+        &self,
+        registry: &RegistrySnapshot,
+        read: impl Fn(Pos) -> u32,
+        target: Option<ChunkPos>,
+        scope: impl Fn(ChunkPos) -> Option<crate::terrain::structure::PlacementScope>,
+    ) -> io::Result<Vec<TemplateSlice>> {
         if self.kind == TemplateKind::NetherFossil {
             return self.place_fossil(registry, read);
         }
@@ -292,6 +324,7 @@ impl TemplateStart<'_> {
                 let decoration = rng.set_decoration_seed(self.seed, x << 4, z << 4);
                 let (step, index) = self.order();
                 rng.set_feature_seed(decoration, index, step);
+                let mut began = false;
                 for p in &mut pieces {
                     let [a, b, c, d, e, f] = p.bounds();
                     if (a >> 4..=d >> 4).contains(&x)
@@ -299,9 +332,14 @@ impl TemplateStart<'_> {
                         && b <= 319
                         && e >= -63
                     {
+                        if !began {
+                            world.placement = scope(chunk);
+                            began = true;
+                        }
                         p.place(self.kind, chunk, &mut rng, &mut world)?;
                     }
                 }
+                world.placement = None;
                 counts.push((chunk, rng.count()));
             }
         }
@@ -487,7 +525,7 @@ impl Piece<'_> {
         for entity in &self.template.entities {
             let pos = self.transform(entity.block);
             if inside(chunk, pos) {
-                world.spawns.push((
+                world.spawn(
                     pos,
                     entity.spawn(
                         pos,
@@ -495,7 +533,7 @@ impl Piece<'_> {
                         self.template.pivot,
                         [self.origin[0], self.base.unwrap(), self.origin[2]],
                     ),
-                ))
+                );
             }
         }
         for (pos, marker) in markers {
@@ -518,7 +556,7 @@ impl Piece<'_> {
                 } else {
                     request.insert("id", Tag::String("minecraft:shulker".into()));
                 }
-                world.spawns.push((pos, request));
+                world.spawn(pos, request);
                 continue;
             }
             let Marker::LootBelow(loot_table) = marker else {

@@ -120,6 +120,7 @@ impl StructurePlan<'_> {
 
 #[derive(Default)]
 struct Surface {
+    placement: Option<super::PlacementScope>,
     blocks: BTreeMap<Pos, u32>,
     entities: BTreeMap<Pos, TemplateBlockEntity>,
     posts: Vec<Pos>,
@@ -177,7 +178,25 @@ impl Start {
         read: impl Fn(Pos) -> u32,
         rng: &mut Draws,
     ) -> io::Result<Slice> {
-        let mut surface = Surface::default();
+        self.place_transformed(registry, chunk, read, rng, None)
+    }
+
+    pub(in crate::terrain) fn source(&self) -> ChunkPos {
+        self.source
+    }
+
+    pub(in crate::terrain) fn place_transformed(
+        &self,
+        registry: &RegistrySnapshot,
+        chunk: ChunkPos,
+        read: impl Fn(Pos) -> u32,
+        rng: &mut Draws,
+        placement: Option<super::PlacementScope>,
+    ) -> io::Result<Slice> {
+        let mut surface = Surface {
+            placement,
+            ..Default::default()
+        };
         for piece in &self.pieces {
             let [x, _, z, x1, _, z1] = piece.bb;
             if !(x >> 4..=x1 >> 4).contains(&chunk.x) || !(z >> 4..=z1 >> 4).contains(&chunk.z) {
