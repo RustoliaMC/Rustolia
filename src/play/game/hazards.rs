@@ -423,6 +423,28 @@ impl Player {
         Ok(())
     }
 
+    // Entity.updateSwimming uses distinct predicates for entry and
+    // continuation. Entry needs last tick's eye-water sample (wasEyeInWater)
+    // combined with the current body water contact and a water fluid at the
+    // feet block; continuation only needs the current body water contact.
+    fn next_swimming(
+        swimming: bool,
+        sprint: bool,
+        riding: bool,
+        flying: bool,
+        previous_eye_in_water: bool,
+        contact: &Contact,
+    ) -> bool {
+        if riding || flying {
+            return false;
+        }
+        if swimming {
+            sprint && contact.water
+        } else {
+            sprint && previous_eye_in_water && contact.water && contact.water_at_feet
+        }
+    }
+
     fn apply_contacts(&mut self, session: &mut Session<'_>, mut c: Contact) -> io::Result<()> {
         // Sample once per simulation tick. Contact::at is also used for
         // queries such as takeoff, which must never apply a second impulse.
@@ -455,14 +477,21 @@ impl Player {
         } else {
             None
         };
-        self.motion.swimming = self.motion.sprint
-            && self.ride.is_none()
-            && !self.abilities.flying
-            && if self.motion.swimming {
-                c.water
-            } else {
-                c.underwater && c.water_at_feet
-            };
+        // Entity.baseTick copies the preceding eye-water sample into
+        // wasEyeInWater before refreshing fluid interaction, so swim entry
+        // sees last tick's eye immersion while continuation reads the current
+        // body contact. Preserve that ordering: read the preserved sample,
+        // then refresh it with this tick's eye contact.
+        let previous_eye_in_water = self.motion.eye_in_water_previous;
+        self.motion.eye_in_water_previous = c.underwater;
+        self.motion.swimming = Self::next_swimming(
+            self.motion.swimming,
+            self.motion.sprint,
+            self.ride.is_some(),
+            self.abilities.flying,
+            previous_eye_in_water,
+            &c,
+        );
         // WebBlock.entityInside calls Entity.makeStuckInBlock, which resets
         // falls for both multipliers. The client already applies Weaving's
         // (0.5, 0.25, 0.5) or the usual (0.25, 0.05, 0.25) to its movement.
@@ -765,6 +794,72 @@ mod tests {
         assert_eq!(c.apply(3.), None);
         c.tick();
         assert_eq!(c.apply(1.), Some((1., true)));
+    }
+
+    #[test]
+    fn swim_entry_uses_previous_eye_immersion_not_the_current_sample() {
+        // A sprinting player drops into water: on the first submerged tick the
+        // eye is underwater but the preserved sample still says dry, so entry
+        // must not fire until the following tick.
+        let submerged = Contact {
+            water: true,
+            underwater: true,
+            water_at_feet: true,
+            ..Contact::default()
+        };
+        let mut swimming = false;
+        let mut previous_eye_in_water = false;
+        // Tick 1: eyes just crossed the surface (current = true, previous = false).
+        let current_eye_in_water = submerged.underwater;
+        swimming = Player::next_swimming(
+            swimming,
+            true,
+            false,
+            false,
+            previous_eye_in_water,
+            &submerged,
+        );
+        previous_eye_in_water = current_eye_in_water;
+        assert!(!swimming, "must not start swimming on the first submerged tick");
+        // Tick 2: the preserved sample is now true, so swimming begins.
+        swimming = Player::next_swimming(
+            swimming,
+            true,
+            false,
+            false,
+            previous_eye_in_water,
+            &submerged,
+        );
+        assert!(swimming, "swimming starts once the previous eye sample is set");
+    }
+
+    #[test]
+    fn swim_continuation_drops_when_body_leaves_water_but_entry_still_needs_feet_fluid() {
+        let deep = Contact {
+            water: true,
+            underwater: true,
+            water_at_feet: true,
+            ..Contact::default()
+        };
+        // Continuation only checks current body water: with the eye dry but the
+        // body still in water the swimmer keeps swimming.
+        assert!(Player::next_swimming(true, true, false, false, false, &deep));
+        // Once the body leaves the water entirely, continuation stops.
+        let dry = Contact { water: false, ..Contact::default() };
+        assert!(!Player::next_swimming(true, true, false, false, true, &dry));
+        // Entry additionally requires the feet block to hold water; a body that
+        // is in water with submerged eyes but no feet fluid cannot start.
+        let no_feet_fluid = Contact {
+            water: true,
+            underwater: true,
+            water_at_feet: false,
+            ..Contact::default()
+        };
+        assert!(!Player::next_swimming(false, true, false, false, true, &no_feet_fluid));
+        // Sprint, riding, and flight gates apply to both predicates.
+        assert!(!Player::next_swimming(true, false, false, false, true, &deep));
+        assert!(!Player::next_swimming(false, true, true, false, true, &deep));
+        assert!(!Player::next_swimming(false, true, false, true, true, &deep));
     }
 
     #[test]

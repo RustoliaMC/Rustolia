@@ -496,6 +496,10 @@ pub(super) struct Movement {
     pub shift: bool,
     pub sprint: bool,
     pub swimming: bool,
+    // Entity.wasEyeInWater preserves the preceding eye-water sample; hazards
+    // refresh it after the swim predicates run so entry never uses the
+    // current tick's eye immersion.
+    pub eye_in_water_previous: bool,
     pub stance: Stance,
     pub fixed_pose: Option<Stance>,
     pending_position: Option<(u32, i64)>,
