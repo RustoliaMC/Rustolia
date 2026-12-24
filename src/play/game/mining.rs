@@ -1,7 +1,7 @@
 //! ServerPlayerGameMode's start, stop and delayed completion. Timing follows
 //! the player's entity scheduler across region ownership changes.
 use super::{interaction::BlockInteraction, *};
-use crate::registry::{MiningResult, MiningTool};
+use crate::registry::MiningResult;
 
 pub(super) struct Dig {
     pos: [i32; 3],
@@ -41,23 +41,19 @@ fn progress(speed: f32, hardness: f32, correct: bool, grounded: bool) -> f32 {
 }
 
 impl Player {
-    fn tool<'a>(&self, registry: &'a RegistrySnapshot) -> Option<&'a MiningTool> {
-        let item = self.inventory[self.selected].as_ref()?;
-        registry.mining_tool(registry.id("minecraft:item", &item.id)?)
-    }
-
-    fn mining_result(
+    fn mining_tool(
         &self,
         registry: &RegistrySnapshot,
         target: &BlockState,
-    ) -> io::Result<MiningResult> {
-        let Some(tool) = self.tool(registry) else {
-            return Ok(MiningResult::default());
-        };
+    ) -> io::Result<(MiningResult, u32, bool)> {
         let block = registry
             .id("minecraft:block", &target.name().to_string_lossy())
             .ok_or_else(|| invalid("unknown mining target"))?;
-        Ok(tool.evaluate(block))
+        Ok(crate::loot::stack_tool(
+            registry,
+            self.inventory[self.selected].as_ref(),
+            block,
+        ))
     }
 
     fn progress(&self, session: &Session<'_>, dig: &Dig) -> io::Result<f32> {
@@ -65,7 +61,7 @@ impl Player {
         let state = registry
             .chunk_metadata(&dig.state)
             .ok_or_else(|| invalid("unknown mining target"))?;
-        let tool = self.mining_result(registry, &dig.state)?;
+        let (tool, _, _) = self.mining_tool(registry, &dig.state)?;
         let water = hazards::Contact::at(session, self, false)?.underwater;
         let passives = self.passives();
         use crate::attributes::Key;
@@ -208,10 +204,7 @@ impl Player {
                 self.use_debug_stick(session, pos, dig.state, self.selected, false)?;
                 return Ok(false);
             }
-            if self
-                .tool(session.registry)
-                .is_some_and(|t| !t.can_destroy_in_creative)
-            {
+            if !self.mining_tool(session.registry, &dig.state)?.2 {
                 return Ok(false);
             }
             return match self.block_damage(session, pos, true)? {
@@ -303,8 +296,8 @@ impl Player {
             .ok_or_else(|| invalid("unknown block"))?;
         // ServerPlayerGameMode checks the held tool before wear. Only an
         // eligible harvest reaches Block.playerDestroy and its exhaustion.
-        let eligible = !state.requires_correct_tool
-            || self.mining_result(registry, &dig.state)?.correct_for_drops;
+        let (tool, wear, _) = self.mining_tool(registry, &dig.state)?;
+        let eligible = !state.requires_correct_tool || tool.correct_for_drops;
         let replacement = if state.has_fluid {
             "minecraft:water"
         } else {
@@ -379,14 +372,13 @@ impl Player {
         let wear = if disarm {
             1
         } else if state.destroy_speed != 0.0 {
-            self.tool(registry).map_or(0, |tool| tool.damage_per_block)
+            wear
         } else {
             0
         };
         if self.abilities.mode == GameMode::Survival && wear > 0 {
             let stack = self.inventory[self.selected].as_ref().unwrap();
-            let id = registry.id("minecraft:item", &stack.id).unwrap();
-            let max = registry.item_metadata(id).unwrap().max_damage;
+            let max = stack.metadata(registry).map_or(0, |item| item.max_damage);
             if self.wear_and_break(session, self.selected, wear, max)? {
                 session.flush()?;
                 self.send_slot(session.conn, registry, self.selected)?;
@@ -445,6 +437,17 @@ pub(super) mod tests {
         }));
         let time = time::Time::start(dir.path(), &registry, &world, None)?;
         let roster = Roster::default();
+        if settings.game_events.is_some() {
+            world.time = Some(time.clone());
+            world.install_circuit(false, 1_000_000, None);
+            world.install_mobs(
+                dir.path(),
+                registry.clone(),
+                roster.entities(),
+                &settings,
+                false,
+            )?;
+        }
         let profile = Profile {
             name: "Miner".into(),
             id: [3; 16],
@@ -465,6 +468,49 @@ pub(super) mod tests {
         drop(session);
         executor.shutdown().unwrap();
         Ok(())
+    }
+
+    #[test]
+    fn lane_b_mining_and_harvest_use_the_held_tool_patch() -> io::Result<()> {
+        use crate::nbt::{Compound, Tag};
+
+        with_mining_session(|player, session, _| {
+            let stone = BlockState::new("minecraft:stone");
+            let mut tool = Item::new("minecraft:iron_pickaxe", 1)?;
+            tool.insert_patch_component("!minecraft:tool", Tag::Compound(Compound::new()));
+            player.inventory[player.selected] = Some(tool);
+            let (result, wear, _) = player.mining_tool(session.registry, &stone)?;
+            assert_eq!(result, MiningResult::default());
+            assert_eq!(wear, 0);
+            let loot = session.world.loot.as_ref().unwrap();
+            let held = || player.inventory[player.selected].as_ref();
+            assert_eq!(loot.drops(session.registry, &stone, held()), Some(vec![]));
+
+            let mut tool = Item::new("minecraft:iron_pickaxe", 1)?;
+            let rule = [
+                ("blocks", Tag::String("#minecraft:mineable/pickaxe".into())),
+                ("speed", Tag::Float(13.0f32.to_bits())),
+                ("correct_for_drops", Tag::Byte(1)),
+            ]
+            .into_iter()
+            .collect();
+            let component = [("rules", Tag::List(vec![Tag::Compound(rule)]))]
+                .into_iter()
+                .collect();
+            tool.insert_patch_component("minecraft:tool", Tag::Compound(component));
+            player.inventory[player.selected] = Some(tool);
+            let (result, wear, _) = player.mining_tool(session.registry, &stone)?;
+            assert_eq!(result.speed, 13.0);
+            assert!(result.correct_for_drops);
+            assert_eq!(wear, 1);
+            let drops = loot.drops(
+                session.registry,
+                &stone,
+                player.inventory[player.selected].as_ref(),
+            );
+            assert_eq!(drops, Some(vec![Item::new("minecraft:cobblestone", 1)?]));
+            Ok(())
+        })
     }
 
     #[test]

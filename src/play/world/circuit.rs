@@ -34,6 +34,7 @@ pub(super) use doors::DoorEdit;
 pub(super) use pistons::PistonShapes;
 pub(in crate::play) use pistons::PistonSweep;
 pub(super) use plates::PlateScan;
+pub(super) use vibration::vibration_neighbors_ready;
 pub(super) use vibration::{
     Movement, bounce, frequency, new_sensor, occluded, remove_sensor, sensor,
 };

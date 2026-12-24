@@ -13,6 +13,19 @@ fn ticking(live: &TickWorld, key: ChunkPos) -> bool {
         })
 }
 
+pub(in crate::play::world) fn vibration_neighbors_ready(
+    chunks: &Chunks,
+    live: &TickWorld,
+    key: ChunkPos,
+) -> bool {
+    (-1..=1).all(|x| {
+        (-1..=1).all(|z| {
+            let near = ChunkPos::new(key.x + x, key.z + z);
+            chunks.contains_key(&near) && ticking(live, near)
+        })
+    })
+}
+
 fn phase(state: &BlockState, value: &str) -> bool {
     state
         .property("sculk_sensor_phase")
@@ -78,12 +91,7 @@ impl Simulation {
                 continue;
             }
             // Do not force-load a neighboring chunk when the wave arrives.
-            let ready = (-1..=1).all(|x| {
-                (-1..=1).all(|z| {
-                    let near = ChunkPos::new(key.x + x, key.z + z);
-                    chunks.contains_key(&near) && ticking(live, near)
-                })
-            });
+            let ready = vibration_neighbors_ready(chunks, live, key);
             let mut arrivals = Vec::new();
             let loaded = chunks.get_mut(&key).unwrap();
             let mut changed = false;

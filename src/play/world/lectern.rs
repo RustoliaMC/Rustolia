@@ -276,6 +276,7 @@ impl World {
                 loaded.broadcast(pos, &old, &state, false);
                 if let Some(power) = power.get() {
                     power.notify(chunks, ground, pos, Some(old_id))?;
+                    power.block_change(chunks, pos, placing.then_some(uuid), &state);
                 }
             } else if let Some(power) = power.get() {
                 power.lectern_page_changed(chunks, ground, pos)?;

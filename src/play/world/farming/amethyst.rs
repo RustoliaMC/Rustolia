@@ -5,6 +5,7 @@ use crate::blocks_extra::{
     natural::{
         AmethystClusterBlock, AmethystGrowth, AmethystNeighbor, AmethystStage, BuddingAmethystBlock,
     },
+    water::WaterloggedBlock,
 };
 use crate::random::RandomSource;
 
@@ -65,7 +66,11 @@ pub(super) fn random_tick(
         .with_property("facing", FACES[bud.facing as usize])
         .with_property(
             "waterlogged",
-            if bud.waterlogged { "true" } else { "false" },
+            if bud.source().is_some() {
+                "true"
+            } else {
+                "false"
+            },
         );
     let approved = match growth {
         AmethystGrowth::Spread(_) => fire::spread_proposal(p, pos, target, new),

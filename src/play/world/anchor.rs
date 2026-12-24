@@ -380,10 +380,11 @@ impl World {
                 loaded.effects.block_sound(pos, sound, 1., 1., None);
             }
             loaded.broadcast(pos, &old, &next, false);
-            if let Some(power) = power.get()
-                && let Err(error) = power.notify(chunks, ground, pos, Some(old_id))
-            {
-                eprintln!("Respawn anchor redstone update failed at {pos:?}: {error}");
+            if let Some(power) = power.get() {
+                if let Err(error) = power.notify(chunks, ground, pos, Some(old_id)) {
+                    eprintln!("Respawn anchor redstone update failed at {pos:?}: {error}");
+                }
+                power.block_event(chunks, pos, "minecraft:block_change", uuid, &next);
             }
             Ok(())
         })

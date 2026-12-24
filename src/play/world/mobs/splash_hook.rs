@@ -163,6 +163,15 @@ impl Simulation {
         let Some(power) = circuit.get() else {
             return Ok(false);
         };
+        // The roster verifies the entity ID, UUID and dimension. A hit still
+        // counts when a scheduled reset suppresses another redstone pulse.
+        self.players.credit_statistic(
+            shot.owner,
+            shooter,
+            "minecraft:custom",
+            "minecraft:target_hit",
+            1,
+        );
         if matches!(shot.kind, crate::thrown::Kind::Arrow(_)) {
             power.arrow_hit(chunks, ground, at, strength)
         } else {
@@ -298,4 +307,76 @@ impl Simulation {
             owner,
         })
     }
+}
+
+#[test]
+fn lane_b_target_hit_credits_accepted_hits_during_active_pulse() -> io::Result<()> {
+    use crate::player_data::Item;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let decision = cancel.clone();
+    let settings = PlaySettings {
+        target_hit_events: Some(Arc::new(move |_, strength| {
+            (!decision.load(Ordering::Relaxed)).then_some(strength)
+        })),
+        ..PlaySettings::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    let roster = Roster::default();
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    world.install_circuit(false, 1_000_000, None);
+    world.install_mobs(dir.path(), registry, roster.entities(), &settings, false)?;
+    let profile = Profile {
+        name: "Archer".into(),
+        id: [7; 16],
+        properties: Vec::new(),
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let (view, _) = world.watch(CENTER)?;
+    let pos = [40, 64, 40];
+    assert!(world.set_block(&view, pos, BlockState::new("minecraft:target"))?);
+    let mobs = world.mobs.clone();
+    let ground = world.ground.clone();
+    let id = slot.id;
+    let uuid = profile.id;
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let ground = ground.get().unwrap();
+        let point = [40.5, 64.5, 40.0];
+        let shot = Thrown::launch(
+            sim.allocate()?,
+            id,
+            Item::new("minecraft:snowball", 1)?,
+            EntityPose {
+                pos: point,
+                ..Default::default()
+            },
+            0.0,
+            &mut crate::random::LegacyRandomSource::new(0),
+        )?;
+        let contact = Hit::Block(pos, 2);
+        assert!(sim.target_hit(chunks, ground, &shot, uuid, contact, point)?);
+        assert!(!sim.target_hit(chunks, ground, &shot, uuid, contact, point)?);
+        assert!(!sim.target_hit(chunks, ground, &shot, [8; 16], contact, point)?);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(!sim.target_hit(chunks, ground, &shot, uuid, contact, point)?);
+        Ok(())
+    })??;
+    assert_eq!(
+        slot.take_stat_awards()
+            .get(&("minecraft:custom", "minecraft:target_hit")),
+        Some(&2)
+    );
+    executor.shutdown().unwrap();
+    Ok(())
 }

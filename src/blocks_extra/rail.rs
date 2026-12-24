@@ -1,8 +1,12 @@
 //! Rail connection graph and neighbor updates.
 
 pub use crate::block_state::enums::RailShape;
+use crate::block_state::property::EnumValue;
 
-use super::{BlockPos, Direction, HORIZONTAL, relative};
+use super::{
+    BlockPos, Direction, HORIZONTAL, relative,
+    transform::{Mirror, Rotation},
+};
 use Direction::{East, North, South, West};
 use RailShape::*;
 
@@ -54,6 +58,20 @@ fn endpoints(shape: RailShape) -> [(Direction, bool); 2] {
         NorthWest => [(West, false), (North, false)],
         NorthEast => [(East, false), (North, false)],
     }
+}
+
+/// Transform both ends without losing which end is raised on a slope.
+pub(crate) fn transform_shape(shape: RailShape, mirror: Mirror, rotation: Rotation) -> RailShape {
+    let [first, second] = endpoints(shape)
+        .map(|(direction, raised)| (rotation.rotate(mirror.mirror(direction)), raised));
+    RailShape::ALL
+        .iter()
+        .copied()
+        .find(|&shape| {
+            let ends = endpoints(shape);
+            ends == [first, second] || ends == [second, first]
+        })
+        .expect("every transformed rail shape has two matching endpoints")
 }
 
 fn nearby(world: &impl RailWorld, pos: BlockPos) -> Option<RailState> {

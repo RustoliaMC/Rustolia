@@ -15,6 +15,7 @@ pub(in crate::play::world) use contacts::Movement;
 pub(super) use listener::Station;
 use listener::Vibration;
 pub(in crate::play::world) use listener::{new_sensor, remove_sensor};
+pub(in crate::play::world) use pulse::vibration_neighbors_ready;
 
 pub(in crate::play::world) fn bounce(
     chunks: &mut Chunks,
@@ -503,6 +504,31 @@ impl Simulation {
                 ..Source::default()
             },
         );
+    }
+
+    pub(in crate::play::world) fn block_change(
+        &self,
+        chunks: &mut Chunks,
+        pos: Pos,
+        player: Option<Uuid>,
+        state: &BlockState,
+    ) {
+        if let Some(uuid) = player {
+            self.block_event(chunks, pos, "minecraft:block_change", uuid, state);
+        } else if let Some(mobs) = self.mobs.upgrade()
+            && let Some(sim) = mobs.get()
+        {
+            self.emit(
+                chunks,
+                sim,
+                center(pos),
+                "minecraft:block_change",
+                Source {
+                    dampened: dampens(state),
+                    ..Source::default()
+                },
+            );
+        }
     }
 
     pub(in crate::play::world) fn block_event(

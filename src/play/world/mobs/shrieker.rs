@@ -126,6 +126,7 @@ impl Simulation {
                         source,
                         d2.sqrt() as f32,
                         uuid,
+                        self.clock.game_time(),
                     )?;
                     if queued {
                         let list = loaded
@@ -150,6 +151,7 @@ impl Simulation {
         keys: &[ChunkPos],
     ) -> io::Result<()> {
         let mut arrivals = Vec::new();
+        let tick = self.clock.game_time();
         for &key in keys {
             let Some(loaded) = chunks.get_mut(&key).filter(|l| available(self, l)) else {
                 continue;
@@ -157,17 +159,19 @@ impl Simulation {
             if loaded.circuit.shriekers.is_none() {
                 loaded.circuit.shriekers = Some(loaded.chunk.read().unwrap().shriekers(true));
             }
-            let list = loaded.circuit.shriekers.as_mut().unwrap();
-            if list.is_empty() {
+            if loaded.circuit.shriekers.as_ref().unwrap().is_empty() {
                 continue;
             }
+            let ready = circuit::vibration_neighbors_ready(chunks, live, key);
+            let loaded = chunks.get_mut(&key).unwrap();
+            let list = loaded.circuit.shriekers.as_mut().unwrap();
             let mut copy = loaded.chunk.write().unwrap();
             let data = Arc::make_mut(&mut *copy);
             list.retain(|&pos| {
                 if !active(data, pos, false) {
                     return false;
                 }
-                match data.advance_shriek(pos) {
+                match data.advance_shriek(pos, tick, ready) {
                     Ok(Some(None)) => true,
                     Ok(Some(Some(uuid))) => {
                         arrivals.push((pos, uuid));

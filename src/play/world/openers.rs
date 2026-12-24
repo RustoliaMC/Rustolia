@@ -917,7 +917,8 @@ impl World {
         let border = self.border_at(self.time.as_ref().map_or(0, |time| time.game_time()));
         let half = border.size * 0.5;
         let owner = self.live.owner(view.center);
-        if from == to
+        if crate::blocks_extra::mechanics::DragonEggBlock::pack_difference(from, to).is_none()
+            || from == to
             || *egg.name() != "minecraft:dragon_egg"
             || !range.contains(&from[1])
             || !range.contains(&to[1])

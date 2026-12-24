@@ -40,6 +40,7 @@ impl World {
         {
             return Ok(false);
         }
+        let taking = matches!(&action, ShelfAction::Take { .. });
         let old = expected.clone();
         let dirty = self.dirty.clone();
         let power = self.circuit.clone();
@@ -135,6 +136,10 @@ impl World {
             }
             if let Some(power) = power.get() {
                 power.notify(chunks, ground, pos, Some(old_id))?;
+                power.block_change(chunks, pos, None, &state);
+                if taking {
+                    power.block_event(chunks, pos, "minecraft:block_change", uuid, &state);
+                }
             }
             Ok(())
         })

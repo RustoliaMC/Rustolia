@@ -204,11 +204,20 @@ impl Player {
                 self.motion.glide = Default::default();
                 return self.resolve_stance(session);
             }
-        } else if ticks.is_multiple_of(20) {
-            // Util.getRandom still draws with a single eligible slot.
-            let index = self.random.next_bounded(gliders.len() as i32) as usize;
-            let (slot, max) = gliders[index];
-            self.wear_equipment(session, slot, 1, max)?;
+        } else {
+            if ticks.is_multiple_of(10) {
+                session.world.player_game_event(
+                    session.slot.id,
+                    self.pose.pos,
+                    "minecraft:elytra_glide",
+                )?;
+            }
+            if ticks.is_multiple_of(20) {
+                // Util.getRandom still draws with a single eligible slot.
+                let index = self.random.next_bounded(gliders.len() as i32) as usize;
+                let (slot, max) = gliders[index];
+                self.wear_equipment(session, slot, 1, max)?;
+            }
         }
         self.motion.glide.ticks = ticks;
         if self.ride.is_some() || self.abilities.flying {
@@ -343,4 +352,54 @@ fn vanilla_glider_defaults_respect_component_removals() -> io::Result<()> {
         assert_eq!(glider_durability(&removed, 4, &registry), None);
     }
     Ok(())
+}
+
+#[test]
+fn lane_b_glide_emits_every_ten_ticks_and_wears_every_twenty() -> io::Result<()> {
+    let (send, received) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        game_events: Some(Arc::new(move |event| {
+            if event.name == "minecraft:elytra_glide" && !event.listener {
+                let player = match event.source {
+                    Some(crate::play::PlateEntity::Player(id)) => Some(id),
+                    _ => None,
+                };
+                send.send((event.origin, player)).unwrap();
+            }
+            Some(event.radius)
+        })),
+        ..PlaySettings::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        let pos = [40.5, 72.0, 40.5];
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.pose.pos = pos;
+        player.pose.grounded = false;
+        player.inventory[38] = Some(Item::new("minecraft:elytra", 1)?);
+        session.slot.move_to(CENTER)?;
+        session.slot.stage(
+            player.pose,
+            Default::default(),
+            GameMode::Survival,
+            Default::default(),
+        );
+        session.slot.set_mob_active(true);
+        player.restore_glide([0.; 3]);
+        for tick in 1..=21 {
+            player.tick_glide(session, false)?;
+            assert_eq!(
+                received.try_iter().collect::<Vec<_>>(),
+                if tick % 10 == 0 {
+                    vec![(pos, Some(session.slot.id))]
+                } else {
+                    vec![]
+                }
+            );
+            assert_eq!(
+                player.inventory[38].as_ref().unwrap().damage(),
+                u32::from(tick >= 20)
+            );
+        }
+        Ok(())
+    })
 }

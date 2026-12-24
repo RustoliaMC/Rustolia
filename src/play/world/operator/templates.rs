@@ -1,5 +1,8 @@
 use super::{editable, *};
-use crate::blocks_extra::transform::{Mirror, Rotation};
+use crate::blocks_extra::{
+    rail,
+    transform::{Mirror, Rotation},
+};
 use crate::chunk_wire::ChunkIds;
 use crate::data_core::{atomic_write, checked_path, structures};
 use crate::nbt::Compound;
@@ -617,21 +620,8 @@ fn transform_state(state: &BlockState, mirror: Mirror, rotation: Rotation) -> Bl
                     )
                 }),
                 ("shape", shape) => {
-                    if let Some(slope) = shape.strip_prefix("ascending_") {
-                        direction(slope).map(|d| format!("ascending_{d}"))
-                    } else if let Some((a, b)) = shape.split_once('_')
-                        && let (Some(a), Some(b)) = (direction(a), direction(b))
-                    {
-                        let (a, b) = if matches!(b, "north" | "south")
-                            && matches!(a, "east" | "west")
-                            || (a, b) == ("south", "north")
-                            || (a, b) == ("west", "east")
-                        {
-                            (b, a)
-                        } else {
-                            (a, b)
-                        };
-                        Some(format!("{a}_{b}"))
+                    if let Ok(shape) = shape.parse() {
+                        Some(rail::transform_shape(shape, mirror, rotation).name().into())
                     } else if state.name().to_string_lossy().ends_with("_stairs")
                         && stair_shape_flips(state, mirror, shape)
                     {
@@ -715,5 +705,21 @@ mod tests {
         assert!(file.write(&Compound::new()).is_err());
         assert_eq!(outside.path().read_dir()?.count(), 0);
         Ok(())
+    }
+}
+
+#[test]
+fn lane_b_template_rail_transform_preserves_raised_end_and_curve() {
+    for (shape, expected) in [
+        ("ascending_south", "ascending_east"),
+        ("north_east", "south_west"),
+        ("north_south", "east_west"),
+    ] {
+        let rail = BlockState::new("minecraft:rail")
+            .with_property("shape", shape)
+            .with_property("waterlogged", "true");
+        let transformed = transform_state(&rail, Mirror::LeftRight, Rotation::Clockwise90);
+        assert_eq!(*transformed.property("shape").unwrap(), expected);
+        assert_eq!(*transformed.property("waterlogged").unwrap(), "true");
     }
 }

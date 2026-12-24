@@ -22,7 +22,7 @@ use crate::nbt::Tag;
 use crate::player_data::Item;
 use crate::protocol::VERSION;
 use crate::random::{LegacyRandomSource, RandomSource};
-use crate::registry::{BlockState as State, RegistrySnapshot};
+use crate::registry::{BlockState as State, MiningResult, RegistrySnapshot};
 use std::collections::{HashMap, HashSet};
 use std::io;
 
@@ -143,6 +143,178 @@ enum Harvester {
     Other,
 }
 
+/// Resolve the held stack's mining rules, wear and creative permission.
+pub(crate) fn stack_tool(
+    registry: &RegistrySnapshot,
+    item: Option<&Item>,
+    block: u32,
+) -> (MiningResult, u32, bool) {
+    let absent = (MiningResult::default(), 0, true);
+    let Some(item) = item else { return absent };
+    let components = item.components();
+    if let Some(Tag::ByteArray(tool)) = components.get("minecraft:tool") {
+        return wire_tool(registry, tool, block).unwrap_or(absent);
+    }
+    if let Some(Tag::Compound(tool)) = components.get("minecraft:tool") {
+        let matches_block = |entry: &Tag| {
+            let Tag::String(name) = entry else {
+                return false;
+            };
+            let name = name.to_string_lossy();
+            let qualify = |id: &str| {
+                if id.contains(':') {
+                    id.to_owned()
+                } else {
+                    format!("minecraft:{id}")
+                }
+            };
+            if let Some(tag) = name.strip_prefix('#') {
+                return registry
+                    .tag_ids("minecraft:block", &qualify(tag))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|ids| ids.contains(&block));
+            }
+            registry.id("minecraft:block", &qualify(&name)) == Some(block)
+        };
+        let mut speed = None;
+        let mut correct = None;
+        if let Some(Tag::List(rules)) = tool.get("rules") {
+            for rule in rules {
+                let Tag::Compound(rule) = rule else { continue };
+                let matches = match rule.get("blocks") {
+                    Some(Tag::List(blocks)) => blocks.iter().any(matches_block),
+                    Some(entry) => matches_block(entry),
+                    None => false,
+                };
+                if matches {
+                    speed = speed.or_else(|| rule.get("speed").and_then(tool_speed));
+                    if correct.is_none()
+                        && let Some(Tag::Byte(flag)) = rule.get("correct_for_drops")
+                    {
+                        correct = Some(*flag != 0);
+                    }
+                    if speed.is_some() && correct.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        let result = MiningResult {
+            speed: speed
+                .or_else(|| tool.get("default_mining_speed").and_then(tool_speed))
+                .unwrap_or(1.0),
+            correct_for_drops: correct.unwrap_or(false),
+        };
+        let wear = match tool.get("damage_per_block") {
+            Some(Tag::Int(wear)) => u32::try_from(*wear).unwrap_or(0),
+            _ => 1,
+        };
+        let creative = !matches!(
+            tool.get("can_destroy_blocks_in_creative"),
+            Some(Tag::Byte(0))
+        );
+        return (result, wear, creative);
+    }
+    if components.get("!minecraft:tool").is_some() {
+        return absent;
+    }
+    registry
+        .id("minecraft:item", &item.id)
+        .and_then(|id| registry.mining_tool(id))
+        .map_or(absent, |tool| {
+            (
+                tool.evaluate(block),
+                tool.damage_per_block,
+                tool.can_destroy_in_creative,
+            )
+        })
+}
+
+fn wire_tool(
+    registry: &RegistrySnapshot,
+    bytes: &[u8],
+    block: u32,
+) -> Option<(MiningResult, u32, bool)> {
+    use crate::protocol_game::PacketReader;
+
+    fn flag(input: &mut PacketReader<'_, '_>) -> Option<bool> {
+        match input.take(1).ok()? {
+            [0] => Some(false),
+            [1] => Some(true),
+            _ => None,
+        }
+    }
+    fn speed(input: &mut PacketReader<'_, '_>) -> Option<f32> {
+        Some(f32::from_be_bytes(input.take(4).ok()?.try_into().ok()?))
+    }
+
+    let mut input = PacketReader::new(bytes, None).ok()?;
+    let rules = input.length(bytes.len(), 3).ok()?;
+    let mut mining_speed = None;
+    let mut correct = None;
+    for _ in 0..rules {
+        let count = input.var_int().ok()?;
+        let matches = match count {
+            0 => {
+                let tag = input.string(32767).ok()?;
+                registry
+                    .tag_ids("minecraft:block", &tag)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|ids| ids.contains(&block))
+            }
+            1.. => {
+                let mut matches = false;
+                for _ in 1..count {
+                    matches |= u32::try_from(input.var_int().ok()?).ok()? == block;
+                }
+                matches
+            }
+            _ => return None,
+        };
+        let rule_speed = if flag(&mut input)? {
+            Some(speed(&mut input)?)
+        } else {
+            None
+        };
+        let rule_correct = if flag(&mut input)? {
+            Some(flag(&mut input)?)
+        } else {
+            None
+        };
+        if matches {
+            mining_speed = mining_speed.or(rule_speed);
+            correct = correct.or(rule_correct);
+        }
+    }
+    let default_speed = speed(&mut input)?;
+    let wear = u32::try_from(input.var_int().ok()?).ok()?;
+    let creative = flag(&mut input)?;
+    input.finish().ok()?;
+    Some((
+        MiningResult {
+            speed: mining_speed.unwrap_or(default_speed),
+            correct_for_drops: correct.unwrap_or(false),
+        },
+        wear,
+        creative,
+    ))
+}
+
+fn tool_speed(value: &Tag) -> Option<f32> {
+    let speed = match *value {
+        Tag::Float(bits) => f32::from_bits(bits),
+        Tag::Double(bits) => f64::from_bits(bits) as f32,
+        Tag::Int(value) => value as f32,
+        Tag::Short(value) => value as f32,
+        Tag::Byte(value) => value as f32,
+        Tag::Long(value) => value as f32,
+        _ => return None,
+    };
+    speed.is_finite().then_some(speed)
+}
+
 impl LootTables {
     /// Resolve a deterministic harvest. A known empty result is `Some(vec![])`.
     /// `None` means unsupported, including branches requiring a random draw.
@@ -183,24 +355,9 @@ impl LootTables {
         state: &State,
         tool: Option<&Item>,
     ) -> Option<bool> {
-        let mining_tool = if let Some(tool) = tool {
-            if tool.components().get("minecraft:tool").is_some() {
-                return None;
-            }
-            let item = registry.id("minecraft:item", &tool.id)?;
-            if tool.components().get("!minecraft:tool").is_some() {
-                None
-            } else {
-                registry.mining_tool(item)
-            }
-        } else {
-            None
-        };
         if registry.block_metadata(id)?.requires_correct_tool {
             let block_id = registry.id("minecraft:block", &state.name)?;
-            if !mining_tool.is_some_and(|tool| tool.evaluate(block_id).correct_for_drops) {
-                return Some(false);
-            }
+            return Some(stack_tool(registry, tool, block_id).0.correct_for_drops);
         }
         Some(true)
     }
@@ -687,4 +844,69 @@ fn loot_items(
             Ok(item)
         })
         .collect()
+}
+
+#[test]
+fn lane_b_explicit_stack_tool_overrides_default_mining_properties() -> io::Result<()> {
+    use crate::nbt::Compound;
+
+    let registry = crate::registry::component_test_registry();
+    let mut stack = Item::new("minecraft:stone", 1)?;
+    let fields: Compound = [
+        ("rules", Tag::List(Vec::new())),
+        ("default_mining_speed", Tag::Float(5.0f32.to_bits())),
+        ("damage_per_block", Tag::Int(3)),
+        ("can_destroy_blocks_in_creative", Tag::Byte(0)),
+    ]
+    .into_iter()
+    .collect();
+    stack.insert_patch_component("minecraft:tool", Tag::Compound(fields));
+    assert_eq!(
+        stack_tool(&registry, Some(&stack), 1),
+        (
+            MiningResult {
+                speed: 5.0,
+                correct_for_drops: false
+            },
+            3,
+            false
+        ),
+    );
+    let mut stack = Item::new("minecraft:stone", 1)?;
+    stack.insert_patch_component("!minecraft:tool", Tag::Compound(Compound::new()));
+    assert_eq!(
+        stack_tool(&registry, Some(&stack), 1),
+        (MiningResult::default(), 0, true)
+    );
+    Ok(())
+}
+
+#[test]
+fn lane_b_wire_tool_resolves_speed_and_correct_tool_independently() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let mut stack = Item::new("minecraft:stone", 1)?;
+    let mut payload = vec![
+        3, // Three rules.
+        2, 1, 0, 1, 0, // Deny drops for block 1.
+        2, 1, 1, // Set block 1 speed.
+    ];
+    payload.extend(9.0f32.to_be_bytes());
+    payload.extend([1, 1, 2, 2, 0, 1, 1]); // Allow drops for blocks 1 and 2.
+    payload.extend(2.0f32.to_be_bytes());
+    payload.extend([3, 1]);
+    stack.insert_patch_component("minecraft:tool", Tag::ByteArray(payload));
+    for (block, speed, correct_for_drops) in [(1, 9.0, false), (2, 2.0, true), (3, 2.0, false)] {
+        assert_eq!(
+            stack_tool(&registry, Some(&stack), block),
+            (
+                MiningResult {
+                    speed,
+                    correct_for_drops
+                },
+                3,
+                true
+            ),
+        );
+    }
+    Ok(())
 }
