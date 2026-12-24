@@ -412,8 +412,24 @@ impl Flight<10> {
         } else if matches!(shot.kind, ThrownKind::WitherSkull { dangerous: true }) {
             data = wire::header(shot.id);
             data.extend([8, 8, 1, 0xff]); // WitherSkull.DATA_DANGEROUS, BOOLEAN
-        } else if burning(shot) {
-            data = flames(shot.id);
+        } else if shot.kind.has_fireball_item() {
+            let custom = shot.item.id != "minecraft:fire_charge" || shot.item.has_components();
+            if custom || burning(shot) {
+                data = wire::header(shot.id);
+                if burning(shot) {
+                    data.extend([0, 0, 1]);
+                }
+                if custom {
+                    data.extend([8, 7]); // Fireball.DATA_ITEM_STACK, ITEM_STACK
+                    crate::menu::write_stack_filtered(
+                        &mut data,
+                        registry,
+                        Some(&shot.item),
+                        strip_lore,
+                    )?;
+                }
+                data.push(0xff);
+            }
         } else if !shot.kind.hurting() && shot.kind != ThrownKind::Spit {
             data = wire::header(shot.id);
             data.extend([8, 7]); // DATA_ITEM_STACK, ITEM_STACK
@@ -704,5 +720,47 @@ fn llama_spit_updates_position_at_ten_ticks_without_velocity_deltas() -> io::Res
         Ok(())
     })?;
     assert_eq!(packets[1], wire::SET_ENTITY_MOTION);
+    Ok(())
+}
+
+#[test]
+fn customized_dispensed_fireball_roundtrips_and_pairs_with_flames() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+    use crate::player_data::Item;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut stack = Compound::new();
+    stack.insert("id", Tag::String("minecraft:fire_charge".into()));
+    stack.insert("count", Tag::Int(1));
+    let mut components = Compound::new();
+    components.insert("minecraft:custom_model_data", Tag::Compound({
+        let mut model = Compound::new();
+        model.insert("floats", Tag::List(vec![Tag::Float(42_f32.to_bits())]));
+        model
+    }));
+    stack.insert("components", Tag::Compound(components));
+    let item = Item::parse(&stack)?;
+    let mut shot = Thrown::dispense(
+        1,
+        [40, 94, 40],
+        5,
+        [1., 0., 0.],
+        item.clone(),
+        &mut crate::random::LegacyRandomSource::new(5),
+    )?;
+    shot.ticks = 2;
+    let (shot, _) = Thrown::load(1, &shot.save([0; 16])?)?;
+    assert_eq!(shot.item, item);
+    let mut expected = wire::header(shot.id);
+    expected.extend([0, 0, 1, 8, 7]);
+    crate::menu::write_stack_filtered(&mut expected, &registry, Some(&item), false)?;
+    expected.push(0xff);
+    let mut metadata = Vec::new();
+    Flight::<10>::pair(&registry, &shot, None, false, &mut |kind, body| {
+        if kind == wire::SET_ENTITY_DATA {
+            metadata.push(body.to_vec());
+        }
+        Ok(())
+    })?;
+    assert_eq!(metadata, vec![expected]);
     Ok(())
 }

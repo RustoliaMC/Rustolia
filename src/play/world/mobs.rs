@@ -984,9 +984,19 @@ impl Simulation {
         random: &mut impl crate::random::RandomSource,
         group: Option<bool>,
     ) {
+        self.equip_spawn(mob, random, group, false);
+    }
+
+    fn equip_spawn(
+        &self,
+        mob: &mut Mob,
+        random: &mut impl crate::random::RandomSource,
+        group: Option<bool>,
+        ruin_drowned: bool,
+    ) {
         let difficulty = self.difficulty();
         let effective = self.clock.effective_difficulty(difficulty);
-        mob.roll_gear(random, effective, difficulty == Difficulty::Hard, group);
+        mob.roll_gear(random, effective, difficulty == Difficulty::Hard, group, ruin_drowned);
         let special = ((effective - 2.) / 2.).clamp(0., 1.);
         let halloween = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -998,6 +1008,10 @@ impl Simulation {
             });
         self.spawn_enchanting
             .finish(&self.registry, mob, random, special, halloween);
+        // A ruin drowned rolls its offhand after Zombie.finalizeSpawn.
+        if ruin_drowned && mob.equipped_item(1).is_none() {
+            mob.gear.shell = random.next_float() < 0.03;
+        }
         if mob.kind.zombie() {
             mob.zombie_attributes(effective);
         }
@@ -1118,6 +1132,11 @@ impl Simulation {
             };
             if structure {
                 let mut residents = Vec::with_capacity(requests.len());
+                let structure_generator = save.generator();
+                let mut random = residents::overworld_region_random(
+                    structure_generator.map_or(self.seed, crate::generation::Generator::seed),
+                    cell,
+                );
                 for (name, pos) in requests {
                     let edit = chunk.data.legacy_spawn_edit(name, pos.map(|coord| coord.floor() as i32));
                     let apply_edit = |mob: Mob| -> io::Result<Mob> {
@@ -1146,7 +1165,18 @@ impl Simulation {
                     let mut mob = self.spawn(kind, pos, kind != Kind::Shulker)?;
                     if kind == Kind::Drowned {
                         // OceanRuinPiece supplies persistence and calls finalizeSpawn.
-                        self.equip(&mut mob, &mut reward_random()?, None);
+                        self.equip_spawn(&mut mob, &mut random, None, true);
+                        mob = apply_edit(mob)?;
+                        if let Some(mount) = self.ruin_drowned_mount(
+                            &mut mob,
+                            &chunk.data,
+                            structure_generator,
+                            &mut random,
+                        )? {
+                            residents.push(mount);
+                        }
+                        residents.push(mob);
+                        continue;
                     }
                     if kind == Kind::Cat {
                         mob.cat.initialize_in_hut(&mut reward_random()?);
@@ -1161,6 +1191,7 @@ impl Simulation {
                         templates,
                         &mut residents,
                         &mut batch,
+                        &mut random,
                     )?;
                 }
                 batch.structure = Some(residents);
@@ -1816,7 +1847,19 @@ impl Simulation {
         }
         for &(pos, ref group) in &groups {
             debug_assert!(live.owns(pos));
-            for source in group.iter() {
+            let strider_passenger = |mob: &Mob| {
+                mob.kind == Kind::Strider && mob.brain.mob_mount.is_some()
+            };
+            // A strider vehicle updates its temperature before its passenger,
+            // including when a ride command changed the group order.
+            let passengers: &[Mob] = if group.iter().any(strider_passenger) {
+                group
+            } else {
+                &[]
+            };
+            let ordinary = group.iter().filter(|mob| !strider_passenger(mob));
+            let riding_striders = passengers.iter().filter(|mob| strider_passenger(mob));
+            for source in ordinary.chain(riding_striders) {
                 // Mob.checkDespawn precedes ticking, including for persistent
                 // monsters. Discard without death animation, loot or XP.
                 if source.warden.as_ref().is_some_and(|w| w.discard) {
@@ -2042,7 +2085,14 @@ impl Simulation {
                             mob.pose.motion[1] *= 0.6;
                         }
                         if mob.kind == Kind::Strider {
-                            mob.strider_temperature(&self.registry, &block, |mob, cold| {
+                            let vehicle = mob.brain.mob_mount.and_then(|id| {
+                                grid(pos)
+                                    .filter_map(|cell| next.get(&cell))
+                                    .flatten()
+                                    .find(|m| m.id == id)
+                                    .or_else(|| group.iter().find(|m| m.id == id))
+                            });
+                            mob.strider_temperature_on(&self.registry, &block, vehicle, |mob, cold| {
                                 self.approve_strider_temperature(chunks, mob, cold)
                             });
                         }

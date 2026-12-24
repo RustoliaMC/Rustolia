@@ -288,24 +288,32 @@ impl Thrown {
                 Kind::WitherSkull { dangerous },
                 Item::new(FIREBALL_PLACEHOLDER, 1)?,
             )
-        } else if record.id == "minecraft:fireball" {
-            let power = match fields.get("ExplosionPower") {
-                None => 1,
-                Some(Tag::Byte(value)) => *value,
-                _ => return Err(invalid("invalid fireball power")),
+        } else if record.id == "minecraft:fireball" || record.id == "minecraft:small_fireball" {
+            let item = match fields.get("Item") {
+                None => Item::new(FIREBALL_PLACEHOLDER, 1)?,
+                Some(Tag::Compound(stack)) => {
+                    let mut item = Item::parse(stack)?;
+                    item.count = 1;
+                    item
+                }
+                _ => return Err(invalid("invalid fireball item")),
             };
-            let kind = Kind::LargeFireball {
-                incendiary: fields.get("Rustolia.Incendiary") != Some(&Tag::Byte(0)),
-                reflected: fields.get("Rustolia.Reflected") == Some(&Tag::Byte(1)),
-                power,
-            };
-            (kind, Item::new(FIREBALL_PLACEHOLDER, 1)?)
-        } else if record.id == "minecraft:small_fireball" {
             let incendiary = fields.get("Rustolia.Incendiary") != Some(&Tag::Byte(0));
-            (
-                Kind::SmallFireball { incendiary },
-                Item::new(FIREBALL_PLACEHOLDER, 1)?,
-            )
+            if record.id == "minecraft:small_fireball" {
+                (Kind::SmallFireball { incendiary }, item)
+            } else {
+                let power = match fields.get("ExplosionPower") {
+                    None => 1,
+                    Some(Tag::Byte(value)) => *value,
+                    _ => return Err(invalid("invalid fireball power")),
+                };
+                let kind = Kind::LargeFireball {
+                    incendiary,
+                    reflected: fields.get("Rustolia.Reflected") == Some(&Tag::Byte(1)),
+                    power,
+                };
+                (kind, item)
+            }
         } else if record.id == Kind::WindCharge.id() || record.id == Kind::BreezeWindCharge.id() {
             let kind = if record.id == Kind::WindCharge.id() {
                 Kind::WindCharge
@@ -396,7 +404,23 @@ impl Thrown {
         };
         // Check all required tags, optional flag encodings, agreement of
         // entity and item kind, and refusal of unsupported fields.
-        if &shot.save(shooter)? != fields {
+        let mut canonical = shot.save(shooter)?;
+        if shot.kind.has_fireball_item() {
+            match fields.get("Item") {
+                None => {
+                    canonical.remove("Item");
+                }
+                Some(Tag::Compound(original)) => {
+                    if let Some(Tag::Compound(saved)) = canonical.get_mut("Item")
+                        && let Some(count) = original.get("count")
+                    {
+                        saved.insert("count", count.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if &canonical != fields {
             return Err(invalid("noncanonical projectile checkpoint"));
         }
         // The native store's separate shooter slot validates player UUIDs

@@ -66,6 +66,9 @@ impl Primed {
             return Err(invalid("invalid primed TNT record"));
         }
         let mut data = EntityRecord::create(ID, self.uuid, self.pose)?;
+        if self.no_gravity {
+            data.insert("NoGravity", Tag::Byte(1));
+        }
         data.insert("Spigot.ticksLived", Tag::Int(self.ticks));
         if self.portal_cooldown != 0 {
             data.insert("PortalCooldown", Tag::Int(self.portal_cooldown));
@@ -148,6 +151,7 @@ impl Primed {
                 portal_cooldown: common.state.portal_cooldown,
                 used_portal: false,
                 precise: false,
+                no_gravity: common.state.no_gravity,
             };
             if !uuids.insert(t.uuid) || &t.save()? != data {
                 return Err(invalid("duplicate or noncanonical primed TNT"));

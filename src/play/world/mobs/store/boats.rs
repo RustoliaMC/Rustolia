@@ -69,6 +69,7 @@ impl Boat {
         }
         boat.name_visible = record.state.custom_name_visible;
         boat.invulnerable = record.state.invulnerable;
+        boat.no_gravity = record.state.no_gravity;
         boat.fire_ticks = i16::try_from(record.state.fire_ticks)
             .map_err(|_| invalid("invalid vehicle fire ticks"))?;
         if fields.get("LootTable").is_some() {
@@ -167,6 +168,9 @@ fn save(boat: &Boat) -> io::Result<Compound> {
         return Err(invalid("invalid native boat"));
     }
     let mut fields = EntityRecord::create(boat.kind, boat.uuid, boat.pose)?;
+    if boat.no_gravity {
+        fields.insert("NoGravity", Tag::Byte(1));
+    }
     boat.scoreboard_tags.write(&mut fields);
     boat.persistent_data.write(&mut fields, "BukkitValues");
     if let Some(name) = boat.name_tag() {

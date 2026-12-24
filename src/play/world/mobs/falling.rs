@@ -18,6 +18,7 @@ pub(in crate::play) struct Falling {
     pub start: [i32; 3],
     pub ticks: i32,
     pub precise: bool,
+    pub(super) no_gravity: bool,
     // Each tracker that paired this entity can consume its last block
     // transition once, even after removal from the live entity table.
     pub landing: Arc<std::sync::OnceLock<([i32; 3], u32)>>,
@@ -31,13 +32,8 @@ pub(in crate::play) struct Falling {
     pub(super) tile: Option<Arc<crate::nbt::Compound>>,
 }
 
-#[cfg(test)]
-fn anvil_damage(distance: f64) -> Option<f32> {
-    (distance > 1.).then(|| (2. * (distance - 1.)).min(40.) as f32)
-}
-
-fn anvil_wear(state: &BlockState, roll: f32) -> Option<BlockState> {
-    if roll < 0.12 {
+fn anvil_wear(state: &BlockState, blocks: f32, roll: f32) -> Option<BlockState> {
+    if roll < 0.05 + blocks * 0.05 {
         crate::anvil::damaged(state)
     } else {
         None
@@ -257,6 +253,7 @@ impl Simulation {
             start: pos,
             ticks: 0,
             precise: false,
+            no_gravity: false,
             landing: Default::default(),
             portal_cooldown: 0,
             distance: 0.,
@@ -343,7 +340,7 @@ impl Simulation {
                             continue;
                         }
                     } else if fall.cancel_drop {
-                        if let Some(damage) = fall.damage(&chunk) {
+                        if let Some((damage, _)) = fall.damage(&chunk) {
                             self.falling_hit(chunks, ground, &fall, damage)?;
                         }
                         if !crate::chunk::brush::is_brushable(&fall.state) {
@@ -373,14 +370,14 @@ impl Simulation {
                         }
                         continue;
                     } else {
-                        if crate::anvil::is_anvil(&fall.state.name().to_string_lossy()) {
-                            if let Some(damage) = fall.damage(&chunk) {
+                        if let Some((damage, blocks)) = fall.damage(&chunk) {
+                            self.falling_hit(chunks, ground, &fall, damage)?;
+                            if crate::anvil::is_anvil(&fall.state.name().to_string_lossy()) {
                                 use crate::random::RandomSource;
-                                self.falling_hit(chunks, ground, &fall, damage)?;
                                 let roll = farming::precipitation::with_level_random(|rng| {
                                     Ok(rng.next_float())
                                 })?;
-                                if let Some(next) = anvil_wear(&fall.state, roll) {
+                                if let Some(next) = anvil_wear(&fall.state, blocks, roll) {
                                     if *next.name() == "minecraft:air" {
                                         chunks[&landing].effects.level_event(pos, 1029);
                                         continue;
@@ -388,8 +385,6 @@ impl Simulation {
                                     fall.state = next;
                                 }
                             }
-                        } else if let Some(damage) = fall.damage(&chunk) {
-                            self.falling_hit(chunks, ground, &fall, damage)?;
                         }
                         drop(chunk);
                         if fall.land(self, chunks, ground, flow, water)? {
@@ -489,19 +484,18 @@ impl World {
 
 #[test]
 fn anvil_impact_threshold_cap_and_wear() {
-    assert_eq!(anvil_damage(0.), None);
-    assert_eq!(anvil_damage(1.), None);
-    assert_eq!(anvil_damage(1.25), Some(0.5));
-    assert_eq!(anvil_damage(10.), Some(18.));
-    assert_eq!(anvil_damage(30.), Some(40.));
     let mut state = BlockState::new("minecraft:anvil").with_property("facing", "east");
+    assert!(anvil_wear(&state, 4., 0.249).is_some());
+    assert!(anvil_wear(&state, 9., 0.499).is_some());
+    assert!(anvil_wear(&state, 9., 0.5).is_none());
     for next in [
         "minecraft:chipped_anvil",
         "minecraft:damaged_anvil",
         "minecraft:air",
     ] {
-        assert_eq!(anvil_wear(&state, 0.12), None);
-        state = anvil_wear(&state, 0.119).unwrap();
+        assert_eq!(anvil_wear(&state, 1., 0.1), None);
+        assert_eq!(anvil_wear(&state, 4., 0.25), None);
+        state = anvil_wear(&state, 19., 0.999).unwrap();
         assert_eq!(*state.name(), next);
         if next != "minecraft:air" {
             assert_eq!(*state.property("facing").unwrap(), "east");

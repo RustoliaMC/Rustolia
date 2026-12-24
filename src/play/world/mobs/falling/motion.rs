@@ -97,7 +97,9 @@ impl Falling {
         let body = self.body();
         let [x, from, z] = self.block_pos();
         let mut speed = crate::drops::motion::bounded_motion(self.pose.motion);
-        speed[1] = (speed[1] - 0.04).max(-crate::drops::motion::MAX_COMPONENT);
+        if !self.no_gravity {
+            speed[1] = (speed[1] - 0.04).max(-crate::drops::motion::MAX_COMPONENT);
+        }
         if move_guard::blocked(sim.guard_velocity(), start, speed, |min, max| {
             live.owns_area(min, max)
         }) {
@@ -199,7 +201,7 @@ impl Falling {
         }
     }
 
-    pub(super) fn damage(&self, chunk: &ChunkData) -> Option<f32> {
+    pub(super) fn damage(&self, chunk: &ChunkData) -> Option<(f32, f32)> {
         if !self.hurt_entities || self.hurt <= 0. || self.hurt_max <= 0 || self.distance <= 0. {
             return None;
         }
@@ -224,7 +226,7 @@ impl Falling {
         }
         let blocks = (distance - 1.).ceil() as f32;
         let damage = (blocks * self.hurt).floor().min(self.hurt_max as f32);
-        (damage > 0.).then_some(damage)
+        (damage > 0.).then_some((damage, blocks))
     }
 }
 

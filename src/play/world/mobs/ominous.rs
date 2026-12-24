@@ -19,8 +19,8 @@ pub(in crate::play) struct Spawner {
     pub pose: EntityPose,
     pub item: Item,
     age: i32,
-    ticks: i32,
-    delay: i32,
+    ticks: i64,
+    delay: i64,
 }
 
 // getDispensingItems caches the loot table result for this block entity.
@@ -247,7 +247,7 @@ impl Simulation {
                 item,
                 age: 0,
                 ticks: 0,
-                delay: random.next_int_inclusive(60, 120),
+                delay: i64::from(random.next_int_inclusive(60, 120)),
             };
             self.ominous
                 .lock()
@@ -286,8 +286,8 @@ impl Simulation {
                     return true;
                 }
                 s.age = s.age.wrapping_add(1);
-                s.ticks = (s.ticks + 1).min(s.delay);
-                if s.ticks == s.delay - 36 {
+                s.ticks = s.ticks.saturating_add(1);
+                if s.delay.checked_sub(36) == Some(s.ticks) {
                     warn.push(s.pose.pos);
                 }
                 if s.ticks >= s.delay {
@@ -369,10 +369,6 @@ impl Simulation {
         };
         let mut item = spawner.item.clone();
         item.count = 1;
-        // A small fireball carries no stack components in its saved data.
-        if item.id == "minecraft:fire_charge" {
-            item = Item::new(&item.id, 1)?;
-        }
         let mut shot = farming::precipitation::with_level_random(|random| {
             Thrown::ominous(self.allocate()?, spawner.id, spawner.pose.pos, item, random)
         })?;

@@ -542,7 +542,9 @@ impl Boat {
         if let Some(rules) = improved_rules(sim) {
             return self.roll_improved(sim, terrain, hulls, wet, rules);
         }
-        self.pose.motion[1] -= if wet { 0.005 } else { 0.04 };
+        if !self.no_gravity {
+            self.pose.motion[1] -= if wet { 0.005 } else { 0.04 };
+        }
         let mut limit = if wet { 0.2 } else { 0.4 };
         if self.engine.is_some() {
             limit *= if wet { 0.75 } else { 0.5 };
@@ -950,6 +952,7 @@ impl Boat {
             yaw: pose.rotation[0],
             pitch: pose.rotation[1],
             in_water: wet,
+            no_gravity: self.no_gravity,
             on_ground: pose.grounded,
             occupied: self.occupied(),
             rideable: self.kind == Self::CART,

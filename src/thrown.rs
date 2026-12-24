@@ -210,6 +210,10 @@ impl Kind {
         }
     }
 
+    pub(crate) fn has_fireball_item(self) -> bool {
+        matches!(self, Self::SmallFireball { .. } | Self::LargeFireball { .. })
+    }
+
     fn matches_stack(self, item: &Item) -> bool {
         if let Self::Firework {
             lifetime,
@@ -234,6 +238,8 @@ impl Kind {
                     ) && !item.has_components())
         } else if self == Self::BreezeWindCharge {
             item.id == Self::WindCharge.id() && item.count == 1 && !item.has_components()
+        } else if self.has_fireball_item() {
+            item.count == 1
         } else if self.fireball() || self == Self::Spit {
             item.id == FIREBALL_PLACEHOLDER && item.count == 1 && !item.has_components()
         } else {

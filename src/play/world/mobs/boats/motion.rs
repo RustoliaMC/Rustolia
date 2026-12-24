@@ -154,7 +154,7 @@ impl Boat {
     }
 
     fn float(&mut self, status: Status) {
-        let gravity = 0.04;
+        let gravity = if self.no_gravity { 0. } else { 0.04 };
         let (drag, buoyancy, vertical) = match status {
             Status::Air => (0.9f32, 0., -gravity),
             Status::Land(friction) => (friction, 0., -gravity),
@@ -167,7 +167,7 @@ impl Boat {
         self.pose.motion[2] *= f64::from(drag);
         self.pose.motion[1] += vertical;
         if buoyancy > 0. {
-            self.pose.motion[1] = (self.pose.motion[1] + buoyancy * (gravity / 0.65)) * 0.75;
+            self.pose.motion[1] = (self.pose.motion[1] + buoyancy * (0.04 / 0.65)) * 0.75;
         }
     }
 
@@ -390,5 +390,23 @@ fn boat_owner_applies_driver_prediction_once_and_rejects_unloaded_sweep() -> io:
         Ok(())
     })??;
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn boat_no_gravity_roundtrips_and_keeps_surface_buoyancy() -> io::Result<()> {
+    let mut uuid = [0; 16];
+    uuid[6] = 0x40;
+    uuid[8] = 0x80;
+    let mut boat = Boat::new(1, uuid, "minecraft:oak_boat", Default::default());
+    boat.no_gravity = true;
+    let mut boat = Boat::from_record(2, &boat.saved_vehicle()?, false)?;
+    assert!(boat.no_gravity);
+    boat.float(Status::Air);
+    assert_eq!(boat.pose.motion[1], 0.);
+    boat.float(Status::Flowing);
+    assert_eq!(boat.pose.motion[1], -0.0007);
+    boat.float(Status::Surface(0.25));
+    assert!(boat.pose.motion[1] > 0.);
     Ok(())
 }

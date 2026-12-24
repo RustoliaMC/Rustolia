@@ -23,6 +23,9 @@ impl Falling {
     // Java also saves command-spawned block states and arbitrary rotations.
     pub(in crate::play::world::mobs) fn java_record(&self) -> io::Result<Compound> {
         let mut fields = EntityRecord::create("minecraft:falling_block", self.uuid, self.pose)?;
+        if self.no_gravity {
+            fields.insert("NoGravity", Tag::Byte(1));
+        }
         fields.insert("fall_distance", Tag::Double(self.distance.to_bits()));
         fields.insert("Spigot.ticksLived", Tag::Int(self.ticks));
         if self.portal_cooldown != 0 {
@@ -105,6 +108,7 @@ impl Falling {
         let mut falling = Self {
             id,
             precise: false,
+            no_gravity: record.state.no_gravity,
             landing: Default::default(),
             uuid: record.uuid,
             pose: record.pose,

@@ -11,14 +11,13 @@ impl Spawner {
             || self.pose.grounded
             || self.pose.motion != [0.; 3]
             || self.age < 0
-            || !(60..=120).contains(&self.delay)
             || !(1..=99).contains(&self.item.count)
         {
             return Err(invalid("invalid ominous item spawner"));
         }
         let mut tag = EntityRecord::create(TYPE, self.uuid, self.pose)?;
         tag.insert("item", self.item.compound(None));
-        tag.insert("spawn_item_after_ticks", Tag::Long(i64::from(self.delay)));
+        tag.insert("spawn_item_after_ticks", Tag::Long(self.delay));
         tag.insert("Spigot.ticksLived", Tag::Int(self.age));
         Ok(tag)
     }
@@ -55,10 +54,13 @@ impl Spawner {
                 return Err(invalid("invalid ominous item spawner record"));
             };
             let common = EntityRecord::read(fields)?;
-            let (Some(Tag::Compound(item)), Some(&Tag::Long(delay))) =
-                (fields.get("item"), fields.get("spawn_item_after_ticks"))
-            else {
-                return Err(invalid("missing ominous item or delay"));
+            let Some(Tag::Compound(item)) = fields.get("item") else {
+                return Err(invalid("missing ominous item"));
+            };
+            let delay = match fields.get("spawn_item_after_ticks") {
+                None => 0,
+                Some(&Tag::Long(delay)) => delay,
+                _ => return Err(invalid("invalid ominous item delay")),
             };
             let spawner = Self {
                 id: allocate()?,
@@ -67,9 +69,13 @@ impl Spawner {
                 item: Item::parse(item)?,
                 age: common.ticks_lived,
                 ticks: 0,
-                delay: i32::try_from(delay).map_err(|_| invalid("invalid ominous item delay"))?,
+                delay,
             };
-            if !uuids.insert(spawner.uuid) || &spawner.record()? != fields {
+            let mut canonical = spawner.record()?;
+            if fields.get("spawn_item_after_ticks").is_none() {
+                canonical.remove("spawn_item_after_ticks");
+            }
+            if !uuids.insert(spawner.uuid) || &canonical != fields {
                 return Err(invalid("duplicate or noncanonical ominous item spawner"));
             }
             spawners.push(spawner);
@@ -107,4 +113,30 @@ impl Spawner {
         crate::drops::stack_limit(&self.item, &sim.registry)?;
         Ok(())
     }
+}
+
+#[test]
+fn ominous_spawner_delay_roundtrips_signed_longs() -> io::Result<()> {
+    let mut uuid = [0; 16];
+    uuid[6] = 0x40;
+    uuid[8] = 0x80;
+    for delay in [i64::MIN, 0, 30, 200, i64::MAX] {
+        let spawner = Spawner {
+            id: 1,
+            uuid,
+            pose: Default::default(),
+            item: Item::new("arrow", 1)?,
+            age: 0,
+            ticks: 0,
+            delay,
+        };
+        let mut record = spawner.record()?;
+        if delay == 0 {
+            record.remove("spawn_item_after_ticks");
+        }
+        let row = Tag::List(vec![Tag::Compound(record)]);
+        let restored = Spawner::read_all(Some(&row), &mut HashSet::new(), &mut || Ok(2))?;
+        assert_eq!(restored[0].delay, delay);
+    }
+    Ok(())
 }

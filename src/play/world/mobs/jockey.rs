@@ -41,6 +41,56 @@ impl Simulation {
         state.insert(rider);
     }
 
+    pub(super) fn ruin_drowned_mount(
+        &self,
+        mob: &mut Mob,
+        chunk: &ChunkData,
+        generator: Option<&crate::generation::Generator>,
+        random: &mut impl RandomSource,
+    ) -> io::Result<Option<Mob>> {
+        if !mob.main_hand().is_some_and(|item| item.id == "minecraft:trident")
+            || random.next_float() >= 0.5
+            || mob.baby()
+        {
+            return Ok(None);
+        }
+        let point = mob.pose.pos.map(|coord| coord.floor() as i32);
+        let biome_pos @ [x, y, z] = self.biomes.zoomed_cell(point);
+        let biome = if let Some(name) = chunk.biome(x, y, z) {
+            name.to_string_lossy()
+        } else if let Some(generator) = generator {
+            generator.generated_biome(biome_pos)?.to_owned()
+        } else if let Some(name) = chunk.biome(point[0], point[1], point[2]) {
+            name.to_string_lossy()
+        } else {
+            return Ok(None);
+        };
+        let table = "minecraft:worldgen/biome";
+        let biome_id = self.registry.id(table, &biome);
+        let tagged = |tag, fallback| -> io::Result<bool> {
+            Ok(self.registry.tag_ids(table, tag)?.map_or(fallback, |ids| {
+                biome_id.is_some_and(|id| ids.contains(&id))
+            }))
+        };
+        if tagged(
+            "minecraft:more_frequent_drowned_spawns",
+            matches!(biome.as_str(), "minecraft:river" | "minecraft:frozen_river"),
+        )? {
+            return Ok(None);
+        }
+        let mut mount = self.spawn_at(Kind::ZombieNautilus, mob.pose, true)?;
+        let coral = tagged(
+            "minecraft:spawns_coral_variant_zombie_nautilus",
+            biome == "minecraft:warm_ocean",
+        )?;
+        // The priority selector draws even when only the winning variant remains.
+        random.next_bounded(1);
+        mount.nautilus.variant = u8::from(coral);
+        mount.nautilus.hunt = random.next_int_inclusive(2400, 3600);
+        mount.spawn_traits(random);
+        Ok(mount.mount_jockey(mob).then_some(mount))
+    }
+
     /// Decide both rolls before inserting the primary mob. The zombie's
     /// independent second attempt was selected during equipment setup.
     pub(super) fn insert_spawn(
@@ -458,6 +508,53 @@ fn zombie_spear_steering_delivers_one_resident_hit_after_windup() -> io::Result<
         group[0].steer(&sim.registry, &flat, &[], None);
         assert!(!group[0].using_spear());
         assert!(group[0].brain.spear_goal.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn ruin_drowned_can_mount_persistent_nautilus_only_outside_rivers() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    decorations::tests::with_world(&root, &PlaySettings::default(), |world, _, _| {
+        let sim = world.mobs.get().unwrap();
+        let pos = [40.5, 62., 40.5];
+        for biome in ["minecraft:river", "minecraft:warm_ocean"] {
+            let chunk = ChunkData::new_flat(
+                crate::play::CENTER,
+                -4,
+                24,
+                &[(384, BlockState::new("minecraft:water"))],
+                biome,
+            ).map_err(io::Error::other)?;
+            let mut mob = sim.spawn(Kind::Drowned, pos, true)?;
+            let mut random = crate::random::LegacyRandomSource::new(109);
+            sim.equip_spawn(&mut mob, &mut random, None, true);
+            assert_eq!(mob.main_hand().unwrap().id, "minecraft:trident");
+            assert!(random.clone().next_float() < 0.5);
+            let mount = sim.ruin_drowned_mount(&mut mob, &chunk, None, &mut random)?;
+            if biome == "minecraft:river" {
+                assert!(mount.is_none());
+                assert!(mob.brain.mob_mount.is_none());
+            } else {
+                let mount = mount.expect("eligible structure mount");
+                assert!(mount.persistent);
+                assert_eq!(mount.nautilus.variant, 1);
+                assert_eq!(mount.mob_passenger(), Some(mob.id));
+                assert_eq!(mob.brain.mob_mount, Some(mount.id));
+                let expected = [mount.uuid, mob.uuid];
+                {
+                    let mut state = sim.state.lock().unwrap();
+                    state.insert(mount);
+                    state.insert(mob);
+                }
+                world.save_ground_and_chunks(crate::play::PearlSave::All)?;
+                let checkpoint = store::Store::open(root.path())?;
+                let (restored, ..) = checkpoint.load(|| Ok(1))?;
+                assert_eq!(restored.iter().map(|mob| mob.uuid).collect::<Vec<_>>(), expected);
+                assert!(restored[0].persistent);
+                assert_eq!(restored[0].mob_passenger(), Some(restored[1].id));
+            }
+        }
         Ok(())
     })
 }

@@ -32,6 +32,7 @@ pub(in crate::play::world) struct Primed {
     pub(super) used_portal: bool,
     pub(super) ticks: i32,
     pub(super) precise: bool,
+    pub(super) no_gravity: bool,
 }
 
 impl Primed {
@@ -85,7 +86,9 @@ impl Primed {
         let body = self.body();
         let start = self.pose.pos;
         let mut velocity = crate::drops::motion::bounded_motion(self.pose.motion);
-        velocity[1] = (velocity[1] - 0.04).max(-crate::drops::motion::MAX_COMPONENT);
+        if !self.no_gravity {
+            velocity[1] = (velocity[1] - 0.04).max(-crate::drops::motion::MAX_COMPONENT);
+        }
         if move_guard::blocked(sim.guard_velocity(), start, velocity, |min, max| {
             live.owns_area(min, max)
         }) {
@@ -176,6 +179,7 @@ impl Simulation {
             block: None,
             radius: POWER,
             precise: false,
+            no_gravity: false,
             portal_cooldown: 0,
             used_portal: false,
         })
@@ -485,6 +489,7 @@ fn primed_tnt_round_trips_canvas_power_limit() -> io::Result<()> {
         used_portal: false,
         ticks: 0,
         precise: false,
+        no_gravity: false,
     };
     let mut tag = crate::nbt::Compound::new();
     Primed::write_all(&mut tag, vec![source])?;

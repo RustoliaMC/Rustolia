@@ -61,17 +61,6 @@ pub(super) fn read<'a>(
         wrapped += 360.;
     }
     pose.rotation[0] = (wrapped + rotation) + (wrapped - yaw);
-    if let Some(motion) = fields.get("Motion") {
-        let Tag::List(motion) = motion else {
-            return Err(invalid("invalid template motion"));
-        };
-        let [Tag::Double(x), Tag::Double(y), Tag::Double(z)] = motion.as_slice() else {
-            return Err(invalid("invalid template motion"));
-        };
-        pose.motion = [*x, *y, *z].map(f64::from_bits);
-        pose.validate()?;
-        pose.motion = pose.loaded_motion();
-    }
     pose.grounded = flag(fields, "OnGround")?;
     Ok((fields, pose))
 }

@@ -178,6 +178,7 @@ impl Resident {
                     portal_cooldown: record.state.portal_cooldown,
                     used_portal: false,
                     precise: false,
+                    no_gravity: record.state.no_gravity,
                 })
             }
             "minecraft:falling_block" => {
@@ -206,6 +207,7 @@ impl Resident {
                     start: pose.pos.map(|n| n.floor() as i32),
                     ticks,
                     precise: false,
+                    no_gravity: record.state.no_gravity,
                     landing: Default::default(),
                     portal_cooldown: record.state.portal_cooldown,
                     distance: record.state.fall_distance,
@@ -288,8 +290,11 @@ impl Resident {
             }
             "minecraft:ominous_item_spawner" => {
                 data.remove("PortalCooldown");
-                let delay = displays::integer(fields, "spawn_item_after_ticks", 60)?;
-                data.insert("spawn_item_after_ticks", Tag::Long(i64::from(delay)));
+                let delay = match fields.get("spawn_item_after_ticks") {
+                    Some(&Tag::Long(delay)) => delay,
+                    _ => i64::from(displays::integer(fields, "spawn_item_after_ticks", 0)?),
+                };
+                data.insert("spawn_item_after_ticks", Tag::Long(delay));
                 data.insert("item", stack(fields, "item", "minecraft:air")?);
                 let mut actor =
                     ominous::Spawner::read_all(Some(&one(data)), &mut seen, &mut allocate)?
@@ -656,4 +661,37 @@ impl Snapshot {
                     .map(Resident::Cushion),
             )
     }
+}
+
+#[test]
+fn gravity_flag_survives_java_and_native_actor_roundtrips() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut uuid = [0; 16];
+    uuid[6] = 0x40;
+    uuid[8] = 0x80;
+    for kind in ["minecraft:tnt", "minecraft:falling_block"] {
+        let mut fields = EntityRecord::create(kind, uuid, EntityPose::default())?;
+        fields.insert("NoGravity", Tag::Byte(1));
+        if kind == "minecraft:falling_block" {
+            fields.insert("BlockState", BlockState::new("minecraft:sand").into_tag());
+        }
+        let resident = Resident::load(
+            &EntityRecord::read(&fields)?,
+            &fields,
+            &registry,
+            BuiltinDimension::Overworld,
+        )?;
+        let saved = resident.save()?;
+        if kind == "minecraft:tnt" {
+            let loaded = tnt::Primed::read_all(
+                Some(&one(saved)),
+                &mut HashSet::new(),
+                &mut || Ok(2),
+            )?;
+            assert!(loaded[0].no_gravity);
+        } else {
+            assert!(Falling::load(2, &saved)?.no_gravity);
+        }
+    }
+    Ok(())
 }

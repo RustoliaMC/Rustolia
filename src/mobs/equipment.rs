@@ -253,6 +253,7 @@ impl Mob {
         effective: f32,
         hard: bool,
         group: Option<bool>,
+        defer_drowned_shell: bool,
     ) {
         if let Some(pillager) = &mut self.pillager {
             pillager.leader = random.next_float() < 0.06;
@@ -287,7 +288,9 @@ impl Mob {
                 if f64::from(random.next_float()) > 0.9 {
                     self.gear.weapon = Some(if random.next_bounded(16) < 10 { 3 } else { 4 });
                 }
-                self.gear.shell = random.next_float() < 0.03;
+                if !defer_drowned_shell {
+                    self.gear.shell = random.next_float() < 0.03;
+                }
                 return;
             }
             if self.kind == Kind::ZombifiedPiglin {
@@ -934,7 +937,7 @@ fn spawn_equipment_scales_with_difficulty_and_round_trips() -> io::Result<()> {
         for seed in 0..2048 {
             let mut random = LegacyRandomSource::new(seed);
             let mut mob = Mob::new(1, kind, Default::default(), false)?;
-            mob.roll_gear(&mut random, 4., true, Some(false));
+            mob.roll_gear(&mut random, 4., true, Some(false), false);
             enchanting.finish(&registry, &mut mob, &mut random, 1., false);
             let enchanted = |i| {
                 mob.equipped_item(i)
@@ -960,7 +963,7 @@ fn spawn_equipment_scales_with_difficulty_and_round_trips() -> io::Result<()> {
         assert_eq!(found, [true; 3], "{kind:?}");
         let mut easy = Mob::new(1, kind, Default::default(), false)?;
         let mut rng = LegacyRandomSource::new(11);
-        easy.roll_gear(&mut rng, 1., false, Some(false));
+        easy.roll_gear(&mut rng, 1., false, Some(false), false);
         enchanting.finish(&registry, &mut easy, &mut rng, 0., false);
         assert!(!easy.can_pick_up && easy.plugin_equipment.is_none());
     }

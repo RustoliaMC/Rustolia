@@ -121,6 +121,8 @@ fn resident(entity: &Entity, piece: &Piece) -> Option<Compound> {
         "Age",
         "variant",
         "PersistenceRequired",
+        "Health",
+        "Motion",
     ] {
         if let Some(value) = fields.remove(key) {
             out.insert(key, value);
@@ -393,4 +395,29 @@ impl VillageStart<'_> {
             block_ticks: vec![],
         })
     }
+}
+
+#[test]
+fn outpost_cage_resident_requests_keep_template_health_and_motion() -> io::Result<()> {
+    use crate::assets_path::resolve;
+    let registry = RegistrySnapshot::load(resolve(crate::registry::VANILLA_SNAPSHOT))?;
+    let catalog = OutpostCatalog::load(resolve(VANILLA_OUTPOSTS), &registry)?;
+    let cage = &catalog.0.shapes["minecraft:pillager_outpost/feature_cage_with_allays"];
+    assert_eq!(cage.entities.len(), 2);
+    let piece = Piece {
+        element: 0,
+        turn: 1,
+        origin: [32, 64, 48],
+        bb: [0; 6],
+        ground: 0,
+        junctions: Vec::new(),
+        anchors: Vec::new(),
+    };
+    for allay in &cage.entities {
+        let fields = resident(allay, &piece).expect("allay spawn");
+        assert_eq!(fields.get("Health"), Some(&Tag::Float(10_f32.to_bits())));
+        assert!(matches!(fields.get("Motion"), Some(Tag::List(_))));
+        assert_eq!(fields.get("Motion"), allay.tag.get("Motion"));
+    }
+    Ok(())
 }

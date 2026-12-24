@@ -5,9 +5,26 @@ mod bastion;
 mod igloo;
 mod template;
 use super::*;
+use crate::level::BuiltinDimension;
 use crate::mobs::{SpawnOrigin, Villager};
 use crate::nbt::{Compound, Tag};
-use crate::random::{PositionalRandomFactory, RandomSource, XoroshiroRandomSource};
+use crate::random::{
+    LegacyRandomSource, PositionalRandomFactory, RandomSource, XoroshiroRandomSource,
+};
+
+const REGION_RANDOM: &str = "minecraft:worldgen_region_random";
+
+fn region_random<R: RandomSource<Fork = R>>(mut source: R, cell: ChunkPos) -> R {
+    source
+        .fork_positional()
+        .from_hash_of(REGION_RANDOM)
+        .fork_positional()
+        .at(cell.x << 4, 0, cell.z << 4)
+}
+
+pub(super) fn overworld_region_random(seed: i64, cell: ChunkPos) -> XoroshiroRandomSource {
+    region_random(XoroshiroRandomSource::new(seed), cell)
+}
 
 fn string(data: &Compound, key: &str) -> io::Result<String> {
     match data.get(key) {
@@ -26,12 +43,22 @@ fn position(data: &Compound) -> io::Result<EntityPose> {
     else {
         return Err(invalid("invalid village resident position"));
     };
-    let pose = EntityPose {
+    let motion = match data.get("Motion") {
+        None => [0.; 3],
+        Some(Tag::List(values)) => match values.as_slice() {
+            [Tag::Double(x), Tag::Double(y), Tag::Double(z)] => [*x, *y, *z].map(f64::from_bits),
+            _ => return Err(invalid("invalid resident motion")),
+        },
+        _ => return Err(invalid("invalid resident motion")),
+    };
+    let mut pose = EntityPose {
+        motion,
         pos: [*x, *y, *z].map(f64::from_bits),
         rotation: [*yaw, *pitch].map(f32::from_bits),
         ..Default::default()
     };
     pose.validate()?;
+    pose.motion = pose.loaded_motion();
     if !game::allowed(pose.pos) {
         return Err(invalid("village resident outside play area"));
     }
@@ -46,16 +73,17 @@ impl Simulation {
         requests: Vec<&Compound>,
         out: &mut Vec<Mob>,
         batch: &mut Population,
+        random: &mut XoroshiroRandomSource,
     ) -> io::Result<()> {
         let generator = save
             .generator()
             .ok_or_else(|| invalid("template outside generated terrain"))?;
         let cell = chunk.pos();
-        let mut random = XoroshiroRandomSource::new(generator.seed())
-            .fork_positional()
-            .from_hash_of("minecraft:worldgen_region_random")
-            .fork_positional()
-            .at(cell.x << 4, 0, cell.z << 4);
+        let mut legacy = matches!(
+            generator.dimension(),
+            BuiltinDimension::Nether | BuiltinDimension::End
+        )
+        .then(|| region_random(LegacyRandomSource::new(generator.seed()), cell));
         for request in requests {
             let (fields, placed_pose) = if request.get("entity").is_some() {
                 let (fields, pose) = template::read(chunk, request)?;
@@ -146,18 +174,20 @@ impl Simulation {
                 };
             let mut mob = self.spawn_at(kind, pose, persistent)?;
             mob.spawn_origin = Some(SpawnOrigin::ChunkGen);
+            template::load(&mut mob, fields)?;
             mob.age = match fields.get("Age") {
                 None => 0,
                 Some(&Tag::Int(age)) if (-24000..=6000).contains(&age) => age,
                 _ => return Err(invalid("invalid village resident age")),
             };
-            if nested {
-                template::load(&mut mob, fields)?;
-                if matches!(kind, Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin) {
-                    bastion::finalize(&mut mob, fields, &mut random)?;
-                    out.push(mob);
-                    continue;
+            if nested && matches!(kind, Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin) {
+                if let Some(legacy) = &mut legacy {
+                    bastion::finalize(&mut mob, fields, legacy)?;
+                } else {
+                    bastion::finalize(&mut mob, fields, random)?;
                 }
+                out.push(mob);
+                continue;
             }
             let point = pose.pos.map(|v| v.floor() as i32);
             let biome = || -> io::Result<String> {
@@ -196,19 +226,19 @@ impl Simulation {
                     _ => return Err(invalid("invalid template VillagerData")),
                 },
                 Kind::IronGolem | Kind::Allay => {}
-                Kind::Cat => mob.cat.initialize(&mut random, self.clock.moon().1 >= 0.9),
+                Kind::Cat => mob.cat.initialize(random, self.clock.moon().1 >= 0.9),
                 Kind::Camel => {
                     // Camel.finalizeSpawn resets the template pose to a
                     // completed stand at the current level time.
                     mob.camel.last_pose_tick = self.clock.game_time().saturating_sub(53).max(0);
                 }
                 Kind::Horse => {
-                    mob.roll_horse(&mut random, None);
+                    mob.roll_horse(random, None);
                 }
-                Kind::Sheep => self.wild_variant(&mut mob, &biome()?, &mut random)?,
+                Kind::Sheep => self.wild_variant(&mut mob, &biome()?, random)?,
                 Kind::Chicken | Kind::Cow | Kind::Pig => {
                     if kind == Kind::Chicken {
-                        self.wild_variant(&mut mob, &biome()?, &mut random)?
+                        self.wild_variant(&mut mob, &biome()?, random)?
                     }
                     random.next_bounded(1);
                     random.next_bounded(if kind == Kind::Pig { 3 } else { 2 });
@@ -222,7 +252,7 @@ impl Simulation {
                 // data. Its own age and equipment rolls replace Mob's base
                 // finalization, with no group data for a template entity.
                 mob.age = 0;
-                self.equip(&mut mob, &mut random, None);
+                self.equip(&mut mob, random, None);
             } else {
                 random.triangle(0., 0.11485000000000001);
                 random.next_float();
@@ -231,4 +261,39 @@ impl Simulation {
         }
         Ok(())
     }
+}
+
+#[test]
+fn outpost_allay_initial_health_and_motion_roundtrip() -> io::Result<()> {
+    for motion in [[-0.009659_f64, -0.078921, 0.], [0.021524, -0.043366, 0.006985]] {
+        let mut request = Compound::new();
+        request.insert("Pos", Tag::List(vec![Tag::Double(40.5_f64.to_bits()); 3]));
+        request.insert("Rotation", Tag::List(vec![Tag::Float(0); 2]));
+        request.insert("Health", Tag::Float(10_f32.to_bits()));
+        request.insert("Motion", Tag::List(motion.map(|v| Tag::Double(v.to_bits())).to_vec()));
+        let mut allay = Mob::new(1, Kind::Allay, position(&request)?, true)?;
+        template::load(&mut allay, &request)?;
+        assert_eq!((allay.health, allay.pose.motion), (10., motion));
+        let loaded = Mob::load(2, &allay.save())?;
+        assert_eq!((loaded.health, loaded.pose.motion), (10., motion));
+    }
+    Ok(())
+}
+
+#[test]
+fn bastion_region_random_finalizes_hoglin_and_piglin_in_order() -> io::Result<()> {
+    let cell = ChunkPos::new(0, 0);
+    let mut random = region_random(LegacyRandomSource::new(169), cell);
+    assert_eq!(random.clone().next_float(), 0.11570418);
+    let tag = Compound::new();
+    let mut hoglin = Mob::new(1, Kind::Hoglin, Default::default(), true)?;
+    bastion::finalize(&mut hoglin, &tag, &mut random)?;
+    assert_eq!(hoglin.age, -24000);
+    assert!(!hoglin.gear.left);
+    let mut piglin = Mob::new(2, Kind::Piglin, Default::default(), true)?;
+    bastion::finalize(&mut piglin, &tag, &mut random)?;
+    assert_eq!(piglin.nether.as_ref().unwrap().hunted, 1248);
+    assert_eq!(piglin.equipped_item(5).unwrap().id, "minecraft:golden_helmet");
+    assert!(piglin.gear.left);
+    Ok(())
 }

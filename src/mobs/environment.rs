@@ -360,16 +360,34 @@ impl Mob {
         }
     }
 
-    /// Strider.tick checks the inside and supporting cells against
-    /// #strider_warm_blocks (lava) and the last fluid sample before travel.
+    #[cfg(test)]
     pub(crate) fn strider_temperature(
         &mut self,
         registry: &RegistrySnapshot,
         block: &dyn Fn(i32, i32, i32) -> Option<u32>,
         approve: impl FnOnce(&Self, bool) -> bool,
     ) {
+        self.strider_temperature_on(registry, block, None, approve);
+    }
+
+    /// Strider.tick checks the inside and supporting cells, the last fluid
+    /// sample and the temperature of a strider vehicle before travel.
+    pub(crate) fn strider_temperature_on(
+        &mut self,
+        registry: &RegistrySnapshot,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        vehicle: Option<&Self>,
+        approve: impl FnOnce(&Self, bool) -> bool,
+    ) {
+        let warm_vehicle = vehicle.is_some_and(|mount| {
+            mount.kind == Kind::Strider
+                && !mount.brain.cold
+                && mount.health > 0.
+                && self.brain.mob_mount == Some(mount.id)
+                && mount.mob_passenger() == Some(self.id)
+        });
         let [x, y, z] = self.pose.pos;
-        let cold = !self.brain.in_lava
+        let cold = !warm_vehicle && !self.brain.in_lava
             && ![y, y - f64::from(0.2f32)].into_iter().any(|h| {
                 block(x.floor() as i32, h.floor() as i32, z.floor() as i32)
                     .and_then(|id| registry.block_state(id))
@@ -1015,5 +1033,22 @@ fn mob_travel_slides_against_honey_after_drag_and_clears_the_fall() -> io::Resul
     assert_eq!(mob.fall_distance, 0.);
     let state = registry.block_state(honey).unwrap();
     assert_eq!(BlockState::landing(13., Some(state)).damage(3.), 2.);
+    Ok(())
+}
+
+#[test]
+fn strider_jockey_inherits_warmth_from_its_vehicle() -> std::io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut mount = Mob::new(1, Kind::Strider, Default::default(), false)?;
+    let mut rider = Mob::new(2, Kind::Strider, Default::default(), false)?;
+    rider.age = -24000;
+    assert!(mount.mount_command(&mut rider));
+    rider.brain.cold = true;
+    let dry = |_, _, _| registry.default_block_state("minecraft:air");
+    rider.strider_temperature_on(&registry, &dry, Some(&mount), |_, cold| !cold);
+    assert!(!rider.brain.cold);
+    mount.brain.cold = true;
+    rider.strider_temperature_on(&registry, &dry, Some(&mount), |_, cold| cold);
+    assert!(rider.brain.cold);
     Ok(())
 }
