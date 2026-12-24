@@ -19,14 +19,105 @@ pub(in crate::play) struct Runtime {
     scheduler: Mutex<Scheduler>,
     debug: Mutex<Option<Sample>>,
     perf: Mutex<Option<Perf>>,
-    profiles: Mutex<BTreeMap<[u8; 16], CachedProfile>>,
+    profiles: Mutex<ProfileCache>,
     stop: AtomicBool,
+}
+
+#[derive(Default)]
+struct ProfileCache {
+    entries: BTreeMap<[u8; 16], CachedProfile>,
+    file: Option<std::path::PathBuf>,
+    access: u64,
+    dirty: bool,
+}
+
+const PROFILE_CACHE_LIMIT: usize = 1000;
+
+fn profile_time() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn profile_expiry(now: i64) -> i64 {
+    use crate::civil_time::{civil_from_days, days_from_civil};
+    let (year, month, day) = civil_from_days(now.div_euclid(86_400));
+    let next = days_from_civil(year + i64::from(month == 12), month % 12 + 1, 1);
+    let after = days_from_civil(year + i64::from(month >= 11), (month + 1) % 12 + 1, 1);
+    (next + day.min(after - next) - 1) * 86_400 + now.rem_euclid(86_400)
+}
+
+impl ProfileCache {
+    fn prune(&mut self, now: i64) {
+        let count = self.entries.len();
+        self.entries.retain(|_, entry| entry.expires_at > now);
+        self.dirty |= self.entries.len() != count;
+    }
+
+    fn insert(&mut self, profile: Profile, observed: bool, expires_at: i64) {
+        self.dirty = true;
+        self.entries.retain(|id, previous| {
+            *id == profile.id || !previous.profile.name.eq_ignore_ascii_case(&profile.name)
+        });
+        self.access += 1;
+        self.entries.insert(profile.id, CachedProfile {
+            profile, observed, expires_at, access: self.access,
+        });
+        if self.entries.len() > PROFILE_CACHE_LIMIT {
+            let oldest = self.entries.iter().min_by_key(|(_, entry)| entry.access)
+                .map(|(id, _)| *id).unwrap();
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn lookup(&mut self, query: &ProfileQuery, verified: bool) -> Option<Profile> {
+        self.prune(profile_time());
+        let entry = match query {
+            ProfileQuery::Name(query) => self.entries.values_mut().find(|entry| {
+                entry.profile.name.eq_ignore_ascii_case(query)
+                    && (!verified || entry.observed || entry.profile.id[6] >> 4 != 3)
+            }),
+            ProfileQuery::Id(id) => self.entries.get_mut(id),
+            ProfileQuery::Entity(_) => None,
+        }?;
+        self.access += 1;
+        entry.access = self.access;
+        self.dirty = true;
+        Some(entry.profile.clone())
+    }
+
+    fn save(&mut self) -> io::Result<()> {
+        use crate::civil_time::civil_from_days;
+        use crate::server_services::players::NameAndId;
+        let Some(path) = self.file.as_ref().filter(|_| self.dirty) else { return Ok(()); };
+        let mut entries: Vec<_> = self.entries.values().collect();
+        entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.access));
+        let rows: Vec<_> = entries.into_iter().map(|entry| {
+            let mut row = serde_json::Map::new();
+            NameAndId { id: entry.profile.id, name: entry.profile.name.clone() }
+                .append_to(&mut row);
+            let expiry = entry.expires_at;
+            let (y, m, d) = civil_from_days(expiry.div_euclid(86_400));
+            let seconds = expiry.rem_euclid(86_400);
+            let (h, min, sec) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+            row.insert("expiresOn".into(), format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{sec:02} +0000").into());
+            row
+        }).collect();
+        let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| std::path::Path::new(".")))?;
+        serde_json::to_writer(temporary.as_file_mut(), &rows)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(path)?;
+        self.dirty = false;
+        Ok(())
+    }
 }
 
 struct CachedProfile {
     profile: Profile,
     observed: bool,
-    expires_at: Option<i64>,
+    expires_at: i64,
+    access: u64,
 }
 
 #[derive(Default)]
@@ -201,58 +292,35 @@ impl Runtime {
     }
 
     pub(in crate::play) fn remember(&self, profile: &Profile) {
-        self.cache_profile(profile.clone(), true, None);
+        let now = profile_time();
+        let mut cache = self.profiles.lock().unwrap();
+        cache.prune(now);
+        cache.insert(profile.clone(), true, profile_expiry(now));
+        if let Err(error) = cache.save() {
+            eprintln!("Could not save user cache: {error}");
+        }
     }
 
-    fn cache_profile(&self, profile: Profile, observed: bool, expires_at: Option<i64>) {
-        let mut profiles = self.profiles.lock().unwrap();
-        profiles.retain(|id, previous| {
-            *id == profile.id || !previous.profile.name.eq_ignore_ascii_case(&profile.name)
-        });
-        profiles.insert(
-            profile.id,
-            CachedProfile {
-                profile,
-                observed,
-                expires_at,
-            },
-        );
+    pub(in crate::play) fn save_profiles(&self) -> io::Result<()> {
+        let mut cache = self.profiles.lock().unwrap();
+        cache.prune(profile_time());
+        cache.save()
     }
 
     fn profile(&self, query: &ProfileQuery) -> Option<Profile> {
-        let profiles = self.profiles.lock().unwrap();
-        match query {
-            ProfileQuery::Name(query) => profiles
-                .values()
-                .find(|cached| cached.profile.name.eq_ignore_ascii_case(query)),
-            ProfileQuery::Id(id) => profiles.get(id),
-            ProfileQuery::Entity(_) => None,
-        }
-        .map(|cached| cached.profile.clone())
+        self.profiles.lock().unwrap().lookup(query, false)
     }
 
     pub(in crate::play) fn cached_verified_profile(&self, name: &str) -> Option<Profile> {
-        // A shared usercache.json can contain offline-mode UUIDs. Only a
-        // login observed by this server can vouch for a version 3 UUID.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs() as i64;
-        self.profiles
-            .lock()
-            .unwrap()
-            .values()
-            .find(|cached| {
-                cached.profile.name.eq_ignore_ascii_case(name)
-                    && (cached.observed || cached.profile.id[6] >> 4 != 3)
-                    && cached.expires_at.is_none_or(|expiry| expiry > now)
-            })
-            .map(|cached| cached.profile.clone())
+        // Only a login observed by this process can vouch for a version 3 UUID.
+        self.profiles.lock().unwrap().lookup(&ProfileQuery::Name(name.into()), true)
     }
 
     pub(in crate::play) fn load_profiles(&self, cache_file: &std::path::Path) {
         use crate::server_services::players::NameAndId;
         use serde_json::Value;
+        let mut cache = self.profiles.lock().unwrap();
+        cache.file = Some(cache_file.to_owned());
         let Ok(file) = std::fs::File::open(cache_file) else {
             return;
         };
@@ -267,14 +335,22 @@ impl Runtime {
         ) else {
             return;
         };
+        let now = profile_time();
+        let mut dirty = rows.len() > PROFILE_CACHE_LIMIT;
         for row in rows.iter().rev() {
             let Some(entry) = NameAndId::from_json(row) else {
                 continue;
             };
-            let expires_at = row
-                .get("expiresOn")
-                .map(|_| NameAndId::cache_expiry(row).unwrap_or(i64::MIN));
-            self.cache_profile(
+            let expires_at = if row.contains_key("expiresOn") {
+                NameAndId::cache_expiry(row).unwrap_or(i64::MIN)
+            } else {
+                profile_expiry(now)
+            };
+            if expires_at <= now {
+                dirty = true;
+                continue;
+            }
+            cache.insert(
                 Profile {
                     id: entry.id,
                     name: entry.name,
@@ -284,6 +360,7 @@ impl Runtime {
                 expires_at,
             );
         }
+        cache.dirty = dirty;
     }
 
     fn take_finished_perf(&self, now: Instant) -> Option<Perf> {
@@ -374,9 +451,14 @@ fn profile_reply(query: &ProfileQuery, profile: Option<Profile>) -> team::Reply 
             ),
         );
     }
+    let output = format!("{} ({uuid})", profile.name);
+    profile_result(kind, input, Tag::Compound(data), output)
+}
+
+fn profile_result(kind: &str, input: String, data: Tag, output: String) -> team::Reply {
     let mut copy = Compound::new();
     copy.insert("action", Tag::String("copy_to_clipboard".into()));
-    let encoded = match crate::nbt::snbt::pretty(&Tag::Compound(data)) {
+    let encoded = match crate::nbt::snbt::pretty(&data) {
         Ok(encoded) => encoded,
         Err(error) => {
             return team::argument_error(
@@ -387,7 +469,6 @@ fn profile_reply(query: &ProfileQuery, profile: Option<Profile>) -> team::Reply 
         }
     };
     copy.insert("value", Tag::String(encoded.into()));
-    let output = format!("{} ({uuid})", profile.name);
     let mut component = Compound::new();
     component.insert("text", Tag::String(output.clone().into()));
     component.insert("click_event", Tag::Compound(copy));
@@ -416,6 +497,213 @@ fn dialog_packet(dialog: &str, registry: &RegistrySnapshot) -> io::Result<Vec<u8
         ))
     };
     holder.write_network(registry).map_err(io::Error::other)
+}
+
+pub(in crate::play) fn deliver_dialog(
+    dialog: Dialog,
+    registry: &RegistrySnapshot,
+    roster: &Roster,
+    select: impl FnOnce(&crate::commands::data::Selector) -> Vec<targets::Target>,
+) -> io::Result<team::Reply> {
+    let (selector, packet, body, action) = match dialog {
+        Dialog::Show(selector, dialog) => match dialog_packet(&dialog, registry) {
+            Ok(body) => (selector, SHOW_DIALOG, body, "show"),
+            Err(error) => return Ok(team::failure(error.to_string())),
+        },
+        Dialog::Clear(selector) => (selector, CLEAR_DIALOG, Vec::new(), "clear"),
+    };
+    let body: Arc<[u8]> = body.into();
+    let recipients: Vec<_> = select(&selector.0).into_iter().filter_map(|target| {
+        let name = target.player?;
+        roster.command_target(&name)?
+            .try_send(mailbox::Request::Dialog(target.actor.uuid, packet, body.clone()))
+            .ok()?;
+        Some(name)
+    }).collect();
+    Ok(match recipients.as_slice() {
+        [] => mailbox::missing_player(),
+        [name] => team::translated(
+            &format!("commands.dialog.{action}.single"),
+            if action == "show" { "Opened dialog for %s" } else { "Cleared dialog for %s" },
+            [arg(name.clone())],
+        ),
+        _ => {
+            let mut reply = team::translated(
+                &format!("commands.dialog.{action}.multiple"),
+                if action == "show" { "Opened dialog for %s players" } else { "Cleared dialog for %s players" },
+                [arg(recipients.len().to_string())],
+            );
+            reply.value = recipients.len() as i32;
+            reply
+        }
+    })
+}
+
+fn cached_profile_reply(
+    runtime: &Runtime,
+    query: &ProfileQuery,
+    source: &super::execute::Source,
+    environment: super::execute::Environment<'_>,
+) -> Option<team::Reply> {
+    let ProfileQuery::Entity(selector) = query else {
+        return runtime
+            .profile(query)
+            .map(|profile| profile_reply(query, Some(profile)));
+    };
+    let target = source.select_arg_in(environment, &selector.0, false).into_iter().next();
+    let reply = target.and_then(|target| match target.actor.kind {
+        "minecraft:player" => runtime
+            .profile(&ProfileQuery::Id(target.actor.uuid))
+            .map(|profile| profile_reply(query, Some(profile))),
+        "minecraft:mannequin" => {
+            let world = if environment.world.dimension() == target.dimension {
+                environment.world
+            } else {
+                &environment.worlds?.get(target.dimension)?.world
+            };
+            let data = world.selector_data(target.actor).ok()?;
+            let empty = Tag::Compound(Compound::new());
+            avatar_profile_reply(data.get("profile").unwrap_or(&empty))
+        }
+        _ => None,
+    });
+    Some(reply.unwrap_or_else(|| profile_reply(query, None)))
+}
+
+fn avatar_profile_reply(tag: &Tag) -> Option<team::Reply> {
+    use crate::player_data::Item;
+    let data = Item::head_component(Item::PROFILE, tag)?;
+    let Tag::Compound(fields) = &data else { return None; };
+    let output = match fields.get("name") {
+        Some(Tag::String(name)) => name.to_string_lossy(),
+        _ => "Mannequin".into(),
+    };
+    Some(profile_result("entity", "selected entity".into(), data, output))
+}
+
+pub(in crate::play) fn fetch_profile(
+    runtime: &Arc<Runtime>,
+    query: ProfileQuery,
+    source: &super::execute::Source,
+    environment: super::execute::Environment<'_>,
+) -> team::Reply {
+    if let Some(reply) = cached_profile_reply(runtime, &query, source, environment) {
+        return reply;
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    match request_profile(runtime.clone(), query, move |reply| { let _ = sender.send(reply); }) {
+        Ok(()) => receiver.recv().unwrap_or_else(|_| team::failure("Profile lookup was interrupted")),
+        Err(error) => team::failure(error.to_string()),
+    }
+}
+
+fn request_profile(
+    runtime: Arc<Runtime>,
+    query: ProfileQuery,
+    complete: impl FnOnce(team::Reply) + Send + 'static,
+) -> io::Result<()> {
+    use std::sync::atomic::AtomicUsize;
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    struct Permit;
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let active = ACTIVE.fetch_add(1, Ordering::Relaxed);
+    let permit = Permit;
+    if active >= 8 {
+        return Err(io::Error::other("Too many profile lookups in progress"));
+    }
+    std::thread::Builder::new().name("profile-lookup".into()).spawn(move || {
+        let _permit = permit;
+        let reply = match resolve_profile_online(&query) {
+            Ok(profile) => {
+                if let Some(profile) = &profile {
+                    let now = profile_time();
+                    let mut cache = runtime.profiles.lock().unwrap();
+                    cache.prune(now);
+                    if !cache.entries.get(&profile.id).is_some_and(|entry| entry.observed) {
+                        cache.insert(profile.clone(), false, profile_expiry(now));
+                    }
+                }
+                profile_reply(&query, profile)
+            }
+            Err(error) => team::failure(error.to_string()),
+        };
+        complete(reply);
+    })?;
+    Ok(())
+}
+
+fn resolve_profile_online(query: &ProfileQuery) -> io::Result<Option<Profile>> {
+    #[derive(serde::Deserialize)]
+    struct PublicProfile {
+        id: String,
+        name: String,
+        #[serde(default)]
+        properties: Vec<crate::protocol::online::ProfileProperty>,
+    }
+
+    fn read(url: &str) -> io::Result<Option<PublicProfile>> {
+        use ureq::http::StatusCode;
+        use ureq::tls::RootCerts;
+        static CLIENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+            ureq::Agent::config_builder()
+                .tls_config(crate::crypto::http_tls(RootCerts::WebPki))
+                .https_only(true)
+                .proxy(None)
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
+                .new_agent()
+        });
+        let unavailable = || io::Error::other("Minecraft profile service unavailable");
+        let mut response = CLIENT.get(url).call().map_err(|_| unavailable())?;
+        match response.status() {
+            StatusCode::NO_CONTENT | StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::OK => {
+                let bytes = response.body_mut().with_config().limit(256 * 1024).read_to_vec()
+                    .map_err(|_| unavailable())?;
+                serde_json::from_slice(&bytes).map(Some)
+                    .map_err(|_| io::Error::other("Invalid Minecraft profile response"))
+            }
+            _ => Err(io::Error::other("Minecraft profile service unavailable")),
+        }
+    }
+
+    fn id(raw: &str) -> Option<[u8; 16]> {
+        if raw.len() != 32 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(u128::from_str_radix(raw, 16).ok()?.to_be_bytes())
+    }
+
+    let invalid = || io::Error::other("Invalid Minecraft profile response");
+    let requested = match query {
+        ProfileQuery::Name(name) if (1..=16).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+        {
+            let Some(profile) = read(&format!(
+                "https://api.minecraftservices.com/minecraft/profile/lookup/name/{name}"
+            ))? else { return Ok(None); };
+            if !profile.name.eq_ignore_ascii_case(name) {
+                return Err(invalid());
+            }
+            id(&profile.id).ok_or_else(invalid)?
+        }
+        ProfileQuery::Id(id) => *id,
+        _ => return Ok(None),
+    };
+    let uuid = u128::from_be_bytes(requested);
+    let Some(profile) = read(&format!(
+        "https://sessionserver.mojang.com/session/minecraft/profile/{uuid:032x}?unsigned=false"
+    ))? else { return Ok(None); };
+    if id(&profile.id) != Some(requested) {
+        return Err(invalid());
+    }
+    Ok(Some(Profile { id: requested, name: profile.name, properties: profile.properties }))
 }
 
 impl Player {
@@ -520,83 +808,26 @@ impl Player {
                 }
             }
             Command::Dialog(dialog) => {
-                let (selector, packet, body, action) = match dialog {
-                    Dialog::Show(selector, dialog) => {
-                        match dialog_packet(&dialog, session.registry) {
-                            Ok(body) => (selector, SHOW_DIALOG, body, "show"),
-                            Err(error) => {
-                                return session.command_reply(team::failure(error.to_string()));
-                            }
-                        }
-                    }
-                    Dialog::Clear(selector) => (selector, CLEAR_DIALOG, Vec::new(), "clear"),
-                };
-                let roster = &session.slot.roster;
-                let body: Arc<[u8]> = body.into();
-                let mut recipients = Vec::new();
-                for target in source.select_arg(session, &selector.0, true) {
-                    if let Some(name) = target.player {
-                        if target.actor.id == session.slot.id {
-                            session.conn.send(packet, &body)?;
-                            recipients.push(name);
-                        } else if let Some(queue) = roster.command_target(&name)
-                            && queue
-                                .try_send(mailbox::Request::Dialog(
-                                    target.actor.uuid,
-                                    packet,
-                                    body.clone(),
-                                ))
-                                .is_ok()
-                        {
-                            recipients.push(name);
-                        }
-                    }
-                }
-                match recipients.as_slice() {
-                    [] => mailbox::missing_player(),
-                    [name] => team::translated(
-                        &format!("commands.dialog.{action}.single"),
-                        if action == "show" {
-                            "Opened dialog for %s"
-                        } else {
-                            "Cleared dialog for %s"
-                        },
-                        [arg(name.clone())],
-                    ),
-                    _ => {
-                        let mut reply = team::translated(
-                            &format!("commands.dialog.{action}.multiple"),
-                            if action == "show" {
-                                "Opened dialog for %s players"
-                            } else {
-                                "Cleared dialog for %s players"
-                            },
-                            [arg(recipients.len().to_string())],
-                        );
-                        reply.value = recipients.len() as i32;
-                        reply
-                    }
-                }
+                deliver_dialog(dialog, session.registry, &session.slot.roster, |selector| {
+                    source.select_arg_in((&*session).into(), selector, true)
+                })?
             }
             Command::FetchProfile(query) => {
-                let profile = match &query {
-                    ProfileQuery::Entity(selector) => session.worlds.and_then(|worlds| {
-                        targets::select(
-                            worlds,
-                            session.world,
-                            &session.slot.roster,
-                            Some(session.slot.id),
-                            self.pose.pos,
-                            &selector.0,
-                        )
-                        .into_iter()
-                        .next()
-                        .filter(|target| target.player.is_some())
-                        .and_then(|target| runtime.profile(&ProfileQuery::Id(target.actor.uuid)))
-                    }),
-                    _ => runtime.profile(&query),
-                };
-                profile_reply(&query, profile)
+                if let Some(reply) = cached_profile_reply(runtime, &query, source, (&*session).into()) {
+                    reply
+                } else if let (Some(runtime), Some(destination)) = (
+                    session.slot.roster.command_profiles.get(),
+                    session.slot.roster.command_target(&session.slot.name),
+                ) {
+                    match request_profile(runtime.clone(), query, move |reply| {
+                        let _ = destination.try_send(mailbox::Request::CommandFeedback(reply));
+                    }) {
+                        Ok(()) => return Ok(()),
+                        Err(error) => team::failure(error.to_string()),
+                    }
+                } else {
+                    team::failure("Profile lookup is unavailable")
+                }
             }
             Command::Test(test) => test_reply(test),
             _ => unreachable!("non-vanilla command routed to vanilla handler"),
@@ -766,6 +997,32 @@ mod tests {
             properties: vec![],
         });
         assert!(!profile_reply(&id, runtime.profile(&id)).failed);
+        Ok(())
+    }
+
+    #[test]
+    fn fetchprofile_handles_partial_avatar_profiles() -> io::Result<()> {
+        let reply = avatar_profile_reply(&Tag::String("Avatar".into())).unwrap();
+        assert_eq!(reply.console()?, "Profile for selected entity: Avatar");
+        let reply = avatar_profile_reply(&Tag::Compound(Compound::new())).unwrap();
+        assert_eq!(reply.console()?, "Profile for selected entity: Mannequin");
+        Ok(())
+    }
+
+    #[test]
+    fn profile_cache_prunes_expired_entries_and_persists_refreshed_joins() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("usercache.json");
+        std::fs::write(&file, r#"[{"name":"Expired","uuid":"01010101-0101-0101-0101-010101010101","expiresOn":"2000-01-01 00:00:00 +0000"}]"#)?;
+        let runtime = Runtime::default();
+        runtime.load_profiles(&file);
+        assert!(runtime.profile(&ProfileQuery::Id([1; 16])).is_none());
+        assert!(runtime.profile(&ProfileQuery::Name("expired".into())).is_none());
+        runtime.remember(&Profile { id: [1; 16], name: "Current".into(), properties: Vec::new() });
+        let reopened = Runtime::default();
+        reopened.load_profiles(&file);
+        assert_eq!(reopened.profile(&ProfileQuery::Id([1; 16])).unwrap().name, "Current");
+        assert!(reopened.profile(&ProfileQuery::Name("expired".into())).is_none());
         Ok(())
     }
 

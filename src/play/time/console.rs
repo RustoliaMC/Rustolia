@@ -482,6 +482,7 @@ impl ConsoleSource<'_> {
             CommandKind::Perf,
             CommandKind::Ride,
             CommandKind::Test,
+            CommandKind::Help,
         ]);
         let level = self.cart.as_ref().map(|_| {
             let permissions = self.world.command_block_permissions;
@@ -601,6 +602,9 @@ impl ConsoleSource<'_> {
             source.block && !run.is_nested() && command.broadcasts_admin_success()
         });
         let result = match command {
+            Command::Help => Ok(commands.usage().join("\n")),
+            Command::ContextualHelp(path) => commands.contextual_usage(&path)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown command")),
             Command::Return(action) => {
                 queue.returning(action, redirected, run);
                 Ok(String::new())
@@ -617,9 +621,16 @@ impl ConsoleSource<'_> {
                     .schedule(&primary.function_library(), request)
                     .console_result(&mut run.result)
             }
-            command @ (Command::Dialog(_)
-            | Command::FetchProfile(_)
-            | Command::Debug(_)
+            Command::Dialog(dialog) => crate::play::game::command::vanilla::deliver_dialog(
+                dialog, registry, self.roster,
+                |selector| source.select_arg_in(environment, selector, true),
+            )?.console_result(&mut run.result),
+            Command::FetchProfile(query) => {
+                let runtime = self.worlds.primary().schedule_runtime()
+                    .ok_or_else(|| io::Error::other("Server command runtime is unavailable"))?;
+                crate::play::game::command::vanilla::fetch_profile(runtime, query, &source, environment).console_result(&mut run.result)
+            }
+            command @ (Command::Debug(_)
             | Command::Perf(_)
             | Command::Test(_)) => crate::play::game::command::console_server_command(command),
             Command::GameMode(_) => Err(io::Error::new(
@@ -1336,6 +1347,53 @@ mod tests {
             server.command_storage("demo:clock")?.get("ticks"),
             Some(&crate::nbt::Tag::Int(5))
         );
+        server.shutdown()
+    }
+
+    #[test]
+    fn console_dialog_and_fetchprofile_reach_server_runtime() -> io::Result<()> {
+        use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir()?;
+        let server = LocalServer::start(
+            root.path(),
+            0,
+            Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?),
+        )?;
+        server.world.schedule_runtime().unwrap().remember(&crate::play::Profile {
+            id: [1; 16],
+            name: "ExamplePlayer".into(),
+            properties: Vec::new(),
+        });
+        assert!(server.world_command("fetchprofile name exampleplayer")?.contains("ExamplePlayer"));
+        assert_eq!(
+            server.world_command("dialog clear @a").unwrap_err().to_string(),
+            "No player was found",
+        );
+        server.shutdown()
+    }
+
+    #[test]
+    fn execute_stopwatch_uses_elapsed_seconds_for_if_and_unless() -> io::Result<()> {
+        use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir()?;
+        let server = LocalServer::start(
+            root.path(),
+            0,
+            Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?),
+        )?;
+        let run = |command| server.world_command(command);
+        run("stopwatch create demo:timer")?;
+        run("execute if stopwatch demo:timer 0..")?;
+        assert!(!run(
+            "minecraft:execute unless stopwatch demo:timer ..-1 run minecraft:time query gametime",
+        )?.is_empty());
+        assert!(run("execute if stopwatch demo:timer ..-1").is_err());
+        assert!(run("execute unless stopwatch demo:missing 0..").is_err());
+        assert!(run("execute if stopwatch demo:timer 2..1").is_err());
         server.shutdown()
     }
 

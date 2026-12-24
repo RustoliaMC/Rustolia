@@ -50,6 +50,18 @@ fn execute(watches: &mut Stopwatches, now: i64, action: &StopwatchCommand) -> Re
 }
 
 impl Time {
+    pub(in crate::play) fn stopwatch_matches(
+        &self,
+        id: &str,
+        min: Option<f64>,
+        max: Option<f64>,
+    ) -> Option<bool> {
+        let state = self.0.lock().unwrap();
+        let ms = state.stopwatches.elapsed_ms(id, state.now_ms())?;
+        let seconds = ms as f64 / 1000.0;
+        Some(min.is_none_or(|min| seconds >= min) && max.is_none_or(|max| seconds <= max))
+    }
+
     pub(in crate::play) fn stopwatch_snapshot(&self) -> Option<crate::stopwatches::Snapshot> {
         let state = self.0.lock().unwrap();
         state.stopwatches.snapshot(state.now_ms())

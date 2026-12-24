@@ -30,7 +30,16 @@ fn compare(registry: &RegistrySnapshot, trace: &str) {
                 } else if powered && pos == offset(AT, 0) {
                     source
                 } else if (2..6).any(|d| walls & (1 << d) != 0 && pos == offset(AT, d)) {
-                    wall
+                    if matches!(action, "place" | "shape") {
+                        wall
+                    } else {
+                        let side = (2..6).find(|&d| pos == offset(AT, d)).unwrap() ^ 1;
+                        if gate::connects(state, side) {
+                            change(registry, registry.block_state(wall).unwrap(), NAMES[side], "low")
+                        } else {
+                            wall
+                        }
+                    }
                 } else {
                     air
                 })

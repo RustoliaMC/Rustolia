@@ -250,6 +250,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn pickup_all_checks_anvil_level_cost_and_marks_the_take() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
+        let tables = Arc::new(Anvils::load(VANILLA_ANVIL, &registry)?);
+        let mut menu = Menu::anvil(3, tables)?;
+        menu.top[0] = Some(Item::new("stone", 1)?);
+        assert!(menu.rename("Marker", false, &registry)?);
+        let output = menu.top[2].clone().unwrap();
+        menu.cursor = Some(output.clone());
+        let mut inventory = std::array::from_fn(|_| None);
+        let mut xp = Experience::default();
+        let click = Click::new(3, 0, 3, 0, ContainerInput::PickupAll);
+        assert!(!menu.click_anvil(&mut inventory, &click, false, &registry, &mut xp)?.anvil_taken);
+        assert!(menu.top[0].is_some());
+        let cost = menu.anvil_cost().unwrap();
+        xp.level = cost;
+        assert!(menu.click_anvil(&mut inventory, &click, false, &registry, &mut xp)?.anvil_taken);
+        assert_eq!(xp.level, 0);
+        assert!(menu.top.iter().all(Option::is_none));
+        assert_eq!(menu.cursor.as_ref().unwrap().count, 2);
+        Ok(())
+    }
+
+    #[test]
     fn datapack_enchantments_merge_and_charge_at_the_anvil() -> io::Result<()> {
         let base = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
         let tables = Arc::new(Anvils::load(VANILLA_ANVIL, &base)?);

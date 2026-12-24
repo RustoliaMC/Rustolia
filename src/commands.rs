@@ -408,6 +408,7 @@ pub enum Command {
         origin: [i32; 3],
     },
     Help,
+    ContextualHelp(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -525,6 +526,7 @@ impl CommandSet {
     pub(crate) fn plugin_label(self, name: &str) -> bool {
         !name.is_empty()
             && name != "reload"
+            && !name.strip_prefix("minecraft:").is_some_and(|name| tree::ROOTS.contains(&name))
             && name.len() <= 128
             && (!tree::ROOTS.contains(&name)
                 || (name == "raid" && !self.contains(CommandKind::Raid)))
@@ -722,6 +724,10 @@ impl CommandSet {
         }
         let body = input.strip_prefix('/').unwrap_or(input);
         let (root, args) = body.split_once(' ').unwrap_or((body, ""));
+        let root = root
+            .strip_prefix("minecraft:")
+            .filter(|name| !name.contains(':'))
+            .unwrap_or(root);
         let limit = if root == "summon" {
             32_767
         } else {
@@ -834,6 +840,7 @@ impl CommandSet {
             }),
             CommandKind::Version if args.is_empty() => Ok(Command::Version),
             CommandKind::Help if args.is_empty() => Ok(Command::Help),
+            CommandKind::Help => Ok(Command::ContextualHelp(args.into())),
             CommandKind::List if args.is_empty() => Ok(Command::List),
             CommandKind::List if args == "uuids" => Ok(Command::ListUuids),
             CommandKind::Clone if !body.ends_with(' ') => CloneBlocks::parse(args, registry)?

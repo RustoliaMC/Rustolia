@@ -6,7 +6,6 @@ use crate::commands::{ScoreOperation, ScoreboardCommand as Command, TriggerActio
 use crate::nbt::{Compound, Tag};
 use crate::play::roster::BoardMember;
 use crate::region::ChunkPos;
-use crate::scheduler::TickWorld;
 use std::io;
 use team::{Arg, Reply, argument_error, count, failure, list, literal, string};
 use time::Time;
@@ -119,7 +118,6 @@ fn execute(
     command: &Command,
     target: &Holder,
     source: Option<&Holder>,
-    world: &TickWorld,
     function: bool,
 ) -> Result<Vec<Reply>, Reply> {
     use Command::*;
@@ -324,30 +322,25 @@ fn execute(
                 objective(&board, key, *op == ScoreOperation::Swap)?;
                 let source = source.expect("resolved operation source");
                 let other = source.name.as_str();
-                let reply = match &source.live {
-                    None => failure(format!("Holder source \"{other}\" must be an entity")),
-                    Some((member, chunk)) if !member.local(world, *chunk) => {
-                        failure("Cannot perform score operation cross-region")
-                    }
-                    Some((member, chunk)) => {
-                        source_guard = Some((&member.entity, *chunk));
-                        let left = board.score(who, name).unwrap_or_default();
-                        let right = board.score(other, key).unwrap_or_default();
-                        match op.apply(left, right) {
-                            Some(total) => success(
-                                "players.operation.success.single",
-                                "Set %s for %s to %s",
-                                [label(&obj), holder(), number(total)],
-                            )
-                            .with_value(total),
-                            None => failure("Cannot divide by zero"),
-                        }
-                    }
+                source_guard = source
+                    .live
+                    .as_ref()
+                    .map(|(member, chunk)| (&member.entity, *chunk));
+                let left = board.score(who, name).unwrap_or_default();
+                let right = board.score(other, key).unwrap_or_default();
+                let reply = match op.apply(left, right) {
+                    Some(total) => success(
+                        "players.operation.success.single",
+                        "Set %s for %s to %s",
+                        [label(&obj), holder(), number(total)],
+                    )
+                    .with_value(total),
+                    None => failure("Cannot divide by zero"),
                 };
                 (
                     BoardAction::Operation {
                         target: (who.into(), name.clone()),
-                        source: source_guard.map(|_| (other.into(), key.clone())),
+                        source: Some((other.into(), key.clone())),
                         operation: *op,
                     },
                     reply,
@@ -392,6 +385,10 @@ fn execute(
             return Err(failure(format!(
                 "Holder target \"{who}\" must be an entity"
             )));
+        } else if let Some((handle, chunk)) = source_guard {
+            handle
+                .while_attached(chunk, edit)
+                .ok_or_else(|| failure("Player moved or disconnected"))?
         } else {
             edit()
         };
@@ -436,13 +433,12 @@ fn run(
         Command::ListObjectives | Command::Add(..) | Command::Remove(_) | Command::Display(..)
     );
     let region = target.live.clone();
-    let apply = move |time: &Time, scheduler: &TickWorld| {
+    let apply = move |time: &Time| {
         execute(
             time,
             &command,
             &target,
             source.as_ref(),
-            scheduler,
             function,
         )
         .unwrap_or_else(|error| vec![error])
@@ -455,11 +451,10 @@ fn run(
         }
         let time = time.clone();
         return Ok(member
-            .on_owner(chunk, move |scheduler| apply(&time, scheduler))?
+            .on_owner(chunk, move |_| apply(&time))?
             .unwrap_or_else(|| vec![failure("Player moved or disconnected")]));
     }
-    let scheduler = world.live.clone();
-    let apply = move |time: &Time| Ok(apply(time, &scheduler));
+    let apply = move |time: &Time| Ok(apply(time));
     if global && !world.live.owns_global() {
         time.on_global(world, apply)
     } else {
@@ -674,12 +669,13 @@ fn scoreboard_console_rechecks_objectives_and_live_score_holders() -> io::Result
     };
     let mut cursor = time::ScoreCursor::default();
     assert!(time.scoreboard(&mut cursor).is_some());
+    assert_eq!(time.objectives().score("#fake", "wins"), None);
     assert_eq!(
-        run(operation(ScoreOperation::Add, "#fake"))
-            .unwrap_err()
-            .to_string(),
-        "Holder source \"#fake\" must be an entity"
+        run(operation(ScoreOperation::Add, "#fake"))?,
+        "Set [Wins] for Ada to 0"
     );
+    assert_eq!(time.objectives().score("#fake", "wins"), Some(0));
+    let _ = time.scoreboard(&mut cursor);
     assert_eq!(
         run(operation(ScoreOperation::Divide, "Ben"))
             .unwrap_err()
@@ -712,7 +708,7 @@ fn scoreboard_console_rechecks_objectives_and_live_score_holders() -> io::Result
     assert_eq!((a.owner.as_str(), a.value), ("Ada", 3));
     assert_eq!((b.owner.as_str(), b.value), ("Ben", -8));
     // Two active worlds at exactly the same chunk. A named write runs
-    // remotely against the shared board. A cross-world swap is invalid.
+    // remotely against the shared board, including both rows of a swap.
     let other = tempfile::tempdir()?;
     let (remote, worker) = World::open(other.path(), TickRate::new(100.).unwrap())?;
     let guard = ben.detach_for_respawn(&world.live)?;
@@ -733,13 +729,11 @@ fn scoreboard_console_rechecks_objectives_and_live_score_holders() -> io::Result
             &current,
             operation(ScoreOperation::Swap, "Ben"),
             false,
-        )
-        .unwrap_err()
-        .to_string(),
-        "Cannot perform score operation cross-region"
+        )?,
+        "Set [Wins] for Ada to 21"
     );
-    assert_eq!(time.objectives().score("Ada", "wins"), Some(3));
-    assert_eq!(time.objectives().score("Ben", "wins"), Some(21));
+    assert_eq!(time.objectives().score("Ada", "wins"), Some(21));
+    assert_eq!(time.objectives().score("Ben", "wins"), Some(3));
     drop((ada, ben));
     worker.shutdown().unwrap();
     executor.shutdown().unwrap();

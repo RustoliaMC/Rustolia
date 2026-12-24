@@ -55,3 +55,27 @@ impl Menu {
         Ok(())
     }
 }
+
+#[test]
+fn pickup_all_collects_grindstone_result_and_pays_once() -> io::Result<()> {
+    use crate::grindstone::VANILLA_GRINDSTONE;
+    use crate::registry::VANILLA_SNAPSHOT;
+
+    let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
+    let tables = Arc::new(Grindstones::load(VANILLA_GRINDSTONE, &registry)?);
+    let mut menu = Menu::grindstone(1, tables)?;
+    let mut inventory = std::array::from_fn(|_| None);
+    let mut enchanted = Item::new("enchanted_book", 1)?;
+    enchanted.set_stored_enchantment("minecraft:sharpness", 1, &registry)?;
+    menu.top[0] = Some(enchanted);
+    menu.refresh_grindstone(&registry)?;
+    menu.cursor = Some(Item::new("book", 63)?);
+    let gather = Click::new(1, 0, 3, 0, ContainerInput::PickupAll);
+    let changes = menu.click(&mut inventory, &gather, false, &registry)?;
+    assert!(changes.grindstone_taken.is_some());
+    assert!(menu.top.iter().all(Option::is_none));
+    assert_eq!(menu.cursor, Some(Item::new("book", 64)?));
+    let changes = menu.click(&mut inventory, &gather, false, &registry)?;
+    assert!(changes.grindstone_taken.is_none());
+    Ok(())
+}

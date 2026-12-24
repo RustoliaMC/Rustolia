@@ -245,6 +245,7 @@ pub enum ScoreCheck {
 pub enum Condition {
     Entity(String),
     Dimension(String),
+    Stopwatch(String, Option<f64>, Option<f64>),
     Score(Score, ScoreCheck),
     Block(BlockPosition, BlockTest),
     Loaded(BlockPosition),
@@ -456,6 +457,28 @@ fn condition(
     Ok(match word(args) {
         "entity" => Condition::Entity(target(args, true)?),
         "dimension" => Condition::Dimension(stopwatch_id(word(args)).ok_or(UNKNOWN)?),
+        "stopwatch" => {
+            let id = stopwatch_id(word(args)).ok_or(UNKNOWN)?;
+            let raw = word(args);
+            let bound = |value: &str| -> Result<Option<f64>, CommandError> {
+                if value.is_empty() {
+                    return Ok(None);
+                }
+                value.parse::<f64>().ok()
+                    .filter(|n| n.is_finite() && value.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-')))
+                    .map(Some).ok_or(UNKNOWN)
+            };
+            let (min, max) = if let Some((min, max)) = raw.split_once("..") {
+                (bound(min)?, bound(max)?)
+            } else {
+                let value = bound(raw)?;
+                (value, value)
+            };
+            if (min.is_none() && max.is_none()) || min.zip(max).is_some_and(|(min, max)| min > max) {
+                return Err(UNKNOWN);
+            }
+            Condition::Stopwatch(id, min, max)
+        }
         "score" => {
             let left = score(args)?;
             let comparison = match word(args) {
@@ -587,7 +610,6 @@ pub(super) fn parse<'a>(
             break Run::Test;
         }
         if let Some(nested) = args.strip_prefix("run ") {
-            let nested = nested.strip_prefix("minecraft:").unwrap_or(nested);
             let parsed = commands.parse_bounded(nested, [0.; 3].into(), registry, depth + 1)?;
             break Run::Command {
                 input: nested.to_owned(),

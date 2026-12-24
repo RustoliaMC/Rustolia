@@ -157,7 +157,6 @@ pub(super) fn sound(registry: &RegistrySnapshot, state: &BlockState, opening: bo
 }
 
 #[test]
-#[ignore = "requires the Canvas registry snapshot"]
 fn gate_tags_and_wall_updates_across_a_loaded_edge() {
     use chain::{Action, Effect};
     let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
@@ -226,9 +225,16 @@ fn gate_tags_and_wall_updates_across_a_loaded_edge() {
         let busy = view.propagate_guarded(&[action], 512, &mut event, &mut |p| p != at);
         assert!(busy.effects.is_empty());
         let batch = view.propagate(&[action], 512, &mut event);
-        assert_eq!(
-            batch.effects,
-            expected.map(|id| Effect::Set(at, id)).as_slice()
-        );
+        let mut effects: Vec<_> = expected.map(|id| Effect::Set(at, id)).into_iter().collect();
+        if neighbor == Some(wall) {
+            let connected = change(
+                &registry,
+                registry.block_state(wall).unwrap(),
+                "west",
+                "low",
+            );
+            effects.push(Effect::Set(east, connected));
+        }
+        assert_eq!(batch.effects, effects);
     }
 }

@@ -1752,7 +1752,6 @@ fn run_session(
     )?;
     session.worlds = Some(worlds);
     session.vanilla = Some(vanilla);
-    vanilla.remember(profile);
     session.clicks = client.state.clicks.clone();
     session.payloads = std::mem::take(&mut client.state.payloads);
     session.pending_packs = std::mem::take(&mut client.state.pending_packs);
@@ -1802,6 +1801,7 @@ fn run_session(
         player.publish_attributes(&mut session)?;
     }
     player.send_inventory(session.conn, registry)?;
+    vanilla.remember(profile);
     let mut resume_ride = world.parked_mount(profile.id).is_some() || data.java_mount().is_some();
     let mut checkpoints = slot.register_saves();
     // Ender pearl chunk tickets belong to the thrower's login and the

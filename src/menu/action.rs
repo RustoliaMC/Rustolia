@@ -6,7 +6,7 @@ use super::{
     Changes, Click, ContainerInput, Drag, Inventory, Item, ItemMetadata, Menu, OUTSIDE,
     RegistrySnapshot, metadata,
 };
-use std::ops::Range;
+use std::{io, ops::Range};
 
 type Stack = Option<Item>;
 
@@ -136,8 +136,9 @@ pub(super) fn apply(
     click: &Click,
     creative: bool,
     registry: &RegistrySnapshot,
+    xp: Option<&mut crate::experience::Experience>,
     changes: &mut Changes,
-) {
+) -> io::Result<()> {
     let mut action = Action {
         menu,
         inventory,
@@ -145,10 +146,10 @@ pub(super) fn apply(
     };
     if click.input == ContainerInput::QuickCraft {
         action.drag(click, creative, changes);
-        return;
+        return Ok(());
     }
     if action.menu.drag.take().is_some() {
-        return;
+        return Ok(());
     }
     let button = click.button;
     let Ok(slot) = usize::try_from(click.slot) else {
@@ -164,10 +165,10 @@ pub(super) fn apply(
                 if button == 0 { u8::MAX } else { 1 },
             ));
         }
-        return;
+        return Ok(());
     };
     if !creative && action.bound(slot) && click.input != ContainerInput::PickupAll {
-        return;
+        return Ok(());
     }
     match click.input {
         ContainerInput::Pickup if matches!(button, 0 | 1) => action.pickup(slot, button == 1),
@@ -188,10 +189,11 @@ pub(super) fn apply(
         ContainerInput::PickupAll
             if (action.get(slot).is_none() || (!creative && action.bound(slot))) =>
         {
-            action.gather(button != 0, creative, changes)
+            action.gather(button != 0, creative, xp, changes)?
         }
         _ => {}
     }
+    Ok(())
 }
 
 struct Action<'a> {
@@ -646,13 +648,19 @@ impl Action<'_> {
                 .is_some_and(|item| item.enchantment("binding_curse") != 0)
     }
 
-    fn gather(&mut self, reverse: bool, creative: bool, changes: &mut Changes) {
+    fn gather(
+        &mut self,
+        reverse: bool,
+        creative: bool,
+        mut xp: Option<&mut crate::experience::Experience>,
+        changes: &mut Changes,
+    ) -> io::Result<()> {
         if self.menu.merchant.is_some() {
             // MerchantMenu.canTakeItemForPickAll rejects every slot.
-            return;
+            return Ok(());
         }
         let Some(mut cursor) = self.menu.cursor.take() else {
-            return;
+            return Ok(());
         };
         let max = self.meta(&cursor).max_stack_size;
         let size = self.menu.slot_count();
@@ -664,7 +672,8 @@ impl Action<'_> {
                 let slot = if reverse { size - i - 1 } else { i };
                 if (self.menu.is_crafting() && slot == 0)
                     || (self.menu.is_crafter() && slot == 45)
-                    || (self.menu.is_combined_output(slot) && !self.menu.is_loom())
+                    || (self.menu.is_combined_output(slot)
+                        && !(self.menu.is_loom() || self.menu.is_anvil() || self.menu.is_grindstone()))
                     || (!creative && self.bound(slot))
                 {
                     continue;
@@ -681,6 +690,31 @@ impl Action<'_> {
                         cursor.count += 1;
                         continue;
                     }
+                    if self.menu.is_combined_output(slot) {
+                        if item.count > max - cursor.count {
+                            continue;
+                        }
+                        // Result slots reject a partial take. Use the normal
+                        // pickup callbacks for validation and payment.
+                        let click = Click::new(
+                            self.menu.id,
+                            i32::from(self.menu.state),
+                            slot as i16,
+                            0,
+                            ContainerInput::Pickup,
+                        );
+                        self.menu.cursor = Some(cursor);
+                        let result = if self.menu.is_grindstone() {
+                            self.menu.take_grindstone(self.inventory, &click, self.registry, changes)
+                        } else if let Some(xp) = xp.as_deref_mut() {
+                            self.menu.take_repair(self.inventory, &click, creative, self.registry, xp, changes)
+                        } else {
+                            Ok(())
+                        };
+                        result?;
+                        cursor = self.menu.cursor.take().expect("result pickup retains cursor");
+                        continue;
+                    }
                     let taken =
                         split(self.get_mut(slot), max - cursor.count).expect("nonempty stack");
                     cursor.count += taken.count;
@@ -693,6 +727,7 @@ impl Action<'_> {
             }
         }
         self.menu.cursor = Some(cursor);
+        Ok(())
     }
 
     fn can_drag(&self, slot: usize, item: &Item, meta: ItemMetadata) -> bool {

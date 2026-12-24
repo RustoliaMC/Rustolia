@@ -822,6 +822,9 @@ impl Source {
     fn check(&self, environment: Environment<'_>, condition: &Condition) -> Result<bool, Reply> {
         Ok(match condition {
             Condition::Entity(raw) => self.one(environment, raw).is_some(),
+            Condition::Stopwatch(id, min, max) => environment.time
+                .stopwatch_matches(id, *min, *max)
+                .ok_or_else(|| team::failure(format!("Stopwatch '{id}' does not exist")))?,
             Condition::Dimension(id) => {
                 if environment.resolve_world(id).is_none() {
                     return Err(invalid_dimension(id));

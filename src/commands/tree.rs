@@ -1044,6 +1044,9 @@ fn execute_branch(nodes: &mut Vec<Node<'_>>, root: usize) {
         redirect(nodes, entity, "entities", Some(6), EXEC);
         let dimension = add(nodes, condition, "dimension", 0, None);
         redirect(nodes, dimension, "dimension", Some(41), EXEC);
+        let stopwatch = add(nodes, condition, "stopwatch", 0, None);
+        let id = add(nodes, stopwatch, "id", 0, Some(36));
+        redirect(nodes, id, "range", Some(40), EXEC);
         let score = add(nodes, condition, "score", 0, None);
         let holder = add(nodes, score, "target", CUSTOM, Some(31));
         let objective = add(nodes, holder, "targetObjective", 0, Some(24));
@@ -1082,6 +1085,46 @@ impl CommandSet {
     /// Additional permitted Bukkit labels accept no arguments or a greedy
     /// string. The plugin's own completer supplies argument suggestions.
     pub fn tree_with_plugins(self, labels: &[String]) -> Vec<u8> {
+        let aliases: Vec<_> = ROOTS.iter()
+            .filter(|name| !name.contains(':') && self.root_kind(name).is_some())
+            .map(|name| format!("minecraft:{name}"))
+            .collect();
+        let nodes = self.nodes(labels, &aliases);
+        Self::encode_tree(&nodes)
+    }
+
+    pub(crate) fn contextual_usage(self, path: &str) -> Option<String> {
+        let nodes = self.nodes(&[], &[]);
+        let mut words = path.split_ascii_whitespace();
+        let root = words.next()?;
+        let canonical = root.strip_prefix("minecraft:").unwrap_or(root);
+        let mut node = *nodes[0].children.iter().find(|&&id| nodes[id].name == canonical)?;
+        let mut prefix = format!("/{root}");
+        for word in words {
+            let parent = nodes[node].redirect.unwrap_or(node);
+            node = *nodes[parent].children.iter().find(|&&id| {
+                nodes[id].parser.is_none() && nodes[id].name == word
+            })?;
+            prefix.push(' ');
+            prefix.push_str(word);
+        }
+        let parent = nodes[node].redirect.unwrap_or(node);
+        let mut usage = Vec::new();
+        if nodes[node].flags & EXEC != 0 {
+            usage.push(prefix.clone());
+        }
+        for &child in &nodes[parent].children {
+            let child = &nodes[child];
+            usage.push(if child.parser.is_some() {
+                format!("{prefix} <{}>", child.name)
+            } else {
+                format!("{prefix} {}", child.name)
+            });
+        }
+        (!usage.is_empty()).then(|| usage.join("\n"))
+    }
+
+    fn nodes<'a>(self, labels: &'a [String], aliases: &'a [String]) -> Vec<Node<'a>> {
         let mut nodes = vec![Node::default()];
         let mut message = None;
         let mut team_message = None;
@@ -1965,6 +2008,9 @@ impl CommandSet {
                 "pos" if nodes[index].parser == Some(8) => {
                     add(&mut nodes, index, "block", EXEC, Some(12));
                 }
+                "help" if index == nodes[index].root => {
+                    add(&mut nodes, index, "command", EXEC, Some(5));
+                }
                 "stopwatch" => {
                     for action in STOPWATCH_ACTIONS {
                         add(&mut nodes, index, action, 0, None);
@@ -2006,9 +2052,24 @@ impl CommandSet {
             index += 1;
         }
 
+        for name in aliases {
+            let original = name.strip_prefix("minecraft:").unwrap();
+            let target = nodes[0].children.iter().copied()
+                .find(|&id| nodes[id].name == original).unwrap();
+            let flags = nodes[target].flags & (EXEC | RESTRICTED | REDIRECT);
+            let redirect = nodes[target].redirect;
+            let children = nodes[target].children.clone();
+            let alias = add(&mut nodes, 0, name, flags, None);
+            nodes[alias].redirect = redirect;
+            nodes[alias].children = children;
+        }
+        nodes
+    }
+
+    fn encode_tree(nodes: &[Node<'_>]) -> Vec<u8> {
         let mut bytes = Vec::new();
         put_varint(&mut bytes, nodes.len());
-        for node in &nodes {
+        for node in nodes {
             bytes.push(node.flags);
             put_varint(&mut bytes, node.children.len());
             for &child in &node.children {
@@ -2277,6 +2338,19 @@ mod tests {
     }
 
     #[test]
+    fn contextual_help_follows_the_permitted_command_tree() {
+        use CommandKind::*;
+        let commands = CommandSet::only(&[Help, Execute]);
+        let usage = commands.contextual_usage("execute positioned").unwrap();
+        assert!(usage.contains("/execute positioned <pos>"));
+        assert!(usage.contains("/execute positioned over"));
+        assert!(commands.contextual_usage("minecraft:execute positioned").is_some());
+        assert!(commands.contextual_usage("give").is_none());
+        assert!(commands.contextual_usage("execute bogus").is_none());
+        assert!(commands.tree().windows(17).any(|bytes| bytes == b"minecraft:execute"));
+    }
+
+    #[test]
     fn stopwatch_alias_remains_reserved_below_gamemaster() {
         use CommandKind::*;
         let public = CommandSet::only(&[Spawn, Help, List]);
@@ -2316,8 +2390,8 @@ mod tests {
         assert_eq!(local.tree_with_plugins(&hidden), ordinary);
         let labels = ["day", "set", "pos", "set", "demo:spawn"].map(String::from);
         let advertised = local.tree_with_plugins(&labels);
-        // Root, native spawn, and four distinct label + argument pairs.
-        assert_eq!(advertised[0], 10);
+        // Root, spawn and its alias, and four distinct label + argument pairs.
+        assert_eq!(advertised[0], 11);
         assert_eq!(
             advertised
                 .windows(20)

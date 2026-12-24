@@ -818,8 +818,8 @@ impl Menu {
             }
         } else if !bundle.handled()
             && self.is_combined_output(click.slot as usize)
-            && !((self.is_loom() || self.is_cartography())
-                && click.input == ContainerInput::PickupAll)
+            && !(click.input == ContainerInput::PickupAll
+                && (self.is_loom() || self.is_cartography() || self.is_anvil() || self.is_grindstone()))
             && click.input != ContainerInput::QuickCraft
             && (click.input != ContainerInput::Clone || (self.is_cartography() && creative))
         {
@@ -840,7 +840,7 @@ impl Menu {
             }
         } else {
             if !bundle.handled() {
-                action::apply(self, inventory, click, creative, registry, &mut result);
+                action::apply(self, inventory, click, creative, registry, xp, &mut result)?;
             }
             if self.is_cartography()
                 && (self.top[..2] != old.top[..2]

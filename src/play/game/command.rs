@@ -70,7 +70,6 @@ pub(in crate::play) fn give_limit_error(
 /// reports why instead of reaching the player-only command runtime.
 pub(in crate::play) fn console_server_command(command: Command) -> io::Result<String> {
     let reply = match command {
-        Command::Dialog(_) => team::failure("A player is required to run this command here"),
         Command::Test(_) => team::failure("GameTest execution is unavailable in this server world"),
         _ => team::failure("Server command runtime is unavailable from the console"),
     };
@@ -1714,6 +1713,10 @@ impl Player {
                 let reply = admin::list(session, matches!(command, Command::ListUuids));
                 session.command_reply(reply)
             }
+            Command::ContextualHelp(path) => match commands.contextual_usage(&path) {
+                Some(usage) => session.success(&usage),
+                None => session.command_reply(team::failure("Unknown command")),
+            },
             Command::Help => {
                 let mut usage = commands.usage().join("\n");
                 if let Some(lines) = session.plugin(PluginCommand::Help)? {

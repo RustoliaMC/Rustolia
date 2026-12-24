@@ -2073,12 +2073,12 @@ impl LocalServer {
         let rules = admission.clone();
         let datapacks = service.clone();
         let commands = Arc::new(game::command::vanilla::Runtime::default());
-        commands.load_profiles(
+        let cache_directory = if dedicated {
+            directory.parent().unwrap_or(&directory)
+        } else {
             &directory
-                .parent()
-                .unwrap_or(&directory)
-                .join("usercache.json"),
-        );
+        };
+        commands.load_profiles(&cache_directory.join("usercache.json"));
         let _ = roster.command_profiles.set(commands.clone());
         let command_runtime = commands.clone();
         let game_connections = GameConnections::default();
@@ -2841,6 +2841,7 @@ impl LocalServer {
             .and(dimensions::Worlds::join_unloads(unloads))
             .and(functions)
             .and(watchdog);
+        result = result.and(self.functions.commands.save_profiles());
         result = result.and(self.worlds.stop_transfers());
         // Gateway pairing can still be waiting on either region's owner.
         for level in self.worlds.active_levels() {
