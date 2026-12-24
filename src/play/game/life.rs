@@ -2633,6 +2633,7 @@ impl Player {
             self.set_arrow_count(session, 0, true)?;
             self.life.arrow_decay = 0;
             self.life.stinger_count = 0;
+            self.life.stinger_decay = 0;
             pending.reset(self.experience)
         };
         let respawn_vitals = Vitals {
@@ -3285,6 +3286,24 @@ fn permanent_invulnerability_has_damage_source_exceptions() -> io::Result<()> {
         player.abilities = PlayerAbilities::new(GameMode::Creative);
         assert!(!player.can_take_damage(false, true));
         assert!(player.can_take_damage(true, false));
+        Ok(())
+    })
+}
+
+#[test]
+fn death_reset_clears_embedded_projectile_counters_and_timers() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.life.state.health = 0.;
+        player.life.arrow_count = 2;
+        player.life.arrow_decay = 480;
+        player.life.stinger_count = 3;
+        player.life.stinger_decay = 540;
+        player.respawn(session)?;
+        assert_eq!(player.life.arrow_count, 0);
+        assert_eq!(player.life.arrow_decay, 0);
+        assert_eq!(player.life.stinger_count, 0);
+        assert_eq!(player.life.stinger_decay, 0);
         Ok(())
     })
 }
