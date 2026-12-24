@@ -90,6 +90,7 @@ final class RustApiBridge {
     private final MethodHandle worldChunkLoaded, entityCheckOwner, teleportEntity, mobEquipmentRead, mobEquipmentWrite;
     private static final FunctionDescriptor CONTAINER_WORD =
         FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
+    private static final FunctionDescriptor ENTITY_ROW = FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT);
     private static final ThreadLocal<EntityViewDispatcher> ENTITY_VIEW_DISPATCH =
         ThreadLocal.withInitial(EntityViewDispatcher::new);
     private static final MemorySegment RECEIVE_ENTITY_STUB = createEntityVisitor();
@@ -202,12 +203,12 @@ final class RustApiBridge {
         damageMob = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_mob_damage"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_INT));
         entityViews = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_views"),
-            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
         entityViewsInChunk = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_views_in_chunk"),
-            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
         entityViewsInBox = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_views_in_box"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
-                JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS));
+                JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS, ADDRESS));
         nearbyPlayers = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_nearby_players"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
                 ADDRESS, JAVA_INT));
@@ -1135,17 +1136,17 @@ final class RustApiBridge {
         boolean flag(int bit) { return (flags & (1 << bit)) != 0; }
     }
 
+    private static final byte[] NO_ITEM_PAYLOAD = new byte[0];
+
     private static final class EntityViews {
         final List<EntityView> views = new ArrayList<>();
-        final ContainerBytes row = new ContainerBytes();
         RuntimeException failure;
 
-        void receive(int length, int offset, long word) {
+        void receive(MemorySegment row, int length) {
             if (failure != null) return;
             try {
-                row.receive(length, offset, word);
-                if (offset + Long.BYTES < length) return;
-                var buf = row.bytes.limit(length);
+                // Rust reuses the row after this callback returns.
+                var buf = row.reinterpret(length).asByteBuffer();
                 int id = buf.getInt();
                 var uuid = new UUID(buf.getLong(), buf.getLong());
                 int flags = Byte.toUnsignedInt(buf.get());
@@ -1161,7 +1162,7 @@ final class RustApiBridge {
                 String type = text(buf);
                 var nameData = field(buf);
                 var name = nameData == null ? null : AdventureComponents.read(nameData);
-                var item = new byte[buf.remaining()];
+                var item = buf.hasRemaining() ? new byte[buf.remaining()] : NO_ITEM_PAYLOAD;
                 buf.get(item);
                 views.add(new EntityView(id, uuid, type, flags, health, maxHealth, baseHealth, x, y, z, yaw, pitch,
                     minX, minY, minZ, maxX, maxY, maxZ, vx, vy, vz, name, item));
@@ -1188,29 +1189,29 @@ final class RustApiBridge {
     private static MemorySegment createEntityVisitor() {
         try {
             var receive = MethodHandles.lookup().findStatic(RustApiBridge.class, "receiveEntity",
-                CONTAINER_WORD.toMethodType());
-            return Linker.nativeLinker().upcallStub(receive, CONTAINER_WORD, Arena.global());
+                ENTITY_ROW.toMethodType());
+            return Linker.nativeLinker().upcallStub(receive, ENTITY_ROW, Arena.global());
         } catch (ReflectiveOperationException error) {
             throw new ExceptionInInitializerError(error);
         }
     }
 
-    private static void receiveEntity(int length, int offset, long word) {
-        ENTITY_VIEW_DISPATCH.get().active.receive(length, offset, word);
+    private static void receiveEntity(MemorySegment row, int length) {
+        ENTITY_VIEW_DISPATCH.get().active.receive(row, length);
     }
 
     List<EntityView> entityViews(int dimension, int id) {
-        return readEntityViews(visit -> (int) entityViews.invokeExact(dimension, id, visit));
+        return readEntityViews(visit -> (int) entityViews.invokeExact(dimension, id, MemorySegment.NULL, visit));
     }
 
     List<EntityView> entityViewsInChunk(int dimension, int x, int z) {
-        return readEntityViews(visit -> (int) entityViewsInChunk.invokeExact(dimension, x, z, visit));
+        return readEntityViews(visit -> (int) entityViewsInChunk.invokeExact(dimension, x, z, MemorySegment.NULL, visit));
     }
 
     List<EntityView> entityViewsInBox(int dimension, double minX, double minY, double minZ,
                                       double maxX, double maxY, double maxZ) {
         return readEntityViews(visit ->
-            (int) entityViewsInBox.invokeExact(dimension, minX, minY, minZ, maxX, maxY, maxZ, visit));
+            (int) entityViewsInBox.invokeExact(dimension, minX, minY, minZ, maxX, maxY, maxZ, MemorySegment.NULL, visit));
     }
 
     @FunctionalInterface
@@ -1285,7 +1286,7 @@ final class RustApiBridge {
         int length;
         try (var arena = Arena.ofConfined()) {
             var visit = linker.upcallStub(receiveContainer.bindTo(receiver), CONTAINER_WORD, arena);
-            length = (int) entityViews.invokeExact((selector << 8) | target, id, visit);
+            length = (int) entityViews.invokeExact((selector << 8) | target, id, visit, MemorySegment.NULL);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust living state lookup failed", error);
         }

@@ -245,15 +245,16 @@ pub extern "C" fn rustolia_plugin_api_container_write(
     })
 }
 
-/// Stream each entity view to a synchronous word visitor. ID zero enumerates.
+/// Stream resident entities to a synchronous row visitor. ID zero enumerates.
 /// SAFETY: this library owns this symbol and never retains the visitor.
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_plugin_api_entity_views(
     dimension: i32,
     id: i32,
-    visit: Option<api_bridge::containers::VisitWord>,
+    words: Option<api_bridge::containers::VisitWord>,
+    row: Option<api_bridge::entities::VisitEntityRow>,
 ) -> i32 {
-    plugins::ffi(|| api_bridge::entities::entity_views(dimension, id, visit?))
+    plugins::ffi(|| api_bridge::entities::entity_views(dimension, id, words, row))
 }
 
 /// Copy nearby player IDs and return the total number of matches.
@@ -370,9 +371,10 @@ pub extern "C" fn rustolia_plugin_api_entity_views_in_chunk(
     dimension: i32,
     cx: i32,
     cz: i32,
-    visit: Option<api_bridge::containers::VisitWord>,
+    words: Option<api_bridge::containers::VisitWord>,
+    row: Option<api_bridge::entities::VisitEntityRow>,
 ) -> i32 {
-    plugins::ffi(|| api_bridge::entities::entity_views_in_chunk(dimension, cx, cz, visit?))
+    plugins::ffi(|| api_bridge::entities::entity_views_in_chunk(dimension, cx, cz, words, row))
 }
 
 /// Stream overlapping resident entity views. The visitor is synchronous.
@@ -385,14 +387,16 @@ pub extern "C" fn rustolia_plugin_api_entity_views_in_box(
     max_x: f64,
     max_y: f64,
     max_z: f64,
-    visit: Option<api_bridge::containers::VisitWord>,
+    words: Option<api_bridge::containers::VisitWord>,
+    row: Option<api_bridge::entities::VisitEntityRow>,
 ) -> i32 {
     plugins::ffi(|| {
         api_bridge::entities::entity_views_in_box(
             dimension,
             [min_x, min_y, min_z],
             [max_x, max_y, max_z],
-            visit?,
+            words,
+            row,
         )
     })
 }

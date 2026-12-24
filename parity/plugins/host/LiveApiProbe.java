@@ -464,6 +464,11 @@ final class LiveApiProbe {
             far.getX(), far.getY(), far.getZ(), 16, 0, 0, 0, 0, dust, false)).join();
         world.spawnParticle(Particle.DUST, null, player, near.getX(), near.getY(), near.getZ(),
             17, 0, 0, 0, 0, dust, false);
+        player.spawnParticle(Particle.DUST, near, 18, dust);
+        player.spawnParticle(Particle.DUST, near.getX(), near.getY(), near.getZ(), 19,
+            0.25, 0.5, 0.75, 1.25, 1.5, 1.75, dust, true, Particle.RandomizationType.ALTERNATIVE_WITH_SPEED);
+        expectFailure(IllegalArgumentException.class, () -> player.spawnParticle(null, near, 1));
+        expectFailure(NullPointerException.class, () -> player.spawnParticle(Particle.DUST, (Location) null, 1));
         for (var otherWorld : host.worlds.list()) {
             if (otherWorld == world) continue;
             otherWorld.playSound(near, pickup, players, 1.0f, 1.25f, 45L);
@@ -504,16 +509,22 @@ final class LiveApiProbe {
                 }
             } else if (packet instanceof ClientboundLevelParticlesPacket dust && dust.particle() instanceof DustParticleOptions options) {
                 int count = dust.count();
-                if ((count != 3 && count != 12 && count != 17 && !(self && count == 14)) || !particles.add(count)
-                    || dust.overrideLimiter() != (count == 12) || dust.alwaysShow()
-                    || dust.xDist() != (count == 3 ? 0.25f : 0) || dust.yDist() != (count == 3 ? 0.5f : 0)
-                    || dust.zDist() != (count == 3 ? 0.75f : 0)
-                    || dust.xMaxSpeed() != 0 || dust.yMaxSpeed() != 0 || dust.zMaxSpeed() != 0
+                boolean offset = count == 3 || count == 19;
+                var randomization = count == 19 ? ClientboundLevelParticlesPacket.RandomizationType.ALTERNATIVE_WITH_SPEED
+                    : ClientboundLevelParticlesPacket.RandomizationType.DEFAULT;
+                if ((count != 3 && count != 12 && count != 17 && !(self && (count == 14 || count == 18 || count == 19)))
+                    || !particles.add(count) || dust.overrideLimiter() != (count == 12 || count == 19) || dust.alwaysShow()
+                    || dust.xDist() != (offset ? 0.25f : 0) || dust.yDist() != (offset ? 0.5f : 0)
+                    || dust.zDist() != (offset ? 0.75f : 0)
+                    || dust.xMaxSpeed() != (count == 19 ? 1.25f : count == 18 ? 1 : 0)
+                    || dust.yMaxSpeed() != (count == 19 ? 1.5f : count == 18 ? 1 : 0)
+                    || dust.zMaxSpeed() != (count == 19 ? 1.75f : count == 18 ? 1 : 0)
+                    || dust.randomizationType() != randomization
                     || !options.getColor().equals(new org.joml.Vector3f(1, 0, 0)) || options.getScale() != 1.5f) {
                     throw new AssertionError("Unexpected world dust packet " + dust);
                 }
             } else if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().equals(WORLD_EFFECTS_END)) {
-                var expectedParticles = self ? Set.of(3, 12, 14, 17) : Set.of(3, 12, 17);
+                var expectedParticles = self ? Set.of(3, 12, 14, 17, 18, 19) : Set.of(3, 12, 17);
                 if (!directSound || !sounds.equals(Set.of(42L, 44L, 99L)) || !particles.equals(expectedParticles)) {
                     throw new AssertionError("Missing world effects, received sounds " + sounds + " and particles " + particles);
                 }

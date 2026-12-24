@@ -94,8 +94,10 @@ final class VirtualPlayerChannel extends AbstractChannel {
     void setSuppressOutbound(boolean suppress) { this.suppressOutbound = suppress; }
 
     boolean hasCustomHandlers() {
-        return pipeline().toMap().keySet().stream()
-            .anyMatch(name -> !BUILTIN_HANDLERS.contains(name) && !baselineNames.contains(name));
+        for (String name : pipeline().names()) {
+            if (!BUILTIN_HANDLERS.contains(name) && !baselineNames.contains(name)) return true;
+        }
+        return false;
     }
 
     void refresh(Consumer<Boolean> enabled) {

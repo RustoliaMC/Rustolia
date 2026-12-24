@@ -19,8 +19,10 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -29,12 +31,22 @@ import net.minecraft.SharedConstants;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.PacketListener;
+import net.minecraft.network.ProtocolInfo;
 import net.minecraft.network.UnconfiguredPipelineHandler;
-import net.minecraft.network.Utf8String;
 import net.minecraft.network.VarInt;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.configuration.ClientboundFinishConfigurationPacket;
+import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
+import net.minecraft.network.protocol.configuration.ServerboundFinishConfigurationPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
+import net.minecraft.network.protocol.handshake.ClientIntent;
+import net.minecraft.network.protocol.handshake.ClientIntentionPacket;
+import net.minecraft.network.protocol.handshake.HandshakeProtocols;
+import net.minecraft.network.protocol.login.ClientboundLoginFinishedPacket;
+import net.minecraft.network.protocol.login.LoginProtocols;
+import net.minecraft.network.protocol.login.ServerboundLoginAcknowledgedPacket;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.ServerConnectionListener;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -94,6 +106,10 @@ final class VirtualChannelManager implements AutoCloseable {
         channels.setAccessible(true);
         // This parent exposes the same accept notification as a server channel.
         serverChannel = new EmbeddedChannel() {
+            @Override protected SocketAddress localAddress0() {
+                return new InetSocketAddress(craft.getPort());
+            }
+
             @Override protected void handleInboundMessage(Object message) {
                 ReferenceCountUtil.release(message);
             }
@@ -111,6 +127,9 @@ final class VirtualChannelManager implements AutoCloseable {
         var handle = player.getHandle();
         doReturn(TextFilter.DUMMY).when(handle).getTextFilter();
         boolean transferred = player.isTransferred();
+        int protocol = player.getProtocolVersion();
+        int protocolVersion = protocol > 0 ? protocol : SharedConstants.getProtocolVersion();
+        var virtualHost = player.getVirtualHost();
         loop.submit(() -> {
             var connection = new Connection(PacketFlow.SERVERBOUND) {
                 @Override protected void channelRead0(ChannelHandlerContext ctx, Packet<?> packet) {
@@ -121,14 +140,18 @@ final class VirtualChannelManager implements AutoCloseable {
             var pipeline = channel.pipeline();
             try {
                 configure(pipeline, connection);
+                connection.protocolVersion = protocolVersion;
+                connection.virtualHost = virtualHost;
+                connection.hostname = virtualHost == null ? "" : virtualHost.getHostString() + ":" + virtualHost.getPort();
                 channel.monitor(active -> enable(id, active));
                 // Packet plugins must install their initializers before channelRegistered fires.
                 serverChannel.writeInbound(channel);
                 loop.register(channel).syncUninterruptibly();
-                ChannelInitializeListenerHolder.callListeners(channel);
                 var server = listener.getServer();
                 var game = new ServerGamePacketListenerImpl(server, connection, handle,
                     CommonListenerCookie.createInitial(handle.getGameProfile(), transferred));
+                ChannelInitializeListenerHolder.callListeners(channel);
+                pipeline.replace(HandlerNames.DECODER, HandlerNames.INBOUND_CONFIG, new UnconfiguredPipelineHandler.Inbound());
                 var registries = RegistryFriendlyByteBuf.decorator(CraftRegistry.getMinecraftRegistry());
                 var inbound = GameProtocols.SERVERBOUND_TEMPLATE.bind(registries, game);
                 var outbound = GameProtocols.CLIENTBOUND_TEMPLATE.bind(registries);
@@ -136,9 +159,7 @@ final class VirtualChannelManager implements AutoCloseable {
                 connection.setupOutboundProtocol(outbound);
                 channel.playProtocols(inbound, outbound);
                 if (channel.hasCustomHandlers()) {
-                    int protocolVersion = player.getProtocolVersion();
-                    if (protocolVersion <= 0) protocolVersion = SharedConstants.getProtocolVersion();
-                    simulateLoginLifecycle(channel, handle.getGameProfile(), protocolVersion);
+                    simulateLoginLifecycle(channel, handle.getGameProfile(), protocolVersion, virtualHost, transferred);
                 }
                 listener.getConnections().add(connection);
                 channel.closeFuture().addListener(ignored -> listener.getConnections().remove(connection));
@@ -153,7 +174,9 @@ final class VirtualChannelManager implements AutoCloseable {
         }).syncUninterruptibly();
     }
 
-    private static void simulateLoginLifecycle(VirtualPlayerChannel channel, GameProfile profile, int protocolVersion) {
+    @SuppressWarnings("deprecation")
+    private static void simulateLoginLifecycle(VirtualPlayerChannel channel, GameProfile profile, int protocolVersion,
+                                               InetSocketAddress virtualHost, boolean transferred) {
         // Rust has already completed login. Replay the transitions for packet plugins only.
         var pipeline = channel.pipeline();
         channel.setSuppressOutbound(true);
@@ -166,24 +189,17 @@ final class VirtualChannelManager implements AutoCloseable {
                 }
             });
 
-            var handshake = VarInt.write(channel.alloc().buffer(), 0x00);
-            VarInt.write(handshake, protocolVersion);
-            Utf8String.write(handshake, "127.0.0.1", 255);
-            handshake.writeShort(25565);
-            VarInt.write(handshake, 2); // Login intention
-            pipeline.fireChannelRead(handshake);
+            var host = virtualHost == null ? (InetSocketAddress) channel.localAddress() : virtualHost;
+            String hostname = virtualHost == null ? "localhost" : host.getHostString();
+            var intention = new ClientIntentionPacket(protocolVersion, hostname, host.getPort(),
+                transferred ? ClientIntent.TRANSFER : ClientIntent.LOGIN);
+            pipeline.fireChannelRead(frame(channel, HandshakeProtocols.SERVERBOUND, intention));
 
-            var loginSuccess = VarInt.write(channel.alloc().buffer(), 0x02);
-            loginSuccess.writeLong(profile.id().getMostSignificantBits());
-            loginSuccess.writeLong(profile.id().getLeastSignificantBits());
-            Utf8String.write(loginSuccess, profile.name(), 16);
-            VarInt.write(loginSuccess, 0); // Profile properties
-            loginSuccess.writeLong(0L).writeLong(0L); // Session UUID
-            channel.writeAndFlush(loginSuccess);
-
-            pipeline.fireChannelRead(VarInt.write(channel.alloc().buffer(1), 0x03)); // Login acknowledged
-            channel.writeAndFlush(VarInt.write(channel.alloc().buffer(1), 0x03)); // Finish configuration
-            pipeline.fireChannelRead(VarInt.write(channel.alloc().buffer(1), 0x03)); // Configuration acknowledged
+            var loginFinished = new ClientboundLoginFinishedPacket(profile, new UUID(0, 0));
+            channel.writeAndFlush(frame(channel, LoginProtocols.CLIENTBOUND, loginFinished));
+            pipeline.fireChannelRead(frame(channel, LoginProtocols.SERVERBOUND, ServerboundLoginAcknowledgedPacket.INSTANCE));
+            channel.writeAndFlush(frame(channel, ConfigurationProtocols.CLIENTBOUND, ClientboundFinishConfigurationPacket.INSTANCE));
+            pipeline.fireChannelRead(frame(channel, ConfigurationProtocols.SERVERBOUND, ServerboundFinishConfigurationPacket.INSTANCE));
         } finally {
             try {
                 if (pipeline.context(LOGIN_SINK) != null) pipeline.remove(LOGIN_SINK);
@@ -193,12 +209,25 @@ final class VirtualChannelManager implements AutoCloseable {
         }
     }
 
+    private static <T extends PacketListener> ByteBuf frame(VirtualPlayerChannel channel,
+            ProtocolInfo<T> protocol, Packet<? super T> packet) {
+        var bytes = channel.alloc().buffer();
+        try {
+            protocol.codec().encode(bytes, packet);
+            return bytes;
+        } catch (RuntimeException | Error failure) {
+            bytes.release();
+            throw failure;
+        }
+    }
+
     private static void configure(ChannelPipeline pipeline, Connection connection) {
+        // Keep the timeout anchor for injectors. Rust handles socket timeouts.
+        pipeline.addLast(HandlerNames.TIMEOUT, new ChannelInboundHandlerAdapter());
         Connection.configureSerialization(pipeline, PacketFlow.SERVERBOUND, false, null);
         // Virtual I/O starts after frame decoding and ends before frame encoding.
         pipeline.replace(HandlerNames.SPLITTER, HandlerNames.SPLITTER, new ChannelInboundHandlerAdapter());
         pipeline.replace(HandlerNames.PREPENDER, HandlerNames.PREPENDER, new ChannelDuplexHandler());
-        pipeline.replace(HandlerNames.DECODER, HandlerNames.INBOUND_CONFIG, new UnconfiguredPipelineHandler.Inbound());
         connection.configurePacketHandler(pipeline);
     }
 

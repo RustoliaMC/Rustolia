@@ -53,8 +53,6 @@ import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.permissions.PermissibleBase;
-import org.bukkit.permissions.Permission;
-import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.PluginLoadOrder;
@@ -345,21 +343,6 @@ public final class PluginLauncher extends LiveHost {
         // CraftHumanEntity passes itself as the parent. Attachments and
         // subscriptions must point back to the same login seen by plugins.
         commands.operators.attach(player, id, uuid);
-        org.mockito.stubbing.Answer<Object> query = call -> {
-            commands.operators.refresh(player);
-            return call.callRealMethod();
-        };
-        doAnswer(query).when(player).hasPermission(nullable(String.class));
-        doAnswer(query).when(player).hasPermission(nullable(Permission.class));
-        doAnswer(query).when(player).isPermissionSet(nullable(String.class));
-        doAnswer(query).when(player).isPermissionSet(nullable(Permission.class));
-        doAnswer(query).when(player).getEffectivePermissions();
-        doCallRealMethod().when(player).recalculatePermissions();
-        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class));
-        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean());
-        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), anyInt());
-        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean(), anyInt());
-        doCallRealMethod().when(player).removeAttachment(nullable(PermissionAttachment.class));
         commands.attach(player);
         commands.admission.attach(player);
         LiveGame.attachPlayerMethods(this, player);

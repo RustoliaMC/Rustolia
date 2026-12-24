@@ -407,21 +407,6 @@ final class PluginAdmission {
         bindPlayer(player);
         doReturn(profile).when(player).getPlayerProfile();
         host.commands.operators.attach(player, id, profile.getId());
-        org.mockito.stubbing.Answer<Object> query = call -> {
-            host.commands.operators.refresh(player);
-            return call.callRealMethod();
-        };
-        doAnswer(query).when(player).hasPermission(nullable(String.class));
-        doAnswer(query).when(player).hasPermission(nullable(org.bukkit.permissions.Permission.class));
-        doAnswer(query).when(player).isPermissionSet(nullable(String.class));
-        doAnswer(query).when(player).isPermissionSet(nullable(org.bukkit.permissions.Permission.class));
-        doAnswer(query).when(player).getEffectivePermissions();
-        doCallRealMethod().when(player).recalculatePermissions();
-        doCallRealMethod().when(player).addAttachment(nullable(org.bukkit.plugin.Plugin.class));
-        doCallRealMethod().when(player).addAttachment(nullable(org.bukkit.plugin.Plugin.class), nullable(String.class), anyBoolean());
-        doCallRealMethod().when(player).addAttachment(nullable(org.bukkit.plugin.Plugin.class), anyInt());
-        doCallRealMethod().when(player).addAttachment(nullable(org.bukkit.plugin.Plugin.class), nullable(String.class), anyBoolean(), anyInt());
-        doCallRealMethod().when(player).removeAttachment(nullable(org.bukkit.permissions.PermissionAttachment.class));
         loginPlayers.put(id, player);
         return player;
     }

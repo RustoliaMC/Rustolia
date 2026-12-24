@@ -9,6 +9,7 @@ import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.util.ReferenceCountUtil;
 import io.papermc.paper.configuration.GlobalConfiguration;
+import io.papermc.paper.network.ChannelInitializeListenerHolder;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
 import java.io.PipedInputStream;
@@ -39,16 +40,21 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
+import net.kyori.adventure.key.Key;
 import net.minecraft.SharedConstants;
+import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.VarInt;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.login.ClientboundLoginFinishedPacket;
+import net.minecraft.network.protocol.login.LoginProtocols;
 import net.minecraft.network.protocol.ping.ClientboundPongResponsePacket;
 import net.minecraft.network.protocol.ping.ServerboundPingRequestPacket;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerCommonPacketListenerImpl;
 import net.minecraft.server.network.ServerConnectionListener;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
@@ -66,10 +72,12 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.permissions.PermissibleBase;
+import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.plugin.Plugin;
 
 import static java.lang.foreign.ValueLayout.*;
@@ -135,8 +143,16 @@ public final class PlayerJoinLifecycleProbe {
             check(player.isConnected() && !player.isOnline(), "Pending login must be connected and outside the roster");
             var handle = player.getHandle();
             check(handle instanceof ServerPlayer, "Login must have a ServerPlayer handle");
-            var injected = new TestLuckPermsPermissible(player);
-            perm.set(player, injected);
+            var plugin = mock(Plugin.class);
+            doReturn(true).when(plugin).isEnabled();
+            var login = new PlayerLoginEvent(player, "probe.local", REMOTE.getAddress(), REMOTE.getAddress());
+            var injected = new CompletableFuture<TestLuckPermsPermissible>();
+            doAnswer(call -> {
+                injected.complete(injectPermissions(call.getArgument(0), plugin));
+                return null;
+            }).when(manager).callEvent(any(PlayerLoginEvent.class));
+            manager.callEvent(login);
+            var replacement = injected.join();
 
             doAnswer(call -> {
                 PlayerJoinEvent event = call.getArgument(0);
@@ -163,8 +179,11 @@ public final class PlayerJoinLifecycleProbe {
                 }
                 checkEmpty(handle.getMainHandItem(), "main hand accessor");
                 checkEmpty(handle.getOffhandItem(), "offhand accessor");
-                check(player.hasPermission(PERMISSION) && injected.queried, "Permission check must reach the injected permissible");
-                check(perm.get(player) == injected, "Join must preserve the injected permissible instance");
+                check(player.hasPermission(PERMISSION) && replacement.queried, "Permission check must reach the injected permissible");
+                check(perm.get(player) == replacement, "Join must preserve the injected permissible instance");
+                var channel = reflectedChannel(player);
+                check(channel.isOpen() && channel.isActive() && channel.pipeline().get("test_pe_decoder") != null,
+                    "Join must see the injected channel through the NMS fields");
                 return null;
             }).when(manager).callEvent(any(PlayerJoinEvent.class));
 
@@ -183,13 +202,26 @@ public final class PlayerJoinLifecycleProbe {
             doReturn("PlayerJoinLifecycleProbe").when(plugin).getName();
             var listener = new Listener() {};
             var ready = new CompletableFuture<Integer>();
+            var preLogin = new CompletableFuture<UUID>();
             var login = new CompletableFuture<Player>();
+            var injected = new CompletableFuture<TestLuckPermsPermissible>();
             var joined = new CompletableFuture<Void>();
             try {
                 host.manager.registerEvent(ServerLoadEvent.class, listener, EventPriority.NORMAL,
                     (source, event) -> ready.complete(Bukkit.getPort()), plugin);
-                host.manager.registerEvent(PlayerLoginEvent.class, listener, EventPriority.NORMAL,
-                    (source, event) -> login.complete(((PlayerLoginEvent) event).getPlayer()), plugin);
+                host.manager.registerEvent(AsyncPlayerPreLoginEvent.class, listener, EventPriority.LOW,
+                    (source, event) -> preLogin.complete(((AsyncPlayerPreLoginEvent) event).getUniqueId()), plugin);
+                host.manager.registerEvent(PlayerLoginEvent.class, listener, EventPriority.LOWEST, (source, event) -> {
+                    try {
+                        var pending = (PlayerLoginEvent) event;
+                        check(pending.getPlayer().getUniqueId().equals(preLogin.getNow(null)),
+                            "Pre-login must complete first with the same UUID");
+                        injected.complete(injectPermissions(pending, plugin));
+                        login.complete(pending.getPlayer());
+                    } catch (Throwable failure) {
+                        joined.completeExceptionally(failure);
+                    }
+                }, plugin);
                 host.manager.registerEvent(PlayerJoinEvent.class, listener, EventPriority.NORMAL,
                     (source, event) -> {
                         try {
@@ -197,6 +229,8 @@ public final class PlayerJoinLifecycleProbe {
                             check(login.getNow(null) == player, "Live join must reuse the login player");
                             check(player.isOnline() && player.isConnected(), "Live joined player must be online");
                             verifyEmptySpecialEquipment(player);
+                            check(player.hasPermission(PERMISSION) && injected.getNow(null).queried,
+                                "Live join must retain the injected permissible");
                             joined.complete(null);
                         } catch (Throwable failure) {
                             joined.completeExceptionally(failure);
@@ -232,6 +266,40 @@ public final class PlayerJoinLifecycleProbe {
         } finally {
             System.setIn(originalInput);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static TestLuckPermsPermissible injectPermissions(PlayerLoginEvent event, Plugin plugin) throws Exception {
+        var player = (CraftPlayer) event.getPlayer();
+        var perm = CraftHumanEntity.class.getDeclaredField("perm");
+        perm.setAccessible(true);
+        var original = (PermissibleBase) perm.get(player);
+        check(original != null && original.getClass() == PermissibleBase.class, "Login must expose a vanilla permissible");
+        var attachment = player.addAttachment(plugin, "test.attachment", true);
+        check(attachment.getPermissible() == player && player.hasPermission("test.attachment"),
+            "The original attachment must be owned by the login player");
+        var attachments = PermissibleBase.class.getDeclaredField("attachments");
+        attachments.setAccessible(true);
+        var originalAttachments = (List<PermissionAttachment>) attachments.get(original);
+        var injected = new TestLuckPermsPermissible(player);
+        ((List<PermissionAttachment>) attachments.get(injected)).addAll(originalAttachments);
+        originalAttachments.clear();
+        original.clearPermissions();
+        perm.set(player, injected);
+        injected.recalculatePermissions();
+        check(perm.get(player) == injected && player.hasPermission(PERMISSION) && player.hasPermission("test.attachment"),
+            "Reflective injection must retain the replacement and transfer the attachment");
+        return injected;
+    }
+
+    private static Channel reflectedChannel(CraftPlayer player) throws ReflectiveOperationException {
+        var playerConnection = ServerPlayer.class.getDeclaredField("connection");
+        var listenerConnection = ServerCommonPacketListenerImpl.class.getDeclaredField("connection");
+        var connectionChannel = Connection.class.getDeclaredField("channel");
+        playerConnection.setAccessible(true);
+        listenerConnection.setAccessible(true);
+        connectionChannel.setAccessible(true);
+        return (Channel) connectionChannel.get(listenerConnection.get(playerConnection.get(player.getHandle())));
     }
 
     private static void verifyEmptySpecialEquipment(Player player) {
@@ -290,22 +358,45 @@ public final class PlayerJoinLifecycleProbe {
                 detach(virtualChannels, player, plainChannel);
             }
 
+            var packetEvents = new PacketEventsProbe();
+            serverChannel.pipeline().addLast("test_pe_server_handler", packetEvents);
+            traffic.packets.set(0);
+            traffic.callbacks.clear();
+            var callback = Key.key("rustolia", "channel_probe");
+            var initialized = new CompletableFuture<Channel>();
+            ChannelInitializeListenerHolder.addListener(callback, accepted -> {
+                try {
+                    check(accepted == reflectedChannel(player), "Paper initializer must see the same player channel");
+                    check(accepted.eventLoop().inEventLoop() && accepted.isRegistered() && accepted.isActive()
+                        && accepted.isOpen(), "Paper initializer must run on the active child event loop");
+                    var pipeline = accepted.pipeline();
+                    check(pipeline.get(HandlerNames.PACKET_HANDLER) == player.getHandle().connection.connection
+                        && pipeline.get(HandlerNames.DECODER) != null && pipeline.get(HandlerNames.OUTBOUND_CONFIG) != null,
+                        "Paper initializer must see the connection and handshake codecs");
+                    check(pipeline.get(HandlerNames.COMPRESS) == null && pipeline.get(HandlerNames.DECOMPRESS) == null,
+                        "Handshake must start without compression");
+                    initialized.complete(accepted);
+                } catch (Throwable failure) {
+                    initialized.completeExceptionally(failure);
+                }
+            });
             setField(PluginLauncher.class, host, "virtualChannels", virtualChannels);
             try {
                 host.onPlayer(NAME, UUID_0XBIT, ID, 0, 0, LiveHost.Lifecycle.JOIN);
                 verify(host.manager).callEvent(any(PlayerJoinEvent.class));
             } finally {
-                var channel = (VirtualPlayerChannel) player.getHandle().connection.connection.channel;
-                detach(virtualChannels, player, channel);
+                ChannelInitializeListenerHolder.removeListener(callback);
             }
-
-            var packetEvents = new PacketEventsProbe();
-            serverChannel.pipeline().addLast("test_pe_server_handler", packetEvents);
-            traffic.packets.set(0);
-            traffic.callbacks.clear();
-            virtualChannels.attach(player, REMOTE);
-            var channel = (VirtualPlayerChannel) player.getHandle().connection.connection.channel;
+            var channel = (VirtualPlayerChannel) reflectedChannel(player);
             try {
+                check(initialized.getNow(null) == channel && channel.parent() == serverChannel,
+                    "Accept hook, Paper initializer and joined player must agree on the channel");
+                check(channel.localAddress() instanceof InetSocketAddress && REMOTE.equals(channel.remoteAddress()),
+                    "Virtual addresses must have the same socket types as Paper");
+                check(packetEvents.profile != null && packetEvents.profile.id().equals(UUID_0XBIT)
+                    && packetEvents.profile.name().equals(NAME), "Login replay must send the admitted profile");
+                check(channel.pipeline().get(HandlerNames.ENCODER) != null
+                    && channel.pipeline().get(HandlerNames.DECODER) != null, "Join must expose the play codecs");
                 check(channel.pipeline().get("test_pe_decoder") != null && channel.pipeline().get("test_pe_encoder") != null,
                     "PacketEvents-style channelRegistered must install both handlers");
                 check(packetEvents.inbound.equals(List.of(0x00, 0x03, 0x03)),
@@ -428,6 +519,7 @@ public final class PlayerJoinLifecycleProbe {
         final List<Integer> inbound = new CopyOnWriteArrayList<>();
         final List<Integer> outbound = new CopyOnWriteArrayList<>();
         volatile PacketAction action = PacketAction.PASS;
+        GameProfile profile;
 
         private boolean forward(Object message, List<Integer> seen) {
             if (!(message instanceof ByteBuf bytes)) return true;
@@ -450,9 +542,10 @@ public final class PlayerJoinLifecycleProbe {
                 child.pipeline().addLast(new ChannelInboundHandlerAdapter() {
                     @Override public void channelRegistered(ChannelHandlerContext ctx) {
                         var pipeline = ctx.pipeline();
-                        check(pipeline.get(HandlerNames.SPLITTER) != null, "Splitter must be present on registration");
-                        var decoder = pipeline.get(HandlerNames.INBOUND_CONFIG) != null
-                            ? HandlerNames.INBOUND_CONFIG : HandlerNames.DECODER;
+                        check(pipeline.get(HandlerNames.SPLITTER) != null && pipeline.get(HandlerNames.PREPENDER) != null
+                            && pipeline.get(HandlerNames.TIMEOUT) != null && pipeline.get(HandlerNames.PACKET_HANDLER) instanceof Connection,
+                            "Registration must expose the Paper pipeline anchors");
+                        var decoder = HandlerNames.DECODER;
                         var encoder = pipeline.get(HandlerNames.OUTBOUND_CONFIG) != null
                             ? HandlerNames.OUTBOUND_CONFIG : HandlerNames.ENCODER;
                         pipeline.addBefore(decoder, "test_pe_decoder", new ChannelInboundHandlerAdapter() {
@@ -462,6 +555,10 @@ public final class PlayerJoinLifecycleProbe {
                         });
                         pipeline.addBefore(encoder, "test_pe_encoder", new ChannelOutboundHandlerAdapter() {
                             @Override public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
+                                if (message instanceof ByteBuf bytes && outbound.isEmpty()) {
+                                    profile = ((ClientboundLoginFinishedPacket) LoginProtocols.CLIENTBOUND.codec()
+                                        .decode(bytes.duplicate())).gameProfile();
+                                }
                                 if (forward(message, outbound)) ctx.write(message, promise);
                                 else promise.trySuccess();
                             }
@@ -620,8 +717,9 @@ public final class PlayerJoinLifecycleProbe {
         }
 
         @Override public boolean hasPermission(String permission) {
-            queried = PERMISSION.equals(permission);
-            return queried;
+            if (!PERMISSION.equals(permission)) return super.hasPermission(permission);
+            queried = true;
+            return true;
         }
     }
 }

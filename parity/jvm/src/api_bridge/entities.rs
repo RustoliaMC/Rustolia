@@ -118,18 +118,22 @@ enum EntityQuery {
     Box([f64; 3], [f64; 3]),
 }
 
+/// The borrowed bytes are valid only for the duration of the callback.
+pub(crate) type VisitEntityRow = extern "C" fn(*const u8, i32);
+
 pub(crate) fn entity_views(
     dimension: i32,
     id: i32,
-    visit: super::containers::VisitWord,
+    words: Option<super::containers::VisitWord>,
+    row: Option<VisitEntityRow>,
 ) -> Option<i32> {
     if id < 0 {
         return None;
     }
     if dimension >= 256 && id > 0 {
-        return living_view(dimension & 255, id, dimension >> 8, visit);
+        return living_view(dimension & 255, id, dimension >> 8, words?);
     }
-    visit_entity_views(dimension, EntityQuery::Id(id), visit)
+    visit_entity_views(dimension, EntityQuery::Id(id), words, row)
 }
 
 // The low byte selects a dimension or a login. A nonzero selector requests
@@ -223,29 +227,35 @@ pub(crate) fn entity_views_in_chunk(
     dimension: i32,
     cx: i32,
     cz: i32,
-    visit: super::containers::VisitWord,
+    words: Option<super::containers::VisitWord>,
+    row: Option<VisitEntityRow>,
 ) -> Option<i32> {
-    visit_entity_views(dimension, EntityQuery::Chunk(cx, cz), visit)
+    visit_entity_views(dimension, EntityQuery::Chunk(cx, cz), words, row)
 }
 
 pub(crate) fn entity_views_in_box(
     dimension: i32,
     min: [f64; 3],
     max: [f64; 3],
-    visit: super::containers::VisitWord,
+    words: Option<super::containers::VisitWord>,
+    row: Option<VisitEntityRow>,
 ) -> Option<i32> {
     if (0..3).any(|axis| !min[axis].is_finite() || !max[axis].is_finite() || min[axis] > max[axis])
     {
         return None;
     }
-    visit_entity_views(dimension, EntityQuery::Box(min, max), visit)
+    visit_entity_views(dimension, EntityQuery::Box(min, max), words, row)
 }
 
 fn visit_entity_views(
     dimension: i32,
     query: EntityQuery,
-    visit: super::containers::VisitWord,
+    words: Option<super::containers::VisitWord>,
+    row: Option<VisitEntityRow>,
 ) -> Option<i32> {
+    if words.is_none() && row.is_none() {
+        return None;
+    }
     let live = crate::plugins::live_access()?;
     let world = live.dimension(dimension)?;
     let mut views = match query {
@@ -312,12 +322,16 @@ fn visit_entity_views(
             None => bytes.extend((-1_i32).to_be_bytes()),
         }
         if let Some(item) = &view.item {
-            let mut stack = Vec::new();
-            if rustolia::menu::write_stack(&mut stack, &live.registry, Some(item)).is_ok() {
-                bytes.extend(stack);
+            let start = bytes.len();
+            if rustolia::menu::write_stack(&mut bytes, &live.registry, Some(item)).is_err() {
+                bytes.truncate(start);
             }
         }
-        super::visit_bytes(&bytes, visit)?;
+        if let Some(row) = row {
+            row(bytes.as_ptr(), i32::try_from(bytes.len()).ok()?);
+        } else {
+            super::visit_bytes(&bytes, words?)?;
+        }
     }
     i32::try_from(views.len()).ok()
 }

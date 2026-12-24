@@ -1627,18 +1627,16 @@ impl WorldAccess {
             .plugin_position(id, &self.live)
     }
 
-    fn plugin_ground_candidates(&self, id: i32) -> Vec<crate::commands::data::Candidate> {
+    fn plugin_ground_candidates(&self) -> Vec<crate::commands::data::Candidate> {
         use crate::commands::data::{Candidate, CandidateSink, Selector};
 
-        struct Matches(i32, Vec<Candidate>);
+        struct Matches(Vec<Candidate>);
         impl CandidateSink for Matches {
             fn include(&mut self, candidate: Candidate) {
-                if self.0 == 0 || self.0 == candidate.id {
-                    self.1.push(candidate);
-                }
+                self.0.push(candidate);
             }
         }
-        let mut matches = Matches(id, Vec::new());
+        let mut matches = Matches(Vec::new());
         if let Some(ground) = self
             .ground
             .upgrade()
@@ -1647,16 +1645,23 @@ impl WorldAccess {
         {
             ground.data_candidates(&Selector::Search(Box::default()), [0.; 3], &mut matches);
         }
-        matches.1
+        matches.0
     }
 
     /// Copy published entity state without loading chunks or dispatching to owners.
     /// ID zero enumerates the resident stores. Positive IDs read one entity.
     pub fn plugin_entities(&self, id: i32) -> Vec<PluginEntityView> {
-        if id > 0
-            && let Some(view) = ground::spawning(self.dimension, id)
-        {
-            return vec![view];
+        if id > 0 {
+            if let Some(view) = ground::spawning(self.dimension, id) {
+                return vec![view];
+            }
+            if let Some(view) = self
+                .ground
+                .upgrade()
+                .and_then(|ground| ground.get()?.plugin_view(id))
+            {
+                return vec![view];
+            }
         }
         let mut views = Vec::new();
         if let Some(sim) = self.mobs.upgrade().as_ref().and_then(|mobs| mobs.get()) {
@@ -1668,16 +1673,10 @@ impl WorldAccess {
                 view.item = sim.plugin_sulfur_body_item(view);
             }
         }
-        if (id != 0 && !views.is_empty()) || id < 0 {
+        if id != 0 {
             return views;
         }
-        for candidate in self.plugin_ground_candidates(id) {
-            if id != 0 && candidate.kind == "minecraft:item" {
-                if let Some(item) = self.plugin_ground_item(id, candidate.uuid, candidate.pos) {
-                    views.push(ground::plugin_drop_view(&item));
-                }
-                continue;
-            }
+        for candidate in self.plugin_ground_candidates() {
             let pose = EntityPose {
                 pos: candidate.pos,
                 ..Default::default()
@@ -1688,16 +1687,8 @@ impl WorldAccess {
         views
     }
 
-    fn plugin_ground_item(&self, id: i32, uuid: [u8; 16], pos: [f64; 3]) -> Option<crate::drops::GroundItem> {
-        let pose = EntityPose { pos, ..Default::default() };
-        let ground = self.ground.upgrade()?;
-        ground.get()?.hook_items(pose.chunk()).iter().flat_map(|items| items.iter())
-            .find(|item| item.id() == id && item.uuid() == uuid && item.item().is_some()).cloned()
-    }
-
     pub fn plugin_item_pickup_delay(&self, id: i32) -> Option<i16> {
-        let candidate = self.plugin_ground_candidates(id).into_iter().find(|c| c.kind == "minecraft:item")?;
-        Some(self.plugin_ground_item(id, candidate.uuid, candidate.pos)?.pickup_delay())
+        self.ground.upgrade()?.get()?.plugin_pickup_delay(id)
     }
 
     /// Discard a live simulation entity on the worker that owns its column.

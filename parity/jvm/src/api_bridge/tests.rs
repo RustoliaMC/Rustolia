@@ -373,15 +373,21 @@ fn entity_view_abi_rejects_invalid_arguments_and_inactive_sessions() {
     extern "C" fn unexpected(_: i32, _: i32, _: i64) {
         std::process::abort();
     }
-    for (dimension, id) in [(0, 0), (0, 1), (0, -1), (-1, 0)] {
-        assert_eq!(views(dimension, id, Some(unexpected)), -1);
+    extern "C" fn unexpected_row(_: *const u8, _: i32) {
+        std::process::abort();
     }
-    assert_eq!(views(0, 0, None), -1);
-    assert_eq!(chunk(0, 0, 0, None), -1);
-    assert_eq!(chunk(0, 0, 0, Some(unexpected)), -1);
-    assert_eq!(boxed(0, 0., 0., 0., 1., 1., 1., Some(unexpected)), -1);
-    assert_eq!(boxed(0, 0., 0., 0., f64::NAN, 1., 1., Some(unexpected)), -1);
-    assert_eq!(boxed(0, 1., 0., 0., 0., 1., 1., Some(unexpected)), -1);
+    for (dimension, id) in [(0, 0), (0, 1), (0, -1), (-1, 0)] {
+        assert_eq!(views(dimension, id, Some(unexpected), None), -1);
+    }
+    assert_eq!(views(0, 0, None, None), -1);
+    assert_eq!(chunk(0, 0, 0, None, None), -1);
+    assert_eq!(chunk(0, 0, 0, Some(unexpected), None), -1);
+    assert_eq!(boxed(0, 0., 0., 0., 1., 1., 1., Some(unexpected), None), -1);
+    assert_eq!(boxed(0, 0., 0., 0., f64::NAN, 1., 1., Some(unexpected), None), -1);
+    assert_eq!(boxed(0, 1., 0., 0., 0., 1., 1., Some(unexpected), None), -1);
+    assert_eq!(views(0, 1, None, Some(unexpected_row)), -1);
+    assert_eq!(chunk(0, 0, 0, None, Some(unexpected_row)), -1);
+    assert_eq!(boxed(0, 0., 0., 0., 1., 1., 1., None, Some(unexpected_row)), -1);
     assert_eq!(nearby(0, [0.; 3], 1., &mut []), -1);
     let mut output = [0; 2];
     assert_eq!(nearby(0, [0., f64::INFINITY, 0.], 1., &mut output), -1);
@@ -2481,7 +2487,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     -1
                 );
                 assert_eq!(
-                    crate::rustolia_plugin_api_entity_views(0, spawned, Some(container_word)),
+                    crate::rustolia_plugin_api_entity_views(0, spawned, Some(container_word), None),
                     1
                 );
                 assert_eq!(
@@ -2654,11 +2660,11 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 -2
             );
             assert_eq!(
-                crate::rustolia_plugin_api_entity_views(0, -1, Some(container_word)),
+                crate::rustolia_plugin_api_entity_views(0, -1, Some(container_word), None),
                 -1
             );
             assert_eq!(
-                crate::rustolia_plugin_api_entity_views(-1, 0, Some(container_word)),
+                crate::rustolia_plugin_api_entity_views(-1, 0, Some(container_word), None),
                 -1
             );
             assert_eq!(remove(-1, spawned), -1);
@@ -3833,6 +3839,7 @@ fn verify_spawned_entity_abi_packets(
                 source.x,
                 source.z,
                 Some(entity_id),
+                None,
             ));
             check_views(crate::rustolia_plugin_api_entity_views_in_box(
                 0,
@@ -3843,7 +3850,48 @@ fn verify_spawned_entity_abi_packets(
                 py + 0.1,
                 pz + 0.1,
                 Some(entity_id),
+                None,
             ));
+            extern "C" fn entity_row(bytes: *const u8, length: i32) {
+                let valid = !bytes.is_null() && length >= 145;
+                EQUIPMENT_BYTES.with_borrow_mut(|rows| rows.push(u8::from(valid)));
+            }
+            let count = crate::rustolia_plugin_api_entity_views(0, mob, None, Some(entity_row));
+            EQUIPMENT_BYTES.with_borrow_mut(|rows| {
+                assert_eq!(count, 1);
+                assert_eq!(rows.as_slice(), &[1]);
+                rows.clear();
+            });
+            let count = crate::rustolia_plugin_api_entity_views_in_chunk(
+                0,
+                source.x,
+                source.z,
+                None,
+                Some(entity_row),
+            );
+            EQUIPMENT_BYTES.with_borrow_mut(|rows| {
+                assert!(count > 0);
+                assert_eq!(rows.len(), count as usize);
+                assert!(rows.iter().all(|&valid| valid == 1));
+                rows.clear();
+            });
+            let count = crate::rustolia_plugin_api_entity_views_in_box(
+                0,
+                px - 0.1,
+                py - 0.1,
+                pz - 0.1,
+                px + 0.1,
+                py + 0.1,
+                pz + 0.1,
+                None,
+                Some(entity_row),
+            );
+            EQUIPMENT_BYTES.with_borrow_mut(|rows| {
+                assert!(count > 0);
+                assert_eq!(rows.len(), count as usize);
+                assert!(rows.iter().all(|&valid| valid == 1));
+                rows.clear();
+            });
             assert_eq!(owner(0, mob), 1);
             assert_eq!(teleport(0, mob, x, y, z, f32::NAN, 0.), -1);
             assert_eq!(teleport(0, mob, f64::INFINITY, y, z, 0., 0.), -1);

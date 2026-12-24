@@ -38,18 +38,27 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
         return null;
     }
 
-    private Void particle(org.mockito.invocation.InvocationOnMock call) {
-        particle(changes, new int[] { id }, call.getArgument(0),
-            call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4),
-            call.getArgument(5), call.getArgument(6), call.getArgument(7),
-            call.getArgument(8), call.getArgument(9), call.getArgument(10),
-            call.getArgument(11), call.getArgument(12), call.getArgument(13));
+    private Void spawnPlayerParticle(org.mockito.invocation.InvocationOnMock call) {
+        spawnParticle(null, changes, null, 0, id, call.getMethod(), call.getRawArguments());
         return null;
     }
 
-    @SuppressWarnings("unchecked")
     static void spawnWorldParticle(World world, ViewerChanges changes, RustApiBridge api, int dimension,
                                    java.lang.reflect.Method method, Object[] args) {
+        spawnParticle(world, changes, api, dimension, 0, method, args);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void spawnParticle(World world, ViewerChanges changes, RustApiBridge api, int dimension,
+                                      int playerId, java.lang.reflect.Method method, Object[] args) {
+        if (playerId != 0 && args.length == 14) {
+            particle(changes, new int[] {playerId}, (Particle) args[0],
+                (double) args[1], (double) args[2], (double) args[3], (int) args[4],
+                (double) args[5], (double) args[6], (double) args[7],
+                (double) args[8], (double) args[9], (double) args[10], args[11], (boolean) args[12],
+                (Particle.RandomizationType) args[13]);
+            return;
+        }
         if (args.length == 16) {
             spawnWorldParticle(world, changes, api, dimension, (Particle) args[0], (List<Player>) args[1],
                 (Player) args[2], (double) args[3], (double) args[4], (double) args[5], (int) args[6],
@@ -111,9 +120,13 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
                 force = (boolean) args[idx + 2];
             }
         }
-        spawnWorldParticle(world, changes, api, dimension, type, receivers, sender, x, y, z, count,
-            offsetX, offsetY, offsetZ, extra, extra, extra,
-            data, force, Particle.RandomizationType.DEFAULT);
+        if (playerId != 0) {
+            particle(changes, new int[] {playerId}, type, x, y, z, count, offsetX, offsetY, offsetZ,
+                extra, extra, extra, data, force, Particle.RandomizationType.DEFAULT);
+        } else {
+            spawnWorldParticle(world, changes, api, dimension, type, receivers, sender, x, y, z, count,
+                offsetX, offsetY, offsetZ, extra, extra, extra, data, force, Particle.RandomizationType.DEFAULT);
+        }
     }
 
     private static void spawnWorldParticle(World world, ViewerChanges changes, RustApiBridge api, int dimension,
@@ -221,24 +234,24 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
             return null;
         }).when(player).sendPotionEffectChangeRemove(nullable(LivingEntity.class), nullable(PotionEffectType.class));
 
-        // Route each convenience overload through the API's own defaults
-        // for particle speed, force, data and randomization.
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), any(Location.class), anyInt());
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt());
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), any(Location.class), anyInt(), nullable(Object.class));
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), nullable(Object.class));
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), any(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble());
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble());
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), any(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class));
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class));
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), any(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), any(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class));
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class));
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), any(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class), anyBoolean());
-        doCallRealMethod().when(player).spawnParticle(any(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class), anyBoolean());
-        doAnswer(this::particle).when(player).spawnParticle(any(Particle.class), anyDouble(), anyDouble(), anyDouble(),
+        // Resolve Bukkit's convenience arguments once, without redispatching
+        // through Mockito for every intermediate overload.
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), nullable(Location.class), anyInt());
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt());
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), nullable(Location.class), anyInt(), nullable(Object.class));
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), nullable(Object.class));
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), nullable(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), nullable(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class));
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class));
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), nullable(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), nullable(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class));
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class));
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), nullable(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class), anyBoolean());
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class), anyBoolean());
+        doAnswer(this::spawnPlayerParticle).when(player).spawnParticle(nullable(Particle.class), anyDouble(), anyDouble(), anyDouble(),
             anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), nullable(Object.class),
-            anyBoolean(), any(Particle.RandomizationType.class));
+            anyBoolean(), nullable(Particle.RandomizationType.class));
     }
 }

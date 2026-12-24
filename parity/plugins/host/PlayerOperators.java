@@ -14,6 +14,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.craftbukkit.entity.CraftHumanEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.permissions.PermissibleBase;
+import org.bukkit.permissions.Permission;
+import org.bukkit.permissions.PermissionAttachment;
+import org.bukkit.plugin.Plugin;
 
 import static java.lang.foreign.ValueLayout.*;
 import static org.mockito.Mockito.*;
@@ -79,7 +82,8 @@ final class PlayerOperators {
         PermissionState(CraftPlayer player) {
             this.player = player;
             subscribedAsOp = player.isOp();
-            original = new PermissibleBase(player);
+            original = current();
+            original.recalculatePermissions();
         }
 
         PermissibleBase current() {
@@ -119,12 +123,22 @@ final class PlayerOperators {
         }
         doAnswer(call -> access(id, uuid, -1)).when(player).isOp();
         var state = new PermissionState(player);
-        try {
-            PERM.set(player, state.original);
-        } catch (IllegalAccessException failure) {
-            throw new IllegalStateException(failure);
-        }
         permissions.put(id, state);
+        org.mockito.stubbing.Answer<Object> query = call -> {
+            refresh(player);
+            return call.callRealMethod();
+        };
+        doAnswer(query).when(player).hasPermission(nullable(String.class));
+        doAnswer(query).when(player).hasPermission(nullable(Permission.class));
+        doAnswer(query).when(player).isPermissionSet(nullable(String.class));
+        doAnswer(query).when(player).isPermissionSet(nullable(Permission.class));
+        doAnswer(query).when(player).getEffectivePermissions();
+        doCallRealMethod().when(player).recalculatePermissions();
+        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class));
+        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean());
+        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), anyInt());
+        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean(), anyInt());
+        doCallRealMethod().when(player).removeAttachment(nullable(PermissionAttachment.class));
         doAnswer(call -> {
             boolean grant = call.getArgument(0);
             if (grant != player.isOp()) {

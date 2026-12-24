@@ -1920,7 +1920,7 @@ impl WorldAccess {
         };
         // Very large boxes should cost at most one scan of the resident ground store.
         if range.count() > 4096 {
-            for candidate in self.plugin_ground_candidates(0) {
+            for candidate in self.plugin_ground_candidates() {
                 let size = if candidate.kind == "minecraft:item" {
                     0.25
                 } else {
@@ -1936,53 +1936,12 @@ impl WorldAccess {
             }
             return;
         }
-        let Some(world) = self.world.upgrade() else {
+        let ground = self.ground.upgrade();
+        let Some(ground) = ground.as_ref().and_then(|ground| ground.get()) else {
             return;
         };
-        let Some(ground) = world.ground.get() else {
-            return;
-        };
-        let mut sent = HashMap::new();
         for chunk in range.chunks() {
-            if !ground.obscures_view(&[chunk], |_| true) {
-                continue;
-            }
-            // The item index excludes transient /give visuals. The tracking
-            // snapshot also supplies experience orbs for the same column.
-            for group in ground.hook_items(chunk) {
-                for item in group
-                    .iter()
-                    .filter(|item| item.chunk() == chunk && !item.is_removed())
-                {
-                    add(
-                        item.id(),
-                        item.uuid(),
-                        "minecraft:item",
-                        item.pos(),
-                        [0.25; 2],
-                    );
-                }
-            }
-            sent.insert(chunk, super::super::streaming::Stamp::default());
-            let snapshot = world.drops(
-                TrackingView {
-                    center: chunk,
-                    radius: 0,
-                    core: None,
-                    sent: Some(&sent),
-                },
-                u64::MAX,
-            );
-            sent.clear();
-            for orb in snapshot.orbs.values().filter(|orb| !orb.is_removed()) {
-                add(
-                    orb.id(),
-                    orb.uuid(),
-                    "minecraft:experience_orb",
-                    orb.pos(),
-                    [0.5; 2],
-                );
-            }
+            ground.visit_plugin_column(chunk, &mut add);
         }
     }
 
@@ -2188,7 +2147,23 @@ mod tests {
             assert!(scoped.iter().any(|v| v.kind == "minecraft:experience_orb"));
             assert!(!ids(&scoped).contains(&other));
             assert!(scoped.iter().all(|v| v.item.is_none()));
-            assert_eq!(access.plugin_entities(item)[0].item.as_ref(), Some(&stack));
+            for id in [item, other] {
+                let [view] = &access.plugin_entities(id)[..] else {
+                    panic!("Expected one indexed item for {id}");
+                };
+                assert_eq!(view.item.as_ref(), Some(&stack));
+                assert!(access.plugin_item_pickup_delay(id).is_some());
+            }
+            let orb = scoped
+                .iter()
+                .find(|v| v.kind == "minecraft:experience_orb")
+                .unwrap();
+            let [by_id] = &access.plugin_entities(orb.id)[..] else {
+                panic!("Expected one indexed orb");
+            };
+            assert_eq!(by_id.uuid, orb.uuid);
+            assert_eq!(by_id.pose.pos, orb.pose.pos);
+            assert_eq!(access.plugin_item_pickup_delay(orb.id), None);
             assert!(access.plugin_entities_in_chunk(-100, -100).is_empty());
 
             for area in [

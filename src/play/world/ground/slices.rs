@@ -50,6 +50,13 @@ impl Slices {
 }
 
 impl State {
+    fn plugin_item(&self, key: ChunkPos, id: i32) -> Option<&GroundItem> {
+        self.items
+            .get(&key)?
+            .iter()
+            .find(|item| item.id() == id && !item.is_removed())
+    }
+
     pub(super) fn add_item(&mut self, mut item: GroundItem) {
         let pos = item.chunk();
         item.pickup_order = self.slices.enter(item.id(), pos);
@@ -93,6 +100,72 @@ impl Ground {
             .iter()
             .find(|item| item.id() == id)
             .map(GroundItem::pos)
+    }
+
+    pub(in crate::play::world) fn plugin_view(&self, id: i32) -> Option<PluginEntityView> {
+        let state = self.state.lock().unwrap();
+        let &(key, _) = state.slices.slots.get(&id)?;
+        if let Some(item) = state.plugin_item(key, id) {
+            return Some(plugin_drop_view(item));
+        }
+        let orb = state
+            .orbs
+            .get(&key)?
+            .iter()
+            .find(|orb| orb.id() == id && !orb.is_removed())?;
+        let pose = EntityPose {
+            pos: orb.pos(),
+            ..Default::default()
+        };
+        Some(PluginEntityView::new(
+            id,
+            orb.uuid(),
+            "minecraft:experience_orb",
+            pose,
+            [0.5; 2],
+        ))
+    }
+
+    pub(in crate::play::world) fn plugin_pickup_delay(&self, id: i32) -> Option<i16> {
+        let state = self.state.lock().unwrap();
+        let &(key, _) = state.slices.slots.get(&id)?;
+        Some(state.plugin_item(key, id)?.pickup_delay())
+    }
+
+    pub(in crate::play::world) fn visit_plugin_column(
+        &self,
+        chunk: ChunkPos,
+        mut visit: impl FnMut(i32, [u8; 16], &'static str, [f64; 3], [f64; 2]),
+    ) {
+        let (items, orbs) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.items.get(&chunk).cloned(),
+                state.orbs.get(&chunk).cloned(),
+            )
+        };
+        if let Some(items) = items {
+            for item in items
+                .iter()
+                .filter(|item| item.chunk() == chunk && !item.is_removed())
+            {
+                visit(item.id(), item.uuid(), "minecraft:item", item.pos(), [0.25; 2]);
+            }
+        }
+        if let Some(orbs) = orbs {
+            // Preserve the tracking snapshot's order without cloning orb payloads.
+            let mut orbs: Vec<_> = orbs.iter().filter(|orb| !orb.is_removed()).collect();
+            orbs.sort_unstable_by_key(|orb| orb.id());
+            for orb in orbs {
+                visit(
+                    orb.id(),
+                    orb.uuid(),
+                    "minecraft:experience_orb",
+                    orb.pos(),
+                    [0.5; 2],
+                );
+            }
+        }
     }
 
     pub(super) fn capture(&self) -> Captured {
