@@ -886,7 +886,7 @@ impl Session<'_> {
                 let data = crate::chunk_wire::biome_updates(
                     batch,
                     self.registry,
-                    self.world.dimension().sections(),
+                    self.world.sections(),
                 )?;
                 self.conn.send(13, &data)?;
             }

@@ -614,6 +614,19 @@ impl Generator {
         Ok(())
     }
 
+    pub(crate) fn mount_custom(custom: Arc<CustomGenerator>, structures: bool) -> io::Result<Self> {
+        let preset = custom.staged_preset().unwrap_or(super::BiomePreset::Overworld);
+        let mut generator = Self::load(custom.registry.clone(), preset, custom.seed)?;
+        generator.custom = Some(custom);
+        generator.with_stage(if structures { super::Stage::BiomeFeatures } else { super::Stage::Carved })
+    }
+
+    pub(crate) fn custom_dimension(&self) -> Option<&CustomGenerator> {
+        self.custom.as_deref().filter(|custom| {
+            !matches!(custom.id.as_str(), "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end")
+        })
+    }
+
     fn bind_custom(mut self, custom: CustomGenerator) -> io::Result<Self> {
         self.custom_staged = false;
         if let Some(preset) = custom.staged_preset()
@@ -628,7 +641,7 @@ impl Generator {
             self.common_carvers = None;
             self.custom_staged = true;
         }
-        self.custom = Some(Box::new(custom));
+        self.custom = Some(Arc::new(custom));
         let stage = self.stage;
         self.with_stage(stage)
     }

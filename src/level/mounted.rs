@@ -18,6 +18,7 @@ static MOUNTS: LazyLock<Mutex<HashMap<PathBuf, Weak<MountedJava>>>> =
 pub(crate) struct MountedJava {
     pub path: PathBuf,
     pub id: BuiltinDimension,
+    custom_key: Option<String>,
     primary: Arc<SessionLock>,
     metadata_writer: Arc<Mutex<()>>,
     primary_path: PathBuf,
@@ -31,6 +32,7 @@ impl MountedJava {
         Ok(Self::register(Self {
             path: path.clone(),
             id: BuiltinDimension::Overworld,
+            custom_key: None,
             primary,
             metadata_writer: Arc::default(),
             primary_path: path,
@@ -98,6 +100,7 @@ impl MountedJava {
         let mount = Self::register(Self {
             path,
             id,
+            custom_key: None,
             primary: self.primary.clone(),
             metadata_writer: self.metadata_writer.clone(),
             primary_path: root.clone(),
@@ -107,6 +110,34 @@ impl MountedJava {
             mount.save_spawn(spawn, false)?;
         }
         Ok(Some(mount))
+    }
+
+    pub(crate) fn custom_dimension(&self, key: &str, id: BuiltinDimension) -> io::Result<Arc<Self>> {
+        self.check()?;
+        let root = &self.primary_path;
+        let path = dimension_path(root, key)?;
+        let mut current = root.clone();
+        for part in path.strip_prefix(root).expect("dimension under world") {
+            current.push(part);
+            match fs::create_dir(&current) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => check_directory(&current)?,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Self::register(Self {
+            path,
+            id,
+            custom_key: Some(key.to_owned()),
+            primary: self.primary.clone(),
+            metadata_writer: self.metadata_writer.clone(),
+            primary_path: root.clone(),
+            local: None,
+        }))
+    }
+
+    pub(crate) fn dimension_key(&self) -> &str {
+        self.custom_key.as_deref().unwrap_or(self.id.id())
     }
 
     pub(crate) fn dimension_spawn(id: BuiltinDimension, saved: &super::Spawn) -> super::Spawn {
@@ -128,11 +159,11 @@ impl MountedJava {
 
     pub fn layout(&self, id: BuiltinDimension) -> io::Result<Dimension> {
         self.check()?;
-        if id == BuiltinDimension::Overworld {
+        if id == BuiltinDimension::Overworld && self.custom_key.is_none() {
             return overworld_layout(&self.path);
         }
         Ok(Dimension {
-            id: id.id().into(),
+            id: self.custom_key.as_deref().unwrap_or(id.id()).into(),
             path: self.path.clone(),
         })
     }
@@ -270,7 +301,8 @@ impl MountedJava {
         };
         let layout = self.layout(self.id)?;
         let overrides = layout.level_overrides()?;
-        let use_local_time = dir != self.primary_path || self.id == BuiltinDimension::Overworld;
+        let use_local_time = dir != self.primary_path
+            || self.dimension_key() == BuiltinDimension::Overworld.id();
         let local_spawn = spawn.is_some() && (selected || dir != self.primary_path);
         if local_spawn || time.is_some() && use_local_time {
             staged.extend(edit_root(dir, local_spawn, time)?);
@@ -343,6 +375,9 @@ impl MountedJava {
 
     pub fn check(&self) -> io::Result<()> {
         check_directory(&self.path)?;
+        if self.custom_key.is_some() && !namespaced_present(&self.primary_path, &self.path)? {
+            return Err(super::invalid("Java dimension directory disappeared"));
+        }
         if !self.primary.guards(&self.primary_path)?
             || match &self.local {
                 Some((path, lock)) => !lock.guards(path)?,

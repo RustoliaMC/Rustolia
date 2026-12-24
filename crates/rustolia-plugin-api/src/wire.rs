@@ -488,6 +488,7 @@ pub enum Request {
     OpenWorkstation(Uuid, Workstation, Option<Location>, bool),
     EnterShutdownRegion(Uuid, i32, i32),
     LeaveShutdownRegion,
+    UnloadWorldAsync(Uuid, bool, u64),
 }
 variants!(Request,0=>SpawnLimit(w,k,v),1=>SpawnInterval(w,k,v),2=>BorderWarning(w,v),
 3=>Swing(p,h),4=>Health(p),5=>OpLevel(p,v),6=>Hurt(p,yaw),7=>Look(p,v),8=>Sign(p,pos,f),
@@ -536,7 +537,11 @@ variants!(Request,0=>SpawnLimit(w,k,v),1=>SpawnInterval(w,k,v),2=>BorderWarning(
     104 => SaveWorld(world),
     105 => OpenWorkstation(player, kind, at, force),
     106 => EnterShutdownRegion(world, cx, cz),
-    107 => LeaveShutdownRegion);
+    107 => LeaveShutdownRegion,
+    108 => UnloadWorldAsync(world, save, handler));
+
+variants!(region::WorldUnloadResult, 0 => Success, 1 => FailedNotFound,
+    2 => FailedHasPlayers, 3 => FailedUnsupported);
 
 #[test]
 fn region_request_and_response_keep_signed_coordinates_and_portable_counts() -> Result {

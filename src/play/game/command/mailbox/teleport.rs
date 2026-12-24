@@ -1,11 +1,10 @@
 //! CraftEntity.teleportAsync. A plugin must be able to request a move on
 //! its own player from the owning tick, without waiting on the connection.
 use super::{Player, Request, Session, io, mpsc};
-use crate::level::BuiltinDimension;
 use crate::play::{PlayerLocation, TeleportCause};
 
 pub(in crate::play) struct Teleport {
-    to: BuiltinDimension,
+    to: String,
     location: PlayerLocation,
     cause: TeleportCause,
     completion: Option<Box<dyn FnOnce(bool) + Send>>,
@@ -14,7 +13,7 @@ pub(in crate::play) struct Teleport {
 impl Teleport {
     pub(in crate::play) fn enqueue(
         sender: &mpsc::SyncSender<Request>,
-        to: BuiltinDimension,
+        to: String,
         location: PlayerLocation,
         cause: TeleportCause,
         completion: Box<dyn FnOnce(bool) + Send>,
@@ -44,7 +43,8 @@ impl Teleport {
         player: &mut Player,
         session: &mut Session<'_>,
     ) -> io::Result<()> {
-        let origin = session.world.dimension();
+        let origin_world = session.world;
+        let origin = origin_world.dimension();
         let origin_chunk = player.pose.chunk();
         let from = player.pose.into();
         let cause = self.cause;
@@ -53,10 +53,10 @@ impl Teleport {
             && !player.dead()
             && player.sleeping_pos().is_none()
             && player.ride.is_none()
-            && player.controlled_teleport_to(session, self.to, self.location, cause)?;
+            && player.controlled_teleport_to_key(session, &self.to, self.location, cause)?;
         let same_chunk = accepted
             && matches!(cause, TeleportCause::Api(_))
-            && origin == session.world.dimension()
+            && std::ptr::eq(origin_world, session.world)
             && origin_chunk == player.pose.chunk();
         if accepted {
             session.recenter(player.pose.chunk())?;
@@ -165,7 +165,7 @@ fn same_chunk_api_teleport_posts_before_completion_after_redirection() -> io::Re
     let (mailbox, requests) = mpsc::sync_channel(1);
     assert!(Teleport::enqueue(
         &mailbox,
-        dimension,
+        dimension.id().to_owned(),
         requested,
         cause,
         Box::new(move |success| {

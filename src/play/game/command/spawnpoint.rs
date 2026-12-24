@@ -47,7 +47,7 @@ fn run(
             "Invalid spawn rotation",
         ));
     }
-    let dimension = world.dimension().id();
+    let dimension = world.dimension_key();
     let names = roster.set_selected_spawnpoint(
         &world.live,
         sender,
@@ -121,7 +121,7 @@ impl Change {
                 };
                 session.sync_spawn()?;
                 session.command_success(
-                    world_feedback(world.dimension().id(), pos, spawn.rotation),
+                    world_feedback(world.dimension_key(), pos, spawn.rotation),
                     None,
                 )
             }

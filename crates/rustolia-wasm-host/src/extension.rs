@@ -138,6 +138,11 @@ pub(crate) fn link<B: ServerBackend>(linker: &mut Linker<HostState<B>>) -> wasmt
                     }
                     wire::encode(&metrics)
                 }
+                Request::UnloadWorldAsync(..)
+                    if state.extensions.callback.is_none() || state.extensions.disabling =>
+                {
+                    Err("world unload callback is unavailable".into())
+                }
                 Request::Channel(c, i, r) => state.extensions.channel(&c, i, r),
                 Request::Message(_, ref c, _)
                     if !state.extensions.channels.contains(&(false, c.clone())) =>
@@ -175,17 +180,9 @@ impl<B: ServerBackend> Instance<B> {
             return Ok(());
         }
         let payload = wire::encode(event).map_err(wasmtime::Error::msg)?;
-        let (result,) = self.dispatch(|_, store| {
-            let callback = store
-                .data()
-                .extensions
-                .callback
-                .ok_or_else(|| wasmtime::Error::msg("missing extended callback"))?;
-            callback.call(store, (listener.handler, payload))
-        })?;
+        let result = self.extended_callback(listener.handler, payload)?;
         if listener.priority != EventPriority::Monitor {
-            let output: Event = wire::decode(&result.map_err(wasmtime::Error::msg)?)
-                .map_err(wasmtime::Error::msg)?;
+            let output: Event = wire::decode(&result).map_err(wasmtime::Error::msg)?;
             ensure!(
                 output.kind() == listener.kind,
                 "guest changed extended event kind"
@@ -193,6 +190,18 @@ impl<B: ServerBackend> Instance<B> {
             *event = output;
         }
         Ok(())
+    }
+
+    pub fn extended_callback(&mut self, handler: u64, payload: Vec<u8>) -> wasmtime::Result<Vec<u8>> {
+        let (result,) = self.dispatch(|_, store| {
+            let callback = store
+                .data()
+                .extensions
+                .callback
+                .ok_or_else(|| wasmtime::Error::msg("missing extended callback"))?;
+            callback.call(store, (handler, payload))
+        })?;
+        result.map_err(wasmtime::Error::msg)
     }
 }
 #[cfg(test)]

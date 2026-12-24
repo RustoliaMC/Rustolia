@@ -254,6 +254,7 @@ struct LiveServer {
     players: PlayerEntities,
     snapshots: PlayerSnapshots,
     worlds: Vec<LiveWorld>,
+    unload: Option<crate::play::WorldUnloadAccess>,
     operators: Option<Arc<crate::play::Operators>>,
     registry: crate::registry::RegistrySnapshot,
     manager: OnceLock<Weak<WasmPluginManager>>,
@@ -322,6 +323,7 @@ impl PendingPlugins {
         self,
         players: PlayerEntities,
         operators: Option<Arc<crate::play::Operators>>,
+        unload: crate::play::WorldUnloadAccess,
         worlds: Vec<LiveWorld>,
     ) -> io::Result<Arc<WasmPluginManager>> {
         let live = LiveServer {
@@ -329,6 +331,7 @@ impl PendingPlugins {
             snapshots: self.snapshots,
             operators,
             worlds,
+            unload: Some(unload),
             registry: crate::registry::RegistrySnapshot::load(crate::assets_path::resolve(
                 crate::registry::VANILLA_SNAPSHOT,
             ))?,
@@ -379,13 +382,15 @@ impl LiveServer {
             .ok_or(Error::Retired)
     }
 
+    fn player_world(&self, id: i32) -> Option<&LiveWorld> {
+        let dimension = self.players.dimension_key(id)?;
+        self.worlds.iter().find(|world| {
+            world.access.dimension_key().as_deref() == Some(&*dimension)
+        })
+    }
+
     fn location(&self, id: i32, pos: [f64; 3]) -> Option<Location> {
-        let dimension = self.players.dimension(id)?;
-        let world = &self
-            .worlds
-            .iter()
-            .find(|w| w.access.dimension() == dimension)?
-            .access;
+        let world = &self.player_world(id)?.access;
         let [x, y, z] = pos;
         Some(Location {
             world: Self::world_id(world),
@@ -1045,6 +1050,7 @@ impl AsyncPool {
 
 enum Task {
     Pending(Job),
+    PendingUnload { world: Uuid, save: bool, handler: u64 },
     Tick(TaskHandle),
     Async((Instant, u64)),
     Completion(u64),
@@ -1102,8 +1108,12 @@ impl Backend {
 
     fn activate(&mut self) -> Result<(), Error> {
         for (id, task) in std::mem::take(&mut self.tasks) {
-            if let Task::Pending(job) = task {
-                self.schedule(id, job)?;
+            match task {
+                Task::Pending(job) => self.schedule(id, job)?,
+                Task::PendingUnload { world, save, handler } => {
+                    self.schedule_world_unload(id, world, save, handler)?;
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -1248,7 +1258,7 @@ impl ServerBackend for Backend {
                 self.pool.cancel_completion(serial);
                 true
             }
-            Some(Task::Pending(_)) => true,
+            Some(Task::Pending(_) | Task::PendingUnload { .. }) => true,
             None => false,
         }
     }

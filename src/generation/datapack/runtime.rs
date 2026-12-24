@@ -142,6 +142,7 @@ enum Engine {
 pub struct CustomGenerator {
     pub id: String,
     pub dimension_type: CustomDimensionType,
+    pub(crate) dimension_type_key: String,
     pub(super) pack: Arc<DataPackWorldgen>,
     pub(super) seed: i64,
     pub(super) registry: Arc<RegistrySnapshot>,
@@ -257,6 +258,7 @@ impl CustomGenerator {
         Ok(Self {
             id: name,
             dimension_type: ty,
+            dimension_type_key: key(&dim.dimension_type)?,
             pack,
             seed,
             registry,
@@ -448,6 +450,18 @@ impl CustomGenerator {
                     "minecraft:end_barrens"
                 }
             }
+        }
+    }
+
+    pub(crate) fn flat(&self) -> bool {
+        matches!(self.engine, Engine::Flat(_))
+    }
+
+    pub(crate) fn sea_level(&self) -> i32 {
+        match &self.engine {
+            Engine::Noise { settings, .. } => settings.sea_level,
+            Engine::Vanilla(sampler) => builtin_dimension(sampler.inner().preset()).sea_level(),
+            _ => 0,
         }
     }
 

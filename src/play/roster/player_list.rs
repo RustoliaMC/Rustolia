@@ -198,7 +198,7 @@ impl Roster {
         };
         world
             .effects
-            .attach(roster.entities_for(world.dimension()))?;
+            .attach(roster.entities_in(world))?;
         Ok(roster)
     }
 }

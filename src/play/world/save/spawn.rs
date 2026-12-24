@@ -134,6 +134,22 @@ pub(super) fn select(generator: &Generator, registry: &RegistrySnapshot) -> io::
 }
 
 pub(super) fn dimension_spawn(generator: &Generator) -> io::Result<[i32; 3]> {
+    if let Some(custom) = generator.custom_dimension() {
+        let min = custom.dimension_type.min_y;
+        let top = min + custom.dimension_type.height;
+        let chunk = generator.generate(ChunkPos::new(0, 0))?;
+        let registry = generator.dimension_registry();
+        for (x, z) in std::iter::once((8, 8)).chain((0..16).flat_map(|x| (0..16).map(move |z| (x, z)))) {
+            for y in (min + 1..top - 1).rev() {
+                if clear(&chunk, registry, [x, y, z])
+                    && chunk.block(x, y - 1, z).is_some_and(|floor| solid(floor, registry))
+                {
+                    return Ok([x, y, z]);
+                }
+            }
+        }
+        return Ok([8, custom.sea_level().clamp(min, top - 2), 8]);
+    }
     if generator.dimension() == level::BuiltinDimension::End {
         return Ok(END_PLAYER);
     }
@@ -173,7 +189,9 @@ fn record(generator: &Generator, [x, y, z]: [i32; 3], version: &str) -> String {
 
 pub(super) fn store(directory: &Path, generator: &Generator, pos: [i32; 3]) -> io::Result<()> {
     let mut file = File::create_new(directory.join("terrain.spawn"))?;
-    let version = if generator.dimension() == level::BuiltinDimension::Overworld {
+    let version = if generator.custom_dimension().is_some() {
+        "v3"
+    } else if generator.dimension() == level::BuiltinDimension::Overworld {
         "v2"
     } else {
         "v1"
@@ -185,7 +203,7 @@ pub(super) fn store(directory: &Path, generator: &Generator, pos: [i32; 3]) -> i
 pub(super) fn restore(directory: &Path, generator: &Generator) -> io::Result<[i32; 3]> {
     let file = match level::open_regular(&directory.join("terrain.spawn"), false) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && generator.allows_legacy_spawn() => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && generator.custom_dimension().is_none() && generator.allows_legacy_spawn() => {
             // Lab previews and older saves always use this original surface.
             let y = generator
                 .generate(CHUNKS[0])?
@@ -212,6 +230,10 @@ pub(super) fn restore(directory: &Path, generator: &Generator) -> io::Result<[i3
         .next()
         .ok_or_else(|| invalid("missing spawn version"))?;
     let valid = match (version, generator.dimension()) {
+        ("v3", _) => generator.custom_dimension().is_some_and(|custom| {
+            (0..16).contains(&x) && (0..16).contains(&z)
+                && (custom.dimension_type.min_y..custom.dimension_type.min_y + custom.dimension_type.height).contains(&y)
+        }),
         ("v2", level::BuiltinDimension::Overworld) => {
             let origin = generator.spawn_origin()?;
             (x >> 4).abs_diff(origin.x) <= 5

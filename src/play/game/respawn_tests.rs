@@ -105,6 +105,46 @@ fn decode(bytes: &[u8]) -> Vec<Packet> {
     packets
 }
 
+pub(in crate::play) fn transfer_to_custom_for_test(
+    server: &LocalServer,
+    profile: &Profile,
+    key: &str,
+) -> io::Result<()> {
+    use crate::protocol::{read_string, varint};
+
+    let primary = server.worlds.primary();
+    let mount = server.worlds.get_by_key(primary.dimension_key()).unwrap();
+    let destination = &server.worlds.get_by_key(key).unwrap().world;
+    let registry = primary.registry.as_ref().unwrap();
+    let slot = server.roster.reserve(primary, profile)?.unwrap();
+    let (mut player, mut data) = Player::load(primary, profile, &mount.settings, registry)?;
+    player.waiting = false;
+    player.confirmed = Some(player.pose);
+    let (view, _) = primary.watch(player.pose.chunk())?;
+    let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+    conn.set_compression(256);
+    conn.batch_play();
+    let mut session = Session::new(
+        &mut conn, registry, primary, &slot, &server.time, &mount.settings, view,
+    );
+    session.worlds = Some(&server.worlds);
+    assert!(player.controlled_teleport_to_key(
+        &mut session, key, destination.spawn().into(), TeleportCause::Plugin,
+    )?);
+    let packets = decode(captured(session.conn));
+    let respawn = packets.iter().find(|packet| packet.id == 84).unwrap();
+    let mut fields = respawn.payload.as_slice();
+    assert_eq!(varint(&mut fields, 5)?, registry.id(
+        "minecraft:dimension_type", destination.dimension_type_key(),
+    ).unwrap());
+    assert_eq!(read_string(&mut fields, 256)?, key);
+    assert_eq!(session.world.dimension_key(), key);
+    assert_eq!(server.player_entities().dimension_key(slot.id).as_deref(), Some(key));
+    assert!(server.roster.entities_in(primary).dimension_key(slot.id).is_none());
+    player.save(&primary.players, &mut data, registry)?;
+    Ok(())
+}
+
 fn canvas_packets(script: &str, task: &str, id: i32) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let trace = dir.path().join("packets.bin");

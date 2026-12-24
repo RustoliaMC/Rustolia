@@ -1,5 +1,5 @@
 use super::*;
-use crate::generation::dimension::{directory, read_profile};
+use crate::generation::dimension::{directory_by_key, read_profile};
 use crate::level::BuiltinDimension;
 
 impl World {
@@ -23,12 +23,18 @@ impl Save {
 
     fn open_dimension(root: &Path, generator: Generator, structures: bool) -> io::Result<Self> {
         let id = generator.dimension();
-        let (dimension, seed) = directory(root, id, Some(generator.seed()))?;
+        let custom = generator.custom_dimension();
+        let key = custom.map_or(id.id(), |custom| custom.id.as_str());
+        let (dimension, seed) = directory_by_key(root, key, Some(generator.seed()))?;
         let path = &dimension.path;
         let marker = path.join("rustolia.terrain");
         let (generator, lock) = if level::fresh_world(path)? {
             // Resolve required inputs and spawn before claiming a new save.
-            let generator = generator.dimension_profile(structures)?;
+            let generator = if custom.is_some() {
+                generator
+            } else {
+                generator.dimension_profile(structures)?
+            };
             let at = spawn::dimension_spawn(&generator)?;
             if !level::fresh_world(path)? {
                 return Err(invalid("dimension changed during spawn selection"));
@@ -54,7 +60,12 @@ impl Save {
         } else {
             let lock = MarkerLock::acquire(level::open_regular(&marker, true)?)?;
             lock.check(&marker, generation::MARKER)?;
-            let saved = read_profile(path, id, seed)?;
+            let generator = if custom.is_some() {
+                Self::check_custom_profile(path, &generator)?;
+                generator
+            } else {
+                generator.dimension_profile(read_profile(path, id, seed)?)?
+            };
             for dir in [
                 dimension.region_dir(),
                 dimension.poi_dir(),
@@ -62,7 +73,7 @@ impl Save {
             ] {
                 level::check_directory(&dir)?;
             }
-            (generator.dimension_profile(saved)?, lock)
+            (generator, lock)
         };
         let [x, y, z] = spawn::restore(path, &generator)?;
         let directory = dimension.region_dir();
@@ -89,7 +100,7 @@ impl Save {
             generator: Some(Arc::new(generator)),
             spawn: Pose {
                 pos: [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
-                rotation: if id == BuiltinDimension::End {
+                rotation: if dimension.id == BuiltinDimension::End.id() {
                     [90., 0.]
                 } else {
                     [0., 0.]
@@ -98,6 +109,17 @@ impl Save {
             },
             seed: Some(seed),
         })
+    }
+
+    fn check_custom_profile(path: &Path, generator: &Generator) -> io::Result<()> {
+        let mut record = Vec::new();
+        level::open_regular(&path.join("terrain.seed"), false)?
+            .take(generation::PROFILE_LIMIT + 1)
+            .read_to_end(&mut record)?;
+        if record != generator.preview_metadata().as_bytes() {
+            return Err(invalid("custom dimension generation profile changed"));
+        }
+        Ok(())
     }
 
     pub(super) fn check_dimension(&self) -> io::Result<()> {
@@ -115,15 +137,17 @@ impl Save {
             return Ok(());
         };
         let id = generator.dimension();
-        if id == BuiltinDimension::Overworld {
+        let key = self.dimension_key();
+        if key == BuiltinDimension::Overworld.id() {
             return Ok(());
         }
+        let depth = 2 + key.split('/').count();
         let root = self
             .root()
             .ancestors()
-            .nth(3)
+            .nth(depth)
             .ok_or_else(|| invalid("invalid dimension path"))?;
-        let (dimension, seed) = directory(root, id, None)?;
+        let (dimension, seed) = directory_by_key(root, key, None)?;
         if dimension.path != self.root()
             || self.directory != dimension.region_dir()
             || seed != generator.seed()
@@ -131,6 +155,9 @@ impl Save {
             return Err(invalid("generated dimension changed"));
         }
         level::check_directory(&self.directory)?;
+        if generator.custom_dimension().is_some() {
+            return Self::check_custom_profile(self.root(), generator);
+        }
         let enabled = read_profile(self.root(), id, seed)?;
         if enabled != matches!(generator.stage(), "bastions" | "end_cities") {
             return Err(invalid("dimension generation profile changed"));

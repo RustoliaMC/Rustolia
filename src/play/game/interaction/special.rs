@@ -92,7 +92,7 @@ impl Player {
         for (index, slot) in self.inventory.iter_mut().enumerate() {
             if let Some(stack) = slot
                 && stack.id == COMPASS
-                && invalidate_tracker(stack, session.world.dimension().id(), |pos| {
+                && invalidate_tracker(stack, session.world.dimension_key(), |pos| {
                     session.world.loaded_block(pos)
                 })?
             {
@@ -280,7 +280,7 @@ impl Player {
         index: usize,
         compass: &Item,
     ) -> io::Result<bool> {
-        let bound = tracking(compass, session.world.dimension().id(), pos)?;
+        let bound = tracking(compass, session.world.dimension_key(), pos)?;
         if let Some(sound) = session.registry.id(
             "minecraft:sound_event",
             "minecraft:item.lodestone_compass.lock",
@@ -316,7 +316,7 @@ mod tests {
             |player, session| {
                 let pos = [40, 67, 40];
                 let compass = Item::new(COMPASS, 3)?;
-                let mut bound = tracking(&compass, session.world.dimension().id(), pos)?;
+                let mut bound = tracking(&compass, session.world.dimension_key(), pos)?;
                 bound.count = 3;
                 assert!(!invalidate_tracker(
                     &mut bound,
@@ -325,7 +325,7 @@ mod tests {
                 )?);
                 assert!(!invalidate_tracker(
                     &mut bound,
-                    session.world.dimension().id(),
+                    session.world.dimension_key(),
                     |_| None
                 )?);
                 player.inventory[40] = Some(bound.clone());

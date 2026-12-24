@@ -626,7 +626,7 @@ pub struct Generator {
     strongholds: OnceLock<Vec<ChunkPos>>,
     stronghold_searches: OnceLock<Vec<RingSearch>>,
     registries: Option<Arc<DataPackWorldgen>>,
-    custom: Option<Box<CustomGenerator>>,
+    custom: Option<Arc<CustomGenerator>>,
     custom_staged: bool,
     flat: Option<flat::Flat>,
     requested_flat: Option<Box<serde_json::Map<String, serde_json::Value>>>,
@@ -642,6 +642,7 @@ impl Generator {
 
     pub(crate) fn uses_saved_blending(&self) -> bool {
         self.flat.is_none()
+            && self.custom_dimension().is_none()
             && self.dimension() == crate::level::BuiltinDimension::Overworld
             && self
                 .custom
@@ -1114,6 +1115,9 @@ impl Generator {
     }
 
     pub(crate) fn preview_metadata(&self) -> String {
+        if let Some(custom) = self.custom_dimension() {
+            return format!("{}dimension {}\n", self.stage.metadata_for(self.preset, self.seed), custom.id);
+        }
         if let Some(flat) = &self.flat {
             return flat.marker.clone();
         }

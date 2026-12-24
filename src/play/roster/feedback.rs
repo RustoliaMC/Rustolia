@@ -45,8 +45,16 @@ pub(in crate::play) fn compass_packet(
     pos: [i32; 3],
     rotation: [f32; 2],
 ) -> Vec<u8> {
+    compass_packet_for_key(dimension.id(), pos, rotation)
+}
+
+pub(in crate::play) fn compass_packet_for_key(
+    dimension: &str,
+    pos: [i32; 3],
+    rotation: [f32; 2],
+) -> Vec<u8> {
     let mut data = Vec::new();
-    put_string(&mut data, dimension.id());
+    put_string(&mut data, dimension);
     data.extend(pack_position(pos).to_be_bytes());
     for angle in rotation {
         data.extend(angle.to_be_bytes());

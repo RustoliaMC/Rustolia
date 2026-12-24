@@ -34,7 +34,7 @@ impl Area<'_> {
     }
 
     fn read(&self, pos @ [x, y, z]: Pos) -> u32 {
-        if !self.world.dimension().build_range().contains(&y) {
+        if !self.world.build_range().contains(&y) {
             return 0;
         }
         self.lookup(pos, |column| self.registry.block_id(column.block(x, y, z)?))
@@ -98,7 +98,7 @@ impl World {
                                 .map(|column| column.base.clone())
                         })
                 },
-                range: self.dimension().build_range(),
+                range: self.build_range(),
                 seed: getrandom::u64().map_err(io::Error::other)? as i64,
             };
             generator.plan_placement(request, &site)?
@@ -118,7 +118,7 @@ impl Area<'_> {
     fn stage(self, mut plan: Plan, strict: bool) -> Result<(Batch, Updates), FillError> {
         // Transforms may reach outside PlaceCommand's positive-size preflight.
         // Require those columns as well, even for delayed liquid updates.
-        let range = self.world.dimension().build_range();
+        let range = self.world.build_range();
         for pos in plan
             .cells
             .iter()

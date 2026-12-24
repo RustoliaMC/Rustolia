@@ -39,7 +39,7 @@ impl Contact {
         let (from, region) = source.pose?;
         let (to, other) = target.pose?;
         let chunks = [from.chunk(), to.chunk()];
-        if source.dimension != target.dimension
+        if source.dimension_key != target.dimension_key
             || !Weak::ptr_eq(&source.live, &target.live)
             || region != other
             || !world::visible(chunks[0], chunks[1])
@@ -93,7 +93,7 @@ impl Slot {
             .lock()
             .unwrap()
             .get(&entity)
-            .is_some_and(|peer| peer.dimension == self.dimension())
+            .is_some_and(|peer| peer.dimension_key == *self.dimension_key.borrow())
     }
 
     pub(in crate::play) fn offer_hit(&self, hit: world::Hit, origin: [f64; 3]) -> Option<Pending> {
@@ -303,14 +303,7 @@ fn overlapping_dimensions_share_chat_and_tab_but_isolate_contact_and_effects() -
     assert!(a.others().contains_key(&b.id));
     // Deliberately reuse the very same region ID, owner and coordinates.
     // Only the dimension can distinguish these two published players.
-    b.dimension.set(BuiltinDimension::Nether);
-    roster
-        .peers
-        .lock()
-        .unwrap()
-        .get_mut(&b.id)
-        .unwrap()
-        .dimension = b.dimension();
+    b.set_test_dimension(BuiltinDimension::Nether);
     assert_eq!(roster.status(2).online, 2);
     assert!(a.listed_peers().contains_key(&b.id));
     assert!(roster.entities().state(b.id).is_some());

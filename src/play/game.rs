@@ -386,14 +386,13 @@ struct SpawnDimension<'a> {
 }
 
 fn spawn_info(player: &Player, world: &World, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
-    let builtin = world.dimension();
     dimension_info(
         player,
         registry,
         SpawnDimension {
             key: world.dimension_key(),
-            dimension_type: builtin.id(),
-            sea_level: builtin.sea_level(),
+            dimension_type: world.dimension_type_key(),
+            sea_level: world.sea_level(),
         },
         world.seed(),
         world.flat(),
@@ -632,7 +631,7 @@ impl<'a> Session<'a> {
         let mut cursor = time::Cursor::default();
         let level_time = world.time.as_ref().unwrap_or(time);
         let difficulty = level_time.initial_difficulty(world, &mut cursor, settings.difficulty);
-        if world.shared_time && world.dimension() != BuiltinDimension::Overworld {
+        if world.shared_time && world.builtin_dimension() != Some(BuiltinDimension::Overworld) {
             cursor.manager = Some(time.clone());
         }
         let mut stream = streaming::Stream::joining(settings.threshold);
@@ -1788,7 +1787,9 @@ fn run_session(
         // chunk loader is still busy. Never cache it as delivered terrain.
         session.conn.send(
             46,
-            &light::dead_join_chunk(center, registry, world.dimension())?,
+            &light::dead_join_chunk(
+                center, registry, world.section_range(),
+            )?,
         )?;
         player.sync_health(&mut session)?;
     }
@@ -2503,7 +2504,7 @@ fn run_session(
 
 impl<'a> Session<'a> {
     fn resolve_world(&self, name: &str) -> Option<&'a World> {
-        if self.world.matches_dimension_key(name) {
+        if self.world.mount.is_active() && self.world.matches_dimension_key(name) {
             return Some(self.world);
         }
         Some(&self.worlds?.get_by_key(name)?.world)
@@ -2569,7 +2570,7 @@ impl<'a> Session<'a> {
         } else {
             let mounted = self
                 .worlds
-                .and_then(|levels| levels.get(destination.dimension()))
+                .and_then(|levels| levels.get_by_key(destination.dimension_key()))
                 .filter(|mounted| std::ptr::eq(mounted.world.as_ref(), destination))
                 .ok_or_else(|| invalid("destination was not mounted for this login"))?;
             let destination_time = destination
@@ -2594,7 +2595,7 @@ impl<'a> Session<'a> {
             self.load_budget = Arc::new(world::streaming::Budget::new(self.delivery));
             self.region_bars = &mounted.settings.region_bars;
             self.cursor = Default::default();
-            if destination.shared_time && destination.dimension() != BuiltinDimension::Overworld {
+            if destination.shared_time && destination.builtin_dimension() != Some(BuiltinDimension::Overworld) {
                 self.cursor.manager = Some(self.time.clone());
             }
             self.difficulty = self.level_time.initial_difficulty(
@@ -2619,6 +2620,8 @@ impl<'a> Session<'a> {
 
 #[cfg(test)]
 mod respawn_tests;
+#[cfg(test)]
+pub(super) use respawn_tests::transfer_to_custom_for_test;
 
 #[cfg(test)]
 mod tests {

@@ -28,14 +28,22 @@ pub(crate) fn directory(
     id: BuiltinDimension,
     create_for_seed: Option<i64>,
 ) -> io::Result<(Dimension, i64)> {
-    if id == BuiltinDimension::Overworld {
+    directory_by_key(root, id.id(), create_for_seed)
+}
+
+pub(crate) fn directory_by_key(
+    root: &Path,
+    id: &str,
+    create_for_seed: Option<i64>,
+) -> io::Result<(Dimension, i64)> {
+    if id == BuiltinDimension::Overworld.id() {
         return Err(invalid("expected an additional generated dimension"));
     }
     let seed = super::preview_seed(&seed_record(root)?)?;
     if create_for_seed.is_some_and(|requested| seed != requested) {
         return Err(invalid("dimension seed differs from overworld"));
     }
-    let path = level::dimension_path(root, id.id())?;
+    let path = level::dimension_path(root, id)?;
     let mut dir = root.to_owned();
     for part in path.strip_prefix(root).unwrap() {
         dir.push(part);
@@ -51,7 +59,7 @@ pub(crate) fn directory(
     Ok((
         Dimension {
             path,
-            id: id.id().to_owned(),
+            id: id.to_owned(),
         },
         seed,
     ))

@@ -5,24 +5,24 @@ use crate::experience::{Experience, SET_EXPERIENCE};
 use crate::properties::Difficulty;
 use crate::weather::WeatherLevels;
 
-struct Spawn(BuiltinDimension, Pose);
+struct Spawn(Arc<str>, Pose);
 
 impl From<Pose> for Spawn {
     fn from(pose: Pose) -> Self {
-        Self(BuiltinDimension::Overworld, pose)
+        Self::from((BuiltinDimension::Overworld, pose))
     }
 }
 
 impl From<(BuiltinDimension, Pose)> for Spawn {
     fn from((dimension, pose): (BuiltinDimension, Pose)) -> Self {
-        Self(dimension, pose)
+        Self(Arc::from(dimension.id()), pose)
     }
 }
 
 fn default_spawn(spawn: impl Into<Spawn>) -> Vec<u8> {
     let Spawn(dimension, spawn) = spawn.into();
-    crate::play::roster::feedback::compass_packet(
-        dimension,
+    crate::play::roster::feedback::compass_packet_for_key(
+        &dimension,
         spawn.pos.map(|v| v.floor() as i32),
         spawn.rotation,
     )
@@ -119,13 +119,14 @@ impl Session<'_> {
         for pose in self.world.poll_spawn(&mut self.spawn_revision) {
             self.slot.reset_compass();
             self.conn
-                .send(99, &default_spawn((self.world.dimension(), pose)))?;
+                .send(99, &default_spawn(Spawn(Arc::from(self.world.dimension_key()), pose)))?;
         }
         Ok(())
     }
 
     pub(super) fn send_pre_add(&mut self, xp: Experience) -> io::Result<()> {
-        let spawn = self.world.initial_spawn(&mut self.spawn_revision);
+        let (key, pose) = self.world.initial_spawn_key(&mut self.spawn_revision);
+        let spawn = Spawn(key, pose);
         self.slot.reset_compass();
         for packet in pre_add(spawn, self.difficulty, xp) {
             self.conn.send(packet.id, &packet.payload)?;
@@ -155,7 +156,8 @@ impl Session<'_> {
         };
         // PlayerList sends the actual destination border even while
         // world-wide border broadcasts are suppressed for this player.
-        let spawn = self.world.initial_spawn(&mut self.spawn_revision);
+        let (key, pose) = self.world.initial_spawn_key(&mut self.spawn_revision);
+        let spawn = Spawn(key, pose);
         self.slot.reset_compass();
         for mut packet in level_packets(
             spawn,

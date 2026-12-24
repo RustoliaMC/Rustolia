@@ -25,6 +25,7 @@ use team::{Reply, argument_error, string};
 struct Entity {
     name: String,
     level: BuiltinDimension,
+    key: Arc<str>,
     pose: PlayerLocation,
 }
 
@@ -56,10 +57,12 @@ fn resolve_source(
     command: Execute,
 ) -> Result<Resolved, Reply> {
     let mut level = world.dimension();
+    let mut key = Arc::from(world.dimension_key());
     let mut origin = command.origin;
     let mut actor = sender.map(|(name, pose)| Entity {
         name: name.to_owned(),
         level,
+        key: Arc::from(world.dimension_key()),
         pose,
     });
     let lookup = |name: &str, actor: Option<&Entity>| {
@@ -72,15 +75,18 @@ fn resolve_source(
             return Ok(Entity {
                 name: sender.to_owned(),
                 level: world.dimension(),
+                key: Arc::from(world.dimension_key()),
                 pose,
             });
         }
         // The entity snapshot and its dimension are read on the same owner.
-        let Some(Action::Teleport(Some(name), level, pose)) = roster.teleport_destination(name)
+        let Some(Action::Teleport(Some(name), key, pose)) = roster.teleport_destination(name)
         else {
             return Err(mailbox::missing_entity());
         };
-        Ok(Entity { name, level, pose })
+        let level = [BuiltinDimension::Overworld, BuiltinDimension::Nether, BuiltinDimension::End]
+            .into_iter().find(|level| level.id() == &*key).unwrap_or(BuiltinDimension::Overworld);
+        Ok(Entity { name, level, key, pose })
     };
     let eye_offset = |actor: Option<&Entity>, anchor| {
         if anchor == Anchor::Feet {
@@ -103,6 +109,7 @@ fn resolve_source(
                 origin = entity.pose.pos;
                 rotation = entity.pose.rotation;
                 level = entity.level;
+                key = entity.key;
             }
             Context::In(id) => {
                 let Some(next) = world
@@ -121,6 +128,7 @@ fn resolve_source(
                 origin[0] *= scale;
                 origin[2] *= scale;
                 level = next;
+                key = Arc::from(next.id());
             }
             Context::Anchored(value) => anchor = value,
             Context::Positioned(pos) => {
@@ -277,7 +285,7 @@ fn resolve_source(
     let action = match destination {
         Destination::Entity(name) => {
             let entity = lookup(&name, actor.as_ref())?;
-            Action::Teleport(Some(entity.name), entity.level, entity.pose)
+            Action::Teleport(Some(entity.name), entity.key, entity.pose)
         }
         Destination::Position {
             mut values,
@@ -300,7 +308,7 @@ fn resolve_source(
             // supplies the resulting zero deltas as absolute angles.
             Action::Teleport(
                 None,
-                level,
+                key,
                 PlayerLocation {
                     pos: values,
                     rotation: [0.; 2],
@@ -338,17 +346,10 @@ impl<'a> From<&'a Session<'_>> for Environment<'a> {
 
 impl<'a> Environment<'a> {
     fn resolve_world(self, name: &str) -> Option<&'a World> {
-        let matches = |id: BuiltinDimension| {
-            id.id() == name || id.id().strip_prefix("minecraft:") == Some(name)
-        };
-        if matches(self.world.dimension()) {
+        if self.world.matches_dimension_key(name) {
             return Some(self.world);
         }
-        self.worlds?
-            .levels
-            .iter()
-            .find(|mounted| matches(mounted.world.dimension()))
-            .map(|mounted| mounted.world.as_ref())
+        Some(&self.worlds?.get_by_key(name)?.world)
     }
 
     fn eye_height(self, target: &targets::Target) -> f64 {
@@ -461,6 +462,7 @@ impl BoundStore {
 #[derive(Clone)]
 pub(in crate::play) struct Source {
     pub level: BuiltinDimension,
+    level_key: Arc<str>,
     pub pos: [f64; 3],
     pub rotation: [f32; 2],
     pub actor: Option<targets::Target>,
@@ -477,6 +479,7 @@ impl Source {
     ) -> Self {
         Self {
             level,
+            level_key: Arc::from(level.id()),
             pos,
             rotation,
             actor: None,
@@ -489,6 +492,7 @@ impl Source {
     pub(super) fn player(player: &Player, session: &Session<'_>) -> Self {
         let mut source = Self {
             level: session.world.dimension(),
+            level_key: Arc::from(session.world.dimension_key()),
             pos: player.pose.pos,
             rotation: player.pose.rotation,
             actor: None,
@@ -529,7 +533,7 @@ impl Source {
     fn summon(&self, environment: Environment<'_>, id: &str) -> Result<targets::Target, Reply> {
         let world = self
             .world_in(environment)
-            .ok_or_else(|| invalid_dimension(self.level.id()))?;
+            .ok_or_else(|| invalid_dimension(&self.level_key))?;
         if !allowed(self.pos)
             || !world
                 .dimension()
@@ -657,7 +661,7 @@ impl Source {
     }
 
     pub(super) fn world<'a>(&self, session: &Session<'a>) -> Option<&'a World> {
-        session.resolve_world(self.level.id())
+        session.resolve_world(&self.level_key)
     }
 
     pub(super) fn coordinates(
@@ -690,7 +694,7 @@ impl Source {
     }
 
     fn world_in<'a>(&self, environment: Environment<'a>) -> Option<&'a World> {
-        environment.resolve_world(self.level.id())
+        environment.resolve_world(&self.level_key)
     }
 
     pub(in crate::play) fn coordinates_in(
@@ -822,7 +826,7 @@ impl Source {
                 if environment.resolve_world(id).is_none() {
                     return Err(invalid_dimension(id));
                 }
-                self.level.id() == id
+                &*self.level_key == id
             }
             Condition::Score(left, right) => {
                 let Some(left) = self.score(environment, left) else {
@@ -869,7 +873,7 @@ impl Source {
             Condition::Block(position, test) => {
                 let world = self
                     .world_in(environment)
-                    .ok_or_else(|| invalid_dimension(self.level.id()))?;
+                    .ok_or_else(|| invalid_dimension(&self.level_key))?;
                 let pos = position
                     .clone()
                     .resolve(self.coordinates_in(environment))
@@ -914,7 +918,7 @@ impl Source {
     ) -> Result<(&'a World, [i32; 3]), Reply> {
         let world = self
             .world_in(environment)
-            .ok_or_else(|| invalid_dimension(self.level.id()))?;
+            .ok_or_else(|| invalid_dimension(&self.level_key))?;
         let pos = position
             .clone()
             .resolve(self.coordinates_in(environment))
@@ -1324,6 +1328,8 @@ fn sources(
                             branch.pos = target.actor.pos;
                             branch.rotation = source.rotation_of(environment, &target);
                             branch.level = target.dimension;
+                            branch.level_key = environment.roster.entities().dimension_key(target.actor.id)
+                                .unwrap_or_else(|| Arc::from(target.dimension.id()));
                         }
                         Context::PositionedAs(_) => branch.pos = target.actor.pos,
                         Context::RotatedAs(_) => {
@@ -1347,11 +1353,12 @@ fn sources(
                     let Some(world) = environment.resolve_world(id) else {
                         return Err(invalid_dimension(id));
                     };
-                    let level = world.dimension();
-                    let scale = source.level.coordinate_scale() / level.coordinate_scale();
+                    let scale = source.world_in(environment).ok_or_else(|| invalid_dimension(&source.level_key))?
+                        .coordinate_scale() / world.coordinate_scale();
                     source.pos[0] *= scale;
                     source.pos[2] *= scale;
-                    source.level = level;
+                    source.level = world.dimension();
+                    source.level_key = Arc::from(world.dimension_key());
                 }
                 Context::Positioned(position) => {
                     source.pos = position.resolve(
@@ -1373,7 +1380,7 @@ fn sources(
                 Context::PositionedOver(map) => {
                     let world = source
                         .world_in(environment)
-                        .ok_or_else(|| invalid_dimension(source.level.id()))?;
+                        .ok_or_else(|| invalid_dimension(&source.level_key))?;
                     let [x, z] = [source.pos[0], source.pos[2]].map(|value| value.floor() as i32);
                     let chunk = loaded_chunk(world, [x, 0, z])?;
                     let height = world.dimension().build_range().len() as u32;
@@ -1448,7 +1455,7 @@ pub(in crate::play) fn console_teleport(
     if recipients.is_empty() {
         return mailbox::missing_entity().console();
     }
-    let (label, level, pos, angles, focus) = match request.destination {
+    let (label, level, key, pos, angles, focus) = match request.destination {
         TeleportDestination::Entity(raw) => {
             let Some(target) = source.one(environment, &raw) else {
                 return mailbox::missing_entity().console();
@@ -1457,6 +1464,7 @@ pub(in crate::play) fn console_teleport(
             (
                 target.player,
                 target.dimension,
+                roster.entities().dimension_key(target.actor.id).unwrap_or_else(|| Arc::from(target.dimension.id())),
                 target.actor.pos,
                 Some(angles),
                 None,
@@ -1474,6 +1482,7 @@ pub(in crate::play) fn console_teleport(
             (
                 None,
                 source.level,
+                source.level_key.clone(),
                 pos.resolve(source.pos, source.rotation, source.eye_offset(environment)),
                 angles.map(|a| a.resolve(source.rotation)),
                 focus,
@@ -1512,7 +1521,7 @@ pub(in crate::play) fn console_teleport(
             pending.push(mailbox::target(
                 roster,
                 &name,
-                Action::Teleport(label.clone(), level, PlayerLocation { pos, rotation }),
+                Action::Teleport(label.clone(), key.clone(), PlayerLocation { pos, rotation }),
             ));
         } else if owner.access().plugin_entity_teleport_async(
             target.actor.id,
@@ -1571,6 +1580,8 @@ pub(super) fn teleport(
             (
                 target.player.clone(),
                 target.dimension,
+                session.slot.roster.entities().dimension_key(target.actor.id)
+                    .unwrap_or_else(|| Arc::from(target.dimension.id())),
                 target.actor.pos,
                 Some(source.rotation_of((&*session).into(), &target)),
                 None,
@@ -1593,13 +1604,14 @@ pub(super) fn teleport(
             (
                 None,
                 source.level,
+                source.level_key.clone(),
                 point,
                 rotation.as_ref().map(|r| r.resolve(source.rotation)),
                 focus,
             )
         }
     };
-    let (label, level, pos, rotation, focus) = destination;
+    let (label, level, key, pos, rotation, focus) = destination;
     if !allowed(pos) {
         return session.command_reply(argument_error(
             "commands.teleport.invalidPosition",
@@ -1630,7 +1642,7 @@ pub(super) fn teleport(
             {
                 continue;
             }
-            player.target_command(session, &name, Action::Teleport(label.clone(), level, to))?;
+            player.target_command(session, &name, Action::Teleport(label.clone(), key.clone(), to))?;
             accepted += 1;
         } else if let Some(world) = session.resolve_world(target.dimension.id())
             && world.access().plugin_entity_teleport_async(

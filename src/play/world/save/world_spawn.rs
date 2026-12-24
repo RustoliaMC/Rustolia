@@ -30,9 +30,10 @@ pub(in crate::play::world) struct WorldSpawn {
 // Each level has its own saved position. A successful /setworldspawn
 // also selects that dimension for the server, even without a position
 // change. Persist this ordering in the same atomic write as the position.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Selection {
     dimension: BuiltinDimension,
+    key: Arc<str>,
     pose: Pose,
     order: i64,
 }
@@ -49,6 +50,7 @@ impl Compass {
         Self {
             selected: Mutex::new(Selection {
                 dimension: save.dimension(),
+                key: Arc::from(save.dimension_key()),
                 pose: state.pose,
                 order: state.order,
             }),
@@ -134,7 +136,7 @@ fn read(path: &Path) -> io::Result<Option<Compound>> {
     }
 }
 
-fn decode(root: &Compound, expected: level::BuiltinDimension) -> io::Result<Pose> {
+fn decode(root: &Compound, save: &Save) -> io::Result<Pose> {
     let fields = level::saved::data(root)?;
     let (
         Some(Tag::String(dimension)),
@@ -156,9 +158,9 @@ fn decode(root: &Compound, expected: level::BuiltinDimension) -> io::Result<Pose
         .try_into()
         .map_err(|_| invalid("invalid world spawn coordinates"))?;
     let result = pose(pos, angles);
-    if *dimension != expected.id()
-        || (expected != level::BuiltinDimension::Overworld
-            && !expected.section_range().contains(&(pos[1] >> 4)))
+    if *dimension != save.dimension_key()
+        || (save.dimension_key() != BuiltinDimension::Overworld.id()
+            && !save.section_range().contains(&(pos[1] >> 4)))
         || !(-180.0..=180.0).contains(&angles[0])
         || !(-90.0..=90.0).contains(&angles[1])
         || !crate::play::game::allowed(result.pos)
@@ -186,7 +188,7 @@ impl Disk {
             self.durable = None;
             mount.save_spawn(
                 level::Spawn {
-                    dimension: save.dimension().id().into(),
+                    dimension: save.dimension_key().into(),
                     pos: desired.pos.map(|v| v.floor() as i32),
                     yaw: desired.rotation[0],
                     pitch: desired.rotation[1],
@@ -207,7 +209,7 @@ impl Disk {
             Some(Tag::Compound(fields)) => fields,
             _ => Compound::new(),
         };
-        fields.insert("dimension", Tag::String(save.dimension().id().into()));
+        fields.insert("dimension", Tag::String(save.dimension_key().into()));
         if order == 0 {
             fields.remove("spawn_order");
         } else {
@@ -278,10 +280,10 @@ impl WorldSpawn {
         };
         if let Some(mount) = &save.java {
             let primary = level::LevelSave::inspect(mount.primary_path())?.metadata;
-            order = i64::from(primary.paper_spawn_dimension == save.dimension().id());
+            order = i64::from(primary.paper_spawn_dimension == save.dimension_key());
         }
         let pose = if let Some(root) = &previous {
-            let saved = decode(root, save.dimension())?;
+            let saved = decode(root, save)?;
             save.check_spawn_chunk(saved)?;
             saved
         } else {
@@ -324,8 +326,9 @@ impl WorldAccess {
             return None;
         }
         let desired = target(pos, rotation).ok()?;
-        if self.dimension != BuiltinDimension::Overworld
-            && !self.dimension.section_range().contains(&(pos[1] >> 4))
+        let world = self.world.upgrade()?;
+        if world.builtin_dimension() != Some(BuiltinDimension::Overworld)
+            && !world.save.section_range().contains(&(pos[1] >> 4))
         {
             return None;
         }
@@ -357,7 +360,7 @@ impl WorldAccess {
         let mut selected = compass.selected.lock().ok()?;
         let order = local.order;
         local.publish(desired, order);
-        if selected.dimension == self.dimension {
+        if &*selected.key == world.dimension_key() {
             selected.pose = desired;
         }
         Some(previous.into())
@@ -366,7 +369,7 @@ impl WorldAccess {
 
 impl World {
     pub(in crate::play) fn share_compass(&mut self, primary: &Self) {
-        let candidate = *self.compass.selected.lock().unwrap();
+        let candidate = self.compass.selected.lock().unwrap().clone();
         self.compass = primary.compass.clone();
         let mut current = self.compass.selected.lock().unwrap();
         if candidate.order > current.order
@@ -387,8 +390,8 @@ impl World {
     // command position itself.
     pub(in crate::play) fn adjust_initial_compass(&self) -> io::Result<()> {
         let _writer = self.compass.writer.lock().unwrap();
-        let (dimension, spawn) = self.spawn_source();
-        if dimension == self.dimension() {
+        let (key, spawn) = self.spawn_source_key();
+        if &*key == self.dimension_key() {
             let adjusted = self.adjusted_spawn(spawn)?;
             self.compass.selected.lock().unwrap().pose = adjusted;
         }
@@ -411,7 +414,7 @@ impl World {
         let Some(chunk) = snapshot.chunk(key) else {
             return Ok(spawn);
         };
-        let bounds = self.dimension().build_range();
+        let bounds = self.build_range();
         let top = match chunk
             .heightmap("MOTION_BLOCKING", x, z, bounds.len() as u32)
             .map_err(io::Error::other)?
@@ -436,6 +439,11 @@ impl World {
         Ok(pose([x, top, z], spawn.rotation))
     }
 
+    pub(in crate::play) fn spawn_source_key(&self) -> (Arc<str>, Pose) {
+        let current = self.compass.selected.lock().unwrap();
+        (current.key.clone(), current.pose)
+    }
+
     pub(in crate::play) fn spawn_source(&self) -> (BuiltinDimension, Pose) {
         let current = self.compass.selected.lock().unwrap();
         (current.dimension, current.pose)
@@ -443,6 +451,12 @@ impl World {
 
     /// The initial packet uses the server default. Later changes are
     /// broadcast only in the level whose position or angles changed.
+    pub(in crate::play) fn initial_spawn_key(&self, cursor: &mut u64) -> (Arc<str>, Pose) {
+        let state = self.world_spawn.live.lock().unwrap();
+        *cursor = state.revision;
+        self.spawn_source_key()
+    }
+
     pub(in crate::play) fn initial_spawn(&self, cursor: &mut u64) -> (BuiltinDimension, Pose) {
         let state = self.world_spawn.live.lock().unwrap();
         *cursor = state.revision;
@@ -464,7 +478,7 @@ impl World {
             let local = self.world_spawn.live.lock().unwrap();
             (local.pose, local.order)
         };
-        let selected = self.compass.selected.lock().unwrap().dimension == self.dimension();
+        let selected = &*self.compass.selected.lock().unwrap().key == self.dimension_key();
         disk.store(&self.save, pose, order, selected, || Ok(()))
     }
 
@@ -472,8 +486,8 @@ impl World {
     /// persistence must never run on a region or global tick owner.
     pub(in crate::play) fn set_spawn(&self, pos: [i32; 3], rotation: [f32; 2]) -> io::Result<Pose> {
         let desired = target(pos, rotation)?;
-        if self.dimension() != level::BuiltinDimension::Overworld
-            && !self.dimension().section_range().contains(&(pos[1] >> 4))
+        if self.builtin_dimension() != Some(BuiltinDimension::Overworld)
+            && !self.save.section_range().contains(&(pos[1] >> 4))
         {
             return Err(input("Position is outside dimension build height"));
         }
@@ -484,8 +498,9 @@ impl World {
         }
         let dimension = self.dimension();
         let _writer = self.compass.writer.lock().unwrap();
-        let current = *self.compass.selected.lock().unwrap();
-        let (order, adjusted) = if dimension == current.dimension && desired == self.spawn() {
+        let key: Arc<str> = Arc::from(self.dimension_key());
+        let current = self.compass.selected.lock().unwrap().clone();
+        let (order, adjusted) = if key == current.key && desired == self.spawn() {
             (current.order, current.pose)
         } else {
             let next = current
@@ -512,6 +527,7 @@ impl World {
             local.publish(desired, order);
             *compass.selected.lock().unwrap() = Selection {
                 dimension,
+                key: key.clone(),
                 pose: adjusted,
                 order,
             };
@@ -556,10 +572,7 @@ fn world_spawn_tracks_rotation_protection_and_external_replacements() -> io::Res
     assert_eq!(world.poll_spawn(&mut cursor), [first, last]);
     assert!(world.poll_spawn(&mut cursor).is_empty());
     assert_eq!(
-        decode(
-            &level::read_gzip(&file)?,
-            level::BuiltinDimension::Overworld
-        )?,
+        decode(&level::read_gzip(&file)?, &world.save)?,
         last
     );
     let bytes = fs::read(&file)?;

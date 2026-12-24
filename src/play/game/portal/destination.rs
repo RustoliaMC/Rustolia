@@ -50,7 +50,7 @@ fn source_frame(
     let mut chunks = HashMap::new();
     geometry::rectangle(
         entry,
-        session.world.dimension().build_range(),
+        session.world.build_range(),
         |[x, y, z]| {
             let coord = ChunkPos::new(x >> 4, z >> 4);
             chunks
@@ -223,7 +223,7 @@ impl World {
                 }
             }
         };
-        let bounds = destination.dimension().build_range();
+        let bounds = destination.build_range();
         // Use the proposed frame for clearance, so missing or unsupported
         // collision data can defer a transfer before any blocks are changed.
         let entry_pos = source.map_or(pose.pos, |(_, pos)| pos);

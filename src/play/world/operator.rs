@@ -29,7 +29,7 @@ impl World {
         let [x, y, z] = edit.pos();
         let key = ChunkPos::new(x >> 4, z >> 4);
         if self.staged_copy()
-            || !self.dimension().build_range().contains(&y)
+            || !self.build_range().contains(&y)
             || view.chunk(key).is_none()
         {
             return Ok(OperatorUpdate::None);
@@ -39,7 +39,7 @@ impl World {
         let dirty = self.dirty.clone();
         let root = self.save.root().to_owned();
         let mobs = self.mobs.clone();
-        let range = self.dimension().build_range();
+        let range = self.build_range();
         self.dispatch(center, RequestMode::Resident, move |chunks| {
             if editable(chunks, &live, key).is_none() {
                 return Ok(OperatorUpdate::None);

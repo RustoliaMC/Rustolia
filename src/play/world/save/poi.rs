@@ -147,7 +147,7 @@ impl Save {
                 });
                 let mut chunk = store.poi(pos)?.unwrap_or_else(|| PoiChunk::new(pos));
                 let changed = if self.in_place_java() {
-                    chunk.refresh_mounted(sites, self.dimension().section_range())?
+                    chunk.refresh_mounted(sites, self.section_range())?
                 } else {
                     let sites = sites
                         .into_iter()

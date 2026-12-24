@@ -1050,12 +1050,11 @@ fn ready_lights(
     tile: &simulation::Tile,
     wanted: &[ChunkPos],
     chunks: &[Arc<ChunkData>],
-    dim: crate::level::BuiltinDimension,
 ) -> Vec<Option<LightPacket>> {
     let inputs: HashMap<_, _> = chunks.iter().map(|chunk| (chunk.pos(), chunk)).collect();
     wanted
         .iter()
-        .map(|&pos| reusable_light(pos, &inputs, &tile.visible, dim, save, |_| false))
+        .map(|&pos| reusable_light(pos, &inputs, &tile.visible, save, |_| false))
         .collect()
 }
 
@@ -1063,7 +1062,6 @@ fn reusable_light(
     pos: ChunkPos,
     inputs: &HashMap<ChunkPos, &Arc<ChunkData>>,
     holders: &HashMap<ChunkPos, Published>,
-    dim: crate::level::BuiltinDimension,
     save: &Save,
     unloaded: impl Fn(ChunkPos) -> bool,
 ) -> Option<LightPacket> {
@@ -1094,7 +1092,7 @@ fn reusable_light(
             })
         });
         pristine
-            .then(|| stored_light(source, dim.sections(), dim.skylight()))
+            .then(|| stored_light(source, save.sections(), save.skylight()))
             .flatten()
     })
 }
@@ -1120,7 +1118,7 @@ impl World {
                 // A missing fringe snapshot is safe only if neither the live
                 // index nor a pending save has a publication for this column.
                 let packet =
-                    reusable_light(pos, &inputs, &holders, self.dimension(), &self.save, |p| {
+                    reusable_light(pos, &inputs, &holders, &self.save, |p| {
                         self.current_column(p).is_none()
                     })?;
                 Some((pos, packet))
@@ -1343,16 +1341,15 @@ impl World {
         let mut chunks: Vec<_> = grid(request.center)
             .map(|pos| tile.visible[&pos].read().unwrap().clone())
             .collect();
-        let dim = self.dimension();
-        let mut packets_light = ready_lights(&self.save, &tile, &request.wanted, &chunks, dim);
+        let mut packets_light = ready_lights(&self.save, &tile, &request.wanted, &chunks);
         if packets_light.iter().any(Option::is_none) {
             #[cfg(test)]
             LIGHT_COMPUTATIONS.set(LIGHT_COMPUTATIONS.get() + 1);
             let lights = crate::lighting::compute(
                 chunks.iter().map(AsRef::as_ref),
                 registry,
-                dim.sections(),
-                dim.skylight(),
+                self.save.sections(),
+                self.save.skylight(),
             )?;
             if cancelled() {
                 return Ok(None);

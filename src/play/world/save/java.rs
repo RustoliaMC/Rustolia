@@ -19,7 +19,7 @@ impl World {
         registry: Option<&Arc<RegistrySnapshot>>,
     ) -> io::Result<(Self, Executor)> {
         let root = mount.path.clone();
-        let (save, registry) = Save::open_java(mount, registry)?;
+        let (save, registry) = Save::open_java(mount, registry, None)?;
         let (mut world, executor) = Self::start(&root, settings, save)?;
         world.registry = registry;
         Ok((world, executor))
@@ -36,6 +36,22 @@ impl World {
         let path = mount.path.clone();
         let (world, executor) = Self::start_java(mount, settings, self.registry.as_ref())?;
         Ok(Some((world, executor, path)))
+    }
+
+    pub(in crate::play) fn open_java_custom_dimension(
+        &self,
+        settings: &PlaySettings,
+        key: &str,
+        generator: Generator,
+        registry: &Arc<RegistrySnapshot>,
+    ) -> io::Result<(Self, Executor, PathBuf)> {
+        let mount = self.save.java.as_ref().expect("Java world")
+            .custom_dimension(key, generator.dimension())?;
+        let path = mount.path.clone();
+        let (save, _) = Save::open_java(mount, Some(registry), Some(generator))?;
+        let (mut world, executor) = Self::start(&path, settings, save)?;
+        world.registry = Some(registry.clone());
+        Ok((world, executor, path))
     }
 
     pub(in crate::play) fn in_place_java(&self) -> bool {
@@ -61,7 +77,7 @@ impl World {
     pub(in crate::play) fn flush_java_directories(&self) -> io::Result<()> {
         self.save.check_writer()?;
         File::open(&self.save.directory)?.sync_all()?;
-        if self.dimension() == BuiltinDimension::Overworld {
+        if self.builtin_dimension() == Some(BuiltinDimension::Overworld) {
             self.players.flush_directory()?;
             let data = self.save.root().join("data");
             if data.try_exists()? {
@@ -88,13 +104,18 @@ impl Save {
     fn open_java(
         mount: Arc<MountedJava>,
         registry: Option<&Arc<RegistrySnapshot>>,
+        custom: Option<Generator>,
     ) -> io::Result<(Self, Option<Arc<RegistrySnapshot>>)> {
         let id = mount.id;
         let metadata = mount.metadata()?;
         metadata.require_current()?;
         let dimension = mount.layout(id)?;
         let overrides = dimension.level_overrides()?;
-        let options = mount.generation_options(&dimension, &metadata)?;
+        let options = if custom.is_none() {
+            mount.generation_options(&dimension, &metadata)?
+        } else {
+            None
+        };
         let mut terrain = None;
         if let Some(options) = &options {
             match generator::build(
@@ -118,6 +139,7 @@ impl Save {
             }
         }
         let (generator, registry) = terrain.unzip();
+        let seed = custom.as_ref().map(Generator::seed).or_else(|| options.map(|options| options.seed));
         let (name, locked) = overrides.as_ref().map_or(
             (metadata.difficulty.as_str(), metadata.difficulty_locked),
             |local| (local.difficulty.as_str(), local.difficulty_locked),
@@ -139,7 +161,20 @@ impl Save {
         let spawn = overrides
             .as_ref()
             .map_or(&metadata.spawn, |local| &local.spawn);
-        let spawn = MountedJava::dimension_spawn(id, spawn);
+        let spawn = if let Some(generator) = &custom {
+            if spawn.dimension == dimension.id {
+                spawn.clone()
+            } else {
+                level::Spawn {
+                    dimension: dimension.id.clone(),
+                    pos: spawn::dimension_spawn(generator)?,
+                    yaw: 0.,
+                    pitch: 0.,
+                }
+            }
+        } else {
+            MountedJava::dimension_spawn(id, spawn)
+        };
         let [x, y, z] = spawn.pos;
         let rotation = [spawn.yaw, spawn.pitch];
         let spawn = Pose {
@@ -175,12 +210,12 @@ impl Save {
                 .and_then(|local| local.simulation_distance),
             border,
             weather,
-            generator,
+            generator: custom.map(Arc::new).or(generator),
             poi: Default::default(),
             pristine: Default::default(),
             foreground: Default::default(),
             background: Default::default(),
-            seed: options.map(|options| options.seed),
+            seed,
             spawn,
         };
         Ok((save, registry))

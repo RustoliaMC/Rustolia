@@ -750,6 +750,54 @@ impl Backend {
         Err(Error::Retired)
     }
 
+    fn unload_world(&mut self, world: Uuid, save: bool, handler: u64) -> Result<(), Error> {
+        let id = self.allocate_task()?;
+        if self.live.unload.is_none() {
+            return Err(unavailable());
+        }
+        if self.enabled.load(Ordering::Acquire) {
+            self.schedule_world_unload(id, world, save, handler)
+        } else {
+            self.tasks.insert(id, Task::PendingUnload { world, save, handler });
+            Ok(())
+        }
+    }
+
+    pub(super) fn schedule_world_unload(
+        &mut self,
+        id: u64,
+        world: Uuid,
+        save: bool,
+        handler: u64,
+    ) -> Result<(), Error> {
+        let weak = self.store.get().ok_or(Error::Retired)?.clone();
+        let enabled = self.enabled.clone();
+        let live = self.live.clone();
+        let handle = self.live.worlds.first().ok_or_else(unavailable)?.access.scheduler()
+            .schedule_global(1, None, move |_, _| {
+                if !enabled.load(Ordering::Acquire) {
+                    return;
+                }
+                let weak = weak.clone();
+                live.unload_world(world, save, move |result| {
+                    let Some(store) = weak.upgrade() else { return };
+                    let mut store = store.lock();
+                    let backend = store.backend_mut();
+                    if !backend.enabled.load(Ordering::Acquire) || backend.tasks.remove(&id).is_none() {
+                        return;
+                    }
+                    let output = rustolia_plugin_api::wire::encode(&result)
+                        .and_then(|bytes| store.extended_callback(handler, bytes).map_err(|error| error.to_string()));
+                    if let Err(error) = output {
+                        eprintln!("[{}] world unload callback failed: {error:#}", store.backend_mut().name);
+                    }
+                });
+            })
+            .map_err(|error| Error::Unavailable(format!("scheduler: {error:?}")))?;
+        self.tasks.insert(id, Task::Tick(handle));
+        Ok(())
+    }
+
     fn teleport_entity(
         &mut self,
         id: Uuid,
@@ -757,7 +805,7 @@ impl Backend {
         completion: u64,
     ) -> Result<(), Error> {
         let world = &self.live.world(target.world)?.access;
-        let dimension = world.dimension();
+        let dimension = world.dimension_key().ok_or(Error::Retired)?;
         let pos = coordinates(target.position);
         if !valid_position(pos) || !target.yaw.is_finite() || !target.pitch.is_finite() {
             return Err(invalid("invalid teleport destination"));
@@ -772,9 +820,9 @@ impl Backend {
             let pool = Arc::downgrade(&self.pool);
             // Bukkit's explicit plugin teleport cause, using the same
             // owner handoff and completion as other API teleports.
-            let queued = self.live.players.teleport(
+            let queued = self.live.players.teleport_to_key(
                 player,
-                dimension,
+                &dimension,
                 PlayerLocation {
                     pos,
                     rotation: [target.yaw, target.pitch],
@@ -890,12 +938,7 @@ impl abi::entity::Host for Backend {
             (id, position)
         } else if let Ok(id) = self.live.player(wanted) {
             let state = self.live.players.state(id).ok_or(Error::Retired)?;
-            let world = self
-                .live
-                .worlds
-                .iter()
-                .find(|world| world.access.dimension() == state.dimension)
-                .ok_or(Error::Retired)?;
+            let world = self.live.player_world(id).ok_or(Error::Retired)?;
             (
                 id,
                 location(LiveServer::world_id(&world.access), state.location),
@@ -2001,6 +2044,62 @@ impl Backend {
     }
 }
 
+impl LiveServer {
+    pub(super) fn unload_world(
+        &self,
+        world: Uuid,
+        save: bool,
+        complete: impl FnOnce(rustolia_plugin_api::region::WorldUnloadResult) + Send + 'static,
+    ) {
+        use super::gameplay::Gameplay;
+        use crate::play::WorldUnloadResult as Live;
+        use rustolia_plugin_api::{
+            events::{Cancellable, Event, WorldUnloadAsyncEvent, WorldUnloadEvent},
+            region::WorldUnloadResult as Result,
+        };
+        let unload = self.unload.as_ref().expect("live unload access");
+        let Some(key) = self.world(world).ok().and_then(|level| level.access.dimension_key()) else {
+            complete(Result::FailedNotFound);
+            return;
+        };
+        let result = |status| match status {
+            Some(Live::Success) => Result::Success,
+            Some(Live::PlayersJoining | Live::PlayersPresent) => Result::FailedHasPlayers,
+            _ => Result::FailedUnsupported,
+        };
+        let before = unload.preflight_key(&key);
+        if before != Some(Live::Success) {
+            complete(result(before));
+            return;
+        }
+        if let Some(manager) = self.manager.get().and_then(Weak::upgrade)
+            && (manager.extended(Event::WorldUnloadAsync(WorldUnloadAsyncEvent {
+                world, save, cancelled: false,
+            }), false).cancelled()
+                || manager.extended(Event::WorldUnload(WorldUnloadEvent {
+                    world, save, cancelled: false,
+                }), false).cancelled())
+        {
+            complete(Result::FailedUnsupported);
+            return;
+        }
+        let complete = Arc::new(Mutex::new(Some(complete)));
+        let worker = complete.clone();
+        let started = unload.start_key(&key, save, move |status| {
+            let callback = worker.lock().unwrap().take();
+            if let Some(callback) = callback {
+                callback(result(Some(status)));
+            }
+        });
+        if started != Some(Live::Success) {
+            let callback = complete.lock().unwrap().take();
+            if let Some(callback) = callback {
+                callback(result(started));
+            }
+        }
+    }
+}
+
 impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
     fn biome_at(&mut self, id: Uuid, pos: BlockPos) -> ServiceResult<NamespacedKey> {
         let access = &self.live.world(id)?.access;
@@ -2074,6 +2173,10 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
         &mut self,
         request: rustolia_plugin_api::wire::Request,
     ) -> rustolia_plugin_api::Result<Vec<u8>> {
+        if let rustolia_plugin_api::wire::Request::UnloadWorldAsync(world, save, handler) = request {
+            self.unload_world(world, save, handler).map_err(|error| format!("{error:?}"))?;
+            return rustolia_plugin_api::wire::encode(&());
+        }
         use crate::{region::RegionState, tick::Action};
         use rustolia_plugin_api::{
             entity::{self, LivingEntityState},
@@ -2864,13 +2967,7 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
             | Idle(p, _)
             | SentChunks(p) => {
                 let id = login(p)?;
-                let dimension = players.dimension(id).ok_or("world unavailable")?;
-                let current = self
-                    .live
-                    .worlds
-                    .iter()
-                    .find(|w| w.access.dimension() == dimension)
-                    .ok_or("world unavailable")?;
+                let current = self.live.player_world(id).ok_or("world unavailable")?;
                 let mut states = self.hud.states.lock().unwrap();
                 let s = states.entry(p).or_default();
                 match request {
@@ -2917,14 +3014,7 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
             }
             OpenSign(p, pos, front) => {
                 let id = login(p)?;
-                let dim = players.dimension(id).ok_or("world unavailable")?;
-                let access = &self
-                    .live
-                    .worlds
-                    .iter()
-                    .find(|w| w.access.dimension() == dim)
-                    .ok_or("world unavailable")?
-                    .access;
+                let access = &self.live.player_world(id).ok_or("world unavailable")?.access;
                 let data = access
                     .owned_chunk(crate::region::ChunkPos::new(pos.x >> 4, pos.z >> 4))
                     .ok_or("sign outside owned column")?;
@@ -2998,6 +3088,7 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
                     pending_tasks: self.tasks.len() as u64,
                 });
             }
+            UnloadWorldAsync(..) => unreachable!("handled before borrowing the backend"),
             Channel(..) => return Err("channel registrations require a store".into()),
             Message(p, c, d) => players
                 .send_payload(login(p)?, &c, &d)

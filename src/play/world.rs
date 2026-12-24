@@ -993,7 +993,7 @@ impl WorldAccess {
         if !TickWorld::is_worker() || !self.live.owns(key) {
             return Err(WrongOwner);
         }
-        if !self.dimension.build_range().contains(&y)
+        if !self.world.upgrade().ok_or(Unavailable)?.build_range().contains(&y)
             || !(-30_000_000..30_000_000).contains(&x)
             || !(-30_000_000..30_000_000).contains(&z)
             || !self.live.owns_full_columns(std::iter::once(key))
@@ -1252,9 +1252,7 @@ impl WorldAccess {
         if !game::allowed(pos)
             || !yaw.is_finite()
             || !pitch.is_finite()
-            || !self
-                .dimension
-                .build_range()
+            || !self.world.upgrade().ok_or(Unavailable)?.build_range()
                 .contains(&(pos[1].floor() as i32))
         {
             return Err(Unavailable);
@@ -1352,7 +1350,7 @@ impl WorldAccess {
 
         let [x, y, z] = pos.map(|coordinate| coordinate.floor() as i32);
         if !game::allowed(pos)
-            || !self.dimension.build_range().contains(&y)
+            || !self.world.upgrade().ok_or(Unavailable)?.build_range().contains(&y)
             || !power.is_finite()
             || power < 0.
         {
@@ -1428,7 +1426,7 @@ impl WorldAccess {
             return Err(WrongOwner);
         }
         let chunk = self.owned_chunk(key).ok_or(Unavailable)?;
-        let range = self.dimension.build_range();
+        let range = self.world.upgrade().ok_or(Unavailable)?.build_range();
         Ok(range
             .clone()
             .rev()
@@ -1451,7 +1449,7 @@ impl WorldAccess {
     ) -> Result<i32, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
 
-        let range = self.dimension.build_range();
+        let range = self.world.upgrade().ok_or(Unavailable)?.build_range();
         let valid_pos =
             |pos: [f64; 3]| game::allowed(pos) && range.contains(&(pos[1].floor() as i32));
         if !valid_pos(pos) {
@@ -2855,7 +2853,7 @@ impl World {
             crate::level::saved::LevelSummary::read_datapacks(save.root(), metadata_root)?
         };
         let initial = (!save.is_copy() && save.java.is_none()
-            && save.dimension() == crate::level::BuiltinDimension::Overworld)
+            && save.dimension_key() == crate::level::BuiltinDimension::Overworld.id())
             .then_some(settings.initial_datapacks.as_ref())
             .flatten();
         let (enabled, disabled, first_selection) = summary.initial_datapacks(initial);
@@ -3926,6 +3924,52 @@ impl World {
         )
     }
 
+    pub(super) fn dimension_key(&self) -> &str {
+        self.save.dimension_key()
+    }
+
+    pub(super) fn builtin_dimension(&self) -> Option<crate::level::BuiltinDimension> {
+        self.save.custom_dimension().is_none().then(|| self.dimension())
+    }
+
+    pub(super) fn dimension_type_key(&self) -> &str {
+        self.save.custom_dimension().map_or(self.dimension().id(), |custom| {
+            custom.dimension_type_key.as_str()
+        })
+    }
+
+    pub(super) fn build_range(&self) -> std::ops::Range<i32> {
+        let sections = self.section_range();
+        sections.start * 16..sections.end * 16
+    }
+
+    pub(super) fn section_range(&self) -> std::ops::Range<i32> {
+        self.save.section_range()
+    }
+
+    pub(super) fn sections(&self) -> u16 {
+        self.save.sections()
+    }
+
+    pub(super) fn skylight(&self) -> bool {
+        self.save.skylight()
+    }
+
+    pub(super) fn coordinate_scale(&self) -> f64 {
+        self.save.custom_dimension().map_or(self.dimension().coordinate_scale(), |custom| {
+            custom.dimension_type.coordinate_scale
+        })
+    }
+
+    pub(super) fn sea_level(&self) -> i32 {
+        self.save.custom_dimension().map_or(self.dimension().sea_level(), crate::generation::CustomGenerator::sea_level)
+    }
+
+    pub(super) fn matches_dimension_key(&self, key: &str) -> bool {
+        let own = self.dimension_key();
+        own == key || own.strip_prefix("minecraft:") == Some(key)
+    }
+
     pub(super) fn login_dimensions(&self) -> &[crate::level::BuiltinDimension] {
         &self.levels
     }
@@ -4857,7 +4901,7 @@ impl World {
         expected: Option<BlockState>,
     ) -> io::Result<(Option<BlockState>, Option<BucketReply>)> {
         let pos = ChunkPos::new(x >> 4, z >> 4);
-        let build_range = self.dimension().build_range();
+        let build_range = self.build_range();
         if !visible(view.center, pos) || !build_range.contains(&y) {
             return Ok((None, None));
         }

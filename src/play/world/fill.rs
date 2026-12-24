@@ -522,7 +522,7 @@ impl Batch {
             let edited: HashSet<_> = self.edits.iter().map(|edit| edit.pos).collect();
             let mut removed = HashSet::new();
             let mut partners = Vec::new();
-            let range = world.dimension().build_range();
+            let range = world.build_range();
             for &pos @ [x, y, z] in &edited {
                 let column = &self.columns[&chunk(pos)];
                 let old = column.base.block(x, y, z).ok_or(FillError::Unloaded)?;
@@ -634,7 +634,7 @@ impl World {
         if TickWorld::is_worker() || self.live.is_stopped() {
             return Err(FillError::Protected);
         }
-        let range = self.dimension().build_range();
+        let range = self.build_range();
         for [x, y, z] in [from, to] {
             if !range.contains(&y)
                 || !(-30_000_000..30_000_000).contains(&x)

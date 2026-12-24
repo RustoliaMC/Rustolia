@@ -38,6 +38,7 @@ use convert::*;
 struct Registry {
     plugin: Option<Box<dyn RustoliaPlugin>>,
     listeners: BTreeMap<u64, Listener>,
+    world_unloads: BTreeMap<u64, region::WorldUnloadCallback>,
     commands: BTreeMap<u64, CommandBuilder>,
     subjects: BTreeMap<Uuid, Arc<std::sync::Mutex<permissions::PermissibleBase>>>,
     defaults: BTreeMap<String, PermissionDefault>,
@@ -755,6 +756,21 @@ impl HostBridge for Bridge {
         request(Request::OpenWorkstation(player, kind, at, force))
     }
 
+    fn unload_world_async(
+        &self,
+        world: Uuid,
+        save: bool,
+        callback: region::WorldUnloadCallback,
+    ) -> Result {
+        let handler = allocate();
+        STATE.with_borrow_mut(|state| state.world_unloads.insert(handler, callback));
+        let result = request(Request::UnloadWorldAsync(world, save, handler));
+        if result.is_err() {
+            STATE.with_borrow_mut(|state| state.world_unloads.remove(&handler));
+        }
+        result
+    }
+
     fn run_shutdown_at(&self, world: Uuid, cx: i32, cz: i32, task: Task) -> Result {
         request::<()>(Request::EnterShutdownRegion(world, cx, cz))?;
         task();
@@ -1126,6 +1142,10 @@ impl<P: RustoliaPlugin + Default + 'static> Adapter<P> {
 }
 impl<P> extension::Guest for Adapter<P> {
     fn handle_extended_event(id: u64, payload: Vec<u8>) -> Result<Vec<u8>> {
+        if let Some(callback) = STATE.with_borrow_mut(|state| state.world_unloads.remove(&id)) {
+            callback(wire::decode(&payload)?);
+            return wire::encode(&());
+        }
         let mut event: Event = wire::decode(&payload)?;
         let listener = STATE
             .with_borrow(|r| r.listeners.get(&id).cloned())

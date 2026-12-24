@@ -65,7 +65,14 @@ impl LoadCache {
             chunk
                 .prepare_preview(generator.stage())
                 .map_err(io::Error::other)?;
-            Save::validate_dimension(&chunk, false, generator.dimension())?;
+            let sections = generator.custom_dimension().map_or_else(
+                || generator.dimension().section_range(),
+                |custom| {
+                    let ty = &custom.dimension_type;
+                    ty.min_y / 16..(ty.min_y + ty.height) / 16
+                },
+            );
+            Save::validate_sections(&chunk, false, sections)?;
             if let Some(phases) = &self.phases {
                 phases.generated();
             }

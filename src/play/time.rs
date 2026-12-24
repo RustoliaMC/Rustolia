@@ -40,6 +40,7 @@ pub(super) fn global_failure(message: String) -> crate::nbt::Tag {
 }
 
 struct State {
+    primary: bool,
     clocks: WorldClocks,
     difficulty: difficulty::Changes,
     bosses: Arc<boss::BossEvents>,
@@ -271,6 +272,7 @@ impl Time {
         Self::running(
             world,
             State {
+                primary: true,
                 clocks,
                 difficulty: Default::default(),
                 bosses: Arc::new(boss::BossEvents::open_disposable(root)?),
@@ -309,7 +311,7 @@ impl Time {
         settings: &PlaySettings,
     ) -> io::Result<Self> {
         let id = world.dimension();
-        debug_assert_ne!(id, BuiltinDimension::Overworld);
+        debug_assert_ne!(world.dimension_key(), BuiltinDimension::Overworld.id());
         let mut clocks = WorldClocks::open_level(root, registry, id)?;
         if world.shared_time {
             clocks.follow(&self.0.lock().unwrap().clocks);
@@ -320,6 +322,7 @@ impl Time {
         let time = Self::running(
             world,
             State {
+                primary: false,
                 clocks,
                 difficulty: Default::default(),
                 bosses: self.bosses(),
@@ -371,7 +374,7 @@ impl Time {
         // global owner waiting while the snapshots are written.
         let (rules, clocks, weather, stopwatches, scoreboard, bosses) = {
             let state = self.0.lock().unwrap();
-            let primary = state.clocks.dimension() == BuiltinDimension::Overworld;
+            let primary = state.primary && state.clocks.dimension() == BuiltinDimension::Overworld;
             (
                 options
                     .is_none_or(|o| o.autosave_gamerules)
@@ -751,6 +754,7 @@ mod tests {
         )
         .unwrap();
         Time(Arc::new(Mutex::new(State {
+            primary: true,
             clocks: WorldClocks::from_registry(&registry).unwrap(),
             difficulty: Default::default(),
             bosses: Arc::new(boss::BossEvents::open_disposable(root.path()).unwrap()),

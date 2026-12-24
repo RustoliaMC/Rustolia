@@ -121,7 +121,7 @@ impl Pearls {
                         return Err(invalid("invalid suspended pearl"));
                     };
                     let level = key(tag, "level")?;
-                    let Some(mounted) = levels.iter().find(|l| l.world.dimension().id() == level)
+                    let Some(mounted) = levels.iter().find(|l| l.world.dimension_key() == level)
                     else {
                         unmounted.entry(owner).or_default().push(entry.clone());
                         continue;
@@ -179,7 +179,7 @@ impl Pearls {
                     }
                 }
                 tag.insert("uuid", Tag::String(format_uuid(shot.uuid).into()));
-                tag.insert("level", Tag::String(level.world.dimension().id().into()));
+                tag.insert("level", Tag::String(level.world.dimension_key().into()));
                 tag.insert("data", Tag::Compound(entity));
                 groups.entry(owner).or_default().push(Tag::Compound(tag));
             }

@@ -14,7 +14,7 @@ impl Player {
         }
         let slot = session.slot;
         for hit in slot.pearls.try_iter().take(roster::THROWN_CAPACITY) {
-            if session.resolve_world(hit.dimension.id()).is_none() {
+            if session.resolve_world(&hit.dimension).is_none() {
                 continue;
             }
             let dimension = session.world.dimension();
@@ -30,11 +30,9 @@ impl Player {
                 pos: hit.destination,
                 rotation: self.pose.rotation,
             };
-            let teleported = if session.world.dimension() == hit.dimension {
-                self.controlled_teleport(session, to, TeleportCause::EnderPearl)?
-            } else {
-                self.controlled_teleport_to(session, hit.dimension, to, TeleportCause::EnderPearl)?
-            };
+            let teleported = self.controlled_teleport_to_key(
+                session, &hit.dimension, to, TeleportCause::EnderPearl,
+            )?;
             if !teleported {
                 if self.waiting {
                     break;

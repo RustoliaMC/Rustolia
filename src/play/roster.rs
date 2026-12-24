@@ -390,6 +390,7 @@ pub(super) struct Peer {
     pub visibility: Arc<visibility::Visibility>,
     channels: Arc<Mutex<channels::Channels>>,
     pub dimension: BuiltinDimension,
+    dimension_key: Arc<str>,
     pub(super) live: Weak<TickWorld>,
     owner_revision: u64,
     // Last accepted living attacker and PvP attack target in this life.
@@ -556,6 +557,7 @@ pub struct PlayerEntities {
     pub(super) checkpoints: Weak<checkpoint::Checkpoints>,
     tab_roster: Weak<Mutex<Option<Arc<TabRoster>>>>,
     dimension: Option<BuiltinDimension>,
+    dimension_key: Option<Arc<str>>,
 }
 
 pub(super) struct PatrolPlayer {
@@ -583,7 +585,7 @@ pub(super) struct PearlImpact {
 /// Include the landing dimension so a concurrent handoff cannot reinterpret
 /// the coordinates as a local target.
 pub(super) struct PearlDelivery {
-    pub dimension: BuiltinDimension,
+    pub dimension: Arc<str>,
     pub projectile: i32,
     pub uuid: [u8; 16],
     pub destination: [f64; 3],
@@ -975,17 +977,17 @@ impl PlayerEntities {
     fn peer<'a>(&self, peers: &'a BTreeMap<i32, Peer>, id: i32) -> Option<&'a Peer> {
         peers
             .get(&id)
-            .filter(|peer| self.dimension.is_none_or(|dim| peer.dimension == dim))
+            .filter(|peer| self.dimension_key.as_deref().is_none_or(|key| key == &*peer.dimension_key))
     }
 
     fn iter<'a>(
         &self,
         peers: &'a BTreeMap<i32, Peer>,
     ) -> impl Iterator<Item = (&'a i32, &'a Peer)> + use<'a> {
-        let dimension = self.dimension;
+        let dimension = self.dimension_key.clone();
         peers
             .iter()
-            .filter(move |(_, peer)| dimension.is_none_or(|dim| peer.dimension == dim))
+            .filter(move |(_, peer)| dimension.as_deref().is_none_or(|key| key == &*peer.dimension_key))
     }
 
     /// Read online players' published positions without dispatching to their owners.
@@ -1013,6 +1015,7 @@ impl PlayerEntities {
         if self.dimension.is_some_and(|world| world != dimension) {
             return Vec::new();
         }
+        let key = self.dimension_key.as_deref().unwrap_or(dimension.id());
         let Some(players) = self.peers.upgrade() else {
             return Vec::new();
         };
@@ -1026,7 +1029,7 @@ impl PlayerEntities {
             {
                 let peers = players.lock().unwrap();
                 for (&id, peer) in peers.range((after, Unbounded)) {
-                    if peer.dimension != dimension
+                    if &*peer.dimension_key != key
                         || peer.joining
                         || peer.quitting
                         || peer.kick.get().is_some()
@@ -1052,7 +1055,7 @@ impl PlayerEntities {
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .is_some_and(|player| player.dimension == dimension && matches(player.pose))
+                    .is_some_and(|player| &*player.dimension_key == key && matches(player.pose))
                 {
                     ids.push(id);
                 }
@@ -1073,6 +1076,17 @@ impl PlayerEntities {
         cause: TeleportCause,
         completion: Box<dyn FnOnce(bool) + Send>,
     ) -> bool {
+        self.teleport_to_key(id, to.id(), location, cause, completion)
+    }
+
+    pub fn teleport_to_key(
+        &self,
+        id: i32,
+        to: &str,
+        location: PlayerLocation,
+        cause: TeleportCause,
+        completion: Box<dyn FnOnce(bool) + Send>,
+    ) -> bool {
         if !matches!(cause, TeleportCause::Api(_)) {
             return false;
         }
@@ -1085,7 +1099,7 @@ impl PlayerEntities {
             return false;
         };
         entity.attached_chunk().is_some()
-            && mailbox::Teleport::enqueue(&sender, to, location, cause, completion)
+            && mailbox::Teleport::enqueue(&sender, to.to_owned(), location, cause, completion)
     }
 
     // ChatEvents uses markers outside the accepted chat alphabet to carry
@@ -1524,7 +1538,7 @@ impl PlayerEntities {
         id: i32,
     ) -> Option<&'a mut Peer> {
         peers.get_mut(&id).filter(|peer| {
-            self.dimension.is_none_or(|dim| peer.dimension == dim)
+            self.dimension_key.as_deref().is_none_or(|key| key == &*peer.dimension_key)
                 && !peer.quitting
                 && peer.kick.get().is_none()
         })
@@ -1549,6 +1563,7 @@ impl PlayerEntities {
     pub(super) fn pearl_owners(&self) -> std::collections::HashMap<[u8; 16], i32> {
         Self {
             dimension: None,
+            dimension_key: None,
             ..self.clone()
         }
         .shot_owners()
@@ -1704,7 +1719,7 @@ impl PlayerEntities {
         let players = self.peers.upgrade()?;
         let peers = players.lock().unwrap();
         peers.iter().find_map(|(&id, p)| {
-            (p.profile.id == uuid && !p.quitting && self.dimension.is_none_or(|d| d == p.dimension))
+            (p.profile.id == uuid && !p.quitting && self.dimension_key.as_deref().is_none_or(|key| key == &*p.dimension_key))
                 .then_some(id)
         })
     }
@@ -2016,7 +2031,7 @@ impl PlayerEntities {
                 && peer
                     .pearl
                     .try_send(PearlDelivery {
-                        dimension: self.dimension.unwrap_or(peer.dimension),
+                        dimension: self.dimension_key.clone().unwrap_or_else(|| peer.dimension_key.clone()),
                         projectile: impact.projectile,
                         uuid: impact.uuid,
                         destination: impact.destination,
@@ -2266,12 +2281,22 @@ impl Roster {
             checkpoints: Arc::downgrade(&self.checkpoints),
             tab_roster: Arc::downgrade(&self.tab_roster),
             dimension: None,
+            dimension_key: None,
         }
     }
 
     pub fn entities_for(&self, dimension: BuiltinDimension) -> PlayerEntities {
         PlayerEntities {
             dimension: Some(dimension),
+            dimension_key: Some(Arc::from(dimension.id())),
+            ..self.entities()
+        }
+    }
+
+    pub(super) fn entities_in(&self, world: &World) -> PlayerEntities {
+        PlayerEntities {
+            dimension: Some(world.dimension()),
+            dimension_key: Some(Arc::from(world.dimension_key())),
             ..self.entities()
         }
     }
@@ -2414,7 +2439,7 @@ impl Roster {
                 .find(|p| p.pose.is_some() && p.profile.name.eq_ignore_ascii_case(name))?;
             (
                 peer.profile.name.clone(),
-                peer.dimension,
+                peer.dimension_key.clone(),
                 peer.live.upgrade()?,
                 peer.entity.clone(),
                 peer.staged.upgrade()?,
@@ -2425,7 +2450,7 @@ impl Roster {
         Slot::on_region(&owner, chunk, move || {
             let state = staged.lock().unwrap();
             let player = state.as_ref()?;
-            if player.dimension != dimension || player.pose.chunk() != chunk || kick.get().is_some()
+            if player.dimension_key != dimension || player.pose.chunk() != chunk || kick.get().is_some()
             {
                 return None;
             }
@@ -2745,6 +2770,7 @@ impl Roster {
                 display_profile: Default::default(),
                 command_refresh: command_refresh.clone(),
                 dimension: world.dimension(),
+                dimension_key: Arc::from(world.dimension_key()),
                 live: Arc::downgrade(&world.live),
                 owner_revision: 0,
                 mob_threat: None,
@@ -2817,6 +2843,7 @@ impl Roster {
             stat_awards,
             profile_id: profile.id,
             dimension: Cell::new(world.dimension()),
+            dimension_key: RefCell::new(Arc::from(world.dimension_key())),
             live: RefCell::new(world.live.clone()),
             name: profile.name.clone(),
             id,
@@ -2956,6 +2983,7 @@ impl InventoryBatch {
 
 struct Staged {
     dimension: BuiltinDimension,
+    dimension_key: Arc<str>,
     pose: Pose,
     body_revision: u64,
     equipment: Equipment,
@@ -3061,6 +3089,7 @@ pub(super) struct Slot {
     distances: Arc<distances::Distances>,
     stat_awards: Arc<statistics::Pending>,
     dimension: Cell<BuiltinDimension>,
+    dimension_key: RefCell<Arc<str>>,
     live: RefCell<Arc<TickWorld>>,
     pub name: String,
     pub id: i32,
@@ -3098,16 +3127,31 @@ impl Slot {
         *self.stream_diagnostics.lock().unwrap() = diagnostics;
     }
 
+    #[cfg(test)]
+    fn set_test_dimension(&self, dimension: BuiltinDimension) {
+        let key: Arc<str> = Arc::from(dimension.id());
+        self.dimension.set(dimension);
+        self.dimension_key.replace(key.clone());
+        let mut staged = self.staged.lock().unwrap();
+        let mut peers = self.roster.peers.lock().unwrap();
+        let peer = peers.get_mut(&self.id).unwrap();
+        peer.dimension = dimension;
+        peer.dimension_key = key.clone();
+        if let Some(player) = staged.as_mut() {
+            player.dimension = dimension;
+            player.dimension_key = key;
+        }
+    }
+
     pub fn dimension(&self) -> BuiltinDimension {
         self.dimension.get()
     }
 
     pub(super) fn rocket_contacts(&self) -> Vec<crate::registry::CollisionBox> {
-        let dimension = self.dimension();
         let peers = self.roster.peers.lock().unwrap();
         peers
             .iter()
-            .filter(|(id, peer)| **id != self.id && peer.dimension == dimension)
+            .filter(|(id, peer)| **id != self.id && peer.dimension_key == *self.dimension_key.borrow())
             .filter_map(|(&id, peer)| peer.mob_target(id).map(|target| target.body))
             .collect()
     }
@@ -3450,6 +3494,7 @@ impl Slot {
         *staged = Some(Staged {
             menu,
             dimension: self.dimension(),
+            dimension_key: self.dimension_key.borrow().clone(),
             pose,
             body_revision,
             equipment,
@@ -3718,7 +3763,7 @@ impl Slot {
         for (&id, peer) in peers.iter() {
             if id != self.id
                 && !peer.quitting
-                && peer.dimension == self.dimension()
+                && peer.dimension_key == *self.dimension_key.borrow()
                 && peer.visibility.tracks(self.id, self.profile_id)
                 && peer.visibility.sees(self.id, &self.visibility)
             {
@@ -3773,7 +3818,7 @@ impl Slot {
         let peers = self.roster.peers.lock().unwrap();
         let peer = peers
             .get(&id)
-            .filter(|peer| peer.dimension == self.dimension())?;
+            .filter(|peer| peer.dimension_key == *self.dimension_key.borrow())?;
         Some((peer.pose?.0, peer.pose_tick))
     }
 
@@ -3788,7 +3833,7 @@ impl Slot {
         }
         for (&id, peer) in peers.iter() {
             if id != self.id
-                && peer.dimension == self.dimension()
+                && peer.dimension_key == *self.dimension_key.borrow()
                 && peer.pose.is_some_and(|(pose, _)| {
                     let p = pose.chunk();
                     let send = u32::from(peer.distances.applied()[1]);
@@ -3816,7 +3861,6 @@ impl Slot {
     // Take only the IDs intersecting this step. Never hold the roster
     // across a spin event or while waiting for another connection's hit.
     pub(super) fn spin_contacts(&self, bounds: crate::registry::CollisionBox) -> Vec<i32> {
-        let dimension = self.dimension();
         self.roster
             .peers
             .lock()
@@ -3824,7 +3868,7 @@ impl Slot {
             .iter()
             .filter_map(|(&id, peer)| {
                 if id == self.id
-                    || peer.dimension != dimension
+                    || peer.dimension_key != *self.dimension_key.borrow()
                     || !peer.mob_active
                     || peer.metadata.dead
                     || peer.quitting
@@ -3879,13 +3923,12 @@ impl Slot {
             })
             .clone();
         let events = self.notifications.try_iter().collect();
-        let dimension = self.dimension();
         let spatial = peers
             .iter()
             .filter_map(|(&id, peer)| {
                 let (pose, _) = peer.pose?;
                 (id != self.id
-                    && peer.dimension == dimension
+                    && peer.dimension_key == *self.dimension_key.borrow()
                     && (track_entity(peer, pose) || waypoints && peer.transmits())
                     && self.sees_peer(id, &peer.visibility))
                 .then(|| (id, peer.clone()))
@@ -3905,7 +3948,7 @@ impl Slot {
                 **id != self.id
                     && peer.pose.is_some()
                     && self.visibility.sees(**id, &peer.visibility)
-                    && (!local || peer.dimension == self.dimension())
+                    && (!local || peer.dimension_key == *self.dimension_key.borrow())
             })
             .map(|(&id, peer)| (id, peer.clone()))
             .collect()
@@ -3987,7 +4030,7 @@ mod tests {
                     .unwrap(),
             );
         }
-        slots[2].dimension.set(BuiltinDimension::Nether);
+        slots[2].set_test_dimension(BuiltinDimension::Nether);
         for (slot, pos) in slots
             .iter()
             .zip([[2., 68., -1.], [-1., 70., -1.], center, center])
@@ -4005,7 +4048,6 @@ mod tests {
         }
         {
             let mut peers = roster.peers.lock().unwrap();
-            peers.get_mut(&slots[2].id).unwrap().dimension = BuiltinDimension::Nether;
             peers.get_mut(&slots[3].id).unwrap().quitting = true;
         }
         assert_eq!(
@@ -4061,8 +4103,8 @@ mod tests {
                     1,
                 ));
             }
-            peers.get_mut(&remote.id).unwrap().dimension = BuiltinDimension::Nether;
         }
+        remote.set_test_dimension(BuiltinDimension::Nether);
 
         let (tab, spatial, _) = viewer.tracking_updates(|_, pose| pose.pos[0] < 16., false);
         assert_eq!(spatial.into_keys().collect::<Vec<_>>(), [nearby.id]);

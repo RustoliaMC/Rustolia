@@ -92,9 +92,9 @@ pub(in crate::play) fn clone_blocks(
 ) -> Reply {
     let resolve = |id: Option<&str>| match id {
         None => Ok(world),
-        Some(id) if id == world.dimension().id() => Ok(world),
+        Some(id) if world.matches_dimension_key(id) => Ok(world),
         Some(id) => worlds
-            .and_then(|all| all.levels.iter().find(|m| m.world.dimension().id() == id))
+            .and_then(|all| all.get_by_key(id))
             .map(|mounted| mounted.world.as_ref())
             .ok_or_else(|| {
                 argument_error(

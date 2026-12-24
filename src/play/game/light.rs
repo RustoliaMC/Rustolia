@@ -114,12 +114,13 @@ impl ViewLights {
 pub(super) fn dead_join_chunk(
     pos: ChunkPos,
     registry: &RegistrySnapshot,
-    dimension: crate::level::BuiltinDimension,
+    sections: std::ops::Range<i32>,
 ) -> io::Result<Vec<u8>> {
+    let count = sections.len() as u16;
     let empty = ChunkData::new_flat(
         pos,
-        dimension.min_section(),
-        dimension.sections(),
+        sections.start,
+        count,
         &[],
         "minecraft:plains",
     )
@@ -127,7 +128,7 @@ pub(super) fn dead_join_chunk(
     Ok(crate::chunk_wire::encode_chunk_with(
         &empty,
         registry,
-        dimension.sections(),
+        count,
         crate::chunk_wire::Lighting::Stored,
     )?)
 }
@@ -140,8 +141,7 @@ fn compute_packets(
     registry: &RegistrySnapshot,
     world: &world::World,
 ) -> io::Result<Packets> {
-    let dimension = world.dimension();
-    let layers = usize::from(dimension.sections()) + 2;
+    let layers = usize::from(world.sections()) + 2;
     let split = inputs.len() * layers > lighting::MAX_LIGHT_SECTIONS;
     let mid = inputs.iter().map(|c| c.pos().z).min().unwrap_or_default()
         + i32::from(world::VIEW_RADIUS)
@@ -162,8 +162,8 @@ fn compute_packets(
         let lights = lighting::compute(
             band.iter().copied().map(AsRef::as_ref),
             registry,
-            dimension.sections(),
-            dimension.skylight(),
+            world.sections(),
+            world.skylight(),
         )?;
         world.publish_light(band.into_iter(), &lights);
         for light in &lights {
@@ -784,7 +784,7 @@ mod tests {
             dead_join_chunk(
                 ChunkPos::new(-102, 98),
                 &registry,
-                crate::level::BuiltinDimension::Overworld,
+                crate::level::BuiltinDimension::Overworld.section_range(),
             )
             .unwrap(),
         );

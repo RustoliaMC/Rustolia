@@ -11,6 +11,7 @@ fn registry() -> io::Result<RegistrySnapshot> {
 
 fn backend(server: &LocalServer) -> io::Result<Backend> {
     Ok(backend_for(LiveServer {
+        unload: Some(server.world_unload_access()),
         players: server.player_entities(),
         snapshots: Arc::new(Vec::new),
         worlds: vec![LiveWorld {
@@ -84,6 +85,7 @@ fn labels_respect_registered_permission_defaults_without_deadlocking() {
     )
     .unwrap();
     let mut backend = backend_for(LiveServer {
+        unload: None,
         players: PlayerEntities::empty(),
         snapshots: Arc::new(Vec::new),
         worlds: Vec::new(),
@@ -2206,6 +2208,7 @@ fn component_management_requests_reach_live_settings_and_reject_stale_players() 
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("bukkit.yml"), "settings: {}\n")?;
     let mut backend = backend_for(LiveServer {
+        unload: None,
         players: PlayerEntities::empty(),
         snapshots: Arc::new(Vec::new),
         worlds: Vec::new(),
@@ -2230,4 +2233,59 @@ fn component_management_requests_reach_live_settings_and_reject_stale_players() 
     assert!(round_trip(&mut backend, Request::OpenMerchant((1, 2), (3, 4), true)).is_err());
     assert!(round_trip(&mut backend, Request::EnterShutdownRegion((5, 6), -2, 3)).is_err());
     Ok(())
+}
+
+#[test]
+fn component_world_unload_reports_retirement_and_primary_rejection() -> io::Result<()> {
+    use crate::{level::BuiltinDimension, play::{DedicatedWorld, PlaySettings}, properties::ServerProperties};
+    use rustolia_plugin_api::{region::WorldUnloadResult, wire::{self, Request}};
+    use rustolia_wasm_host::extension::ExtendedBackend;
+
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("bukkit.yml"), "settings: {allow-end: false}\n")?;
+    let properties = ServerProperties::from_bytes(
+        b"level-type=minecraft:flat\nlevel-seed=42\nonline-mode=false\nserver-port=0\nserver-ip=127.0.0.1\ngenerate-structures=false\n",
+    )?;
+    let server = LocalServer::with_properties(
+        DedicatedWorld::resolve(root.path(), &properties)?,
+        Arc::new(registry()?),
+        PlaySettings::default(),
+    )?;
+    let mut backend = backend(&server)?;
+    let nether = server.dimension_access(BuiltinDimension::Nether).unwrap();
+    let live = Arc::get_mut(&mut backend.live).unwrap();
+    live.worlds.push(LiveWorld {
+        name: "nether".into(),
+        access: nether.clone(),
+        rules: server.game_rule_access_for(BuiltinDimension::Nether).unwrap(),
+        border: Box::new(|_| None),
+    });
+    for (id, expected) in [
+        (LiveServer::world_id(&server.world_access()), WorldUnloadResult::FailedUnsupported),
+        (LiveServer::world_id(&nether), WorldUnloadResult::Success),
+        (LiveServer::world_id(&nether), WorldUnloadResult::FailedNotFound),
+    ] {
+        let live = backend.live.clone();
+        let (send, done) = mpsc::channel();
+        server.world_access().scheduler().schedule_global(1, None, move |_, _| {
+            let send = send.clone();
+            live.unload_world(id, true, move |result| {
+                send.send(result).unwrap();
+            });
+        }).map_err(|error| io::Error::other(format!("{error:?}")))?;
+        assert_eq!(done.recv_timeout(Duration::from_secs(15)).map_err(io::Error::other)?, expected);
+    }
+    // A request from on_enable waits for the plugin's normal task activation.
+    backend.enabled.store(false, Ordering::Release);
+    let primary = LiveServer::world_id(&server.world_access());
+    let request = Request::UnloadWorldAsync(primary, true, 12);
+    let response = backend.extension(wire::decode(&wire::encode(&request).unwrap()).unwrap())
+        .map_err(io::Error::other)?;
+    wire::decode::<()>(&response).map_err(io::Error::other)?;
+    assert!(matches!(
+        backend.tasks.values().next(),
+        Some(Task::PendingUnload { world, save: true, handler: 12 }) if *world == primary
+    ));
+    assert!(!nether.is_mounted());
+    server.shutdown()
 }

@@ -100,7 +100,7 @@ impl PlayerEntities {
 
     pub(in crate::play) fn dimension_population(
         &self,
-        dimension: BuiltinDimension,
+        dimension: &str,
     ) -> (bool, bool) {
         let Some(peers) = self.peers.upgrade() else {
             return (false, false);
@@ -108,7 +108,7 @@ impl PlayerEntities {
         let peers = peers.lock().unwrap();
         let mut joining = false;
         let mut present = false;
-        for peer in peers.values().filter(|peer| peer.dimension == dimension) {
+        for peer in peers.values().filter(|peer| &*peer.dimension_key == dimension) {
             joining |= peer.joining;
             present |= !peer.joining;
         }
@@ -120,6 +120,12 @@ impl PlayerEntities {
         let peers = self.peers.upgrade()?;
         let peers = peers.lock().ok()?;
         Some(self.peer(&peers, id)?.dimension)
+    }
+
+    pub fn dimension_key(&self, id: i32) -> Option<Arc<str>> {
+        let peers = self.peers.upgrade()?;
+        let peers = peers.lock().ok()?;
+        Some(self.peer(&peers, id)?.dimension_key.clone())
     }
 
     /// Entity ownership follows this login's scheduler across handoffs. A
@@ -159,8 +165,9 @@ impl PlayerEntities {
 impl Staged {
     pub(super) fn in_view(&self, players: &PlayerEntities) -> Option<&Self> {
         players
-            .dimension
-            .is_none_or(|dim| dim == self.dimension)
+            .dimension_key
+            .as_deref()
+            .is_none_or(|key| key == &*self.dimension_key)
             .then_some(self)
     }
 }
@@ -192,6 +199,7 @@ impl Slot {
                 .handoff_player(&destination.live, detached, pose.chunk())?;
         self.live.replace(destination.live.clone());
         self.dimension.set(destination.dimension());
+        self.dimension_key.replace(Arc::from(destination.dimension_key()));
         self.combat
             .set(!destination.visuals.dont_track_players_in_entity_tracking);
         self.mob_active.set(false);
@@ -208,6 +216,7 @@ impl Slot {
         peer.owner_revision = peer.owner_revision.wrapping_add(1);
         peer.live = Arc::downgrade(&destination.live);
         peer.dimension = self.dimension();
+        peer.dimension_key = self.dimension_key.borrow().clone();
         peer.ender = peer
             .ender
             .as_ref()
@@ -216,6 +225,7 @@ impl Slot {
         self.effects.0.replace(peer.effects.clone());
         if let Some(next) = staged.as_mut() {
             next.dimension = peer.dimension;
+            next.dimension_key = peer.dimension_key.clone();
             next.pose = pose;
             next.body_revision = next.body_revision.wrapping_add(1);
             peer.body_revision = next.body_revision;

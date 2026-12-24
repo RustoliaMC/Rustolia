@@ -300,7 +300,7 @@ mod tests {
             path.join("world_gen_settings.dat"),
             nbt::encode_gzip_save(&settings(generator))?,
         )?;
-        let (save, _) = Save::open_java(MountedJava::primary(root.path())?, None)?;
+        let (save, _) = Save::open_java(MountedJava::primary(root.path())?, None, None)?;
         Ok((root, save))
     }
 

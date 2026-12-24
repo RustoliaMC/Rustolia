@@ -1205,7 +1205,7 @@ impl Gameplay for live_imports::NativeRuntime {
 
 /// Keep native and component proposals on the same validation, cancellation
 /// and prior-listener paths, including the terrain reentrancy guard.
-trait Gameplay: Send + Sync + 'static {
+pub(super) trait Gameplay: Send + Sync + 'static {
     fn hud(&self) -> &hud::HudState;
     fn has_login_hook(&self) -> bool {
         false

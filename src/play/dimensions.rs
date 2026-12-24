@@ -9,6 +9,8 @@ use crate::player_data::PlayerData;
 use std::path::PathBuf;
 mod pearls;
 mod unload;
+#[cfg(test)]
+mod live_tests;
 pub(super) use unload::Mount;
 pub use unload::{WorldUnloadAccess, WorldUnloadResult};
 pub(super) mod transfer;
@@ -25,7 +27,7 @@ pub fn dimension_storage_dir(root: &Path, id: &str) -> io::Result<PathBuf> {
 
 /// Pack dimensions have arbitrary build ranges and cannot use a built-in slot.
 #[derive(Default)]
-pub struct Dimensions(std::collections::BTreeMap<String, (PathBuf, CustomGenerator)>);
+pub struct Dimensions(std::collections::BTreeMap<String, (PathBuf, Arc<CustomGenerator>)>);
 
 impl Dimensions {
     pub fn open(
@@ -44,27 +46,14 @@ impl Dimensions {
             }
             let path = dimension_storage_dir(root, id)?;
             let generator = Generator::from_datapack_dimension(pack, id, seed, registry.clone())?;
-            dimensions.0.insert(id.clone(), (path, generator));
-        }
-        for (path, _) in dimensions.0.values() {
-            let mut dir = root.to_owned();
-            for component in path.strip_prefix(root).unwrap() {
-                dir.push(component);
-                match std::fs::create_dir(&dir) {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        crate::level::check_directory(&dir)?
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
+            dimensions.0.insert(id.clone(), (path, Arc::new(generator)));
         }
         Ok(dimensions)
     }
     pub fn custom_dimensions(&self) -> impl Iterator<Item = (&str, &Path, &CustomGenerator)> {
         self.0
             .iter()
-            .map(|(id, (dir, g))| (id.as_str(), dir.as_path(), g))
+            .map(|(id, (dir, g))| (id.as_str(), dir.as_path(), g.as_ref()))
     }
 }
 
@@ -238,7 +227,7 @@ impl Mounted {
     fn save(&self, primary_time: &time::Time, pearls: PearlSave) -> io::Result<()> {
         let world = &self.world;
         let time = world.time.as_ref().unwrap_or(primary_time);
-        let local_time = if world.dimension() != BuiltinDimension::Overworld && world.time.is_some()
+        let local_time = if world.dimension_key() != BuiltinDimension::Overworld.id() && world.time.is_some()
         {
             time.save().and_then(|()| {
                 world
@@ -344,7 +333,7 @@ impl Worlds {
     pub fn for_player(&self, data: Option<&PlayerData>) -> io::Result<Option<&Mounted>> {
         // The selected default applies only to new profiles.
         let Some(data) = data else {
-            return Ok(self.get(self.primary().spawn_source().0));
+            return Ok(self.get_by_key(&self.primary().spawn_source_key().0).or_else(|| self.active_levels().next()));
         };
         Ok(self.get_by_key(&data.dimension_key()))
     }
@@ -428,20 +417,24 @@ impl Worlds {
             &primary.access().datapacks(),
             registry,
         )?);
-        let custom = if let Some(seed) = settings.terrain_seed {
+        let java_seed = primary.in_place_java().then(|| primary.seed()).flatten();
+        let custom = if let Some(seed) = settings.terrain_seed.or(java_seed) {
             Dimensions::open(root, &packs, seed, registry)?
         } else {
             Dimensions::default()
         };
         let mut executors = vec![executor];
-        let mut pending = Vec::with_capacity(3);
-        // Flat test directories and copied saves cannot implicitly generate
-        // missing worlds. The preview API also opens only the requested level.
-        if let Some(props) = properties
-            && (settings.terrain_seed.is_some() || primary.copied())
-        {
+        let mut pending = Vec::with_capacity(3 + custom.0.len());
+        // Only dedicated saves opt into the additional built-in slots.
+        let builtin_props = properties.filter(|_| settings.terrain_seed.is_some() || primary.copied());
+        if builtin_props.is_some() || !custom.0.is_empty() {
             let base = crate::config::CanvasConfig::load(config_root)?;
-            let [nether, end] = base.enabled_dimensions(config_root)?;
+            let [nether, end] = if builtin_props.is_some() {
+                base.enabled_dimensions(config_root)?
+            } else {
+                [false; 2]
+            };
+            let mut children = Vec::new();
             for (id, preset, suffix, enabled) in [
                 (
                     BuiltinDimension::Nether,
@@ -451,14 +444,13 @@ impl Worlds {
                 ),
                 (BuiltinDimension::End, BiomePreset::End, "_the_end", end),
             ] {
-                if !enabled {
+                let Some(props) = builtin_props.filter(|_| enabled) else {
                     continue;
-                }
-                let mut child = settings.clone();
-                let (mut world, executor, directory) = if let Some(seed) = settings.terrain_seed {
+                };
+                let (world, executor, directory) = if let Some(seed) = settings.terrain_seed {
                     let (world, executor) = World::open_dimension(
                         root,
-                        &child,
+                        settings,
                         Generator::load(registry.clone(), preset, seed)?
                             .with_datapack_overrides(&packs)?,
                         props.generate_structures,
@@ -469,12 +461,12 @@ impl Worlds {
                         crate::level::dimension_path(root, id.id())?,
                     )
                 } else if primary.in_place_java() {
-                    let Some(level) = primary.open_java_dimension(&child, id)? else {
+                    let Some(level) = primary.open_java_dimension(settings, id)? else {
                         continue;
                     };
                     level
                 } else {
-                    let Some((world, executor)) = primary.open_copied_dimension(&child, id)? else {
+                    let Some((world, executor)) = primary.open_copied_dimension(settings, id)? else {
                         continue;
                     };
                     (
@@ -483,6 +475,26 @@ impl Worlds {
                         crate::level::dimension_path(root.join("world"), id.id())?,
                     )
                 };
+                children.push((world, executor, directory, format!("{}{suffix}", props.level_name)));
+            }
+            let structures = properties.is_none_or(|props| props.generate_structures);
+            for (key, (directory, custom)) in &custom.0 {
+                if registry.id("minecraft:dimension_type", &custom.dimension_type_key).is_none() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("missing dimension type for {key}")));
+                }
+                let generator = Generator::mount_custom(custom.clone(), structures)?;
+                let (world, executor, directory) = if primary.in_place_java() {
+                    primary.open_java_custom_dimension(settings, key, generator, registry)?
+                } else {
+                    let (world, executor) =
+                        World::open_dimension(root, settings, generator, structures)?;
+                    (world, executor, directory.clone())
+                };
+                children.push((world, executor, directory, key.clone()));
+            }
+            for (mut world, executor, directory, name) in children {
+                let mut child = settings.clone();
+                let id = world.dimension();
                 // Resolve the patch from the common base, independently of
                 // any canvas-patch.yml on the Overworld.
                 let config = base.for_dimension(&directory)?;
@@ -498,8 +510,8 @@ impl Worlds {
                 .for_level(
                     config_root,
                     &directory,
-                    id.id(),
-                    &format!("{}{suffix}", props.level_name),
+                    world.dimension_key(),
+                    &name,
                 )?;
                 child.drop_settings = inherited.drops;
                 child.map_settings = inherited.maps;
@@ -527,8 +539,8 @@ impl Worlds {
                     inherited.parrots_are_unaffected_by_player_movement;
                 child.phantoms = inherited.phantoms;
                 world.disable_end_credits = inherited.disable_end_credits;
-                child.drop_settings.min_y = id.build_range().start;
-                child.orb_settings.min_y = id.build_range().start;
+                child.drop_settings.min_y = world.build_range().start;
+                child.orb_settings.min_y = child.drop_settings.min_y;
                 world.players = primary.players.clone();
                 world.shared_time = primary.shared_time;
                 let store = if world.copied() && !world.in_place_java() {
@@ -550,11 +562,11 @@ impl Worlds {
                     store,
                     id,
                     world.difficulty(settings.difficulty),
-                    world.java_hardcore().unwrap_or(props.hardcore),
+                    world.java_hardcore().unwrap_or_else(|| properties.is_some_and(|p| p.hardcore)),
                 )?));
                 world.share_compass(&primary);
                 world.share_random_sequences(&primary);
-                world.effects.attach(roster.entities_for(id))?;
+                world.effects.attach(roster.entities_in(&world))?;
                 pending.push((world, child, directory));
                 executors.push(executor);
             }
@@ -564,7 +576,7 @@ impl Worlds {
         pending.insert(0, (primary, settings.clone(), root.to_owned()));
         let keys: Arc<[_]> = pending
             .iter()
-            .map(|(world, _, _)| world.dimension())
+            .filter_map(|(world, _, _)| world.builtin_dimension())
             .collect();
         let mut levels = Vec::with_capacity(pending.len());
         for (mut world, settings, directory) in pending {
@@ -592,7 +604,7 @@ impl Worlds {
             world.install_mobs(
                 store,
                 registry.clone(),
-                roster.entities_for(world.dimension()),
+                roster.entities_in(&world),
                 &settings,
                 properties.is_some(),
             )?;
@@ -678,7 +690,7 @@ impl Worlds {
                 continue;
             }
             let directory = &entry.directory;
-            if entry.world.dimension() == BuiltinDimension::Overworld {
+            if entry.world.builtin_dimension() == Some(BuiltinDimension::Overworld) {
                 for path in [directory.join("data"), directory.join("players")] {
                     crate::level::check_directory(&path)?;
                     std::fs::File::open(path)?.sync_all()?;
@@ -696,15 +708,6 @@ impl Worlds {
 }
 
 impl World {
-    pub(super) fn dimension_key(&self) -> &str {
-        self.dimension().id()
-    }
-
-    pub(super) fn matches_dimension_key(&self, key: &str) -> bool {
-        let own = self.dimension_key();
-        own == key || own.strip_prefix("minecraft:") == Some(key)
-    }
-
     fn install_play(
         &mut self,
         settings: &PlaySettings,

@@ -183,7 +183,7 @@ impl Player {
         let cell = self.pose.pos.map(|axis| axis.floor() as i32);
         let zoom = crate::climate::BiomeZoom::new(session.world.seed().unwrap_or_default());
         let [x, y, z] = zoom.quart(cell).map(|q| q << 2);
-        let range = session.world.dimension().build_range();
+        let range = session.world.build_range();
         if let Some(chunk) = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))
             && let Some(biome) = chunk.biome(x, y.clamp(range.start, range.end - 1), z)
         {
@@ -201,15 +201,15 @@ impl Player {
     pub(in crate::play::game) fn advance_dimension(
         &mut self,
         session: &mut Session<'_>,
-        from: BuiltinDimension,
+        from: &str,
         respawning: bool,
     ) -> io::Result<()> {
         use BuiltinDimension::{Nether, Overworld};
-        let to = session.world.dimension();
+        let to = session.world.dimension_key();
         let Some(progress) = &mut self.advancements else {
             return Ok(());
         };
-        let start = if to != Nether {
+        let start = if to != Nether.id() {
             progress.entered_nether.take()
         } else {
             None
@@ -221,21 +221,21 @@ impl Player {
         self.advance_trigger(
             session,
             TriggerEvent::ChangedDimension {
-                from: from.id(),
-                to: to.id(),
+                from,
+                to,
             },
         )?;
         self.trigger_advancements(
             session,
             tree.dimensions.iter().filter_map(|(target, change)| {
-                (change.from.as_deref().is_none_or(|id| id == from.id())
-                    && change.to.as_deref().is_none_or(|id| id == to.id()))
+                (change.from.as_deref().is_none_or(|id| id == from)
+                    && change.to.as_deref().is_none_or(|id| id == to))
                 .then_some(*target)
             }),
         )?;
         if !respawning
-            && from == Nether
-            && to == Overworld
+            && from == Nether.id()
+            && to == Overworld.id()
             && let Some(entry) = start
         {
             self.advance_trigger(session, TriggerEvent::NetherTravel { start: entry })?;

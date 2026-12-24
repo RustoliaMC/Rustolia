@@ -887,7 +887,7 @@ impl Save {
 
     pub(super) fn is_flat(&self) -> bool {
         self.generator()
-            .map_or_else(|| !self.is_copy(), |g| g.flat_height().is_some())
+            .map_or_else(|| !self.is_copy(), |g| g.custom_dimension().is_some_and(|custom| custom.flat()) || g.flat_height().is_some())
     }
 
     /// Entity files use the same copied Java session as terrain. Re-check
@@ -919,6 +919,29 @@ impl Save {
         Ok(path)
     }
 
+    pub(in crate::play) fn custom_dimension(&self) -> Option<&crate::generation::CustomGenerator> {
+        self.generator()?.custom_dimension()
+    }
+
+    pub(in crate::play) fn dimension_key(&self) -> &str {
+        self.custom_dimension().map_or(self.dimension().id(), |custom| custom.id.as_str())
+    }
+
+    pub(in crate::play) fn section_range(&self) -> std::ops::Range<i32> {
+        self.custom_dimension().map_or_else(|| self.dimension().section_range(), |custom| {
+            let ty = &custom.dimension_type;
+            ty.min_y / 16..(ty.min_y + ty.height) / 16
+        })
+    }
+
+    pub(in crate::play) fn sections(&self) -> u16 {
+        self.section_range().len() as u16
+    }
+
+    pub(in crate::play) fn skylight(&self) -> bool {
+        self.custom_dimension().map_or(self.dimension().skylight(), |custom| custom.dimension_type.has_skylight)
+    }
+
     pub(super) fn dimension(&self) -> crate::level::BuiltinDimension {
         if let Some(session) = &self.session {
             return session.id;
@@ -943,9 +966,17 @@ impl Save {
         copied: bool,
         dimension: crate::level::BuiltinDimension,
     ) -> io::Result<()> {
+        Self::validate_sections(chunk, copied, dimension.section_range())
+    }
+
+    fn validate_sections(
+        chunk: &ChunkData,
+        copied: bool,
+        sections: std::ops::Range<i32>,
+    ) -> io::Result<()> {
         let pos = chunk.pos();
         if chunk.data_version() != DATA_VERSION
-            || chunk.min_section_y() != dimension.min_section()
+            || chunk.min_section_y() != sections.start
             || *chunk.status() != "minecraft:full"
             || (!copied
                 && (chunk
@@ -953,12 +984,10 @@ impl Save {
                     .iter()
                     .filter(|s| s.block_palette().is_some())
                     .count()
-                    != usize::from(dimension.sections())
-                    || dimension
-                        .section_range()
-                        .any(|y| chunk.block(pos.x << 4, y << 4, pos.z << 4).is_none())))
+                    != sections.len()
+                    || sections.clone().any(|y| chunk.block(pos.x << 4, y << 4, pos.z << 4).is_none())))
             || chunk.sections().iter().any(|s| {
-                !dimension.section_range().contains(&i32::from(s.y()))
+                !sections.contains(&i32::from(s.y()))
                     && s.block_palette().is_some()
             })
         {
@@ -1114,6 +1143,9 @@ impl Save {
             return Err(invalid("chunk coordinates disagree with the region index"));
         }
         if self.is_copy() && *chunk.status() != "minecraft:full" {
+            if self.custom_dimension().is_some() {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "unfinished custom dimension chunk"));
+            }
             if retrogen {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -1127,7 +1159,7 @@ impl Save {
                 .prepare_preview(generator.stage())
                 .map_err(io::Error::other)?;
         }
-        Self::validate_dimension(&chunk, self.is_copy(), self.dimension())?;
+        Self::validate_sections(&chunk, self.is_copy(), self.section_range())?;
         Ok(Prepared::stored(chunk, true))
     }
 
@@ -1442,8 +1474,8 @@ impl Save {
     fn encode(&self, chunk: &ChunkData) -> io::Result<Vec<u8>> {
         let mut fields = if let Some(generator) = self.preview_generator() {
             let fields = chunk.preview_nbt();
-            if self.dimension() != level::BuiltinDimension::Overworld {
-                Self::validate_dimension(chunk, false, self.dimension())?;
+            if self.dimension_key() != level::BuiltinDimension::Overworld.id() {
+                Self::validate_sections(chunk, false, self.section_range())?;
                 if !matches!(fields.get("rustolia:terrain"), Some(nbt::Tag::String(stage)) if *stage == generator.stage())
                 {
                     return Err(invalid("mismatched dimension terrain profile"));
@@ -1451,8 +1483,8 @@ impl Save {
             }
             fields
         } else {
-            if self.is_copy() && self.dimension() != level::BuiltinDimension::Overworld {
-                Self::validate_dimension(chunk, true, self.dimension())?;
+            if self.is_copy() && self.dimension_key() != level::BuiltinDimension::Overworld.id() {
+                Self::validate_sections(chunk, true, self.section_range())?;
             }
             chunk.to_nbt()
         };
@@ -1573,7 +1605,7 @@ impl Save {
             .iter()
             .map(|chunk| {
                 if chunks.len() > 1 {
-                    Self::validate_dimension(chunk, self.is_copy(), self.dimension())?;
+                    Self::validate_sections(chunk, self.is_copy(), self.section_range())?;
                 }
                 Ok((chunk.pos(), time, Compression::Deflate, self.encode(chunk)?))
             })

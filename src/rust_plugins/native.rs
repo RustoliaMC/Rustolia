@@ -282,6 +282,7 @@ impl NativeRuntime {
             })
             .collect();
         let live = Arc::new(LiveServer {
+            unload: None,
             players: server.player_entities(),
             snapshots: Arc::new(server.plugin_player_snapshots()),
             operators: operators.clone(),

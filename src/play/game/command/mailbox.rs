@@ -40,7 +40,7 @@ pub(in crate::play) enum Action {
     Title(Arc<crate::commands::TitleAction>, Option<String>),
     Teleport(
         Option<String>,
-        crate::level::BuiltinDimension,
+        Arc<str>,
         crate::play::PlayerLocation,
     ),
     Clear(Option<String>, i32),
@@ -790,9 +790,9 @@ impl Player {
                 }
                 if !self.dead() && !self.waiting && self.ride.is_none() && self.confirmed.is_some()
                 {
-                    self.controlled_teleport_to(
+                    self.controlled_teleport_to_key(
                         session,
-                        dimension,
+                        &dimension,
                         to,
                         crate::play::TeleportCause::Command,
                     )?;

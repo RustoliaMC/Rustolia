@@ -107,7 +107,7 @@ fn random_axis(
 impl World {
     pub(in crate::play) fn player_spawn(&self, registry: &RegistrySnapshot) -> io::Result<Pose> {
         let shared = self.spawn();
-        if self.dimension() != level::BuiltinDimension::Overworld || self.save.generator().is_none()
+        if self.builtin_dimension() != Some(level::BuiltinDimension::Overworld) || self.save.generator().is_none()
         {
             // Legacy lab worlds and partial Java copies have no generator.
             return Ok(shared);

@@ -65,7 +65,7 @@ impl WorldAccess {
             Some((options.generate_structures, options.bonus_chest))
         } else {
             let dimension = crate::level::Dimension {
-                id: world.dimension().id().into(),
+                id: world.dimension_key().into(),
                 path: world.save.root().into(),
             };
             dimension.world_gen_settings()?.map(|settings| (settings.generate_structures, settings.bonus_chest))

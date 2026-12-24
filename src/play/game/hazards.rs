@@ -130,7 +130,7 @@ impl Contact {
             max: [px + r, eye + 5e-7, pz + r],
         };
         let registry = session.registry;
-        let build = session.world.dimension().build_range();
+        let build = session.world.build_range();
         for x in x0..=x1 {
             for z in z0..=z1 {
                 let chunk = session

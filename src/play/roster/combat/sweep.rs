@@ -43,7 +43,7 @@ impl Slot {
             return pending;
         };
         for (&entity, target) in peers.iter() {
-            if entity == self.id || entity == primary || target.dimension != source.dimension {
+            if entity == self.id || entity == primary || target.dimension_key != source.dimension_key {
                 continue;
             }
             let Some((pose, _)) = target.pose else {

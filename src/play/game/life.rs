@@ -2553,7 +2553,7 @@ impl Player {
         {
             let dimension = level.dimension();
             let [x, y, z] = config.pos;
-            if dimension.section_range().contains(&(y >> 4)) && allowed(config.pos.map(f64::from)) {
+            if level.section_range().contains(&(y >> 4)) && allowed(config.pos.map(f64::from)) {
                 let center = ChunkPos::new(x >> 4, z >> 4);
                 if center != old || !std::ptr::eq(origin, level) {
                     origin.save_chunks()?;
@@ -2802,7 +2802,7 @@ impl Player {
                 ),
             )?;
         }
-        self.advance_dimension(session, origin.dimension(), true)?;
+        self.advance_dimension(session, origin.dimension_key(), true)?;
         session.control(PlayerControl::PostRespawn {
             dimension: anchor_world.dimension(),
             spawn: original.into(),

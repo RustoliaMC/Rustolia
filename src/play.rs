@@ -1986,10 +1986,9 @@ impl LocalServer {
                     directory: mounted.directory.clone(),
                     key: mounted
                         .world
-                        .dimension()
-                        .id()
+                        .dimension_key()
                         .parse()
-                        .expect("built-in dimension"),
+                        .expect("registered dimension key"),
                     spigot: Default::default(),
                 }
             }),
@@ -2007,10 +2006,12 @@ impl LocalServer {
                 crate::level::BuiltinDimension::Nether => "_nether",
                 crate::level::BuiltinDimension::End => "_the_end",
             };
-            mounted
-                .world
-                .live
-                .name_watchdog_world(format!("{}{suffix}", properties.level_name));
+            let name = if mounted.world.builtin_dimension().is_some() {
+                format!("{}{suffix}", properties.level_name)
+            } else {
+                mounted.world.dimension_key().to_owned()
+            };
+            mounted.world.live.name_watchdog_world(name);
             mounted
                 .world
                 .live_anti_xray
@@ -2020,11 +2021,13 @@ impl LocalServer {
                 .border
                 .bind(&service, &mounted.world, settings.border_events.clone())?;
         }
+        let region_save_io = Arc::default();
         let rust_plugins = rust_plugins
             .map(|pending| {
                 pending.start(
                     roster.entities(),
                     settings.operators.clone(),
+                    worlds.unload_access(roster.entities(), &region_save_io),
                     worlds
                         .active_levels()
                         .map(|mounted| {
@@ -2421,7 +2424,7 @@ impl LocalServer {
             network,
             game_connections,
             worlds,
-            region_save_io: Arc::default(),
+            region_save_io,
             functions,
             live_config: Mutex::new(live_config),
         })

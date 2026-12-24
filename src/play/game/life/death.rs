@@ -665,7 +665,7 @@ impl Player {
         self.update_frost(session)?;
         self.mining = None;
         self.life.previous_death = Some((
-            session.world.dimension().id().into(),
+            session.world.dimension_key().into(),
             self.pose.pos.map(|n| n.floor() as i32),
         ));
         self.inventory = inventory;

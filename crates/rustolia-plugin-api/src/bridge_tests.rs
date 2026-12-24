@@ -261,5 +261,5 @@ fn wasm_bridge_overrides_generated_operations() {
         };
     }
     let missing: Vec<_> = host_methods!(missing_overrides).collect();
-    assert_eq!(missing, ["unload_world_async"]);
+    assert!(missing.is_empty(), "missing WASM forwards: {missing:?}");
 }

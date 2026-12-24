@@ -22,7 +22,7 @@ impl Player {
             return Ok(false);
         }
         let from = session.world.dimension();
-        if end.is_some() && from == End {
+        if end.is_some() && session.world.builtin_dimension() == Some(End) {
             self.cancel_use(session)?;
             self.close_for_transfer(session)?;
             let detached = session.slot.detach_for_respawn(&session.world.live)?;
@@ -34,7 +34,7 @@ impl Player {
         let approved = if end.is_some() {
             self.end_portal_transfer(session, from, End, false)?
         } else {
-            let other = if from == Nether { Overworld } else { Nether };
+            let other = if session.world.builtin_dimension() == Some(Nether) { Overworld } else { Nether };
             self.portal_transfer(session, from, other, false)?
         };
         let Some(to) = approved else {
@@ -114,8 +114,8 @@ impl Player {
         driver: Option<&world::DriverLanding>,
         after: impl FnOnce(&mut Player, &mut Session<'a>) -> io::Result<()>,
     ) -> io::Result<bool> {
-        let from = session.world.dimension();
-        let to = destination.dimension();
+        let from = session.world.dimension_key();
+        let changes_world = from != destination.dimension_key();
         let (view, chunks) = destination.watch_player(session.slot, pose.chunk(), None)?;
         if !session.place_party(
             &detached,
@@ -134,7 +134,7 @@ impl Player {
         self.life.pending_gateway = None;
         self.life.portal_path.clear();
         self.life.tick = None;
-        if from != to {
+        if changes_world {
             self.motion.shift = false;
             self.life.changing_dimension = true;
             self.client_load = Default::default();
@@ -146,7 +146,7 @@ impl Player {
         self.confirm_pose(session.world);
         session.publish(self);
         drop(detached);
-        if from != to {
+        if changes_world {
             let mut fields = spawn_info(self, session.world, session.registry)?;
             if session.transfer_screen {
                 // The Canvas portal round-trip probe expects a loading-screen
@@ -167,7 +167,7 @@ impl Player {
             73,
             &position_with_motion(self.teleport, self.pose, velocity),
         )?;
-        if from != to {
+        if changes_world {
             self.sync_contents(session)?;
             self.refresh_self_data(session)?;
             session.conn.send(107, &[self.selected as u8])?;

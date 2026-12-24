@@ -823,7 +823,7 @@ impl Session<'_> {
         current: &mut Option<RespawnConfig>,
         pos: [i32; 3],
     ) -> io::Result<bool> {
-        let dimension = self.world.dimension().id();
+        let dimension = self.world.dimension_key();
         // RespawnConfig.isSamePosition ignores rotation and the forced bit.
         if current
             .as_ref()
@@ -855,7 +855,8 @@ impl Session<'_> {
         let Some(origin) = self.resolve_world(&point.dimension) else {
             return Ok(false);
         };
-        let dimension = origin.dimension();
+        let origin_key = origin.dimension_key().to_owned();
+        let origin_range = origin.build_range();
         let mounted: Vec<_> = self
             .worlds
             .into_iter()
@@ -881,15 +882,15 @@ impl Session<'_> {
                 controls.map_or_else(ControlReply::default, |provider| provider(id, action));
             let accepted = !reply.cancelled
                 && reply.spawn.as_ref().is_none_or(|target| {
-                    let target_dimension = if target.dimension == dimension.id() {
-                        Some(dimension)
+                    let range = if target.dimension == origin_key {
+                        Some(origin_range.clone())
                     } else {
                         mounted.iter().find_map(|world| {
                             (world.mount.is_active() && world.matches_dimension_key(&target.dimension))
-                                .then(|| world.dimension())
+                                .then(|| world.build_range())
                         })
                     };
-                    target_dimension.is_some_and(|dim| dim.build_range().contains(&target.pos[1]))
+                    range.is_some_and(|range| range.contains(&target.pos[1]))
                         && allowed(target.pos.map(f64::from))
                         && (-180.0..=180.0).contains(&target.rotation[0])
                         && (-90.0..=90.0).contains(&target.rotation[1])
@@ -1103,8 +1104,8 @@ impl Player {
         to: PlayerLocation,
         cause: TeleportCause,
     ) -> io::Result<bool> {
-        let current = session.world.dimension();
-        self.controlled_teleport_to(session, current, to, cause)
+        let key = session.world.dimension_key();
+        self.controlled_teleport_to_key(session, key, to, cause)
     }
 
     pub(super) fn controlled_teleport_to(
@@ -1114,26 +1115,44 @@ impl Player {
         to: PlayerLocation,
         cause: TeleportCause,
     ) -> io::Result<bool> {
+        self.controlled_teleport_to_key(session, dimension.id(), to, cause)
+    }
+
+    pub(super) fn controlled_teleport_to_key(
+        &mut self,
+        session: &mut Session<'_>,
+        key: &str,
+        to: PlayerLocation,
+        cause: TeleportCause,
+    ) -> io::Result<bool> {
         let from = self.pose.into();
         let current = session.world.dimension();
-        if !to.valid() || session.resolve_world(dimension.id()).is_none() {
+        let Some(destination) = session.resolve_world(key).filter(|_| to.valid()) else {
             return Ok(false);
-        }
-        let reply = session.control(if dimension == current {
+        };
+        let same_world = std::ptr::eq(destination, session.world);
+        let reply = session.control(if same_world {
             PlayerControl::Teleport { from, to, cause }
         } else {
             PlayerControl::WorldTeleport {
                 from,
                 to,
                 cause,
-                destination: dimension,
+                destination: destination.dimension(),
             }
         })?;
         let target = reply.destination.unwrap_or(to);
         if reply.cancelled || !target.valid() {
             return Ok(false);
         }
-        let dimension = reply.portal_destination.unwrap_or(dimension);
+        let destination = if let Some(edited) = reply.portal_destination {
+            let Some(world) = session.resolve_world(edited.id()) else {
+                return Ok(false);
+            };
+            world
+        } else {
+            destination
+        };
         // ThrownEnderpearl passes null velocity to teleportAsync, retaining
         // the player's server motion, including across dimensions.
         let velocity = if cause == TeleportCause::EnderPearl {
@@ -1141,17 +1160,13 @@ impl Player {
         } else {
             [0.; 3]
         };
-        if dimension == current {
+        if std::ptr::eq(destination, session.world) {
             let placed = self.place_teleport_with_motion(session, target, velocity)?;
             if placed && !matches!(cause, TeleportCause::EnderPearl | TeleportCause::Api(_)) {
                 self.post_teleport(session, current, from, target, cause)?;
             }
             return Ok(placed);
         }
-        // Do not let a foreign or unloading level detach a live player.
-        let Some(destination) = session.resolve_world(dimension.id()) else {
-            return Ok(false);
-        };
         let unmounted = cause == TeleportCause::EnderPearl
             && self
                 .life

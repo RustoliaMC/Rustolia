@@ -1934,7 +1934,7 @@ pub(in crate::play) fn change_block(
     let Some(metadata) = registry.chunk_metadata(&state) else {
         return Err(io::Error::other("Unknown block state"));
     };
-    if !world.dimension().build_range().contains(&pos[1])
+    if !world.build_range().contains(&pos[1])
         || [pos[0], pos[2]]
             .iter()
             .any(|p| !(-30_000_000..30_000_000).contains(p))

@@ -102,6 +102,7 @@ pub(super) struct Unloads {
 }
 
 /// Session-scoped unload access. A retained ABI handle cannot keep the server alive.
+#[derive(Clone)]
 pub struct WorldUnloadAccess {
     worlds: Weak<Worlds>,
     players: PlayerEntities,
@@ -111,14 +112,14 @@ pub struct WorldUnloadAccess {
 impl WorldUnloadAccess {
     fn check(&self, level: &Mounted, stage: &Stage, shutting_down: bool) -> WorldUnloadResult {
         use WorldUnloadResult::*;
-        let dimension = level.world.dimension();
+        let dimension = level.world.dimension_key();
         if matches!(stage.phase, Phase::Unloading { .. }) {
             return AlreadyUnloading;
         }
         if matches!(stage.phase, Phase::Retired) {
             return Unknown;
         }
-        if dimension == BuiltinDimension::Overworld {
+        if dimension == BuiltinDimension::Overworld.id() {
             return IsOverworld;
         }
         if shutting_down {
@@ -135,6 +136,10 @@ impl WorldUnloadAccess {
     }
 
     pub fn preflight(&self, dimension: BuiltinDimension) -> Option<WorldUnloadResult> {
+        self.preflight_key(dimension.id())
+    }
+
+    pub fn preflight_key(&self, dimension: &str) -> Option<WorldUnloadResult> {
         let worlds = self.worlds.upgrade()?;
         if !worlds.primary().live.owns_global() {
             return None;
@@ -142,7 +147,7 @@ impl WorldUnloadAccess {
         let level = worlds
             .levels
             .iter()
-            .find(|level| level.world.dimension() == dimension)?;
+            .find(|level| level.world.dimension_key() == dimension)?;
         let unloads = worlds.unloads.lock().unwrap();
         let stage = level.world.mount.stage.lock().unwrap();
         Some(self.check(level, &stage, unloads.shutting_down))
@@ -155,6 +160,15 @@ impl WorldUnloadAccess {
         save: bool,
         complete: impl FnOnce(WorldUnloadResult) + Send + 'static,
     ) -> Option<WorldUnloadResult> {
+        self.start_key(dimension.id(), save, complete)
+    }
+
+    pub fn start_key(
+        &self,
+        dimension: &str,
+        save: bool,
+        complete: impl FnOnce(WorldUnloadResult) + Send + 'static,
+    ) -> Option<WorldUnloadResult> {
         use WorldUnloadResult::*;
         let worlds = self.worlds.upgrade()?;
         let disk = self.disk.upgrade()?;
@@ -164,7 +178,7 @@ impl WorldUnloadAccess {
         let index = worlds
             .levels
             .iter()
-            .position(|level| level.world.dimension() == dimension)?;
+            .position(|level| level.world.dimension_key() == dimension)?;
         let level = &worlds.levels[index];
         let mut unloads = worlds.unloads.lock().unwrap();
         let mut stage = level.world.mount.stage.lock().unwrap();
@@ -175,13 +189,14 @@ impl WorldUnloadAccess {
         let retry = matches!(stage.phase, Phase::SaveFailed(_));
         let previous = std::mem::replace(&mut stage.phase, Phase::Unloading { retry });
         let session = worlds.clone();
+        let key = dimension.to_owned();
         match thread::Builder::new()
-            .name(format!("unload-{}", dimension.id()))
+            .name(format!("unload-{key}"))
             .spawn(move || {
                 let result = match session.retire(index, &disk, save, retry) {
                     Ok(()) => Success,
                     Err(error) => {
-                        eprintln!("Could not finish unloading {}: {error}", dimension.id());
+                        eprintln!("Could not finish unloading {key}: {error}");
                         Unknown
                     }
                 };
@@ -205,8 +220,7 @@ impl WorldUnloadAccess {
                         });
                 if let Err(error) = completion {
                     eprintln!(
-                        "Could not finish unloading {} on the global tick: {error}",
-                        dimension.id()
+                        "Could not finish unloading {key} on the global tick: {error}"
                     );
                     finish(Unknown);
                 }
@@ -217,7 +231,7 @@ impl WorldUnloadAccess {
             }
             Err(error) => {
                 stage.phase = previous;
-                eprintln!("Could not start unloading {}: {error}", dimension.id());
+                eprintln!("Could not start unloading {dimension}: {error}");
                 Some(Unknown)
             }
         }
@@ -225,6 +239,18 @@ impl WorldUnloadAccess {
 }
 
 impl Worlds {
+    pub(in crate::play) fn unload_access(
+        self: &Arc<Self>,
+        players: PlayerEntities,
+        disk: &Arc<Mutex<()>>,
+    ) -> WorldUnloadAccess {
+        WorldUnloadAccess {
+            worlds: Arc::downgrade(self),
+            players,
+            disk: Arc::downgrade(disk),
+        }
+    }
+
     fn retire(&self, index: usize, disk: &Mutex<()>, save: bool, retry: bool) -> io::Result<()> {
         let level = &self.levels[index];
         let world = &level.world;
@@ -280,7 +306,7 @@ impl Worlds {
             let saved = self.save_retirement(level).map_err(|error| {
                 let message = format!(
                     "Could not persist {} during shutdown after unload save failed ({previous}): {error}",
-                    level.world.dimension().id()
+                    level.world.dimension_key()
                 );
                 eprintln!("{message}");
                 io::Error::new(error.kind(), message)
@@ -311,11 +337,7 @@ impl Worlds {
 
 impl LocalServer {
     pub fn world_unload_access(&self) -> WorldUnloadAccess {
-        WorldUnloadAccess {
-            worlds: Arc::downgrade(&self.worlds),
-            players: self.roster.entities(),
-            disk: Arc::downgrade(&self.region_save_io),
-        }
+        self.worlds.unload_access(self.roster.entities(), &self.region_save_io)
     }
 }
 

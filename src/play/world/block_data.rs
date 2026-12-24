@@ -11,7 +11,7 @@ impl World {
     ) -> io::Result<T> {
         if !(-30_000_000..30_000_000).contains(&x)
             || !(-30_000_000..30_000_000).contains(&z)
-            || !self.dimension().build_range().contains(&y)
+            || !self.build_range().contains(&y)
         {
             return Err(invalid("That position is out of this world"));
         }
