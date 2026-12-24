@@ -324,6 +324,7 @@ struct Batch {
     items: Vec<GroundItem>,
     experience: Vec<([f64; 3], i32, crate::experience::OrbOrigin)>,
     events: Vec<(Pos, i32, u32)>,
+    vibrations: Vec<(Pos, &'static str, Option<i32>)>,
     shearing: Vec<(Pos, Option<i32>)>,
     blooms: Vec<eyeblossom::Bloom>,
     tilt: Vec<dripleaf::Effect>,
@@ -386,6 +387,7 @@ impl Batch {
         let circuit = (!self.notify_neighbors.is_empty()
             || !self.plant_ticks.is_empty()
             || !self.tilt.is_empty()
+            || !self.vibrations.is_empty()
             || !self.shearing.is_empty()
             || !self.farmland_changes.is_empty())
         .then(|| sim.circuit.upgrade())
@@ -501,6 +503,9 @@ impl Batch {
             bloom.send(sim, chunks);
         }
         if let Some(power) = receiver {
+            for (pos, event, player) in self.vibrations {
+                power.game_event(chunks, pos.map(|axis| f64::from(axis) + 0.5), event, player);
+            }
             for (pos, actor) in self.farmland_changes {
                 power.contact_event(chunks, sim, pos, "minecraft:block_change", actor.as_ref());
             }
@@ -1493,6 +1498,109 @@ fn committed_shear_and_rebound_reach_sculk_listeners() -> io::Result<()> {
         }
         Ok(())
     })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn natural_egg_transitions_publish_only_after_approved_changes() -> io::Result<()> {
+    use crate::random::{LegacyRandomSource, RandomSource};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+        crate::registry::VANILLA_SNAPSHOT,
+    ))?);
+    let (send, events) = std::sync::mpsc::channel();
+    let pos = [40, 76, 40];
+    let settings = PlaySettings {
+        form_events: Some(Arc::new({
+            let attempts = std::sync::atomic::AtomicUsize::new(0);
+            move |event| {
+                (event.pos != pos
+                    || attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0)
+                    .then_some(event.new)
+            }
+        })),
+        game_events: Some(Arc::new(move |event| {
+            if event.pos == pos && !event.listener {
+                assert!(event.source.is_none());
+                send.send((
+                    event.name,
+                    event.chunk.block(pos[0], pos[1], pos[2]).cloned(),
+                ))
+                .unwrap();
+            }
+            Some(event.radius)
+        })),
+        ..Default::default()
+    };
+    let (mut world, executor) = World::configured(root.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    world.install_circuit(false, 1_000_000, None);
+    let (view, _) = world.watch(CENTER)?;
+    world
+        .live
+        .control(CENTER)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    let egg = |hatch: &str| {
+        BlockState::new("minecraft:turtle_egg")
+            .with_property("eggs", "1")
+            .with_property("hatch", hatch)
+    };
+    let seed = (0..100_000)
+        .find(|&seed| LegacyRandomSource::new(seed).next_float() < 0.002)
+        .unwrap();
+    assert!(world.set_block(&view, [40, 74, 40], BlockState::new("minecraft:stone"))?);
+    assert!(world.set_block(&view, [40, 75, 40], BlockState::new("minecraft:sand"))?);
+    for (hatch, expected) in [
+        ("0", None),
+        ("0", Some(("minecraft:block_change", egg("1")))),
+        (
+            "2",
+            Some(("minecraft:block_destroy", BlockState::new("minecraft:air"))),
+        ),
+    ] {
+        let state = egg(hatch);
+        if view.block(pos).as_ref() != Some(&state) {
+            assert!(world.set_block(&view, pos, state.clone())?);
+        }
+        let expected_event = expected.as_ref().map(|(name, _)| *name);
+        let residents = world.mobs.clone();
+        let ground = world.ground.clone();
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let sim = residents.get().unwrap();
+            let ground = ground.get().unwrap();
+            let mut patch = Patch::new(sim, chunks, ground);
+            assert_eq!(patch.block(pos), Some(state.clone()));
+            assert_eq!(
+                patch.block([40, 75, 40]),
+                Some(BlockState::new("minecraft:sand"))
+            );
+            turtle::random_tick(&mut patch, pos, &state, &mut LegacyRandomSource::new(seed))?;
+            assert_eq!(
+                patch.batch.vibrations.first().map(|(_, event, _)| *event),
+                expected_event
+            );
+            patch
+                .finish(chunks)?
+                .publish(sim, chunks, ground, None, None)
+        })??;
+        if let Some((event, state)) = expected {
+            assert_eq!(events.try_recv().unwrap(), (event, Some(state)));
+        }
+        assert!(events.try_recv().is_err());
+    }
     executor.shutdown().unwrap();
     Ok(())
 }

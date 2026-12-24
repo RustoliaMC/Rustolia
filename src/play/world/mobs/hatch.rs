@@ -6,6 +6,39 @@ use crate::random::RandomSource;
 use crate::registry::CollisionBox;
 use crate::thrown::Thrown;
 
+fn egg_variant(
+    registry: &RegistrySnapshot,
+    item: &crate::player_data::Item,
+) -> Option<ChickenVariant> {
+    use crate::nbt::Tag;
+
+    let patch = item.components();
+    if patch.get("!minecraft:chicken/variant").is_some() {
+        return None;
+    }
+    let key: std::borrow::Cow<'_, str> = match patch.get("minecraft:chicken/variant") {
+        Some(Tag::String(key)) => key.to_string_lossy().into(),
+        Some(Tag::ByteArray(bytes)) => {
+            let mut input = bytes.as_slice();
+            let id = crate::protocol::varint(&mut input, 5).ok()?;
+            if !input.is_empty() {
+                return None;
+            }
+            registry.name("minecraft:chicken_variant", id)?.into()
+        }
+        Some(_) => return None,
+        None => {
+            let item = crate::item_behaviors_inventory::Items::by_name(&item.id)?;
+            serde_json::from_str::<String>(item.component("chicken/variant")?)
+                .ok()?
+                .into()
+        }
+    };
+    ChickenVariant::ALL
+        .into_iter()
+        .find(|variant| key == variant.id())
+}
+
 fn roll(random: &mut impl RandomSource) -> u8 {
     // CraftBukkit rolls the count even on a miss.
     let hatches = random.next_bounded(8) == 0;
@@ -26,13 +59,7 @@ impl Simulation {
             return Ok(0);
         }
         let pose = shot.pose;
-        // Items supplies the chicken_variant component for each vanilla egg.
-        let variant = match shot.item.id.as_str() {
-            "minecraft:egg" => ChickenVariant::Temperate,
-            "minecraft:blue_egg" => ChickenVariant::Cold,
-            "minecraft:brown_egg" => ChickenVariant::Warm,
-            _ => return Ok(0),
-        };
+        let variant = egg_variant(&self.registry, &shot.item);
         let count = roll(random);
         if (count == 0 && self.egg_hatch_events.is_none())
             || !game::allowed(pose.pos)
@@ -90,7 +117,9 @@ impl Simulation {
             true,
         )?;
         first.age = -24_000;
-        first.chicken_variant = variant;
+        if let Some(variant) = variant {
+            first.chicken_variant = variant;
+        }
         let [width, height] = first.dimensions();
         // Capture just the immutable columns touched by the free-position probe.
         let sweep = around(pose.pos, [width, height, width]);
@@ -133,7 +162,9 @@ impl Simulation {
         for _ in 1..count {
             let mut chick = self.spawn_at(Kind::Chicken, pose, true)?;
             chick.age = -24_000;
-            chick.chicken_variant = variant;
+            if let Some(variant) = variant {
+                chick.chicken_variant = variant;
+            }
             chicks.push(chick);
         }
         let mut state = self.state.lock().unwrap();
@@ -349,5 +380,23 @@ fn thrown_egg_owner_publishes_and_saves_chick_variants() -> io::Result<()> {
         Ok(())
     })??;
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn egg_variant_uses_stack_override_and_honors_removal() -> io::Result<()> {
+    let registry = crate::registry::terrain_registry(&[]);
+    let mut egg = crate::player_data::Item::new("blue_egg", 1)?;
+    assert_eq!(egg_variant(&registry, &egg), Some(ChickenVariant::Cold));
+    egg.insert_patch_component(
+        "minecraft:chicken/variant",
+        crate::nbt::Tag::String("minecraft:warm".into()),
+    );
+    assert_eq!(egg_variant(&registry, &egg), Some(ChickenVariant::Warm));
+    egg.insert_patch_component(
+        "!minecraft:chicken/variant",
+        crate::nbt::Tag::Compound(crate::nbt::Compound::new()),
+    );
+    assert_eq!(egg_variant(&registry, &egg), None);
     Ok(())
 }

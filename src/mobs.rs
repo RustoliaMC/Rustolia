@@ -144,6 +144,7 @@ impl ChickenVariant {
         }
     }
 
+    #[cfg(test)]
     pub fn egg(self) -> &'static str {
         match self {
             Self::Temperate => "minecraft:egg",
@@ -1042,7 +1043,7 @@ pub(crate) struct Brain {
     pub stable_ticks: i32,
     pub ambient_ticks: i32,
     pub block_goal: bool,
-    pub graze_ticks: u8,
+    pub graze_ticks: u16,
     pub graze_sequence: u32,
     pub heart_sequence: u32,
     pub command_swing: crate::commands::view::SwingState,

@@ -19,6 +19,8 @@ struct BoltFields {
     life: i32,
     flashes: i32,
     cause: Option<i32>,
+    fires: i32,
+    struck: HashMap<i32, CriterionEntity>,
     tags: crate::auxiliary::EntityTags,
 }
 
@@ -274,6 +276,17 @@ impl Simulation {
         action: LightningAction,
         effect_only: bool,
     ) -> io::Result<i32> {
+        self.publish_lightning_with_cause(chunks, pos, action, effect_only, None)
+    }
+
+    pub(super) fn publish_lightning_with_cause(
+        &self,
+        chunks: &Chunks,
+        pos: [f64; 3],
+        action: LightningAction,
+        effect_only: bool,
+        cause: Option<(i32, [u8; 16])>,
+    ) -> io::Result<i32> {
         let pose = EntityPose {
             pos,
             ..Default::default()
@@ -301,7 +314,9 @@ impl Simulation {
             fields: Arc::new(Mutex::new(BoltFields {
                 life: 2,
                 flashes: random.next_bounded(3) + 1,
-                cause: None,
+                cause: cause.map(|(id, _)| id),
+                fires: 0,
+                struck: HashMap::new(),
                 tags: Default::default(),
             })),
             visual_only: matches!(
@@ -385,7 +400,7 @@ impl Simulation {
                 continue;
             }
             if life == 1 {
-                farming::lightning(
+                let fires = farming::lightning(
                     self,
                     chunks,
                     ground,
@@ -395,6 +410,7 @@ impl Simulation {
                     first,
                     &mut bolt.random,
                 )?;
+                bolt.fields.lock().unwrap().fires += fires;
                 if first
                     && let Some(circuit) = self.circuit.upgrade()
                     && let Some(power) = circuit.get()
@@ -403,7 +419,25 @@ impl Simulation {
                 }
             }
             if !bolt.visual_only {
-                self.lightning_contacts(chunks, ground, flow, bolt.source)?;
+                let struck = self.lightning_contacts(chunks, ground, flow, bolt.source)?;
+                let mut fields = bolt.fields.lock().unwrap();
+                if let Some(uuid) = fields
+                    .cause
+                    .and_then(|id| self.players.plugin_player_uuid(id))
+                    && !struck.is_empty()
+                {
+                    self.players
+                        .credit_gameplay(uuid, || OwnerEvent::ChanneledLightning {
+                            victims: struck.values().cloned().collect(),
+                        });
+                }
+                fields.struck.extend(struck);
+            }
+        }
+        for bolt in &local {
+            let fields = bolt.fields.lock().unwrap();
+            if fields.life < 0 && fields.flashes == 0 && !bolt.effect_only {
+                self.lightning_criterion(chunks, live, bolt.source, &fields);
             }
         }
         let mut bolts = self.lightning.lock().unwrap();
@@ -424,15 +458,69 @@ impl Simulation {
         Ok(())
     }
 
+    fn lightning_criterion(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        bolt: LightningSource,
+        fields: &BoltFields,
+    ) {
+        let mut bystanders = Vec::new();
+        let [x, y, z] = bolt.2.pos;
+        let bounds = CollisionBox {
+            min: [x - 15., y - 15., z - 15.],
+            max: [x + 15., y + 21., z + 15.],
+        };
+        self.area_targets_in(chunks, live, bolt.2.chunk(), 2, |_, _, mob| {
+            if !fields.struck.contains_key(&mob.id)
+                && bounds.intersects_entity(&mob.body(mob.pose.pos))
+            {
+                bystanders.push(CriterionEntity::mob(mob));
+            }
+        });
+        let players = self.players.mob_targets();
+        for player in &players {
+            if !fields.struck.contains_key(&player.id)
+                && bounds.intersects_entity(&player.body)
+                && let Some(snapshot) = self
+                    .players
+                    .plugin_player_uuid(player.id)
+                    .and_then(|uuid| self.players.loot_player(uuid))
+            {
+                bystanders.push(CriterionEntity::Player(Arc::new(snapshot)));
+            }
+        }
+        for player in players {
+            let distance: f64 = player
+                .pos
+                .into_iter()
+                .zip(bolt.2.pos)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum();
+            if (distance < 256. * 256. || fields.cause == Some(player.id))
+                && let Some(uuid) = self.players.plugin_player_uuid(player.id)
+            {
+                self.players
+                    .credit_gameplay(uuid, || OwnerEvent::LightningStrike {
+                        pos: bolt.2.pos,
+                        fires: fields.fires,
+                        victims: fields.struck.values().cloned().collect(),
+                        bystanders: bystanders.clone(),
+                    });
+            }
+        }
+    }
+
     fn lightning_contacts(
         &self,
         chunks: &mut Chunks,
         ground: &ground::Ground,
         flow: Option<&liquid::Simulation>,
         bolt: LightningSource,
-    ) -> io::Result<()> {
+    ) -> io::Result<HashMap<i32, CriterionEntity>> {
+        let mut struck = HashMap::new();
         let Some(live) = self.owner.upgrade() else {
-            return Ok(());
+            return Ok(struck);
         };
         let [x, y, z] = bolt.2.pos;
         let bounds = CollisionBox {
@@ -467,6 +555,13 @@ impl Simulation {
         self.lightning_cushions(chunks, &live, ground, bounds)?;
         for player in self.players.mob_targets() {
             if player.vulnerable && bounds.intersects_entity(&player.body) {
+                if let Some(snapshot) = self
+                    .players
+                    .plugin_player_uuid(player.id)
+                    .and_then(|uuid| self.players.loot_player(uuid))
+                {
+                    struck.insert(player.id, CriterionEntity::Player(Arc::new(snapshot)));
+                }
                 self.players.lightning_hit(&live, player.id, bolt);
             }
         }
@@ -479,6 +574,7 @@ impl Simulation {
         let mut impacts = Vec::new();
         let mut conversions = Vec::new();
         for (pos, index, mut mob) in victims {
+            struck.insert(mob.id, CriterionEntity::mob(&mob));
             let loaded = &chunks[&pos];
             let hit = |m: &Mob| HitMob {
                 uuid: m.uuid,
@@ -581,6 +677,11 @@ impl Simulation {
             }
             let sequence = mob.damage_sequence;
             mob.hurt_lightning(&self.registry);
+            if mob.health > 0.
+                && let Some(copper) = &mut mob.copper
+            {
+                copper.struck_by_lightning(bolt.0);
+            }
             if mob.kind == Kind::Creeper {
                 self.creeper_power(chunks, &mut mob, bolt)?;
             }
@@ -645,7 +746,7 @@ impl Simulation {
                 result?;
             }
         }
-        Ok(())
+        Ok(struck)
     }
 
     fn release_lightning_pois(&self, chunks: &mut Chunks, live: &TickWorld, mob: &mut Mob) {
@@ -1193,6 +1294,122 @@ fn lightning_hurts_vehicles_and_primes_crystals_with_independent_vetoes() -> io:
         assert_eq!(combust_count.load(Ordering::Relaxed), 1);
         Ok(())
     })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn pig_lightning_conversion_keeps_custom_name_and_visibility() -> io::Result<()> {
+    let mut pig = Mob::new(1, Kind::Pig, EntityPose::default(), false)?;
+    pig.custom_name = Some("Thunder".into());
+    pig.name_visible = true;
+    let mut piglin = Mob::new(2, Kind::ZombifiedPiglin, pig.pose, true)?;
+    transfer_lightning_conversion(&pig, &mut piglin);
+    assert_eq!(piglin.custom_name, pig.custom_name);
+    assert!(piglin.name_visible);
+    Ok(())
+}
+
+#[test]
+fn live_lightning_credits_channeler_and_nearby_bystanders() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (world, executor, roster) =
+        super::live_loot_tests::world(root.path(), &[], PlaySettings::default())?;
+    let (_view, _) = world.watch(CENTER)?;
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                id: [19; 16],
+                name: "ChannelingTest".into(),
+                properties: vec![],
+            },
+        )?
+        .unwrap();
+    slot.move_to(CENTER)?;
+    let observer = [40.5, 100., 40.5];
+    slot.stage(
+        roster::Pose {
+            pos: observer,
+            ..Default::default()
+        },
+        Default::default(),
+        crate::properties::GameMode::Creative,
+        Default::default(),
+    );
+    slot.set_mob_active(true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while slot
+        .tracked_pose(slot.id)
+        .is_none_or(|(pose, _)| pose.pos != observer)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "player pose publication timed out"
+        );
+        world.call(CENTER, |_| ())?;
+    }
+    let player = (slot.id, slot.profile_id);
+    let residents = world.mobs.clone();
+    let ground = world.ground.clone();
+    let live = world.live.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        let ground = ground.get().unwrap();
+        let strike = [40.5, 88., 40.5];
+        for (kind, pos) in [(Kind::Villager, strike), (Kind::Cow, [45.5, 88., 40.5])] {
+            let mob = sim.spawn_at(
+                kind,
+                EntityPose {
+                    pos,
+                    ..Default::default()
+                },
+                false,
+            )?;
+            sim.state.lock().unwrap().insert(mob);
+        }
+        let id = sim.publish_lightning_with_cause(
+            chunks,
+            strike,
+            LightningAction::Command,
+            false,
+            Some(player),
+        )?;
+        {
+            let bolts = sim.lightning.lock().unwrap();
+            let mut fields = bolts.get(&id).unwrap().fields.lock().unwrap();
+            fields.life = 1;
+            fields.flashes = 0;
+        }
+        sim.tick_lightning(chunks, &live, ground, None)?;
+        sim.tick_lightning(chunks, &live, ground, None)?;
+        Ok(())
+    })??;
+    let events = slot.take_gameplay_criteria();
+    let [
+        (_, OwnerEvent::ChanneledLightning { victims }),
+        (
+            _,
+            OwnerEvent::LightningStrike {
+                fires, bystanders, ..
+            },
+        ),
+    ] = events.as_slice()
+    else {
+        panic!("expected channeling and lightning-strike credit");
+    };
+    assert!(
+        victims.iter().any(
+            |victim| matches!(victim, CriterionEntity::Mob(mob) if mob.kind == Kind::Villager)
+        )
+    );
+    assert!(
+        bystanders
+            .iter()
+            .any(|actor| matches!(actor, CriterionEntity::Mob(mob) if mob.kind == Kind::Cow))
+    );
+    assert_eq!(*fires, 0);
+    drop(slot);
     executor.shutdown().unwrap();
     Ok(())
 }

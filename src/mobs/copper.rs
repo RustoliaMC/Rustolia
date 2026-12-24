@@ -15,6 +15,7 @@ const WEATHER: [&str; 4] = ["unaffected", "exposed", "weathered", "oxidized"];
 pub(crate) struct CopperGolem {
     pub weather: u8,
     pub next_weather_age: i64,
+    last_lightning: Option<i32>,
     pub held: Option<Item>,
     pub action: u8,
     pub waiting: bool,
@@ -62,6 +63,16 @@ impl CopperGolem {
             _ => (),
         }
         false
+    }
+
+    pub(crate) fn struck_by_lightning(&mut self, bolt: i32) -> bool {
+        if self.last_lightning == Some(bolt) || self.next_weather_age == -2 || self.weather == 0 {
+            return false;
+        }
+        self.last_lightning = Some(bolt);
+        self.weather -= 1;
+        self.next_weather_age = -1;
+        true
     }
 
     pub(crate) fn stop(&mut self) {
@@ -150,4 +161,21 @@ impl Mob {
         }
         Ok(())
     }
+}
+
+#[test]
+fn lightning_deoxidizes_unwaxed_copper_once_per_bolt() {
+    let mut copper = CopperGolem {
+        weather: 3,
+        next_weather_age: -2,
+        ..Default::default()
+    };
+    assert!(!copper.struck_by_lightning(1));
+    assert_eq!((copper.weather, copper.next_weather_age), (3, -2));
+    copper.next_weather_age = 9000;
+    assert!(copper.struck_by_lightning(2));
+    assert!(!copper.struck_by_lightning(2));
+    assert_eq!((copper.weather, copper.next_weather_age), (2, -1));
+    assert!(copper.struck_by_lightning(3));
+    assert_eq!(copper.weather, 1);
 }

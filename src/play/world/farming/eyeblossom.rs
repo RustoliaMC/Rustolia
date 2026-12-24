@@ -54,6 +54,10 @@ pub(super) fn tick(
     let index = patch.batch.edits.len();
     if patch.set(pos, BlockState::new(next))? {
         patch.batch.notify_neighbors.push(index);
+        patch
+            .batch
+            .vibrations
+            .push((pos, "minecraft:block_change", None));
         patch.batch.blooms.push(Bloom {
             pos,
             opening,

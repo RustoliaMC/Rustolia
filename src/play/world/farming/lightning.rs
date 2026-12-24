@@ -21,7 +21,8 @@ pub(in crate::play::world) fn lightning(
     visual_only: bool,
     first: bool,
     random: &mut impl RandomSource,
-) -> io::Result<()> {
+) -> io::Result<i32> {
+    let mut fires = 0;
     let [x, y, z] = bolt.2.pos;
     let origin = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
     let circuit = sim.circuit.upgrade();
@@ -31,13 +32,22 @@ pub(in crate::play::world) fn lightning(
         let mut patch = Patch::new(sim, chunks, ground);
         fire::strike(&mut patch, origin, bolt, first, random)?;
         if !patch.batch.edits.is_empty() {
+            fires = patch
+                .batch
+                .edits
+                .iter()
+                .filter(|edit| {
+                    *edit.new.name() == "minecraft:fire"
+                        || *edit.new.name() == "minecraft:soul_fire"
+                })
+                .count() as i32;
             patch
                 .finish(chunks)?
                 .publish(sim, chunks, ground, flow, power)?;
         }
     }
     if !first {
-        return Ok(());
+        return Ok(fires);
     }
 
     // BlockPos.containing at a non-integral height may still be the
@@ -45,13 +55,13 @@ pub(in crate::play::world) fn lightning(
     let pos = [origin[0], (y - 1.0e-6).floor() as i32, origin[2]];
     let key = cell(pos);
     let Some(owner) = sim.owner.upgrade() else {
-        return Ok(());
+        return Ok(fires);
     };
     let Some(loaded) = chunks
         .get(&key)
         .filter(|c| owner.owns(key) && c.editable && !c.copied && c.writing.strong_count() == 0)
     else {
-        return Ok(());
+        return Ok(fires);
     };
     let struck = loaded
         .chunk
@@ -60,7 +70,7 @@ pub(in crate::play::world) fn lightning(
         .block(pos[0], pos[1], pos[2])
         .cloned();
     let Some(metal) = struck.as_ref().and_then(Copper::from_state) else {
-        return Ok(());
+        return Ok(fires);
     };
     if metal.family == "lightning_rod"
         && let Some(receiver) = power
@@ -107,7 +117,8 @@ pub(in crate::play::world) fn lightning(
     })?;
     patch
         .finish(chunks)?
-        .publish(sim, chunks, ground, flow, power)
+        .publish(sim, chunks, ground, flow, power)?;
+    Ok(fires)
 }
 
 fn change(

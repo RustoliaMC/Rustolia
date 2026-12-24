@@ -310,6 +310,56 @@ impl Simulation {
 }
 
 impl World {
+    pub(in crate::play) fn reclaim_copper_stack(
+        &self,
+        view: &View,
+        entity: i32,
+        eye: [f64; 3],
+        reach: f64,
+        target: [f64; 3],
+    ) -> io::Result<bool> {
+        let center = view.center;
+        let residents = self.mobs.clone();
+        let ground = self.ground.clone();
+        self.call(center, move |chunks| {
+            let (Some(sim), Some(ground)) = (residents.get(), ground.get()) else {
+                return Ok(false);
+            };
+            let Some((pos, index, mut mob)) = sim.target(chunks, center, entity, eye, reach) else {
+                return Ok(false);
+            };
+            if !sim.gameplay_editable(&chunks[&pos]) {
+                return Ok(false);
+            }
+            let Some(stack) = mob.copper.as_ref().and_then(|copper| copper.held.clone()) else {
+                return Ok(false);
+            };
+            let _guard = sim.rewards.read().unwrap();
+            let mut origin = mob.pose.pos;
+            origin[1] = mob.eyes()[1] - f64::from(0.3f32);
+            let mut drops = ground.prepare(chunks, ground::Source::Mob(origin), vec![stack])?;
+            for drop in &mut drops {
+                drop.villager_throw(mob.uuid, mob.pose.pos, target);
+            }
+            if drops.is_empty()
+                || !drops
+                    .iter()
+                    .all(|drop| sim.carrier_event(chunks, &mob, drop, true, 0))
+            {
+                return Ok(false);
+            }
+            let copper = mob.copper.as_mut().unwrap();
+            copper.held = None;
+            copper.reset_search();
+            let mut state = sim.state.lock().unwrap();
+            let group = Arc::make_mut(state.by_chunk.get_mut(&pos).unwrap());
+            group[index] = mob;
+            drop(state);
+            ground.publish(drops);
+            Ok(true)
+        })?
+    }
+
     pub(in crate::play) fn use_statue(
         &self,
         view: &View,

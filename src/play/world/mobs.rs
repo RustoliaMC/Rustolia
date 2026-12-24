@@ -1788,6 +1788,7 @@ impl Simulation {
         let mut hot_cubes = Vec::new();
         let mut sulfur_pickups = Vec::new();
         let mut next = HashMap::<ChunkPos, Vec<Mob>>::with_capacity(groups.len());
+        let mut flower_gifts = Vec::new();
         let mut horsemen = Vec::new();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
         let (void_damage, void_offset) = self.gateway_world.get().and_then(Weak::upgrade)
@@ -2269,7 +2270,12 @@ impl Simulation {
                             },
                         )? {
                             steering
-                        } else if village.offer_flower(self, &mut mob, opponent.is_some()) {
+                        } else if village.offer_flower(
+                            self,
+                            &mut mob,
+                            opponent.is_some(),
+                            &mut flower_gifts,
+                        ) {
                             ([0.; 2], false, None)
                         } else if let Some(steering) = sun.steer(&mut mob, &block) {
                             steering
@@ -3123,6 +3129,7 @@ impl Simulation {
             no_spawner_collision,
             ticking,
         );
+        village.finish_flower_offers(&mut next, flower_gifts)?;
         village.queue_defense(&mut next, live);
         village.births(self, chunks, &mut next, &terrain, &block, live)?;
         chunks.eye_light = climate.eye_light;

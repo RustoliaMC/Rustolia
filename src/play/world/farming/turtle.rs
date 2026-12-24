@@ -183,6 +183,10 @@ pub(super) fn random_tick(
             .clone()
             .with_property("hatch", (hatch + 1).to_string());
         if frost::form(patch, pos, state.clone(), next, None)? {
+            patch
+                .batch
+                .vibrations
+                .push((pos, "minecraft:block_change", None));
             sound(
                 patch.sim,
                 pos,
@@ -195,6 +199,10 @@ pub(super) fn random_tick(
     }
     let air = BlockState::new("minecraft:air");
     if patch.allow_decay(pos, state, Some(air.clone())) && patch.set(pos, air)? {
+        patch
+            .batch
+            .vibrations
+            .push((pos, "minecraft:block_destroy", None));
         sound(
             patch.sim,
             pos,

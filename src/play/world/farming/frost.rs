@@ -176,8 +176,15 @@ pub(super) fn melt(patch: &mut Patch<'_>, pos: Pos, state: &BlockState) -> io::R
         .opacity;
     if block_light(patch, pos)? + dampening > 11 {
         let replacement = melt_target(patch.sim.dimension);
-        if patch.allow_decay(pos, state, Some(replacement.clone())) {
-            patch.set(pos, replacement)?;
+        let becomes_water = !patch.sim.dimension.water_evaporates();
+        if patch.allow_decay(pos, state, Some(replacement.clone()))
+            && patch.set(pos, replacement)?
+            && becomes_water
+        {
+            patch
+                .batch
+                .vibrations
+                .push((pos, "minecraft:block_destroy", None));
         }
     }
     Ok(())

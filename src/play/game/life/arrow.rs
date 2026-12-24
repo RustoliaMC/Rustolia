@@ -124,9 +124,11 @@ impl Player {
                 .arrow_feedback(hit.owner, hit.shooter);
         }
         if trident {
-            session
-                .world
-                .channel_trident_at_player(&hit.ammo, struck_at);
+            session.world.channel_trident_at_player(
+                &hit.ammo,
+                struck_at,
+                hit.player.then_some((hit.owner, hit.shooter)),
+            );
             return Ok(());
         }
         self.set_arrow_count(session, self.life.arrow_count.wrapping_add(1), false)?;

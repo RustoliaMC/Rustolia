@@ -619,7 +619,12 @@ impl Mob {
     pub(crate) fn hurt_lightning(&mut self, registry: &RegistrySnapshot) {
         // eventEntityDamager is only a Bukkit attribution. The vanilla
         // damage type has no attacker, no knockback and no fire tag.
-        self.hazard(registry, 5., "minecraft:lightning_bolt");
+        let damage = if self.kind == Kind::Turtle {
+            f32::MAX
+        } else {
+            5.
+        };
+        self.hazard(registry, damage, "minecraft:lightning_bolt");
     }
 
     pub(crate) fn hurt_pillar(&mut self, registry: &RegistrySnapshot, damage: f32) {
@@ -890,7 +895,7 @@ impl Mob {
             self.brain.bat_disturbed = true;
         }
         // Axolotl.hurtServer rolls before LivingEntity's hurt cooldown.
-        if self.kind == Kind::Axolotl && self.health > 0. {
+        if self.kind == Kind::Axolotl && !self.no_ai && self.health > 0. {
             let mut random = self.brain.rng();
             if random.next_bounded(3) == 0
                 && ((random.next_bounded(3) as f32) < damage
@@ -951,9 +956,7 @@ impl Mob {
             self.brain.wake_friends = 10; // Goal.adjustedTickDelay(20)
         }
         // Armadillo.hurtServer reduces raw damage even while unrolling.
-        let damage = if self.kind == Kind::Turtle && tags.has("minecraft:is_lightning") {
-            f32::MAX
-        } else if self.in_shell() {
+        let damage = if self.in_shell() {
             (damage - 1.) * 0.5
         } else {
             damage
@@ -1316,4 +1319,70 @@ fn enderman_projectile_rejection_follows_damage_tags_and_mounts() -> std::io::Re
     }
     assert_eq!(mob.brain.enderman.escape, None);
     Ok(())
+}
+
+#[test]
+fn turtle_explicit_lightning_damage_preserves_amount_and_bolt_is_lethal() {
+    let registry = crate::registry::terrain_registry(&[]);
+    let mut turtle = Mob::initialize(1, [1; 16], Kind::Turtle, Default::default(), false);
+    let health = turtle.health;
+    assert!(turtle.command_damage(&registry, 1., "minecraft:lightning_bolt", None, None));
+    assert_eq!(turtle.health, health - 1.);
+    turtle.hurt_lightning(&registry);
+    assert!(turtle.health <= 0.);
+}
+
+#[test]
+fn disabled_axolotl_does_not_roll_or_request_play_dead() {
+    let registry = crate::registry::terrain_registry(&[]);
+    let mut enabled = Mob::initialize(1, [1; 16], Kind::Axolotl, Default::default(), false);
+    enabled.fish.in_water = true;
+    enabled.brain.random = (0..100)
+        .find(|&seed| {
+            enabled.brain.random = seed;
+            enabled.brain.rng().next_bounded(3) == 0
+        })
+        .unwrap();
+    let mut disabled = enabled.clone();
+    disabled.no_ai = true;
+    let seed = disabled.brain.random;
+    for mob in [&mut enabled, &mut disabled] {
+        assert!(mob.command_damage(&registry, 3., "minecraft:player_attack", None, Some(7)));
+    }
+    assert_eq!(enabled.fish.playing_dead, 200);
+    assert!(enabled.fish.play_dead_regen);
+    assert_eq!(disabled.fish.playing_dead, 0);
+    assert!(!disabled.fish.play_dead_regen);
+    assert_eq!(disabled.brain.random, seed);
+}
+
+#[test]
+fn accepted_mace_smash_records_computed_overkill_damage() {
+    let registry = crate::registry::terrain_registry(&[]);
+    let mut cow = Mob::initialize(1, [1; 16], Kind::Cow, Default::default(), false);
+    assert!(cow.hurt_by_weapon(
+        &registry,
+        100.,
+        [0.; 2],
+        7,
+        "minecraft:mace_smash",
+        0,
+        0,
+        false
+    ));
+    let hit = cow.criterion_hit.unwrap();
+    assert_eq!(
+        (hit.attacker, hit.cause, hit.dealt),
+        (7, "minecraft:mace_smash", 100.)
+    );
+    assert!(!cow.hurt_by_weapon(
+        &registry,
+        100.,
+        [0.; 2],
+        7,
+        "minecraft:mace_smash",
+        0,
+        0,
+        false
+    ));
 }

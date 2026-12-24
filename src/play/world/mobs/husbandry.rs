@@ -271,6 +271,7 @@ impl Simulation {
         }
         if mob.kind == Kind::CopperGolem {
             mob.saddle = None;
+            mob.saddle_drop = false;
         } else if mob.kind == Kind::SulfurCube {
             let rules = super::sulfur::CubeItems::load(&self.registry)?;
             mob.mouth = None;
@@ -903,9 +904,18 @@ impl World {
                     sim.saddle_sound(&mut mob, false);
                 }
                 (
-                    Kind::Sheep | Kind::Bogged | Kind::SnowGolem | Kind::Mooshroom,
+                    Kind::Sheep
+                    | Kind::Bogged
+                    | Kind::SnowGolem
+                    | Kind::Mooshroom
+                    | Kind::CopperGolem,
                     AnimalAction::Shear(_),
-                ) if !mob.sheared && !mob.baby() => {
+                ) if if mob.kind == Kind::CopperGolem {
+                    editable && Simulation::ready_to_shear(&mob)
+                } else {
+                    !mob.sheared && !mob.baby()
+                } =>
+                {
                     predicted = mob.kind == Kind::SnowGolem;
                     // As with death drops, keep a checkpoint from saving both
                     // the old coat and its new items.
@@ -913,14 +923,17 @@ impl World {
                     let Some((player, tool)) = shears else {
                         return Ok(None);
                     };
-                    let ground = ground.get().ok_or_else(|| invalid("missing ground store"))?;
+                    let ground = ground
+                        .get()
+                        .ok_or_else(|| invalid("missing ground store"))?;
                     let Some(drops) = sim.shear(
                         chunks,
                         ground,
                         &mut mob,
                         Shearer::Player(player, request.offhand.into()),
                         tool,
-                    )? else {
+                    )?
+                    else {
                         return Ok(None);
                     };
                     ground.publish(drops);
@@ -1030,4 +1043,93 @@ fn sheep_dye_veto_and_override_use_the_selected_sheep_and_player() -> io::Result
         }
         Ok(())
     })
+}
+
+#[test]
+fn copper_golem_reclaims_carried_stack_and_shears_antenna_through_world_actions() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (world, executor, roster) =
+        super::live_loot_tests::world(root.path(), &[], PlaySettings::default())?;
+    let (view, _) = world.watch(CENTER)?;
+    world
+        .live
+        .control(CENTER)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                id: [23; 16],
+                name: "CopperInteraction".into(),
+                properties: vec![],
+            },
+        )?
+        .unwrap();
+    let sim = world.mobs.clone();
+    let entity = world.call(CENTER, move |_| -> io::Result<_> {
+        let sim = sim.get().unwrap();
+        let mut copper = sim.spawn_at(
+            Kind::CopperGolem,
+            EntityPose {
+                pos: [40.5, 78., 40.5],
+                ..Default::default()
+            },
+            true,
+        )?;
+        copper.copper.as_mut().unwrap().held = Some(Item::new("stone", 4)?);
+        copper.saddle = Some(Item::new("poppy", 1)?);
+        let id = copper.id;
+        sim.state.lock().unwrap().insert(copper);
+        Ok(id)
+    })??;
+    let target = [42.5, 78., 40.5];
+    let eye = [42.5, 79.62, 40.5];
+    assert!(world.reclaim_copper_stack(&view, entity, eye, 3., target)?);
+    assert!(!world.reclaim_copper_stack(&view, entity, eye, 3., target)?);
+    let shears = Item::new("shears", 1)?;
+    assert!(
+        world
+            .use_animal(
+                &view,
+                AnimalUse {
+                    entity,
+                    eye,
+                    reach: 3.,
+                    action: AnimalAction::Shear(false),
+                    actor: &slot,
+                    origin: target,
+                    offhand: false,
+                    stack: &shears,
+                }
+            )?
+            .is_some()
+    );
+    let snapshot = world.mob_snapshot(CENTER);
+    let copper = snapshot
+        .iter()
+        .flat_map(|group| group.iter())
+        .find(|mob| mob.id == entity)
+        .unwrap();
+    assert!(copper.copper.as_ref().unwrap().held.is_none());
+    assert!(copper.saddle.is_none());
+    let snapshot = world.drops(CENTER, 0);
+    let stone = snapshot
+        .items
+        .values()
+        .find(|drop| drop.item().is_some_and(|item| item.id == "minecraft:stone"))
+        .unwrap();
+    assert_eq!(stone.item().unwrap().count, 4);
+    assert!(stone.motion()[0] > 0.);
+    assert!(
+        snapshot
+            .items
+            .values()
+            .any(|drop| drop.item().is_some_and(|item| item.id == "minecraft:poppy"))
+    );
+    drop(slot);
+    executor.shutdown().unwrap();
+    Ok(())
 }

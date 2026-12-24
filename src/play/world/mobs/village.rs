@@ -279,7 +279,19 @@ impl Village {
                 })
             })
         {
-            return Ok(Self::default());
+            let mut village = Self::default();
+            if sim.dimension == crate::level::BuiltinDimension::Overworld
+                && groups
+                    .iter()
+                    .flat_map(|(_, group)| group.iter())
+                    .any(|mob| mob.kind == Kind::CopperGolem && mob.health > 0.)
+            {
+                village.day = sim
+                    .clock
+                    .query_clock(crate::clocks::OVERWORLD, crate::commands::TimeQuery::Time)?;
+                village.defense = defense::Defense::observe(groups);
+            }
+            return Ok(village);
         }
         let now = sim.clock.game_time();
         let mut rings = Vec::new();

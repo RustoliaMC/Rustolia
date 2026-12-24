@@ -54,7 +54,12 @@ pub(super) fn random_tick(patch: &mut Patch<'_>, pos: Pos, state: &BlockState) -
         let air = BlockState::new("minecraft:air");
         if patch.allow_decay(pos, state, Some(air.clone())) {
             // The snow loot table requires a harvesting entity, absent on melt.
-            patch.set(pos, air)?;
+            if patch.set(pos, air)? {
+                patch
+                    .batch
+                    .vibrations
+                    .push((pos, "minecraft:block_destroy", None));
+            }
         }
     }
     Ok(())

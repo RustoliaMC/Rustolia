@@ -86,6 +86,15 @@ pub(in crate::play) enum OwnerEvent {
         source: Source,
         near_catalyst: bool,
     },
+    ChanneledLightning {
+        victims: Vec<Entity>,
+    },
+    LightningStrike {
+        pos: [f64; 3],
+        fires: i32,
+        victims: Vec<Entity>,
+        bystanders: Vec<Entity>,
+    },
     ArrowKilled {
         victims: Vec<Entity>,
         weapon: Option<Box<crate::player_data::Item>>,
@@ -138,6 +147,46 @@ impl Player {
                 };
                 self.advance_trigger(session, event)
             }),
+            OwnerEvent::ChanneledLightning { victims } => {
+                let actors: Vec<_> = victims.iter().map(Entity::view).collect();
+                let victims: Vec<&dyn EntityView> = actors
+                    .iter()
+                    .map(|actor| actor as &dyn EntityView)
+                    .collect();
+                self.advance_trigger(
+                    session,
+                    TriggerEvent::ChanneledLightning { victims: &victims },
+                )
+            }
+            OwnerEvent::LightningStrike {
+                pos,
+                fires,
+                victims,
+                bystanders,
+            } => {
+                let actors: Vec<_> = victims.iter().map(Entity::view).collect();
+                let victims: Vec<&dyn EntityView> = actors
+                    .iter()
+                    .map(|actor| actor as &dyn EntityView)
+                    .collect();
+                let actors: Vec<_> = bystanders.iter().map(Entity::view).collect();
+                let bystanders: Vec<&dyn EntityView> = actors
+                    .iter()
+                    .map(|actor| actor as &dyn EntityView)
+                    .collect();
+                let lightning = Lightning {
+                    pos,
+                    fires,
+                    victims: &victims,
+                };
+                self.advance_trigger(
+                    session,
+                    TriggerEvent::LightningStrike {
+                        lightning: &lightning,
+                        bystanders: &bystanders,
+                    },
+                )
+            }
             OwnerEvent::ArrowKilled { victims, weapon } => {
                 let actors: Vec<_> = victims.iter().map(Entity::view).collect();
                 let victims: Vec<&dyn EntityView> = actors
@@ -397,6 +446,16 @@ mod tests {
                         "entity": entity("minecraft:pig")
                     }}),
                 ),
+                (
+                    "overoverkill",
+                    json!({"trigger": "minecraft:player_hurt_entity", "conditions": {
+                        "damage": {"dealt": {"min":100}, "type": {
+                            "tags":[{"id":"#minecraft:mace_smash","expected":true}],
+                            "direct_entity": {"minecraft:entity_type":"minecraft:player",
+                                "minecraft:equipment":{"mainhand":{"items":"minecraft:mace"}}}
+                        }}
+                    }}),
+                ),
             ],
         )?;
         let cow = world.summon(&session.view, "minecraft:cow", [47.5, 64., 42.5])?;
@@ -431,8 +490,91 @@ mod tests {
         assert!(live.snapshot("test:hit_cow").unwrap().0);
         assert!(live.snapshot("test:kill_cow").unwrap().0);
         assert!(!live.snapshot("test:kill_pig").unwrap().0);
+
+        player.inventory[player.selected] = Some(Item::new("mace", 1)?);
+        session.publish(&player);
+        for (dealt, awarded) in [(99., false), (100., true)] {
+            let entity = world.summon(&session.view, "minecraft:cow", [47.5, 64., 42.5])?;
+            let hit = world::Hit {
+                entity,
+                ..hit(dealt)
+            };
+            assert!(
+                world
+                    .hit_mob_with_weapon(&session.view, hit, "minecraft:mace_smash", 0, 0)?
+                    .unwrap()
+                    .0
+                    .hurt
+            );
+            player.advance_owner_events(&mut session)?;
+            assert_eq!(live.snapshot("test:overoverkill").unwrap().0, awarded);
+        }
         executor.shutdown().unwrap();
         Ok(())
+    }
+
+    #[test]
+    fn lightning_owner_events_check_struck_villagers_bystanders_and_fire_count() -> io::Result<()> {
+        crate::play::game::containers::with_menu_session(
+            &PlaySettings::default(),
+            |player, session| {
+                let villager = entity("minecraft:villager");
+                let live = install(
+                    player,
+                    session,
+                    &[
+                        (
+                            "channeling",
+                            json!({"trigger":"minecraft:channeled_lightning",
+                        "conditions":{"victims":[villager.clone()]}}),
+                        ),
+                        (
+                            "strike",
+                            json!({"trigger":"minecraft:lightning_strike",
+                            "conditions":{"bystander":villager, "lightning":{
+                                "type":"minecraft:entity_properties", "entity":"this",
+                                "predicate":{"minecraft:type_specific/lightning":{"blocks_set_on_fire":0}}
+                            }}}),
+                        ),
+                    ],
+                )?;
+                let actor = |kind| Entity::identity(7, kind, player.pose.pos);
+                let struck = actor("minecraft:villager");
+                let cow = actor("minecraft:cow");
+                let pos = player.pose.pos;
+                player.advance_gameplay(
+                    session,
+                    OwnerEvent::ChanneledLightning {
+                        victims: vec![cow.clone()],
+                    },
+                )?;
+                assert!(!live.snapshot("test:channeling").unwrap().0);
+                player.advance_gameplay(
+                    session,
+                    OwnerEvent::ChanneledLightning {
+                        victims: vec![struck.clone()],
+                    },
+                )?;
+                assert!(live.snapshot("test:channeling").unwrap().0);
+                for (fires, bystanders, expected) in [
+                    (0, vec![cow], false),
+                    (1, vec![struck.clone()], false),
+                    (0, vec![struck.clone()], true),
+                ] {
+                    player.advance_gameplay(
+                        session,
+                        OwnerEvent::LightningStrike {
+                            pos,
+                            fires,
+                            victims: vec![],
+                            bystanders,
+                        },
+                    )?;
+                    assert_eq!(live.snapshot("test:strike").unwrap().0, expected);
+                }
+                Ok(())
+            },
+        )
     }
 
     #[test]
@@ -470,5 +612,62 @@ mod tests {
                 Ok(())
             },
         )
+    }
+}
+
+struct Lightning<'a> {
+    pos: [f64; 3],
+    fires: i32,
+    victims: &'a [&'a dyn EntityView],
+}
+
+impl EntityView for Lightning<'_> {
+    fn entity_type(&self) -> &str {
+        "minecraft:lightning_bolt"
+    }
+
+    fn position(&self) -> [f64; 3] {
+        self.pos
+    }
+
+    fn components(&self) -> &dyn crate::components::DataComponentGetter {
+        static COMPONENTS: std::sync::LazyLock<crate::nbt::Compound> =
+            std::sync::LazyLock::new(crate::nbt::Compound::new);
+        &*COMPONENTS
+    }
+
+    fn flags(&self) -> crate::predicates::entity::EntityFlags {
+        Default::default()
+    }
+
+    fn known_movement(&self) -> [f64; 3] {
+        [0.; 3]
+    }
+
+    fn fall_distance(&self) -> f64 {
+        0.
+    }
+
+    fn tick_count(&self) -> i32 {
+        0
+    }
+
+    fn stepping_on(&self) -> [i32; 3] {
+        self.pos.map(|axis| axis.floor() as i32)
+    }
+
+    fn movement_affected_by(&self) -> [i32; 3] {
+        self.stepping_on()
+    }
+
+    fn save_without_id(&self) -> crate::nbt::Compound {
+        crate::nbt::Compound::new()
+    }
+
+    fn lightning(&self) -> Option<crate::predicates::entity::LightningView<'_>> {
+        Some(crate::predicates::entity::LightningView {
+            blocks_set_on_fire: self.fires,
+            hit_entities: self.victims,
+        })
     }
 }

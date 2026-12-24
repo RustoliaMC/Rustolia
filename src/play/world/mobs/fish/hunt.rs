@@ -82,6 +82,7 @@ impl Schools<'_> {
                 }
                 if mob.kind == Kind::Axolotl
                     && std::mem::take(&mut mob.fish.play_dead_regen)
+                    && !mob.no_ai
                     && mob.fish.playing_dead != 0
                     && mob.fish.in_water
                 {

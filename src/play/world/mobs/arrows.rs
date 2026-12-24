@@ -457,7 +457,12 @@ impl Simulation {
                     shot.embed(block.clone());
                     self.resolve_arrow(shot, true);
                     if rod {
-                        self.channel_trident(chunks, &shot.item, [x, y + 1, z]);
+                        self.channel_trident(
+                            chunks,
+                            &shot.item,
+                            [x, y + 1, z],
+                            Some((shot.owner, shooter)),
+                        );
                     }
                 }
                 return Ok(None);
@@ -680,7 +685,12 @@ impl Simulation {
             if credited {
                 self.arrow_kill_criterion(shot, shooter, victims, criterion_victim);
             }
-            self.channel_trident(chunks, &shot.item, strike_at.map(|v| v.floor() as i32));
+            self.channel_trident(
+                chunks,
+                &shot.item,
+                strike_at.map(|v| v.floor() as i32),
+                Some((shot.owner, shooter)),
+            );
         }
         self.resolve_arrow(shot, accepted);
         Ok(None)
@@ -709,7 +719,13 @@ impl Simulation {
 
     /// ThrownTrident Channeling: during a thunderstorm a hit on an entity or a
     /// lightning rod calls down lightning when the position sees the sky.
-    fn channel_trident(&self, chunks: &Chunks, item: &Item, cell: [i32; 3]) {
+    fn channel_trident(
+        &self,
+        chunks: &Chunks,
+        item: &Item,
+        cell: [i32; 3],
+        shooter: Option<(i32, [u8; 16])>,
+    ) {
         if !channeling(item) || self.dimension != crate::level::BuiltinDimension::Overworld {
             return;
         }
@@ -734,8 +750,9 @@ impl Simulation {
             return;
         }
         let pos = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
+        let cause = shooter.filter(|&(id, uuid)| self.players.plugin_player_uuid(id) == Some(uuid));
         if self
-            .strike_lightning(chunks, pos, LightningAction::Command)
+            .publish_lightning_with_cause(chunks, pos, LightningAction::Command, false, cause)
             .is_ok()
         {
             self.play_sound("minecraft:item.trident.thunder", 3, pos, 5., 1.);
@@ -748,7 +765,12 @@ fn channeling(item: &Item) -> bool {
 }
 
 impl World {
-    pub(in crate::play) fn channel_trident_at_player(&self, item: &Item, pos: [f64; 3]) {
+    pub(in crate::play) fn channel_trident_at_player(
+        &self,
+        item: &Item,
+        pos: [f64; 3],
+        shooter: Option<(i32, [u8; 16])>,
+    ) {
         if !channeling(item) {
             return;
         }
@@ -760,7 +782,7 @@ impl World {
             RequestMode::Resident,
             move |chunks| {
                 if let Some(sim) = mobs.get() {
-                    sim.channel_trident(chunks, &item, cell);
+                    sim.channel_trident(chunks, &item, cell, shooter);
                 }
             },
         );

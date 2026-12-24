@@ -11,6 +11,7 @@ pub(super) struct Defense {
     threats: nearby::Cells<(Point, Point, f64)>,
     pub(super) children: Vec<Child>,
     golems: Vec<CollisionBox>,
+    copper: Vec<Child>,
     requests: Vec<(ChunkPos, i32, usize)>,
 }
 
@@ -22,9 +23,9 @@ pub(super) struct Child {
     pub chasing: Option<i32>,
 }
 
-const FLOWER_TICKS: u8 = 80;
+const FLOWER_TICKS: u16 = 400;
 
-fn flower_ticks(current: u8, can_offer: bool, start: bool) -> u8 {
+fn flower_ticks(current: u16, can_offer: bool, start: bool) -> u16 {
     if !can_offer {
         0
     } else if current != 0 {
@@ -59,6 +60,15 @@ impl Defense {
                         pos: mob.pose.pos,
                         eyes: mob.eyes(),
                         chasing: mob.villager.ai.current_plan().and_then(|p| p.chasing),
+                    });
+                    continue;
+                }
+                Kind::CopperGolem if mob.saddle.is_none() => {
+                    seen.copper.push(Child {
+                        id: mob.id,
+                        pos: mob.pose.pos,
+                        eyes: mob.eyes(),
+                        chasing: None,
                     });
                     continue;
                 }
@@ -133,6 +143,7 @@ impl Village {
         sim: &Simulation,
         mob: &mut Mob,
         fighting: bool,
+        gifts: &mut Vec<(i32, i32)>,
     ) -> bool {
         if mob.kind != Kind::IronGolem {
             return false;
@@ -144,7 +155,10 @@ impl Village {
             && mob.brain.prey.is_none()
             && mob.brain.panic == 0
             && mob.leash.is_none();
-        let start = if free && before == 0 && !self.defense.children.is_empty() {
+        let start = if free
+            && before == 0
+            && !(self.defense.children.is_empty() && self.defense.copper.is_empty())
+        {
             let mut rng = mob.brain.rng();
             let start = rng.next_bounded(8000) == 0;
             mob.brain.random = rng.state().seed;
@@ -155,7 +169,15 @@ impl Village {
         let child = (free && (before != 0 || start))
             .then(|| nearest_child(&self.defense.children, mob.id, mob.pose.pos, 6.))
             .flatten();
-        let remaining = flower_ticks(before, child.is_some(), start);
+        let copper = (free && child.is_none() && (before != 0 || start))
+            .then(|| nearest_child(&self.defense.copper, mob.id, mob.pose.pos, 6.))
+            .flatten();
+        let remaining = flower_ticks(before, child.is_some() || copper.is_some(), start);
+        if before == 1
+            && let Some(target) = copper
+        {
+            gifts.push((mob.id, target.id));
+        }
         mob.brain.graze_ticks = remaining;
         if (before == 0) != (remaining == 0) {
             let mut payload = mob.id.to_be_bytes().to_vec();
@@ -172,22 +194,60 @@ impl Village {
         if remaining == 0 {
             return false;
         }
-        let child = child.unwrap();
+        let target = child.or(copper).unwrap();
+        let kind = if child.is_some() {
+            Kind::Villager
+        } else {
+            Kind::CopperGolem
+        };
         mob.brain.path.clear();
         mob.brain.target = None;
         mob.face_player(
             crate::mobs::Target {
-                id: child.id,
-                pos: child.pos,
-                eye: child.eyes[1],
+                id: target.id,
+                pos: target.pos,
+                eye: target.eyes[1],
                 vulnerable: false,
                 lures: 0,
                 tempt_range: 0.,
-                body: Kind::Villager.body(child.pos),
+                body: kind.body(target.pos),
             },
             false,
         );
         true
+    }
+
+    pub(in crate::play::world::mobs) fn finish_flower_offers(
+        &self,
+        moved: &mut HashMap<ChunkPos, Vec<Mob>>,
+        gifts: Vec<(i32, i32)>,
+    ) -> io::Result<()> {
+        for (giver, recipient) in gifts {
+            let Some(body) = moved
+                .values()
+                .flatten()
+                .find(|mob| mob.id == giver && mob.health > 0.)
+                .map(|mob| mob.body(mob.pose.pos))
+            else {
+                continue;
+            };
+            let padding = [6., 2., 6.];
+            let reach = CollisionBox {
+                min: std::array::from_fn(|axis| body.min[axis] - padding[axis]),
+                max: std::array::from_fn(|axis| body.max[axis] + padding[axis]),
+            };
+            if let Some(mob) = moved
+                .values_mut()
+                .flatten()
+                .find(|mob| mob.id == recipient && mob.kind == Kind::CopperGolem && mob.health > 0.)
+                && mob.saddle.is_none()
+                && reach.intersects_entity(&mob.body(mob.pose.pos))
+            {
+                mob.saddle = Some(crate::player_data::Item::new("poppy", 1)?);
+                mob.saddle_drop = true;
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::play::world::mobs) fn queue_defense(
@@ -304,11 +364,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn flower_offer_lasts_eighty_ticks_and_stops_for_combat() {
+    fn completed_iron_golem_offer_equips_copper_antenna_without_a_villager() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let settings = crate::play::PlaySettings::default();
+        let (world, executor, _) =
+            super::super::super::live_loot_tests::world(root.path(), &[], settings)?;
+        let center = crate::play::CENTER;
+        let (_view, _) = world.watch(center)?;
+        let sim = world.mobs.clone();
+        let ground = world.ground.clone();
+        world.call(center, move |chunks| -> io::Result<()> {
+            let sim = sim.get().unwrap();
+            let mut iron = sim.spawn_at(
+                Kind::IronGolem,
+                crate::auxiliary::EntityPose {
+                    pos: [40., 78., 40.],
+                    ..Default::default()
+                },
+                false,
+            )?;
+            let copper = sim.spawn_at(
+                Kind::CopperGolem,
+                crate::auxiliary::EntityPose {
+                    pos: [42., 78., 40.],
+                    ..Default::default()
+                },
+                false,
+            )?;
+            let groups = [(center, Arc::new(vec![iron.clone(), copper.clone()]))];
+            let mut village = Village::begin(sim, chunks, &groups, ground.get().unwrap())?;
+            village.day = 6000;
+            let mut gifts = Vec::new();
+            iron.brain.graze_ticks = 1;
+            assert!(!village.offer_flower(sim, &mut iron, false, &mut gifts));
+            let mut moved = HashMap::from([(center, vec![iron, copper])]);
+            village.finish_flower_offers(&mut moved, gifts)?;
+            let copper = &moved[&center][1];
+            assert_eq!(copper.saddle.as_ref().unwrap().id, "minecraft:poppy");
+            assert!(copper.saddle_drop);
+            Ok(())
+        })??;
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn flower_offer_lasts_four_hundred_ticks_and_stops_for_combat() {
         let mut remaining = flower_ticks(0, true, true);
-        assert_eq!(remaining, 80);
+        assert_eq!(remaining, 400);
         assert_eq!(flower_ticks(remaining, false, false), 0);
-        for expected in (0..80).rev() {
+        for expected in (0..400).rev() {
             remaining = flower_ticks(remaining, true, false);
             assert_eq!(remaining, expected);
         }

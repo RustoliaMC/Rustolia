@@ -51,7 +51,14 @@ fn fade(
 
 fn melt(patch: &mut Patch<'_>, pos: Pos, state: &BlockState) -> io::Result<bool> {
     let destination = frost::melt_target(patch.sim.dimension);
-    fade(patch, pos, state, destination)
+    let melted = fade(patch, pos, state, destination)?;
+    if melted && !patch.sim.dimension.water_evaporates() {
+        patch
+            .batch
+            .vibrations
+            .push((pos, "minecraft:block_destroy", None));
+    }
+    Ok(melted)
 }
 
 pub(super) fn adjacent(pos: Pos) -> [Pos; 6] {

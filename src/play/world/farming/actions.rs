@@ -48,6 +48,48 @@ impl Patch<'_> {
         })
     }
 
+    // Bone meal emits before the growth callback. A listener can save its
+    // pending vibration into a column the growth patch already copied.
+    fn retain_vibration_candidates(&mut self, chunks: &Chunks) -> io::Result<()> {
+        let edited: HashSet<_> = self.batch.edits.iter().map(|edit| cell(edit.pos)).collect();
+        for key in edited {
+            let live = chunks[&key].chunk.read().unwrap();
+            let staged = self.terrain.get_mut(&key).unwrap();
+            for entry in live.block_entities().map_err(io::Error::other)? {
+                let Tag::Compound(fields) = entry else {
+                    continue;
+                };
+                let (
+                    Some(Tag::String(kind)),
+                    Some(&Tag::Int(x)),
+                    Some(&Tag::Int(y)),
+                    Some(&Tag::Int(z)),
+                ) = (
+                    fields.get("id"),
+                    fields.get("x"),
+                    fields.get("y"),
+                    fields.get("z"),
+                )
+                else {
+                    continue;
+                };
+                if *kind != "minecraft:sculk_sensor" && *kind != "minecraft:calibrated_sculk_sensor"
+                {
+                    continue;
+                }
+                let kind = kind.to_string_lossy();
+                let pos = [x, y, z];
+                if staged
+                    .tile_record(pos, &kind)
+                    .is_ok_and(|record| record != fields)
+                {
+                    Arc::make_mut(staged).replace_tile_record(pos, &kind, fields.clone())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn interact(
         &mut self,
         actor: [u8; 16],
@@ -308,6 +350,25 @@ impl World {
                 for at in patch.batch.happy.drain(..) {
                     effects::happy(&patch.sim.players, &patch.sim.registry, at);
                 }
+                if let FarmAction::Use(place) = &action
+                    && crate::consumption::custom::use_vibrations(&place.item)
+                    && let Some((_, _, pose, _)) = patch
+                        .sim
+                        .players
+                        .vibration_players()
+                        .into_iter()
+                        .find(|(id, _, _, _)| *id == actor_id)
+                    && let Some(circuit) = patch.sim.circuit.upgrade()
+                    && let Some(power) = circuit.get()
+                {
+                    power.game_event(
+                        chunks,
+                        pose.pos,
+                        "minecraft:item_interact_finish",
+                        Some(actor_id),
+                    );
+                    patch.retain_vibration_candidates(chunks)?;
+                }
                 effects::level(&patch.sim.players, pos, 1505, 15);
                 if !patch.approve_fertilization(chunks, clicked, uuid)? {
                     return Ok(Decision::Return(FarmResult::BonemealCancelled));
@@ -353,6 +414,22 @@ impl World {
             if result == FarmResult::Trim {
                 patch.batch.shearing.push((pos, Some(actor_id)));
             }
+            match result {
+                FarmResult::Plant(_) => {
+                    patch
+                        .batch
+                        .vibrations
+                        .push((pos, "minecraft:block_place", Some(actor_id)))
+                }
+                FarmResult::Harvest => {
+                    patch
+                        .batch
+                        .vibrations
+                        .push((pos, "minecraft:block_change", Some(actor_id)))
+                }
+                FarmResult::Copper(_) => copper::CopperUse::queue_vibrations(patch, pos, actor_id),
+                _ => {}
+            }
             Ok(Decision::Publish(result))
         })
     }
@@ -364,7 +441,7 @@ impl World {
         center: ChunkPos,
         columns: Vec<ChunkPos>,
         denied: T,
-        prepare: impl FnOnce(&mut Patch<'_>, &Chunks) -> io::Result<Decision<T>> + Send + 'static,
+        prepare: impl FnOnce(&mut Patch<'_>, &mut Chunks) -> io::Result<Decision<T>> + Send + 'static,
     ) -> io::Result<T> {
         let mut stripes = columns.iter().copied().map(stripe).collect::<Vec<_>>();
         stripes.sort_unstable();
@@ -557,4 +634,201 @@ fn water_bottles_convert_only_the_mud_tag_and_never_from_below() -> io::Result<(
         }
         Ok(())
     })
+}
+
+#[test]
+fn player_farm_vibrations_carry_the_actor_and_publish_in_order() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+        crate::registry::VANILLA_SNAPSHOT,
+    ))?);
+    let (send, events) = std::sync::mpsc::channel();
+    let growth = send.clone();
+    let settings = PlaySettings {
+        game_events: Some(Arc::new(move |event| {
+            if !event.listener
+                && let Some(crate::play::PlateEntity::Player(id)) = event.source
+                && matches!(
+                    event.name,
+                    "minecraft:item_interact_finish"
+                        | "minecraft:block_place"
+                        | "minecraft:block_change"
+                )
+            {
+                send.send((event.name, event.pos, Some(id))).unwrap();
+            }
+            Some(event.radius)
+        })),
+        growth_events: Some(Arc::new(move |event| {
+            growth.send(("fertilize", event.pos, None)).unwrap();
+            None
+        })),
+        ..Default::default()
+    };
+    let (mut world, executor) = World::configured(root.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    world.install_circuit(false, 1_000_000, None);
+    let (view, _) = world.watch(CENTER)?;
+    let slot = roster
+        .reserve(
+            &world,
+            &crate::play::Profile {
+                id: [5; 16],
+                name: "FarmVibrations".into(),
+                properties: vec![],
+            },
+        )?
+        .unwrap();
+    slot.move_to(CENTER)?;
+    slot.stage(
+        roster::Pose {
+            pos: [40.5, 77., 40.5],
+            ..Default::default()
+        },
+        Default::default(),
+        crate::properties::GameMode::Creative,
+        Default::default(),
+    );
+    slot.set_mob_active(true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while slot
+        .tracked_pose(slot.id)
+        .is_none_or(|(pose, _)| pose.pos != [40.5, 77., 40.5])
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "player pose publication timed out"
+        );
+        world.call(CENTER, |_| ())?;
+    }
+
+    world
+        .live
+        .control(CENTER)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+
+    let use_item = |pos, old, item| {
+        world.farm(
+            &view,
+            old,
+            &slot,
+            1,
+            FarmAction::Use(BlockPlacement {
+                door: None,
+                against: pos,
+                hand: 0,
+                item,
+            }),
+        )
+    };
+    let soil = [42, 76, 40];
+    let plant = [42, 77, 40];
+    let wheat = BlockState::new("minecraft:wheat").with_property("age", "0");
+    let farmland = BlockState::new("minecraft:farmland").with_property("moisture", "0");
+    assert!(world.set_block(&view, soil, farmland.clone())?);
+    assert_eq!(
+        use_item(soil, farmland, Item::new("wheat_seeds", 1)?)?,
+        FarmResult::Plant(plant)
+    );
+    assert_eq!(
+        events.try_recv().unwrap(),
+        ("minecraft:block_place", plant, Some(slot.id))
+    );
+    assert_eq!(
+        use_item(plant, wheat, Item::new("bone_meal", 1)?)?,
+        FarmResult::BonemealCancelled
+    );
+    assert_eq!(
+        events.try_recv().unwrap(),
+        (
+            "minecraft:item_interact_finish",
+            [40, 77, 40],
+            Some(slot.id)
+        )
+    );
+    assert_eq!(events.try_recv().unwrap(), ("fertilize", plant, None));
+
+    let mut quiet = Item::new("bone_meal", 1)?;
+    quiet.insert_patch_component(
+        crate::consumption::custom::USE_EFFECTS,
+        Tag::Compound(
+            [("interact_vibrations", Tag::Byte(0))]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    let wheat = view.block(plant).unwrap();
+    assert_eq!(
+        use_item(plant, wheat, quiet)?,
+        FarmResult::BonemealCancelled
+    );
+    assert_eq!(events.try_recv().unwrap(), ("fertilize", plant, None));
+
+    let berries = [43, 77, 40];
+    let ripe = BlockState::new("minecraft:sweet_berry_bush").with_property("age", "3");
+    assert!(world.set_block(&view, [43, 76, 40], BlockState::new("minecraft:dirt"))?);
+    assert!(world.set_block(&view, berries, ripe.clone())?);
+    assert_eq!(
+        world.farm(&view, ripe, &slot, 1, FarmAction::Pick(berries))?,
+        FarmResult::Harvest
+    );
+    assert_eq!(
+        events.try_recv().unwrap(),
+        ("minecraft:block_change", berries, Some(slot.id))
+    );
+
+    let copper = [44, 76, 40];
+    assert!(world.set_block(&view, copper, BlockState::new("minecraft:exposed_copper"))?);
+    for (old, tool, action, new) in [
+        (
+            "exposed_copper",
+            "honeycomb",
+            copper::CopperUse::Wax,
+            "waxed_exposed_copper",
+        ),
+        (
+            "waxed_exposed_copper",
+            "iron_axe",
+            copper::CopperUse::Unwax,
+            "exposed_copper",
+        ),
+        (
+            "exposed_copper",
+            "iron_axe",
+            copper::CopperUse::Scrape,
+            "copper_block",
+        ),
+    ] {
+        assert_eq!(
+            use_item(
+                copper,
+                BlockState::new(format!("minecraft:{old}")),
+                Item::new(tool, 1)?
+            )?,
+            FarmResult::Copper(action)
+        );
+        assert_eq!(
+            events.try_recv().unwrap(),
+            ("minecraft:block_change", copper, Some(slot.id))
+        );
+        assert_eq!(
+            view.block(copper),
+            Some(BlockState::new(format!("minecraft:{new}")))
+        );
+    }
+    assert!(events.try_recv().is_err());
+    drop(slot);
+    executor.shutdown().unwrap();
+    Ok(())
 }

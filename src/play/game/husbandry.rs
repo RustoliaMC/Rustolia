@@ -686,6 +686,19 @@ impl Player {
         {
             return self.finish_lead(session, entity, index, offhand, shift, reply);
         }
+        if held.is_none()
+            && matches!(target, Some((Kind::CopperGolem, _)))
+            && session.world.reclaim_copper_stack(
+                &session.view,
+                entity,
+                eye,
+                reach,
+                self.pose.pos,
+            )?
+        {
+            session.flush_effects(false)?;
+            return self.swing_interaction(session, offhand, true);
+        }
         if matches!(target, Some((Kind::SulfurCube, _)))
             && let Some(held) = self.inventory[index].clone()
             && let Some(action) = session.world.use_sulfur_cube(

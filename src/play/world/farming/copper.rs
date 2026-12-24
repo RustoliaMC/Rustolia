@@ -405,6 +405,23 @@ impl CopperUse {
         })
     }
 
+    pub(super) fn queue_vibrations(patch: &mut Patch<'_>, pos: Pos, actor: i32) {
+        let companion = patch.batch.edits.first().and_then(|edit| {
+            let metal = Copper::from_state(&edit.old)?;
+            (metal.family == "copper_chest")
+                .then(|| metal.companion(pos, &edit.old))
+                .flatten()
+        });
+        for at in std::iter::once(pos).chain(companion) {
+            if patch.batch.edits.iter().any(|edit| edit.pos == at) {
+                patch
+                    .batch
+                    .vibrations
+                    .push((at, "minecraft:block_change", Some(actor)));
+            }
+        }
+    }
+
     pub(super) fn effects(self, patch: &Patch<'_>, loaded: &Loaded, actor: i32) -> io::Result<()> {
         let (sound, event) = match self {
             Self::Wax => ("minecraft:item.honeycomb.wax_on", 3003),
