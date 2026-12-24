@@ -81,6 +81,23 @@ impl Brushable {
 }
 
 impl ChunkData {
+    pub(crate) fn brush_face(&self, pos: Pos) -> Option<u8> {
+        self.brush_faces.as_ref()?.get(&pos).copied()
+    }
+
+    pub(crate) fn set_brush_face(&mut self, pos: Pos, face: Option<u8>) {
+        if let Some(face) = face {
+            Arc::make_mut(self.brush_faces.get_or_insert_with(Default::default)).insert(pos, face);
+        } else if let Some(faces) = &mut self.brush_faces
+            && faces.contains_key(&pos)
+        {
+            Arc::make_mut(faces).remove(&pos);
+            if faces.is_empty() {
+                self.brush_faces = None;
+            }
+        }
+    }
+
     fn brush_record(&self, pos @ [x, y, z]: Pos) -> io::Result<(usize, Brushable)> {
         if !self.block(x, y, z).is_some_and(is_brushable) {
             return Err(invalid("not a brushable block"));
@@ -148,6 +165,7 @@ impl ChunkData {
             unreachable!()
         };
         entries.remove(index);
+        self.set_brush_face(pos, None);
         Ok(())
     }
 }

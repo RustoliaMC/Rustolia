@@ -378,7 +378,9 @@ impl Simulation {
                         (0..3).all(|a| eye[a] >= body.min[a] && eye[a] < body.max[a])
                     });
                     c.stuck = if inside { c.stuck + 1 } else { 0 };
-                    if (!awake && !m.persistent) || distance.is_some_and(|d| d > 34.) || c.stuck > 4
+                    if (!awake && !m.persistent)
+                        || !Mob::within_heart_tether(m.pose.pos, pos)
+                        || c.stuck > 4
                     {
                         self.remove_protector(live, pos, m.uuid, false);
                         c.uuid = None;

@@ -16,7 +16,7 @@ mod resistance;
 use super::{COMPONENTS, StackView, finish};
 use crate::anvil::{CUSTOM_NAME, REPAIRABLE, repairable};
 use crate::books::{WRITABLE_CONTENT, WRITTEN_CONTENT};
-use crate::brewing::{CONTENTS, POTIONS, potion_name};
+use crate::brewing::{CONTENTS, POTIONS};
 use crate::components::ComponentValueCodec;
 use crate::consumption::custom::{
     self, COOLDOWN, DEATH_PROTECTION, FOOD, REMAINDER, USE, USE_EFFECTS,
@@ -300,16 +300,8 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (Item::RARITY, Tag::String(rarity)) => RARITIES.iter().any(|name| *rarity == *name),
             (EXPLOSION, tag) => Explosion::parse(tag).is_some(),
             (FIREWORKS, tag) => Fireworks::parse(tag).is_some(),
-            (CONTENTS, Tag::Compound(fields))
-                if drink::carries_contents(&item.id) || item.components().get(USE).is_some() =>
-            {
-                drink::Bottle::parse(fields, registry).is_some()
-            }
-            (CONTENTS, Tag::Compound(fields)) => potion_name(fields, registry).is_some(),
-            (drink::SCALE, value) => {
-                (drink::carries_contents(&item.id) || item.components().get(USE).is_some())
-                    && drink::scale(value).is_some()
-            }
+            (CONTENTS, Tag::Compound(fields)) => drink::Bottle::parse(fields, registry).is_some(),
+            (drink::SCALE, value) => drink::scale(value).is_some(),
             (pot::COMPONENT, Tag::Compound(fields)) => {
                 item.id == pot::ITEM
                     && pot::templates(fields).is_some_and(|sides| {
@@ -320,8 +312,7 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
                     })
             }
             (stew::COMPONENT, tag) => {
-                (item.id == stew::ITEM || item.components().get(USE).is_some())
-                    && StewEffect::parse_all(tag, registry).is_some()
+                StewEffect::parse_all(tag, registry).is_some()
             }
             (TRIM, Tag::Compound(fields)) => ArmorTrim::parse(fields, registry).is_some(),
             (CUSTOM_NAME, tag) => lore::valid_name(tag, true),
@@ -882,16 +873,10 @@ fn read_values(
             }
             Item::OMINOUS_AMPLIFIER => {
                 let value = varint(&mut body, 5)?;
-                if proposal.id == "minecraft:ominous_bottle" {
-                    if value > 4 {
-                        return Ok(false);
-                    }
-                    proposal.set_ominous_amplifier(value)?;
-                } else if creative && value <= 4 {
-                    proposal.set_number(name, value)?;
-                } else {
+                if value > 4 {
                     return Ok(false);
                 }
+                proposal.set_ominous_amplifier(value)?;
             }
             "minecraft:damage" => {
                 let damage = varint(&mut body, 5)?;

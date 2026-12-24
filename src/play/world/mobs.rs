@@ -1845,6 +1845,7 @@ impl Simulation {
         for (pos, group) in &groups {
             next.insert(*pos, Vec::with_capacity(group.len() + group.len() / 16));
         }
+        let navigation_game_time = self.clock.game_time();
         for &(pos, ref group) in &groups {
             debug_assert!(live.owns(pos));
             let strider_passenger = |mob: &Mob| {
@@ -1874,6 +1875,7 @@ impl Simulation {
                 let mut farmland_landing = None;
                 let mut bounce = None;
                 let mut mob = source.clone();
+                mob.brain.navigation_game_time = Some(navigation_game_time);
                 if mob.sulfur_cube.is_some() && mob.health > 0. {
                     sulfur_items
                         .as_ref()
@@ -3505,10 +3507,11 @@ impl Simulation {
         if impacts.is_empty() {
             return Ok(0);
         }
-        if let Some(uuid) = uuid {
-            for impact in &mut impacts {
+        for impact in &mut impacts {
+            if let Some(uuid) = uuid {
                 impact.mob.credit_player_hit(uuid);
             }
+            self.attribute_creaking_impact(&mut impact.mob, uuid);
         }
         let silverfish = self.prepare_impacts(chunks, &mut impacts)?;
         let mut deaths = impacts
@@ -3550,6 +3553,7 @@ impl Simulation {
     // loot. tick_shots already holds that guard for the entire flight pass.
     fn publish_impacts(&self, mut impacts: Vec<Impact>, silverfish: Vec<Mob>) -> usize {
         for impact in &mut impacts {
+            self.attribute_creaking_impact(&mut impact.mob, None);
             self.publish_hurt_criterion(&mut impact.mob);
             if impact.mob.health <= 0. {
                 impact.mob.leash = None;

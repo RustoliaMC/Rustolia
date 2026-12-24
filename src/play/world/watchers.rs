@@ -264,14 +264,11 @@ impl Publication {
                 .pot_update(pos)
                 .map(|tag| (crate::chunk::pot::ID, tag))
         } else if crate::chunk::brush::is_brushable(state) {
-            let direction = loaded.brushing.get(&pos).map(|p| p.face());
-            loaded
-                .chunk
-                .read()
-                .unwrap()
+            let chunk = loaded.chunk.read().unwrap();
+            chunk
                 .brushable(pos)
                 .ok()
-                .map(|data| (crate::chunk::brush::ID, data.update(direction)))
+                .map(|data| (crate::chunk::brush::ID, data.update(chunk.brush_face(pos))))
         } else if *state.name() == crate::chunk::heart::ID {
             loaded
                 .chunk

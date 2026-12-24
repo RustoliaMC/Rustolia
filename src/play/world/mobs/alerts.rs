@@ -27,21 +27,22 @@ fn responds(source: Kind, other: Kind) -> bool {
             && matches!(other, Kind::Piglin | Kind::PiglinBrute)
 }
 
+// HurtByTargetGoal inflates the unit cube extending from the source position.
+fn alert_area([x, y, z]: [f64; 3], range: f64) -> CollisionBox {
+    CollisionBox {
+        min: [x - range, y - 10., z - range],
+        max: [x + 1. + range, y + 11., z + 1. + range],
+    }
+}
+
 impl Batch {
     pub(super) fn observe(&mut self, prior: &Mob, mob: &Mob) {
         if mob.kind == Kind::ZombifiedPiglin && mob.brain.piglin.alert && mob.brain.prey.is_none() {
-            let [x, y, z] = mob.pose.pos;
-            let r = mob.follow_range();
-            self.1.push((
-                mob.id,
-                CollisionBox {
-                    min: [x - r, y - 10., z - r],
-                    max: [x + 1. + r, y + 11., z + 1. + r],
-                },
-            ));
+            self.1.push((mob.id, alert_area(mob.pose.pos, mob.follow_range())));
             return;
         }
         let attacker = match mob.kind {
+            Kind::PolarBear if mob.baby() && mob.hurt_ticks == 9 => mob.attacker,
             Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin if mob.hurt_ticks == 9 => mob.attacker,
             Kind::ZombifiedPiglin if mob.brain.piglin.alert => mob.brain.prey,
             Kind::Dolphin
@@ -79,7 +80,7 @@ impl Batch {
                 owner: mob.wolf.owner,
                 range: if mob.kind.zombie()
                     || raider(mob.kind)
-                    || matches!(mob.kind, Kind::Blaze | Kind::Dolphin)
+                    || matches!(mob.kind, Kind::Blaze | Kind::Dolphin | Kind::PolarBear)
                 {
                     mob.follow_range()
                 } else {
@@ -121,12 +122,7 @@ impl Batch {
             } else {
                 None
             };
-            // AABB.unitCubeFromLowerCorner(position).inflate(followRange,10,followRange)
-            let [x, y, z] = pose.pos;
-            let area = CollisionBox {
-                min: [x - r, y - 10., z - r],
-                max: [x + 1. + r, y + 11., z + 1. + r],
-            };
+            let area = alert_area(pose.pos, r);
             let center = pose.chunk();
             // Include bodies straddling a column edge at the positive end of the box.
             let distance = ((r + 2.) / 16.0).ceil() as i32;
@@ -142,7 +138,7 @@ impl Batch {
                         || !responds(kind, ally.kind)
                         || ally.no_ai
                         || ally.brain.unaware
-                        || (ally.kind.nether() && ally.baby())
+                        || (ally.baby() && (ally.kind.nether() || kind == Kind::PolarBear))
                         || ally.health <= 0.
                         || ally.brain.prey.is_some()
                         || (kind == Kind::Wolf && ally.wolf.owner != owner)
@@ -214,7 +210,7 @@ impl Batch {
                     } else {
                         ally.brain.prey = Some(attacker);
                     }
-                    ally.brain.retaliating = false;
+                    ally.brain.retaliating = kind == Kind::PolarBear;
                     ally.brain.unseen_ticks = 0;
                 }
             }
@@ -509,4 +505,25 @@ fn zombie_revenge_alerts_idle_family_only_without_chaining() -> io::Result<()> {
         }
         Ok(())
     })
+}
+
+#[test]
+fn lane_b_injured_cub_alerts_adults_in_the_inflated_box() -> io::Result<()> {
+    let mut cub = Mob::new(1, Kind::PolarBear, Default::default(), false)?;
+    cub.age = -100;
+    cub.hurt_ticks = 9;
+    cub.attacker = Some(3);
+    let mut batch = Batch::default();
+    batch.observe(&cub, &cub);
+    let [alert] = batch.0.as_slice() else {
+        panic!("expected an alert from the injured cub");
+    };
+    assert_eq!(alert.attacker, 3);
+    let adult = Mob::new(2, Kind::PolarBear, Default::default(), false)?;
+    let area = alert_area(alert.pose.pos, alert.range);
+    let [x, y, z] = alert.pose.pos;
+    assert!(!area.intersects_entity(&adult.body([x, y + 12., z])));
+    assert!(area.intersects_entity(&adult.body([x + 19., y, z + 19.])));
+    assert!(!area.intersects_entity(&adult.body([x + 23., y, z])));
+    Ok(())
 }

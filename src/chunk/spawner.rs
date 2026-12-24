@@ -138,6 +138,56 @@ fn spawn_data(id: Option<&str>) -> Tag {
     Tag::Compound(spawn)
 }
 
+fn network_equipment(value: &Tag) -> Option<Tag> {
+    fn chance(tag: &Tag) -> Option<Tag> {
+        let value = match *tag {
+            Tag::Float(_) => return Some(tag.clone()),
+            Tag::Double(bits) => f64::from_bits(bits) as f32,
+            Tag::Long(value) => value as f32,
+            _ => integer(tag)? as f32,
+        };
+        Some(Tag::Float(value.to_bits()))
+    }
+
+    let Tag::Compound(equipment) = value else {
+        return None;
+    };
+    let Some(Tag::String(table)) = equipment.get("loot_table") else {
+        return None;
+    };
+    let table = crate::attributes::identifier(&table.to_string_lossy())?;
+    let mut fields = Compound::new();
+    fields.insert("loot_table", Tag::String(table.into()));
+    if let Some(value) = equipment.get("slot_drop_chances") {
+        let chances = match value {
+            Tag::Compound(slots) if slots.is_empty() => None,
+            Tag::Compound(slots) => {
+                let mut result = Compound::new();
+                for (slot, value) in slots.iter() {
+                    if !matches!(
+                        slot.to_string_lossy().as_str(),
+                        "mainhand" | "offhand" | "feet" | "legs" | "chest" | "head" | "body" | "saddle"
+                    ) {
+                        return None;
+                    }
+                    result.insert(slot.clone(), chance(value)?);
+                }
+                let first = result.iter().next().map(|(_, value)| value);
+                if result.len() == 8 && result.iter().all(|(_, value)| Some(value) == first) {
+                    first.cloned()
+                } else {
+                    Some(Tag::Compound(result))
+                }
+            }
+            value => Some(chance(value)?),
+        };
+        if let Some(chances) = chances {
+            fields.insert("slot_drop_chances", chances);
+        }
+    }
+    Some(Tag::Compound(fields))
+}
+
 impl Spawner {
     pub(crate) fn parse(fields: &Compound) -> io::Result<Self> {
         if !matches!(fields.get("id"), Some(Tag::String(id)) if *id == ID) {
@@ -251,6 +301,43 @@ impl Spawner {
 
     pub(crate) fn light_rules(&self) -> Option<LightRules> {
         self.custom.as_ref()?.rules
+    }
+
+    pub(crate) fn network_spawn_data(&self) -> Tag {
+        let id = crate::attributes::identifier(&self.entity);
+        let Some(data) = &self.custom else {
+            return spawn_data(id.as_deref());
+        };
+        let mut entity = data.entity_data().clone();
+        if let Some(id) = id {
+            entity.insert("id", Tag::String(id.into()));
+        } else {
+            entity.remove("id");
+        }
+        let mut spawn = Compound::new();
+        spawn.insert("entity", Tag::Compound(entity));
+        if let Some(rules) = data.rules {
+            let mut limits = Compound::new();
+            for (key, [min, max]) in [
+                ("block_light_limit", rules.block),
+                ("sky_light_limit", rules.sky),
+            ] {
+                if [min, max] != [0, 15] {
+                    let min = i32::from(min);
+                    let max = i32::from(max);
+                    limits.insert(key, if min == max {
+                        Tag::Int(min)
+                    } else {
+                        Tag::List(vec![Tag::Int(min), Tag::Int(max)])
+                    });
+                }
+            }
+            spawn.insert("custom_spawn_rules", Tag::Compound(limits));
+        }
+        if let Some(equipment) = data.raw.get("equipment").and_then(network_equipment) {
+            spawn.insert("equipment", equipment);
+        }
+        Tag::Compound(spawn)
     }
 
     fn spawn_tag(&self) -> Tag {

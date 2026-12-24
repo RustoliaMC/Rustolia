@@ -117,6 +117,7 @@ fn append_entities(
             &mut packets.initial
         };
         put_varint(out, kind as usize);
+        let tag_start = out.len();
         if *name == "minecraft:mob_spawner"
             && chunk.supports_spawners()
             && chunk
@@ -195,9 +196,8 @@ fn append_entities(
         } else if *name == crate::chunk::brush::ID
             && let Ok(brush) = chunk.brushable([x, y, z])
         {
-            out.extend(
-                write_network(&brush.update(None)).map_err(|_| ChunkWireError::BlockEntities)?,
-            );
+            let tag = brush.update(chunk.brush_face([x, y, z]));
+            out.extend(write_network(&tag).map_err(|_| ChunkWireError::BlockEntities)?);
         } else if *name == "minecraft:end_gateway"
             && let Ok(update) = chunk.gateway_update([x, y, z])
         {
@@ -221,6 +221,10 @@ fn append_entities(
         } else {
             out.push(0);
         }
+        if !separate && out[tag_start..] == [10, 0] {
+            out.truncate(tag_start);
+            out.push(0);
+        }
         if selected.is_some() {
             break;
         }
@@ -228,8 +232,6 @@ fn append_entities(
     Ok(())
 }
 
-// Even SpawnData.entity may contain arbitrary nested server data. Only
-// reconstruct its allowlisted id, never copy the saved compound.
 fn spawn_data(mob: &str) -> Tag {
     let mut entity = Compound::new();
     if !mob.is_empty() {
@@ -288,11 +290,7 @@ impl Spawner {
         );
         insert("SpawnRange", Tag::Short(self.spawn_range as i16));
         if self.has_spawn_data {
-            let mob = match self.entity.as_str() {
-                "" => "",
-                id => crate::mobs::Kind::from_id(id)?.id(),
-            };
-            insert("SpawnData", spawn_data(mob));
+            insert("SpawnData", self.network_spawn_data());
         }
         Some(Tag::Compound(slots.into_iter().rev().flatten().collect()))
     }
@@ -390,4 +388,60 @@ fn excessive_signs_split_after_750_and_null_updates_stay_inline() {
             );
         }
     }
+}
+
+#[test]
+fn lane_b_spawner_update_retains_spawn_data_without_potentials() -> std::io::Result<()> {
+    let fields = crate::nbt::snbt::compound(
+        r#"{id:"minecraft:mob_spawner",x:0,y:0,z:0,PublicBukkitValues:{private:1},
+        SpawnData:{entity:{id:"sheep",Color:14b},internal:1,
+        custom_spawn_rules:{block_light_limit:{min_inclusive:0,max_inclusive:7}},
+        equipment:{loot_table:"minecraft:equipment/trial_chamber",slot_drop_chances:0.5f}},
+        SpawnPotentials:[]}"#,
+    ).map_err(std::io::Error::other)?;
+    let Tag::Compound(update) = Spawner::parse(&fields)?.update_tag().unwrap() else {
+        panic!("missing spawner update");
+    };
+    assert!(update.get("SpawnPotentials").is_none());
+    assert!(update.get("PublicBukkitValues").is_none());
+    let Some(Tag::Compound(spawn)) = update.get("SpawnData") else {
+        panic!("missing SpawnData");
+    };
+    assert!(spawn.get("internal").is_none());
+    let Some(Tag::Compound(entity)) = spawn.get("entity") else {
+        panic!("missing entity");
+    };
+    assert_eq!(entity.get("id"), Some(&Tag::String("minecraft:sheep".into())));
+    assert_eq!(entity.get("Color"), Some(&Tag::Byte(14)));
+    let Some(Tag::Compound(rules)) = spawn.get("custom_spawn_rules") else {
+        panic!("missing rules");
+    };
+    assert_eq!(rules.get("block_light_limit"), Some(&Tag::List(vec![Tag::Int(0), Tag::Int(7)])));
+    assert!(spawn.get("equipment").is_some());
+    Ok(())
+}
+
+#[test]
+fn lane_b_brush_chunk_tag_uses_snapshot_face_and_optional_empty_tag() -> std::io::Result<()> {
+    let registry = crate::registry::RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let pos = [0, 0, 0];
+    let mut chunk = ChunkData::new_flat(
+        ChunkPos::new(0, 0), 0, 1,
+        &[(1, BlockState::new(crate::chunk::brush::SAND))], "minecraft:plains",
+    ).map_err(std::io::Error::other)?;
+    assert!(chunk.add_brushable(pos)?);
+    let encode = |chunk: &ChunkData| {
+        let mut packets = ChunkPackets::default();
+        append(&mut packets, chunk, &registry, 1, DEFAULT_LIMIT).unwrap();
+        packets.initial
+    };
+    assert_eq!(encode(&chunk)[5..], [0]);
+    chunk.set_brush_face(pos, Some(4));
+    let encoded = encode(&chunk);
+    let expected = chunk.brushable(pos)?.update(Some(4));
+    assert_eq!(encoded[5..], write_network(&expected).unwrap());
+    assert_eq!(ChunkData::from_nbt(chunk.to_nbt()).unwrap().brush_face(pos), None);
+    chunk.set_brush_face(pos, None);
+    assert_eq!(encode(&chunk)[5..], [0]);
+    Ok(())
 }

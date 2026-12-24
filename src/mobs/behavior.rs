@@ -283,7 +283,8 @@ pub(super) struct GroundProgress {
     check_position: Point,
     check_tick: i32,
     node: Cell,
-    node_tick: i32,
+    last_node_check: i64,
+    node_elapsed: i64,
     timeout: f64,
 }
 
@@ -291,6 +292,7 @@ impl GroundProgress {
     fn stuck(
         &mut self,
         tick: i32,
+        game_time: i64,
         position: Point,
         speed: f64,
         node: Cell,
@@ -306,16 +308,39 @@ impl GroundProgress {
                 return true;
             }
         }
-        if self.node != node || self.timeout == 0. {
+        if self.node == node {
+            self.node_elapsed += game_time.saturating_sub(self.last_node_check).max(0);
+        } else {
             self.node = node;
-            self.node_tick = tick;
-            self.timeout = if speed > 0. {
-                distance_sq(position, waypoint).sqrt() * 60. / speed
-            } else {
-                0.
-            };
+            self.timeout = Self::node_timeout(position, waypoint, speed);
         }
-        self.timeout > 0. && f64::from(tick.wrapping_sub(self.node_tick)) > self.timeout
+        self.last_node_check = game_time;
+        self.timeout > 0. && self.node_elapsed as f64 > self.timeout
+    }
+
+    fn node_timeout(position: Point, waypoint: Point, speed: f64) -> f64 {
+        if speed > 0. {
+            distance_sq(position, waypoint).sqrt() / speed * 20. * 3.
+        } else {
+            0.
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct GroundRecompute {
+    last_tick: i32,
+    pending: Option<Point>,
+}
+
+impl GroundRecompute {
+    fn take_due(&mut self, tick: i32, can_path: bool) -> Option<Point> {
+        if tick.wrapping_sub(self.last_tick) <= 20 || !can_path {
+            return None;
+        }
+        let target = self.pending.take()?;
+        self.last_tick = tick;
+        Some(target)
     }
 }
 
@@ -1639,11 +1664,17 @@ impl Mob {
         let range = terrain.follow_range;
         let aquatic_only = self.kind == Kind::Drowned && self.brain.drowned.bright;
         let cube = self.kind.cube_size().is_some();
+        let cub_threat = (self.kind == Kind::PolarBear
+            && self.brain.retaliating
+            && self.brain.prey != self.attacker)
+            .then_some(self.brain.prey)
+            .flatten();
         let eligible = |player: &Target| {
             player.vulnerable
                 && (!cube || (player.pos[1] - self.pose.pos[1]).abs() <= 4.)
                 && (!aquatic_only || terrain.swimming_target(player))
-                && distance_sq(self.pose.pos, player.pos) <= range * range
+                && (distance_sq(self.pose.pos, player.pos) <= range * range
+                    || cub_threat == Some(player.id))
                 && terrain.cell(player.pos.map(|v| v.floor() as i32)).is_some()
         };
         let visible = |player: Target| terrain.visible(eyes, player.eyes());
@@ -2029,7 +2060,10 @@ impl Mob {
                     | Kind::Warden
             );
         brain.melee_check_delay = (brain.melee_check_delay - 1).max(0);
-        if brain.pursuing && (selected.is_none() || !persistent && select && brain.path.is_empty())
+        if brain.pursuing
+            && (selected.is_none()
+                || !persistent && select && brain.path.is_empty()
+                    && brain.ground_recompute.pending.is_none())
         {
             brain.pursuing = false;
             brain.path.clear();
@@ -2147,6 +2181,7 @@ impl Mob {
         brain.look_ticks = 2;
         brain.repath_delay = (brain.repath_delay - 1).max(0);
         if (seen || persistent)
+            && brain.ground_recompute.pending.is_none()
             && brain.repath_delay == 0
             && (brain
                 .target
@@ -2486,6 +2521,23 @@ impl Mob {
         let mut random = self.brain.rng();
         let select = self.ticks <= 1 || self.ticks.wrapping_add(self.id) & 1 == 0;
         let [water, lava] = self.immersion(registry, block);
+        let can_path = self.pose.grounded || water > 0. || lava > 0.;
+        if self.brain.ground_recompute.pending != self.brain.target {
+            self.brain.ground_recompute.pending = None;
+        }
+        if let Some(target) = self.brain.ground_recompute.take_due(self.ticks, can_path) {
+            terrain.fall_limit = self.navigation_fall_limit();
+            let candidate = target.map(|v| v.floor() as i32);
+            let adjacent = self.kind == Kind::CopperGolem
+                || self.kind == Kind::Villager && self.villager.ai.plan().plot != Some(candidate)
+                || self.brain.village_patrol.as_ref()
+                    .is_some_and(|patrol| patrol.destination == Some(candidate));
+            let target_id = self.brain.prey
+                .or_else(|| players.iter().find(|p| p.pos == target).map(|p| p.id));
+            self.brain.path = terrain
+                .path_to(start, terrain.node_at(target), candidate, u32::from(adjacent), target_id)
+                .unwrap_or_default();
+        }
         if let Some(size) = self.kind.cube_size() {
             let step = self.hop(
                 &terrain,
@@ -2545,7 +2597,7 @@ impl Mob {
                 &mut terrain,
                 players,
                 select,
-                self.pose.grounded || water > 0. || lava > 0.,
+                can_path,
                 &mut random,
             )
         } else {
@@ -2628,6 +2680,7 @@ impl Mob {
             .last()
             .is_some_and(|&p| !terrain.support(p) || !terrain.clear(p))
         {
+            brain.ground_recompute.pending = brain.target;
             brain.path.clear();
         }
         // PanicGoal.canContinueToUse only checks whether navigation is
@@ -2656,7 +2709,7 @@ impl Mob {
                 brain.target = None;
                 brain.path.clear();
             } else if brain.target.map(|p| p.map(|v| v.floor() as i32)) != Some(candidate)
-                || brain.path.is_empty()
+                || (brain.path.is_empty() && brain.ground_recompute.pending.is_none())
             {
                 let stop_adjacent = brain
                     .village_patrol
@@ -2791,20 +2844,24 @@ impl Mob {
         }
         let speed = f64::from(self.movement_speed());
         let brain = &mut self.brain;
-        if let Some(&node) = brain.path.last() {
+        let game_time = brain.navigation_game_time.unwrap_or(i64::from(self.ticks));
+        if can_path && let Some(&node) = brain.path.last() {
+            let [x, y, z] = node.map(f64::from);
+            let timeout_point = [x + 0.5, y, z + 0.5];
             let progress = brain.ground_progress.get_or_insert(GroundProgress {
                 check_position: pos,
                 check_tick: self.ticks,
                 node,
-                node_tick: self.ticks,
-                timeout: 0.,
+                last_node_check: game_time,
+                node_elapsed: 0,
+                timeout: GroundProgress::node_timeout(pos, timeout_point, speed),
             });
-            if progress.stuck(self.ticks, pos, speed, node, terrain.waypoint(node)) {
+            if progress.stuck(self.ticks, game_time, pos, speed, node, timeout_point) {
                 brain.path.clear();
                 brain.target = None;
                 brain.ground_progress = None;
             }
-        } else {
+        } else if brain.path.is_empty() {
             brain.ground_progress = None;
         }
         if uses_doors {
@@ -3304,13 +3361,14 @@ mod ground_tests {
             check_position: position,
             check_tick: 0,
             node: next,
-            node_tick: 0,
+            last_node_check: 0,
+            node_elapsed: 0,
             timeout: 0.,
         };
         let moved = [0.9, 64., 0.5];
         let waypoint = center(next);
-        assert!(progress.clone().stuck(101, moved, 0.3, next, waypoint));
-        assert!(!progress.clone().stuck(101, moved, 0.1, next, waypoint));
+        assert!(progress.clone().stuck(101, 101, moved, 0.3, next, waypoint));
+        assert!(!progress.clone().stuck(101, 101, moved, 0.1, next, waypoint));
         Ok(())
     }
 }
@@ -3346,4 +3404,35 @@ fn village_patrol_rotates_occupied_sites_and_yields_to_combat_and_daylight() -> 
     assert!(search(&mut mob, &[]).is_none());
     assert!(mob.brain.path.is_empty());
     Ok(())
+}
+
+#[test]
+fn lane_b_navigation_uses_game_time_and_defers_blocked_recomputation() {
+    let position = [0.5, 64., 0.5];
+    let waypoint = [1.5, 64., 0.5];
+    let node = [1, 64, 0];
+    let progress = GroundProgress {
+        check_position: position,
+        check_tick: 0,
+        node,
+        last_node_check: 100,
+        node_elapsed: 0,
+        timeout: GroundProgress::node_timeout(position, waypoint, 1.),
+    };
+    assert!(!progress.clone().stuck(1, 160, position, 1., node, waypoint));
+    assert!(progress.clone().stuck(1, 161, position, 1., node, waypoint));
+    let mut slow = GroundProgress {
+        timeout: GroundProgress::node_timeout(position, waypoint, 0.5),
+        ..progress
+    };
+    assert!(!slow.stuck(1, 161, position, 0.5, node, waypoint));
+    assert!(slow.stuck(2, 221, position, 0.5, node, waypoint));
+
+    let mut refresh = GroundRecompute { last_tick: 10, pending: Some(waypoint) };
+    assert_eq!(refresh.take_due(30, true), None);
+    assert_eq!(refresh.take_due(31, false), None);
+    assert_eq!(refresh.take_due(32, true), Some(waypoint));
+    refresh.pending = Some(waypoint);
+    assert_eq!(refresh.take_due(33, true), None);
+    assert_eq!(refresh.take_due(53, true), Some(waypoint));
 }

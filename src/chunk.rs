@@ -220,6 +220,8 @@ pub struct ChunkData {
     invalidated: bool,
     block_revision: u64,
     live_blocks: Option<Arc<heightmap::LiveBlocks>>,
+    // Transient block-entity state carried by immutable packet snapshots.
+    brush_faces: Option<Arc<std::collections::HashMap<[i32; 3], u8>>>,
 }
 
 impl ChunkData {
@@ -274,6 +276,7 @@ impl ChunkData {
             invalidated: false,
             block_revision: 0,
             live_blocks: None,
+            brush_faces: None,
         })
     }
 
@@ -623,6 +626,9 @@ impl ChunkData {
         let old = self.at_mut(x, y, z)?.replace_block(x, y, z, &state)?;
         if old == state {
             return Ok(old);
+        }
+        if old.name() != state.name() && brush::is_brushable(&old) {
+            self.set_brush_face([x, y, z], None);
         }
         self.block_revision = self.block_revision.wrapping_add(1);
         self.refresh_heightmaps([x, y, z], &state);

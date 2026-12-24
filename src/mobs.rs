@@ -1022,6 +1022,8 @@ pub(crate) struct Brain {
     pub target: Option<[f64; 3]>,
     pub path: Vec<[i32; 3]>,
     ground_progress: Option<behavior::GroundProgress>,
+    pub(crate) navigation_game_time: Option<i64>,
+    ground_recompute: behavior::GroundRecompute,
     pub door_path: Option<Box<behavior::DoorPath>>,
     pub cooldown: i32,
     pub jump_delay: u8,

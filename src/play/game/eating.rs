@@ -811,38 +811,36 @@ impl Player {
                 };
                 let mut deferred_damage = Vec::new();
                 if let Some(used) = consumed.as_mut() {
+                    use crate::consumption::Listener;
                     let effects = std::mem::take(&mut used.effects);
-                    let (potion, other) = effects.split_at(used.potion_count);
-                    for (values, listener) in [
-                        (potion, EffectCause::PotionDrink),
-                        (other, EffectCause::Unknown),
-                    ] {
-                        if values.is_empty() {
+                    let mut remaining = effects.as_slice();
+                    for listener in std::mem::take(&mut used.listeners) {
+                        if listener == Listener::Food {
+                            let item = original.clone()
+                                .ok_or_else(|| invalid("missing consumed food"))?;
+                            self.food_sound(session, &used.sound);
+                            // Vetoing nutrition leaves the completed item use intact.
+                            self.add_food(session, used.nutrition, Some((used.saturation, item)))?;
+                            self.burp(session);
                             continue;
                         }
+                        let (values, rest) = remaining.split_at(listener.effect_count());
+                        remaining = rest;
+                        let cause = if matches!(listener, Listener::Potion(_)) {
+                            EffectCause::PotionDrink
+                        } else {
+                            EffectCause::Unknown
+                        };
                         let mut events = self.potion_events(
                             session,
                             values,
                             crate::effects::Delivery::Drink,
                             None,
-                            listener,
+                            cause,
                         )?;
                         defer_harm(&mut events, &mut deferred_damage);
                         self.effect_events(session, events)?;
                     }
-                }
-                if let Some(consumed) = consumed.as_mut().filter(|entry| entry.food) {
-                    let item = original
-                        .clone()
-                        .ok_or_else(|| invalid("missing consumed food"))?;
-                    self.food_sound(session, &consumed.sound);
-                    // Vetoing nutrition leaves the completed item use intact.
-                    self.add_food(
-                        session,
-                        consumed.nutrition,
-                        Some((consumed.saturation, item)),
-                    )?;
-                    self.burp(session);
                 }
                 // Listeners observe the original hand until finishUsingItem
                 // completes. Their individual vetoes do not undo consumption.

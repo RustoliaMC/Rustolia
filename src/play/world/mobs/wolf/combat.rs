@@ -148,9 +148,13 @@ impl Pack<'_> {
         } else {
             owner.and_then(|p| self.sim.players.owner_threat(p.id, now))
         };
-        let mut retaliate = (!ocelot && mob.hurt_ticks >= 8)
-            .then_some(mob.attacker)
+        let cub_threat = (bear && mob.brain.retaliating && mob.brain.prey != mob.attacker)
+            .then_some(mob.brain.prey)
             .flatten();
+        let retaliate = (!ocelot && !(bear && mob.baby()) && mob.hurt_ticks >= 8)
+            .then_some(mob.attacker)
+            .flatten()
+            .or(cub_threat);
         let mut rng = mob.brain.rng();
         let search_player = select && angry_at.is_some() && rng.next_bounded(5) == 0;
         let search_prey = mob.kind == Kind::Wolf && !tamed && select && rng.next_bounded(5) == 0;
@@ -247,9 +251,6 @@ impl Pack<'_> {
                 if bear && other.kind == Kind::PolarBear && other.baby() {
                     cub_nearby |=
                         guard_cubs && cub_bounds.intersects_entity(&other.body(other.pose.pos));
-                    if other.hurt_ticks >= 8 && distance(mob.pose.pos, other.pose.pos) <= 400. {
-                        retaliate = retaliate.or(other.attacker);
-                    }
                     continue;
                 }
                 if golem
@@ -291,7 +292,9 @@ impl Pack<'_> {
                     continue;
                 };
                 let d = distance(mob.pose.pos, other.pose.pos);
-                if d <= range_sq && (team.is_none() || !ally(&format_uuid(other.uuid))) {
+                if (d <= range_sq || cub_threat == Some(other.id))
+                    && (team.is_none() || !ally(&format_uuid(other.uuid)))
+                {
                     offer(rank, d, candidate(other), other.uuid);
                 }
             }
@@ -305,7 +308,7 @@ impl Pack<'_> {
                     continue;
                 }
                 let d = distance(p.pos, mob.pose.pos);
-                if d > range_sq {
+                if d > range_sq && cub_threat != Some(p.id) {
                     continue;
                 }
                 let protects = cub_nearby && d <= 100. && visible([p.pos[0], p.eye, p.pos[2]]);
@@ -518,6 +521,7 @@ impl Pack<'_> {
                     .nether
                     .as_ref()
                     .is_some_and(|nether| nether.piglins_outnumber_hoglins);
+            let wolf_owner = attacker.wolf.owner.filter(|_| attacker.kind == Kind::Wolf);
             let owner = attacker.wolf.owner.filter(|uuid| {
                 self.online
                     .get_or_init(|| self.sim.players.shot_owners())
@@ -551,6 +555,14 @@ impl Pack<'_> {
                 victim.hurt_by_strike(&self.sim.registry, &hit, push)
             };
             if !hit_landed && hit.kind != Kind::Goat {
+                continue;
+            }
+            if hit_landed && victim.kind == Kind::Creaking && victim.creaking_home.is_some() {
+                victim.attribute_creaking_hit(wolf_owner.map(Some), |uuid| {
+                    self.online
+                        .get_or_init(|| self.sim.players.shot_owners())
+                        .contains_key(&uuid)
+                });
                 continue;
             }
             let cause = if hit.kind == Kind::Goat {

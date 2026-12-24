@@ -89,7 +89,6 @@ impl Consumable {
         stack
             .stack_size(self.max_stack)
             .is_some_and(|limit| (1..=limit).contains(&stack.count))
-            && (self.ominous.is_none() || stack.ominous_amplifier().is_some())
             && menu::supported(stack)
             && (stack.components().get("minecraft:damage").is_none()
                 || stack.components().get(custom::USE).is_some())
@@ -118,8 +117,7 @@ impl Consumables {
     }
 
     pub fn get(&self, stack: &Item) -> Option<&Consumable> {
-        if stack.components().get(crate::brewing::CONTENTS).is_some()
-            || stack.components().get(custom::removal::NO_USE).is_some()
+        if stack.components().get(custom::removal::NO_USE).is_some()
             || stack.components().get(custom::removal::NO_FOOD).is_some()
         {
             return None;
@@ -154,17 +152,39 @@ impl Consumables {
             Some(value) => StewEffect::parse_all(value, None)?,
         };
         let entry = custom::resolve(self.supported.get(&stack.id).cloned(), stack)?;
-        let mut effects = if stack.components().get(crate::brewing::CONTENTS).is_some() {
+        let mut potion = if stack.components().get(crate::brewing::CONTENTS).is_some() {
             drink::Bottle::effects(stack, brewing)?
         } else {
             Vec::new()
         };
-        // PotionContents, SuspiciousStewEffects and OminousBottleAmplifier
-        // are independent ConsumableListeners, including on patched stacks.
-        let potion_count = effects.len();
-        effects.extend(stew.iter().copied().map(StewEffect::effect));
-        if let Some(bottle) = entry.ominous {
-            effects.push(bottle.effect(stack.ominous_amplifier()?));
+        let components = stack.components();
+        let ominous_amplifier = stack.ominous_amplifier();
+        let mut effects = Vec::new();
+        let mut listeners = Vec::new();
+        // The effective component map visits patch entries in order, then
+        // visits prototype components that are untouched by the patch.
+        for (key, _) in components.iter() {
+            if *key == crate::brewing::CONTENTS && !potion.is_empty() {
+                listeners.push(Listener::Potion(potion.len()));
+                effects.append(&mut potion);
+            } else if *key == crate::crafting::stew::COMPONENT && !stew.is_empty() {
+                listeners.push(Listener::Stew(stew.len()));
+                effects.extend(stew.iter().copied().map(StewEffect::effect));
+            } else if *key == Item::OMINOUS_AMPLIFIER && let Some(amplifier) = ominous_amplifier {
+                listeners.push(Listener::Omen);
+                effects.push(OminousBottle::effect(amplifier));
+            } else if *key == custom::FOOD && entry.food {
+                listeners.push(Listener::Food);
+            }
+        }
+        if entry.food && components.get(custom::FOOD).is_none() {
+            listeners.push(Listener::Food);
+        }
+        if components.get(Item::OMINOUS_AMPLIFIER).is_none()
+            && let Some(amplifier) = ominous_amplifier
+        {
+            listeners.push(Listener::Omen);
+            effects.push(OminousBottle::effect(amplifier));
         }
         if !entry.accepts(stack) {
             return None;
@@ -176,7 +196,7 @@ impl Consumables {
             hand,
             id: stack.id.clone(),
             stew,
-            potion_count,
+            listeners,
             effects,
             initial_ticks: entry.ticks,
             remaining: entry.ticks,
@@ -224,7 +244,7 @@ pub struct Consumed {
     pub chorus: bool,
     pub ominous: Option<OminousBottle>,
     pub effects: Vec<Effect>,
-    pub(crate) potion_count: usize,
+    pub(crate) listeners: Vec<Listener>,
     operation: Option<Operation>,
     pub(crate) steps: Vec<custom::Step>,
     pub food: bool,
@@ -238,6 +258,24 @@ pub struct Consumed {
     pub remainder: Option<Item>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Listener {
+    Potion(usize),
+    Stew(usize),
+    Omen,
+    Food,
+}
+
+impl Listener {
+    pub(crate) fn effect_count(self) -> usize {
+        match self {
+            Self::Potion(count) | Self::Stew(count) => count,
+            Self::Omen => 1,
+            Self::Food => 0,
+        }
+    }
+}
+
 pub(crate) enum UseEffects {
     Apply(Vec<Effect>),
     Remove(Vec<String>),
@@ -245,14 +283,13 @@ pub(crate) enum UseEffects {
 }
 
 impl Consumed {
-    /// The patched stew listener runs before FoodProperties. Drain its
-    /// effect once so the later on-consume operations cannot add it again.
+    /// Drain effects scheduled before the FoodProperties listener.
     pub fn before_food(&mut self, active: &mut ActiveEffects) -> io::Result<Vec<Event>> {
-        if self.food && !self.effects.is_empty() {
-            self.potion_count = 0;
-            return active.drink(&std::mem::take(&mut self.effects));
-        }
-        Ok(Vec::new())
+        let Some(food) = self.listeners.iter().position(|listener| *listener == Listener::Food) else {
+            return Ok(Vec::new());
+        };
+        let count: usize = self.listeners.drain(..food).map(Listener::effect_count).sum();
+        active.drink(&self.effects.drain(..count).collect::<Vec<_>>())
     }
 
     /// Draw once per ApplyStatusEffectsConsumeEffect, even for a guaranteed
@@ -367,7 +404,7 @@ pub enum UseTick {
 #[derive(Debug)]
 pub struct ActiveUse {
     stew: Vec<StewEffect>,
-    potion_count: usize,
+    listeners: Vec<Listener>,
     effects: Vec<Effect>,
     hand: Hand,
     id: String,
@@ -431,11 +468,15 @@ impl ActiveUse {
     }
 
     pub(crate) fn veto_removals(&self) -> impl Iterator<Item = Kind> + '_ {
-        self.entry
-            .ominous
-            .map(|_| Kind::BadOmen)
-            .into_iter()
-            .chain(self.stew.iter().map(|effect| effect.kind))
+        self.listeners.iter().flat_map(|listener| {
+            let omen = (*listener == Listener::Omen).then_some(Kind::BadOmen);
+            let stew = if matches!(listener, Listener::Stew(_)) {
+                self.stew.as_slice()
+            } else {
+                &[]
+            };
+            omen.into_iter().chain(stew.iter().map(|effect| effect.kind))
+        })
     }
 
     pub fn cancel(&mut self) {
@@ -458,9 +499,6 @@ impl ActiveUse {
                 item.id == self.id
                     && item.components() == &self.components
                     && self.entry.accepts(item)
-                    && (self.entry.ominous.is_none()
-                        || item.ominous_amplifier()
-                            == self.effects.last().map(|effect| effect.amplifier))
             })
     }
 
@@ -519,7 +557,7 @@ impl ActiveUse {
                 .entry
                 .ominous
                 .filter(|_| self.components.get(custom::USE).is_none()),
-            potion_count: self.potion_count,
+            listeners: self.listeners,
             effects: self.effects,
             operation: self.entry.operation,
             steps: self.entry.steps,
@@ -672,4 +710,44 @@ impl Consumables {
             unavailable,
         })
     }
+}
+
+#[test]
+fn lane_b_food_dispatches_all_present_listeners_in_order() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let consumables = Consumables::load(VANILLA_CONSUMABLES, &registry)?;
+    let mut stack = Item::new("minecraft:apple", 1)?;
+    stack.set_ominous_amplifier(2)?;
+    stack.set_stew_effects(vec![StewEffect::new("minecraft:night_vision", 100).unwrap()]);
+    let mut potion = drink::Bottle::default();
+    potion.effects.push(crate::effects::Instance::visible(Kind::Speed, 100, 0));
+    stack.set_use_component(crate::brewing::CONTENTS, potion.fields());
+    stack.set_potion_scale(0.5);
+    let active = consumables.start(Hand::Main, &stack, 19, false).unwrap();
+    assert_eq!(active.listeners, [Listener::Omen, Listener::Stew(1), Listener::Potion(1), Listener::Food]);
+    assert_eq!(active.effects[0].effect, Kind::BadOmen.name());
+    assert_eq!(active.effects[0].amplifier, 2);
+    assert_eq!(active.effects[0].duration, 120_000);
+    assert_eq!(active.effects[1].effect, Kind::NightVision.name());
+    assert_eq!(active.effects[2].effect, Kind::Speed.name());
+    assert_eq!(active.effects[2].duration, 50);
+    assert!(active.entry.ominous.is_none());
+    assert!(consumables.start(Hand::Main, &stack, 20, false).is_none());
+
+    let mut patched = Item::new("minecraft:apple", 1)?;
+    patched.set_ominous_amplifier(2)?;
+    patched.set_use_component(custom::FOOD, [
+        ("nutrition", crate::nbt::Tag::Int(2)),
+        ("saturation", crate::nbt::Tag::Float(1.0f32.to_bits())),
+    ].into_iter().collect());
+    patched.set_stew_effects(vec![StewEffect::new("minecraft:night_vision", 100).unwrap()]);
+    let active = consumables.start(Hand::Main, &patched, 19, false).unwrap();
+    assert_eq!(active.listeners, [Listener::Omen, Listener::Food, Listener::Stew(1)]);
+
+    let mut bottle = Item::new(ominous::OMINOUS_BOTTLE, 1)?;
+    bottle.remove_use_component(custom::removal::NO_OMINOUS_AMPLIFIER, false);
+    let active = consumables.start(Hand::Main, &bottle, 20, false).unwrap();
+    assert!(active.effects.is_empty());
+    assert!(active.entry.ominous.is_some());
+    Ok(())
 }

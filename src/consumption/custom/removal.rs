@@ -9,13 +9,16 @@ pub(crate) const NO_REMAINDER: &str = "!minecraft:use_remainder";
 pub(crate) const NO_COOLDOWN: &str = "!minecraft:use_cooldown";
 pub(crate) const NO_PROTECTION: &str = "!minecraft:death_protection";
 
-pub(crate) const KEYS: [&str; 6] = [
+pub(crate) const NO_OMINOUS_AMPLIFIER: &str = "!minecraft:ominous_bottle_amplifier";
+
+pub(crate) const KEYS: [&str; 7] = [
     NO_FOOD,
     NO_USE,
     NO_EFFECTS,
     NO_REMAINDER,
     NO_COOLDOWN,
     NO_PROTECTION,
+    NO_OMINOUS_AMPLIFIER,
 ];
 
 pub(crate) fn key(component: &str) -> Option<&'static str> {
@@ -26,6 +29,7 @@ pub(crate) fn key(component: &str) -> Option<&'static str> {
         REMAINDER => NO_REMAINDER,
         COOLDOWN => NO_COOLDOWN,
         DEATH_PROTECTION => NO_PROTECTION,
+        Item::OMINOUS_AMPLIFIER => NO_OMINOUS_AMPLIFIER,
         _ => return None,
     })
 }
@@ -39,6 +43,7 @@ pub(crate) fn has_default(id: &str, negative: &str) -> bool {
     match negative {
         NO_EFFECTS => true,
         NO_PROTECTION => id == TOTEM,
+        NO_OMINOUS_AMPLIFIER => item == "ominous_bottle",
         NO_COOLDOWN => matches!(item, "wind_charge" | "ender_pearl" | "chorus_fruit"),
         NO_REMAINDER => default_remainder(id).is_some(),
         NO_USE if matches!(item, "milk_bucket" | "potion" | "ominous_bottle") => true,

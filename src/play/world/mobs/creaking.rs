@@ -11,6 +11,21 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl Simulation {
+    pub(super) fn attribute_creaking_impact(&self, mob: &mut Mob, player: Option<[u8; 16]>) {
+        if mob.kind == Kind::Creaking
+            && mob.brain.creaking.hit_pending
+            && mob.brain.creaking.responsible_player.is_none()
+        {
+            let player = player.or_else(|| {
+                let source = mob.brain.creaking.hit_source?;
+                self.players.enderman_view(source).map(|(uuid, _, _)| uuid)
+            });
+            mob.attribute_creaking_hit(player.map(Some), |uuid| {
+                self.players.shot_owners().contains_key(&uuid)
+            });
+        }
+    }
+
     pub(super) fn creaking_life(&self, live: &TickWorld, chunks: &Chunks, mob: &mut Mob) {
         if mob.health <= 0. {
             if mob.brain.creaking.tearing && mob.death_ticks == 0 && !mob.silent {
@@ -24,17 +39,15 @@ impl Simulation {
             mob.health = 0.;
             return;
         }
+        self.attribute_creaking_impact(mob, None);
         let state = &mut mob.brain.creaking;
         if mob.ticks >= 2 {
             state.poof = false;
         }
         state.shake_ticks = state.shake_ticks.saturating_sub(1);
         if std::mem::take(&mut state.hit_pending) {
-            if state
-                .hit_source
-                .take()
-                .is_some_and(|id| self.players.enderman_view(id).is_some())
-            {
+            state.hit_source = None;
+            if state.responsible_player.take().flatten().is_some() {
                 mob.creaking_resin = mob.creaking_resin.wrapping_add(1);
             }
             self.mob_event(mob, "minecraft:entity_action");

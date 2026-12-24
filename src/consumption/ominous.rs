@@ -34,7 +34,7 @@ impl OminousBottle {
         })
     }
 
-    pub(super) fn effect(self, amplifier: u8) -> Effect {
+    pub(super) fn effect(amplifier: u8) -> Effect {
         Effect {
             effect: Kind::BadOmen.name().to_owned(),
             duration: 120_000,

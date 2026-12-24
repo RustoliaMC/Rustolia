@@ -20,9 +20,6 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    pub(super) fn face(self) -> u8 {
-        self.face
-    }
     fn stage(self) -> u8 {
         match self.count {
             0 => 0,
@@ -228,6 +225,7 @@ impl World {
                 }
                 if !finished {
                     loaded.brushing.insert(pos, next);
+                    data.set_brush_face(pos, Some(next.face));
                 }
                 loaded.replace(Arc::new(data));
                 sim.dirty.mark(key, loaded);
@@ -308,8 +306,11 @@ pub(super) fn tick(
     if !available(loaded, ground) || !Arc::ptr_eq(&base, &loaded.chunk.read().unwrap()) {
         return Ok(());
     }
-    if state != *old {
+    if state != *old || !pending && base.brush_face(pos).is_some() {
         let mut data = (*base).clone();
+        if !pending {
+            data.set_brush_face(pos, None);
+        }
         if fall.is_some() {
             data.remove_brushable(pos)?;
         }

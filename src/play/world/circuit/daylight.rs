@@ -59,29 +59,38 @@ fn solar_factor(day: i32) -> f32 {
     crate::physics::sin_cos_radians(angle).1
 }
 
-fn sky_level(chunks: &Chunks, registry: &RegistrySnapshot, pos @ [x, y, z]: Pos) -> io::Result<u8> {
+fn sky_level(
+    chunks: &Chunks,
+    registry: &RegistrySnapshot,
+    pos: Pos,
+    light: &mut Light,
+) -> io::Result<u8> {
     let key = chunk(pos);
-    let data = chunks[&key].chunk.read().unwrap().clone();
-    if let Some(level) = data.sky_light(x, y, z) {
-        return Ok(level);
-    }
-    if y >= direct_sky(&data, registry, x, y, z).sky {
-        return Ok(15);
-    }
     // A roof can admit lateral light from the next owned chunk. No
     // tickets are granted by this read, even on an unloaded seam.
     let mut terrain = HashMap::with_capacity(9);
     for cx in key.x - 1..=key.x + 1 {
         for cz in key.z - 1..=key.z + 1 {
             let cell = ChunkPos::new(cx, cz);
-            if let Some(loaded) = chunks.get(&cell).filter(|c| c.editable) {
+            if let Some(loaded) = chunks.get(&cell).filter(|c| c.editable || cell == key) {
                 terrain.insert(cell, loaded.chunk.read().unwrap().clone());
             }
         }
     }
-    Light::default()
-        .sample(&terrain, registry, pos)
-        .map(|l| l.0)
+    sample_sky(&terrain, registry, pos, light)
+}
+
+fn sample_sky(
+    terrain: &HashMap<ChunkPos, Arc<ChunkData>>,
+    registry: &RegistrySnapshot,
+    pos @ [x, y, z]: Pos,
+    light: &mut Light,
+) -> io::Result<u8> {
+    let data = &terrain[&chunk(pos)];
+    if y >= direct_sky(data, registry, x, y, z).sky {
+        return Ok(15);
+    }
+    light.sample(terrain, registry, pos).map(|l| l.0)
 }
 
 impl Simulation {
@@ -174,7 +183,7 @@ impl Simulation {
             return Ok(());
         };
         let sky = if sim.dimension.skylight() {
-            sky_level(chunks, &self.registry, pos)?
+            sky_level(chunks, &self.registry, pos, &mut sim.owner_light())?
         } else {
             0
         };
@@ -206,4 +215,35 @@ impl Simulation {
         }
         Ok(())
     }
+}
+
+#[test]
+fn lane_b_detector_samples_changed_neighbor_with_stored_local_sky() -> io::Result<()> {
+    use crate::chunk::BlockState;
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let center = ChunkPos::new(0, 0);
+    let east = ChunkPos::new(1, 0);
+    let blank = |key| ChunkData::new_flat(key, 0, 2, &[], "minecraft:plains")
+        .map_err(io::Error::other);
+    let mut local = blank(center)?;
+    let stone = BlockState::new("minecraft:stone");
+    for x in 0..16 {
+        for z in 0..16 {
+            local.set_block(x, 9, z, stone.clone()).map_err(io::Error::other)?;
+        }
+    }
+    local.set_section_light(0, None, Some(vec![0xee; 2048])).map_err(io::Error::other)?;
+    let pos = [15, 8, 8];
+    assert_eq!(local.sky_light(15, 8, 8), Some(14));
+    let mut terrain = HashMap::from([(center, Arc::new(local)), (east, Arc::new(blank(east)?))]);
+    let mut light = Light::default();
+    assert_eq!(sample_sky(&terrain, &registry, pos, &mut light)?, 14);
+    let neighbor = Arc::make_mut(terrain.get_mut(&east).unwrap());
+    for z in 0..16 {
+        neighbor.set_block(16, 8, z, stone.clone()).map_err(io::Error::other)?;
+        neighbor.set_block(16, 9, z, stone.clone()).map_err(io::Error::other)?;
+    }
+    assert!(sample_sky(&terrain, &registry, pos, &mut light)? < 14);
+    Ok(())
 }

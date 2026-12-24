@@ -616,22 +616,24 @@ impl Item {
     pub(crate) const OMINOUS_AMPLIFIER: &str = "minecraft:ominous_bottle_amplifier";
 
     pub(crate) fn ominous_amplifier(&self) -> Option<u8> {
-        if self.id != "minecraft:ominous_bottle" {
-            return None;
-        }
         match self.components.get(Self::OMINOUS_AMPLIFIER) {
-            None => Some(0),
+            None if self.id == "minecraft:ominous_bottle"
+                && self.components.get(crate::consumption::custom::removal::NO_OMINOUS_AMPLIFIER).is_none() =>
+            {
+                Some(0)
+            }
             Some(&Tag::Int(n @ 0..=4)) => Some(n as u8),
             _ => None,
         }
     }
 
     pub(crate) fn set_ominous_amplifier(&mut self, value: u32) -> io::Result<()> {
-        if self.id != "minecraft:ominous_bottle" || value > 4 {
+        if value > 4 {
             return Err(invalid("invalid ominous bottle amplifier"));
         }
+        self.components.remove(crate::consumption::custom::removal::NO_OMINOUS_AMPLIFIER);
         // Amplifier zero is the item prototype, so it has no component patch.
-        if value == 0 {
+        if value == 0 && self.id == "minecraft:ominous_bottle" {
             self.components.remove(Self::OMINOUS_AMPLIFIER);
         } else {
             self.set_number(Self::OMINOUS_AMPLIFIER, value)?;
