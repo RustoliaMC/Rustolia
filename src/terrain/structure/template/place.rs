@@ -148,11 +148,19 @@ impl<'a> World<'a> {
     }
 
     fn set(&mut self, p: Pos, id: u32) {
+        self.set_with_data(p, id, None);
+    }
+
+    fn set_with_data(&mut self, p: Pos, id: u32, mut data: Option<Compound>) {
         if !(-64..320).contains(&p[1]) {
             return;
         }
         let id = if let Some(mut scope) = self.placement.take() {
-            let transformed = scope.block(|pos| self.get(pos).unwrap_or(self.air), p, id);
+            let transformed =
+                scope.block_with_data(|pos| self.get(pos).unwrap_or(self.air), p, id, &mut data);
+            for edit in scope.take_block_edits() {
+                self.write(edit.pos, edit.state, edit.data);
+            }
             self.placement = Some(scope);
             self.registry
                 .block_state(transformed)
@@ -160,11 +168,24 @@ impl<'a> World<'a> {
         } else {
             id
         };
+        self.write(p, id, data);
+    }
+
+    fn write(&mut self, p: Pos, id: u32, data: Option<Compound>) {
+        let Some(state) = self.registry.block_state(id) else { return };
         self.blocks.insert(p, id);
-        if self
+        if let Some(mut data) = data.filter(|_| {
+            self.registry.block_metadata(id).is_some_and(|meta| meta.has_block_entity)
+        }) {
+            for (key, value) in ["x", "y", "z"].into_iter().zip(p) {
+                data.insert(key, Tag::Int(value));
+            }
+            let block = state.name.clone();
+            self.entities.insert(p, TemplateBlockEntity { pos: p, block, data });
+        } else if self
             .entities
             .get(&p)
-            .is_some_and(|entity| self.registry.block_state(id).unwrap().name != entity.block)
+            .is_some_and(|entity| state.name != entity.block)
         {
             self.entities.remove(&p);
         }
@@ -173,6 +194,9 @@ impl<'a> World<'a> {
     fn spawn(&mut self, pos: Pos, mut entity: Compound) {
         if let Some(mut scope) = self.placement.take() {
             let allowed = scope.entity(|p| self.get(p).unwrap_or(self.air), &mut entity);
+            for edit in scope.take_block_edits() {
+                self.write(edit.pos, edit.state, edit.data);
+            }
             self.placement = Some(scope);
             if !allowed {
                 return;
@@ -339,7 +363,11 @@ impl TemplateStart<'_> {
                         p.place(self.kind, chunk, &mut rng, &mut world)?;
                     }
                 }
-                world.placement = None;
+                if let Some(mut scope) = world.placement.take() {
+                    for edit in scope.replay_final_blocks() {
+                        world.write(edit.pos, edit.state, edit.data);
+                    }
+                }
                 counts.push((chunk, rng.count()));
             }
         }
@@ -496,28 +524,20 @@ impl Piece<'_> {
                 };
                 id = world.restore(&mut liquids, pos, id, wet)?;
             }
-            world.set(pos, id);
-            placed.push(pos);
-            if archaeology {
-                ruin::archaeology(kind, pos, world)?;
-            } else if let Some(tag) = &b.normalized {
+            let data = if !archaeology && let Some(tag) = &b.normalized {
                 // The initial load and the later data marker use separate
                 // random draws, even when the marker replaces this seed.
                 if b.randomizable {
                     rng.next_long();
                 }
-                let mut data = tag.clone();
-                for (k, value) in ["x", "y", "z"].into_iter().zip(pos) {
-                    data.insert(k, Tag::Int(value));
-                }
-                world.entities.insert(
-                    pos,
-                    TemplateBlockEntity {
-                        pos,
-                        data,
-                        block: world.state(pos)?.name.clone(),
-                    },
-                );
+                Some(tag.clone())
+            } else {
+                None
+            };
+            world.set_with_data(pos, id, data);
+            placed.push(pos);
+            if archaeology {
+                ruin::archaeology(kind, pos, world)?;
             }
         }
         world.fill_liquids(liquids)?;

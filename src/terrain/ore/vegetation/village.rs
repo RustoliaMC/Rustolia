@@ -7,7 +7,13 @@ type Pos = [i32; 3];
 
 impl Grid<'_, '_> {
     pub(in crate::terrain) fn village_block(&mut self, pos: Pos, id: u32) -> u32 {
-        let state = self.write_block(pos, id);
+        self.village_block_with_data(pos, id, &mut None)
+    }
+
+    pub(in crate::terrain) fn village_block_with_data(
+        &mut self, pos: Pos, id: u32, data: &mut Option<crate::nbt::Compound>,
+    ) -> u32 {
+        let state = self.write_structure_block(pos, id, data);
         if let Some((i, j)) = self.index(pos) {
             self.chunks[i].clear_update(j);
         }
@@ -19,6 +25,7 @@ impl Grid<'_, '_> {
             return true;
         };
         let allowed = scope.entity(|pos| self.state_id(pos), entity);
+        self.apply_structure_edits(scope.take_block_edits());
         self.structure_placement = Some(scope);
         allowed
     }

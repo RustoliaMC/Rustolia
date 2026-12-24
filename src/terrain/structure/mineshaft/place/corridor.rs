@@ -54,20 +54,10 @@ impl<L: Level> Builder<'_, L> {
                 let at = [1, 0, z - 1 + self.rng.next_bounded(3)];
                 let pos = self.piece.world(at);
                 if self.inside(pos) && self.interior(at) {
-                    let state = self.write(pos, self.palette.spawner, false);
-                    if state == self.palette.spawner {
-                        self.writes.entities.insert(
-                            pos,
-                            TemplateBlockEntity {
-                                pos,
-                                block: "minecraft:spawner".to_owned(),
-                                data: crate::terrain::structure::spawner_nbt(
-                                    pos,
-                                    "minecraft:cave_spider",
-                                ),
-                            },
-                        );
-                    }
+                    self.write_with_data(
+                        pos, self.palette.spawner, false,
+                        Some(crate::terrain::structure::spawner_nbt(pos, "minecraft:cave_spider")),
+                    );
                     placed = true;
                 }
             }

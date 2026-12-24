@@ -1015,13 +1015,26 @@ impl Session<'_> {
     }
 
     pub(super) fn control(&mut self, action: PlayerControl) -> io::Result<ControlReply> {
-        let Some(provider) = self.controls.cloned() else {
-            return Ok(ControlReply::default());
+        let provider = self.controls.cloned();
+        let selection = match &action {
+            PlayerControl::HeldSlot { to, .. } if self.player_details => Some(usize::from(*to)),
+            _ => None,
         };
+        if provider.is_none() && selection.is_none() {
+            return Ok(ControlReply::default());
+        }
         let id = self.slot.id;
+        let players = self.slot.roster.entities();
         let result = self
             .slot
-            .on_owner(&self.world.live, move || provider(id, action))?;
+            .on_owner(&self.world.live, move || {
+                let result =
+                    provider.map_or_else(ControlReply::default, |provider| provider(id, action));
+                if let Some(selected) = selection.filter(|_| !result.cancelled) {
+                    players.accept_client_selection(id, selected);
+                }
+                result
+            })?;
         for text in &result.messages {
             self.message(text)?;
         }

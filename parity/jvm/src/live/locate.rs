@@ -82,14 +82,14 @@ pub(super) fn provider(callback: Dispatch) -> StructuresLocateEvents {
 }
 
 use rustolia::nbt::{self, Compound, Tag};
-use rustolia::terrain::structure::{StructureRegion, StructureTransformer};
+use rustolia::terrain::structure::{StructureBlockEdit, StructureRegion, StructureTransformer};
 
 fn placement_events(
     dimension: u8,
     callback: Dispatch,
 ) -> rustolia::terrain::structure::StructurePlacementEvents {
     Arc::new(move |placement| {
-        let mut payload = vec![0, dimension];
+        let mut payload = vec![0, dimension, u8::from(placement.command)];
         for value in [placement.chunk.x, placement.chunk.z]
             .into_iter()
             .chain(placement.bounds)
@@ -123,6 +123,34 @@ impl PlacementBridge {
         payload.extend(data);
         crate::commands::exchange_bytes(self.callback, -1, 280, payload)?.pop()
     }
+
+    fn apply_edits<'a>(region: &StructureRegion<'_>, reply: &'a str) -> &'a str {
+        let Some((result, edits)) = reply.split_once('|') else {
+            return reply;
+        };
+        let Some(bytes) = crate::commands::decode_hex_bounded(edits, 128 * 1024) else {
+            return result;
+        };
+        if let Ok(Tag::Compound(mut tag)) = nbt::read_network(&bytes, nbt::Limits::default())
+            && let Some(Tag::List(writes)) = tag.remove("blocks")
+        {
+            for write in writes {
+                if let Tag::Compound(mut write) = write
+                    && let Some(Tag::IntArray(pos)) = write.remove("pos")
+                    && let Ok(pos) = pos.try_into()
+                    && let Some(Tag::Int(state)) = write.remove("state")
+                    && let Ok(state) = u32::try_from(state)
+                {
+                    let data = match write.remove("data") {
+                        Some(Tag::Compound(data)) => Some(data),
+                        _ => None,
+                    };
+                    region.set_block(StructureBlockEdit { pos, state, data });
+                }
+            }
+        }
+        result
+    }
 }
 
 impl Drop for PlacementBridge {
@@ -133,18 +161,40 @@ impl Drop for PlacementBridge {
 
 impl StructureTransformer for PlacementBridge {
     fn block(&mut self, region: &StructureRegion<'_>, pos: [i32; 3], state: u32) -> u32 {
+        self.block_with_data(region, pos, state, &mut None)
+    }
+
+    fn block_with_data(
+        &mut self,
+        region: &StructureRegion<'_>,
+        pos: [i32; 3],
+        state: u32,
+        data: &mut Option<Compound>,
+    ) -> u32 {
         if self.flags & 1 == 0 {
             return state;
         }
-        region.with_bridge(|| {
-            let bytes = pos
-                .into_iter()
-                .flat_map(i32::to_be_bytes)
-                .chain(state.to_be_bytes());
-            self.exchange(1, bytes)
-                .and_then(|reply| reply.parse().ok())
-                .unwrap_or(state)
-        })
+        let bytes = pos
+            .into_iter()
+            .flat_map(i32::to_be_bytes)
+            .chain(state.to_be_bytes());
+        let tag = data
+            .as_ref()
+            .and_then(|tag| nbt::write_network(&Tag::Compound(tag.clone())).ok());
+        let Some(reply) = region.with_bridge(|| self.exchange(1, bytes.chain(tag.into_iter().flatten()))) else {
+            return state;
+        };
+        let reply = Self::apply_edits(region, &reply);
+        let (raw, edit) = reply.split_once(' ').unwrap_or((reply, ""));
+        let Ok(raw) = raw.parse() else { return state };
+        if edit == "-" {
+            *data = None;
+        } else if let Some(bytes) = crate::commands::decode_hex_bounded(edit, 128 * 1024)
+            && let Ok(Tag::Compound(replacement)) = nbt::read_network(&bytes, nbt::Limits::default())
+        {
+            *data = Some(replacement);
+        }
+        raw
     }
 
     fn entity(&mut self, region: &StructureRegion<'_>, entity: &mut Compound) -> bool {
@@ -157,10 +207,11 @@ impl StructureTransformer for PlacementBridge {
         let Some(reply) = region.with_bridge(|| self.exchange(2, bytes)) else {
             return true;
         };
+        let reply = Self::apply_edits(region, &reply);
         if reply == "cancel" {
             return false;
         }
-        if let Some(bytes) = crate::commands::decode_hex_bounded(&reply, 256 * 1024)
+        if let Some(bytes) = crate::commands::decode_hex_bounded(reply, 256 * 1024)
             && let Ok(Tag::Compound(replacement)) =
                 nbt::read_network(&bytes, nbt::Limits::default())
         {
@@ -208,10 +259,11 @@ mod tests {
             start: ChunkPos::new(-3, 7),
             chunk,
             bounds,
+            command: false,
         })
         .unwrap();
         drop(bridge);
-        let mut expected = vec![0, 2];
+        let mut expected = vec![0, 2, 0];
         for value in [chunk.x, chunk.z].into_iter().chain(bounds) {
             expected.extend(value.to_be_bytes());
         }

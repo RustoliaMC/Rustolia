@@ -109,42 +109,44 @@ impl BastionStart<'_> {
                     .block_state(id)
                     .ok_or_else(|| invalid("missing bastion state"))?;
                 let output = process(rules, &state.name, pos, reference_y, id);
+                let mut data = shape.containers.get(&i).filter(|_| output == id)
+                    .map(|tag| tag.place(pos, rng));
                 let output = placement.as_mut().map_or(output, |scope| {
-                    let edit = scope.block(
+                    let edit = scope.block_with_data(
                         |p| blocks.get(&p).copied().unwrap_or_else(|| read(p)),
                         pos,
                         output,
+                        &mut data,
                     );
+                    for edit in scope.take_block_edits().into_iter().filter(|edit| inside(edit.pos)) {
+                        write(registry, &mut blocks, &mut containers, edit.pos, edit.state, edit.data);
+                    }
                     registry.block_state(edit).map_or(output, |_| edit)
                 });
-                blocks.insert(pos, output);
-                containers.remove(&pos);
-                if let Some(tag) = shape.containers.get(&i)
-                    && output == id
-                {
-                    containers.insert(
-                        pos,
-                        TemplateBlockEntity {
-                            pos,
-                            block: state.name.clone(),
-                            data: tag.place(pos, rng),
-                        },
-                    );
-                }
+                write(registry, &mut blocks, &mut containers, pos, output, data);
             }
             for entity in &shape.entities {
                 let block = piece.transform(entity.block);
                 if inside(block) {
                     let mut request = entity.spawn(block, piece.turn, [0; 3], piece.origin);
                     if placement.as_mut().is_none_or(|scope| {
-                        scope.entity(
+                        let allowed = scope.entity(
                             |p| blocks.get(&p).copied().unwrap_or_else(|| read(p)),
                             &mut request,
-                        )
+                        );
+                        for edit in scope.take_block_edits().into_iter().filter(|edit| inside(edit.pos)) {
+                            write(registry, &mut blocks, &mut containers, edit.pos, edit.state, edit.data);
+                        }
+                        allowed
                     }) {
                         pending_spawns.push(request);
                     }
                 }
+            }
+        }
+        if let Some(mut scope) = placement {
+            for edit in scope.replay_final_blocks().into_iter().filter(|edit| inside(edit.pos)) {
+                write(registry, &mut blocks, &mut containers, edit.pos, edit.state, edit.data);
             }
         }
         let mut block_entities: Vec<_> = containers.into_values().collect();
@@ -169,5 +171,23 @@ impl BastionStart<'_> {
             fluid_ticks: vec![],
             block_ticks: vec![],
         })
+    }
+}
+
+fn write(
+    registry: &RegistrySnapshot,
+    blocks: &mut BTreeMap<Pos, u32>,
+    containers: &mut BTreeMap<Pos, TemplateBlockEntity>,
+    pos: Pos,
+    state: u32,
+    data: Option<Compound>,
+) {
+    let Some(block) = registry.block_state(state) else { return };
+    blocks.insert(pos, state);
+    containers.remove(&pos);
+    if let Some(data) = data
+        && registry.block_metadata(state).is_some_and(|meta| meta.has_block_entity)
+    {
+        containers.insert(pos, TemplateBlockEntity { pos, block: block.name.clone(), data });
     }
 }

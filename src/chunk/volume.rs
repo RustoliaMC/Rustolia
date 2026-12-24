@@ -220,9 +220,10 @@ impl ChunkData {
                     return Err(ChunkError::InvalidField("structures"));
                 }
                 pending.extend(
-                    hut.spawn_requests
+                    hut.spawn_edits
                         .iter()
-                        .map(|s| Tag::Compound(s.request_nbt())),
+                        .cloned()
+                        .map(Tag::Compound),
                 );
             }
             Arc::make_mut(&mut result.fields)

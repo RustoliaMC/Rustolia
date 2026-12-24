@@ -58,8 +58,17 @@ impl Builder<'_> {
     }
 
     fn put(&mut self, p: Pos, id: u32, short: &str) {
+        self.put_with_data(p, id, short, None);
+    }
+
+    fn put_with_data(&mut self, p: Pos, id: u32, short: &str, mut data: Option<Compound>) {
         let id = if let Some(mut scope) = self.surface.placement.take() {
-            let transformed = scope.block(|pos| self.get(pos), p, id);
+            let transformed = scope.block_with_data(|pos| self.get(pos), p, id, &mut data);
+            for edit in scope.take_block_edits() {
+                if self.inside(edit.pos) {
+                    self.write(edit.pos, edit.state, edit.data);
+                }
+            }
             self.surface.placement = Some(scope);
             self.registry
                 .block_state(transformed)
@@ -67,8 +76,7 @@ impl Builder<'_> {
         } else {
             id
         };
-        self.surface.blocks.insert(p, id);
-        self.surface.entities.remove(&p);
+        self.write(p, id, data);
         if matches!(
             short,
             "torch" | "wall_torch" | "oak_fence" | "ladder" | "iron_bars"
@@ -77,6 +85,19 @@ impl Builder<'_> {
         }
         if matches!(short, "water" | "lava") {
             self.surface.fluids.push(SpringTick::immediate(p, id));
+        }
+    }
+
+    pub(super) fn write(&mut self, p: Pos, id: u32, data: Option<Compound>) {
+        let Some(state) = self.registry.block_state(id) else { return };
+        self.surface.blocks.insert(p, id);
+        self.surface.entities.remove(&p);
+        if let Some(data) = data
+            && self.registry.block_metadata(id).is_some_and(|meta| meta.has_block_entity)
+        {
+            self.surface.entities.insert(p, TemplateBlockEntity {
+                pos: p, block: state.name.clone(), data,
+            });
         }
     }
 
@@ -209,17 +230,6 @@ impl Builder<'_> {
         }
     }
 
-    fn entity(&mut self, pos: Pos, block: &str, data: Compound) {
-        self.surface.entities.insert(
-            pos,
-            TemplateBlockEntity {
-                pos,
-                block: block.to_owned(),
-                data,
-            },
-        );
-    }
-
     pub(super) fn chest(&mut self, at: Pos, table: &str) -> io::Result<()> {
         let pos @ [x, y, z] = self.piece.world(at);
         if !self.inside(pos)
@@ -239,13 +249,12 @@ impl Builder<'_> {
         let adjacent = treasure::HORIZONTAL.map(|[dx, _, dz]| self.get([x + dx, y, z + dz]));
         let facing = CARDINAL[treasure::chest_facing(self.registry, adjacent)];
         let id = self.id("chest", &[("facing", facing)], 2)?;
-        self.put(pos, id, "chest");
         let chest = GeneratedChest {
             pos,
             loot_table,
             loot_seed: self.rng.next_long(),
         };
-        self.entity(pos, "minecraft:chest", chest.to_nbt());
+        self.put_with_data(pos, id, "chest", Some(chest.to_nbt()));
         Ok(())
     }
 
@@ -254,15 +263,10 @@ impl Builder<'_> {
         if !self.inside(pos) {
             return Ok(());
         }
-        self.block(local, short)?;
-        if short == "spawner" {
-            self.entity(
-                pos,
-                "minecraft:spawner",
-                spawner_nbt(pos, "minecraft:silverfish"),
-            );
+        let data = if short == "spawner" {
+            spawner_nbt(pos, "minecraft:silverfish")
         } else {
-            let tag = [
+            [
                 ("id", Tag::String("minecraft:end_portal".into())),
                 ("x", Tag::Int(x)),
                 ("y", Tag::Int(y)),
@@ -270,9 +274,9 @@ impl Builder<'_> {
                 ("components", Tag::Compound(Compound::new())),
             ]
             .into_iter()
-            .collect();
-            self.entity(pos, "minecraft:end_portal", tag);
-        }
+            .collect()
+        };
+        self.put_with_data(pos, self.id(short, &[], self.piece.face)?, short, Some(data));
         Ok(())
     }
 }

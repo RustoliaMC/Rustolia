@@ -2902,6 +2902,75 @@ mod tests {
     }
 
     #[test]
+    fn client_selection_is_visible_to_both_entity_tasks_after_held_event() -> io::Result<()> {
+        use std::io::Cursor;
+        let dir = tempfile::tempdir()?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        let profile = Profile { id: [7; 16], name: "Selection".into(), properties: vec![] };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let entity = players.get(profile.id).unwrap();
+        let (send, observations) = mpsc::channel();
+        let read = |players: &roster::PlayerEntities, id| {
+            let before = players.details(id).unwrap().selected;
+            let (view, _) = players.plugin_inventory_snapshot(id).unwrap();
+            let hand = view.inventory[view.selected].clone().unwrap();
+            (before, hand, players.details(id).unwrap().selected)
+        };
+        let settings = PlaySettings {
+            player_details: true,
+            controls: Some(Arc::new({
+                let players = players.clone();
+                move |id, event| {
+                    let PlayerControl::HeldSlot { from, to } = event else {
+                        return ControlReply::default();
+                    };
+                    assert_eq!(read(&players, id).0, usize::from(from));
+                    let players = players.clone();
+                    let send = send.clone();
+                    let next = entity.clone();
+                    assert!(entity.execute(1, move |_| {
+                        assert!(players.owns_entity(id));
+                        send.send(read(&players, id)).unwrap();
+                        let players = players.clone();
+                        let send = send.clone();
+                        assert!(next.execute(1, move |_| send.send(read(&players, id)).unwrap(), None));
+                    }, None));
+                    ControlReply { cancelled: to == 2, ..Default::default() }
+                }
+            })),
+            ..Default::default()
+        };
+        let (view, _) = world.watch(CENTER)?;
+        let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player { waiting: false, ..Default::default() };
+        player.inventory[0] = Some(Item::new("stick", 1)?);
+        player.inventory[1] = Some(Item::new("diamond", 1)?);
+        session.publish(&player);
+
+        for (requested, accepted) in [(1, 1), (0, 0), (2, 0)] {
+            player.handle(Packet { id: 54, payload: vec![0, requested] }, &mut session).unwrap();
+            assert_eq!(player.selected, accepted);
+            // Hold the connection here, before its normal session.refresh.
+            // Both owner tasks must already see the accepted selection.
+            for _ in 0..2 {
+                assert_eq!(
+                    observations.recv_timeout(Duration::from_secs(5)).unwrap(),
+                    (accepted, player.inventory[accepted].clone().unwrap(), accepted),
+                );
+            }
+        }
+        drop(session);
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires the vanilla registry snapshot"]
     fn plugin_held_slot_echo_drop_preview_and_mode_use_committed_state() -> io::Result<()> {
         use std::io::Cursor;

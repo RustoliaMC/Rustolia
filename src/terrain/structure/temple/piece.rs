@@ -156,15 +156,11 @@ impl TempleStart {
                         continue;
                     }
                     progress.placed[slot] = true;
-                    containers.insert(
-                        key(pos),
-                        TempleContainer {
-                            pos,
-                            id,
-                            loot_table,
-                            loot_seed: random.next_long(),
-                        },
-                    );
+                    let record = TempleContainer { pos, id, loot_table, loot_seed: random.next_long() };
+                    if level.set_record(pos, state, Some(record.to_nbt())) {
+                        containers.insert(key(pos), record);
+                    }
+                    continue;
                 }
                 _ => {
                     containers.remove(&key(pos));
@@ -198,16 +194,15 @@ impl TempleStart {
                 return;
             }
             if suspicious {
-                level.set(p, catalog.palette.suspicious);
-                containers.insert(
-                    key(p),
-                    TempleContainer {
-                        pos: p,
-                        id: "minecraft:brushable_block",
-                        loot_table: "minecraft:archaeology/desert_pyramid",
-                        loot_seed: packed(p),
-                    },
-                );
+                let record = TempleContainer {
+                    pos: p,
+                    id: "minecraft:brushable_block",
+                    loot_table: "minecraft:archaeology/desert_pyramid",
+                    loot_seed: packed(p),
+                };
+                if level.set_record(p, catalog.palette.suspicious, Some(record.to_nbt())) {
+                    containers.insert(key(p), record);
+                }
             } else {
                 level.set(p, catalog.palette.sand);
                 containers.remove(&key(p));

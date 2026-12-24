@@ -1693,12 +1693,14 @@ final class PaperExtraEvents {
             if (!listening(AsyncStructureGenerateEvent.getHandlerList())) return "allow";
             var level = host.worlds.level(Byte.toUnsignedInt(input.get()));
             if (level == null) return "allow";
+            boolean command = input.get() != 0;
             int chunkX = input.getInt(), chunkZ = input.getInt();
             var bounds = new BoundingBox(input.getInt(), input.getInt(), input.getInt(),
                 input.getInt(), input.getInt(), input.getInt());
             var name = java.nio.charset.StandardCharsets.US_ASCII.decode(input).toString();
             var event = asyncStructureGenerate(host.manager, level.world, true,
-                AsyncStructureGenerateEvent.Cause.WORLD_GENERATION, StructureEvents.structure(name),
+                command ? AsyncStructureGenerateEvent.Cause.COMMAND : AsyncStructureGenerateEvent.Cause.WORLD_GENERATION,
+                StructureEvents.structure(name),
                 bounds, chunkX, chunkZ);
             if (event == null) return "allow";
             var placement = new StructureWrite(host, event);
@@ -1718,12 +1720,14 @@ final class PaperExtraEvents {
         if (placement == null || placement.host != host) return "allow";
         placement.active = Thread.currentThread();
         try {
-            return switch (op) {
-                case 1 -> placement.block(input.getInt(), input.getInt(), input.getInt(), input.getInt());
+            String reply = switch (op) {
+                case 1 -> placement.block(input);
                 case 2 -> placement.entity(input);
                 default -> "allow";
             };
+            return placement.withEdits(reply);
         } finally {
+            placement.writes.clear();
             placement.active = null;
         }
     }
@@ -1735,6 +1739,7 @@ final class PaperExtraEvents {
         private final List<org.bukkit.util.BlockTransformer> blocks;
         private final List<org.bukkit.util.EntityTransformer> entities;
         private final org.bukkit.generator.LimitedRegion region;
+        private final java.util.Map<net.minecraft.core.BlockPos, BlockState> writes = new java.util.LinkedHashMap<>();
         private volatile Thread active;
         private volatile boolean closed;
 
@@ -1742,10 +1747,11 @@ final class PaperExtraEvents {
             this.host = host;
             world = event.getWorld();
             var bounds = event.getBoundingBox();
+            boolean command = event.getCause() == AsyncStructureGenerateEvent.Cause.COMMAND;
             minX = (event.getChunkX() << 4) - 16;
-            minY = (int) bounds.getMinY() - 1;
+            minY = (int) bounds.getMinY() - (command ? 0 : 1);
             minZ = (event.getChunkZ() << 4) - 16;
-            maxY = (int) bounds.getMaxY();
+            maxY = (int) bounds.getMaxY() - (command ? 1 : 0);
             blocks = List.copyOf(event.getBlockTransformers().values());
             entities = List.copyOf(event.getEntityTransformers().values());
             region = (org.bukkit.generator.LimitedRegion) java.lang.reflect.Proxy.newProxyInstance(
@@ -1759,14 +1765,28 @@ final class PaperExtraEvents {
 
         private net.minecraft.world.level.block.state.BlockState read(int x, int y, int z) throws Throwable {
             if (!contains(x, y, z)) throw new IllegalArgumentException("Block outside structure region");
+            var edit = writes.get(new net.minecraft.core.BlockPos(x, y, z));
+            if (edit != null) return nativeState(edit);
             int state = host.structureBlock(x - minX, y - minY, z - minZ);
             if (state < 0) throw new IllegalStateException("Structure region is unavailable");
             return net.minecraft.world.level.block.Block.stateById(state);
         }
 
+        private static net.minecraft.world.level.block.state.BlockState nativeState(BlockState state) {
+            return ((org.bukkit.craftbukkit.block.data.CraftBlockData) state.getBlockData()).getState();
+        }
+
         private BlockState state(int x, int y, int z, net.minecraft.world.level.block.state.BlockState data) {
+            return state(x, y, z, data, null);
+        }
+
+        private BlockState state(int x, int y, int z, net.minecraft.world.level.block.state.BlockState data,
+                net.minecraft.nbt.CompoundTag tag) {
+            var pos = new net.minecraft.core.BlockPos(x, y, z);
+            var registry = org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry();
+            var tile = tag == null ? null : net.minecraft.world.level.block.entity.BlockEntity.loadStatic(pos, data, tag, registry);
             return org.bukkit.craftbukkit.block.CraftBlockStates.getBlockState(world,
-                new net.minecraft.core.BlockPos(x, y, z), data, null);
+                pos, data, tile);
         }
 
         private Object regionMethod(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
@@ -1777,7 +1797,23 @@ final class PaperExtraEvents {
             switch (name) {
                 case "getBuffer": return 16;
                 case "getWorld": return world;
+                case "getCenterChunkX": return (minX + 16) >> 4;
+                case "getCenterChunkZ": return (minZ + 16) >> 4;
                 case "getEntities", "getLivingEntities", "getTileEntities": return List.of();
+                case "setBlockData", "setType", "setBlockState": {
+                    if (method.isDefault()) return java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
+                    int x = (int) args[0], y = (int) args[1], z = (int) args[2];
+                    if (!contains(x, y, z)) throw new IllegalArgumentException("Block outside structure region");
+                    BlockState edit;
+                    if (args[3] instanceof BlockState snapshot) {
+                        edit = snapshot.copy(new Location(world, x, y, z));
+                    } else {
+                        var data = args[3] instanceof org.bukkit.Material material ? material.createBlockData() : args[3];
+                        edit = state(x, y, z, ((org.bukkit.craftbukkit.block.data.CraftBlockData) data).getState());
+                    }
+                    writes.put(new net.minecraft.core.BlockPos(x, y, z), edit);
+                    return null;
+                }
                 case "getHighestBlockYAt": {
                     int x = args[0] instanceof Location loc ? loc.getBlockX() : (int) args[0];
                     int z = args[0] instanceof Location loc ? loc.getBlockZ() : (int) args[1];
@@ -1795,6 +1831,10 @@ final class PaperExtraEvents {
                         x = loc.getBlockX();
                         y = loc.getBlockY();
                         z = loc.getBlockZ();
+                    } else if (args[0] instanceof org.bukkit.util.Vector vector) {
+                        x = vector.getBlockX();
+                        y = vector.getBlockY();
+                        z = vector.getBlockZ();
                     } else {
                         x = (int) args[0];
                         y = (int) args[1];
@@ -1805,16 +1845,23 @@ final class PaperExtraEvents {
                     return switch (name) {
                         case "getBlockData" -> data.asBlockData();
                         case "getType" -> data.asBlockData().getMaterial();
-                        default -> state(x, y, z, data);
+                        default -> {
+                            var edit = writes.get(new net.minecraft.core.BlockPos(x, y, z));
+                            yield edit == null ? state(x, y, z, data) : edit.copy();
+                        }
                     };
                 }
-                default: throw new UnsupportedOperationException(name + " in a structure transformer");
+                default:
+                    if (method.isDefault()) return java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
+                    throw new UnsupportedOperationException(name + " in a structure transformer");
             }
         }
 
-        String block(int x, int y, int z, int raw) throws Throwable {
+        String block(ByteBuffer input) throws Throwable {
+            int x = input.getInt(), y = input.getInt(), z = input.getInt(), raw = input.getInt();
             var proposed = net.minecraft.world.level.block.Block.stateById(raw);
-            var original = state(x, y, z, proposed);
+            var tag = input.hasRemaining() ? readTag(input) : null;
+            var original = state(x, y, z, proposed, tag);
             var previous = state(x, y, z, read(x, y, z));
             BlockState current = original.copy();
             for (var transformer : blocks) {
@@ -1831,16 +1878,73 @@ final class PaperExtraEvents {
                 };
                 current = java.util.Objects.requireNonNull(transformer.transform(region, x, y, z, current, snapshots));
             }
-            var result = ((org.bukkit.craftbukkit.block.data.CraftBlockData) current.getBlockData()).getState();
-            return Integer.toString(net.minecraft.world.level.block.Block.getId(result));
+            var result = nativeState(current);
+            var reply = Integer.toString(net.minecraft.world.level.block.Block.getId(result));
+            if (!result.hasBlockEntity()) return tag == null ? reply : reply + " -";
+            if (current instanceof org.bukkit.craftbukkit.block.CraftBlockEntityState<?> tile) {
+                var edited = tile.getSnapshotNBT();
+                if (original instanceof org.bukkit.craftbukkit.block.CraftBlockEntityState<?> before
+                    && result.is(proposed.getBlock())) {
+                    var saved = before.getSnapshotNBT();
+                    if (saved.equals(edited) && tag != null) return reply;
+                    if (tag != null) edited = mergeTag(tag, saved, edited);
+                }
+                var encoded = encodeTag(edited, STRUCTURE_ENTITY_LIMIT / 2);
+                if (encoded != null) return reply + " " + encoded;
+            }
+            return reply;
+        }
+
+        private static net.minecraft.nbt.CompoundTag readTag(ByteBuffer input) throws java.io.IOException {
+            var bytes = new byte[input.remaining()];
+            input.get(bytes);
+            return (net.minecraft.nbt.CompoundTag) net.minecraft.nbt.NbtIo.readAnyTag(
+                new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes)),
+                net.minecraft.nbt.NbtAccounter.create(STRUCTURE_ENTITY_LIMIT));
+        }
+
+        private static String encodeTag(net.minecraft.nbt.CompoundTag tag, int limit) throws java.io.IOException {
+            var output = new java.io.ByteArrayOutputStream();
+            net.minecraft.nbt.NbtIo.writeAnyTag(tag, new java.io.DataOutputStream(output));
+            return output.size() < limit ? java.util.HexFormat.of().formatHex(output.toByteArray()) : null;
+        }
+
+        private String withEdits(String reply) throws java.io.IOException {
+            if (writes.isEmpty()) return reply;
+            var edits = new net.minecraft.nbt.ListTag();
+            for (var entry : writes.entrySet()) {
+                var pos = entry.getKey();
+                var edit = entry.getValue();
+                var state = nativeState(edit);
+                var record = new net.minecraft.nbt.CompoundTag();
+                record.putIntArray("pos", new int[]{pos.getX(), pos.getY(), pos.getZ()});
+                record.putInt("state", net.minecraft.world.level.block.Block.getId(state));
+                if (state.hasBlockEntity() && edit instanceof org.bukkit.craftbukkit.block.CraftBlockEntityState<?> tile) {
+                    record.put("data", tile.getSnapshotNBT());
+                }
+                edits.add(record);
+            }
+            var result = new net.minecraft.nbt.CompoundTag();
+            result.put("blocks", edits);
+            var encoded = encodeTag(result, Math.min(128 * 1024, (2 * STRUCTURE_ENTITY_LIMIT - reply.length() - 1) / 2));
+            if (encoded == null) throw new IllegalStateException("Structure region edits exceed the bridge limit");
+            return reply + "|" + encoded;
+        }
+
+        private static net.minecraft.nbt.CompoundTag mergeTag(net.minecraft.nbt.CompoundTag tag,
+                net.minecraft.nbt.CompoundTag before, net.minecraft.nbt.CompoundTag edited) {
+            var result = tag.copy();
+            for (var key : edited.keySet()) {
+                if (!java.util.Objects.equals(edited.get(key), before.get(key))) result.put(key, edited.get(key));
+            }
+            for (var key : before.keySet()) {
+                if (!edited.contains(key)) result.remove(key);
+            }
+            return result;
         }
 
         String entity(ByteBuffer input) throws java.io.IOException {
-            var bytes = new byte[input.remaining()];
-            input.get(bytes);
-            var nbt = (net.minecraft.nbt.CompoundTag) net.minecraft.nbt.NbtIo.readAnyTag(
-                new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes)),
-                net.minecraft.nbt.NbtAccounter.create(STRUCTURE_ENTITY_LIMIT));
+            var nbt = readTag(input);
             var tag = nbt.getCompound("entity").orElse(nbt);
             boolean simple = !tag.contains("Pos");
             if (simple) {
@@ -1866,18 +1970,20 @@ final class PaperExtraEvents {
                 allowed = transformer.transform(region, x, y, z, bukkit, allowed);
             }
             if (!allowed) return "cancel";
-            if (simple) return "allow";
             var edited = saveEntity(entity);
             if (edited.equals(before)) return "allow";
-            for (var key : edited.keySet()) {
-                if (!java.util.Objects.equals(edited.get(key), before.get(key))) tag.put(key, edited.get(key));
+            if (simple) {
+                nbt.put("rustolia:transform", mergeTag(new net.minecraft.nbt.CompoundTag(), before, edited));
+            } else {
+                var merged = mergeTag(tag, before, edited);
+                if (nbt.contains("entity")) {
+                    nbt.put("entity", merged);
+                } else {
+                    nbt = merged;
+                }
             }
-            for (var key : before.keySet()) {
-                if (!edited.contains(key)) tag.remove(key);
-            }
-            var output = new java.io.ByteArrayOutputStream();
-            net.minecraft.nbt.NbtIo.writeAnyTag(nbt, new java.io.DataOutputStream(output));
-            return output.size() <= STRUCTURE_ENTITY_LIMIT - 1 ? java.util.HexFormat.of().formatHex(output.toByteArray()) : "allow";
+            var encoded = encodeTag(nbt, STRUCTURE_ENTITY_LIMIT);
+            return encoded == null ? "allow" : encoded;
         }
 
         private static net.minecraft.nbt.CompoundTag saveEntity(net.minecraft.world.entity.Entity entity) {

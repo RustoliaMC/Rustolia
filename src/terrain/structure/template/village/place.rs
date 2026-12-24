@@ -304,22 +304,12 @@ impl VillageStart<'_> {
                         }
                         id = next;
                     }
-                    let placed = grid.village_block(pos, id);
-                    blocks.insert(pos, placed);
-                    containers.remove(&pos);
-                    if let Some(&loot) = trail.as_ref().and_then(|(_, loot)| loot.get(&i)) {
-                        let brushable = trail::brushable(pos, loot);
-                        if registry.block_state(placed).is_some_and(|s| s.name == brushable.block) {
-                            containers.insert(pos, brushable);
-                        }
-                    } else if let Some(entity) = shape.containers.get(&i) {
-                        let block = registry.block_state(id).unwrap().name.clone();
-                        if !registry
-                            .block_metadata(id)
-                            .is_some_and(|meta| meta.has_block_entity)
-                        {
-                            continue;
-                        }
+                    let mut data = if let Some(&loot) = trail.as_ref().and_then(|(_, loot)| loot.get(&i)) {
+                        Some(trail::brushable(pos, loot).data)
+                    } else if let Some(entity) = shape.containers.get(&i)
+                        && registry.block_metadata(id).is_some_and(|meta| meta.has_block_entity)
+                    {
+                        let block = &registry.block_state(id).unwrap().name;
                         let mut data = entity.clone();
                         for (axis, n) in ["x", "y", "z"].into_iter().zip(pos) {
                             data.insert(axis, Tag::Int(n));
@@ -341,9 +331,18 @@ impl VillageStart<'_> {
                                 }
                             }
                         }
-                        if registry.block_state(placed).is_some_and(|s| s.name == block) {
-                            containers.insert(pos, TemplateBlockEntity { pos, block, data });
-                        }
+                        Some(data)
+                    } else {
+                        None
+                    };
+                    let placed = grid.village_block_with_data(pos, id, &mut data);
+                    blocks.insert(pos, placed);
+                    containers.remove(&pos);
+                    if let Some(data) = data
+                        && registry.block_metadata(placed).is_some_and(|meta| meta.has_block_entity)
+                    {
+                        let block = registry.block_state(placed).unwrap().name.clone();
+                        containers.insert(pos, TemplateBlockEntity { pos, block, data });
                     }
                 }
                 if self.direct || self.catalog.family != Family::Trial {

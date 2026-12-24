@@ -42,6 +42,7 @@ impl Generator {
                 terrain,
                 features,
                 &self.climate,
+                self.structure_placement_events.get(),
             );
         }
         if !matches!(request.kind, PlaceKind::Structure) {
@@ -109,6 +110,7 @@ impl Generator {
             terrain,
             features,
             &self.climate,
+            self.structure_placement_events.get(),
         )
     }
 }

@@ -31,6 +31,7 @@ pub struct GeneratedSwampHut {
     pub ground: i32,
     pub post_processing: Vec<[i32; 3]>,
     pub spawn_requests: Vec<StructureSpawn>,
+    pub(crate) spawn_edits: Vec<Compound>,
 }
 
 /// A persistent structure mob request. The block coordinate is the floor
@@ -265,11 +266,14 @@ impl SwampHutStart {
         }
         let block = pos([2, 2, 5]);
         let mut spawn_requests = vec![];
+        let mut spawn_edits = vec![];
         if (-63..=319).contains(&block[1]) {
             for id in ["minecraft:witch", "minecraft:cat"] {
                 let spawn = StructureSpawn { id, block };
-                if level.spawn(&mut spawn.request_nbt()) {
+                let mut request = spawn.request_nbt();
+                if level.spawn(&mut request) {
                     spawn_requests.push(spawn);
+                    spawn_edits.push(request);
                 }
             }
         }
@@ -278,6 +282,7 @@ impl SwampHutStart {
             ground,
             post_processing,
             spawn_requests,
+            spawn_edits,
         })
     }
 

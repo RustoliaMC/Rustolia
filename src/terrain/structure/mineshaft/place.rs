@@ -196,6 +196,18 @@ impl Replay<'_> {
                     }
                 }
             }
+            if let Some(mut scope) = scope {
+                for edit in scope.replay_final_blocks() {
+                    if registry.block_state(edit.state).is_none() {
+                        continue;
+                    }
+                    level.write(edit.pos, edit.state, false);
+                    let [x, _, z] = edit.pos;
+                    if ChunkPos::new(x >> 4, z >> 4) == chunk {
+                        writes.record(registry, edit.pos, edit.state, edit.data);
+                    }
+                }
+            }
             if let Some(slices) = out.as_deref_mut() {
                 slices.push(TemplateSlice {
                     source: start.source,
@@ -220,6 +232,19 @@ struct Writes {
     blocks: BTreeMap<Pos, u32>,
     entities: BTreeMap<Pos, TemplateBlockEntity>,
     carts: Vec<Compound>,
+}
+
+impl Writes {
+    fn record(&mut self, registry: &RegistrySnapshot, pos: Pos, state: u32, data: Option<Compound>) {
+        self.blocks.insert(pos, state);
+        self.entities.remove(&pos);
+        if let Some(data) = data
+            && registry.block_metadata(state).is_some_and(|meta| meta.has_block_entity)
+        {
+            let block = registry.block_state(state).unwrap().name.clone();
+            self.entities.insert(pos, TemplateBlockEntity { pos, block, data });
+        }
+    }
 }
 
 struct Builder<'a, L> {
@@ -297,20 +322,46 @@ impl<L: Level> Builder<'_, L> {
         false
     }
     fn write(&mut self, p: Pos, id: u32, post: bool) -> u32 {
-        let state = self.scope.as_mut().map_or(id, |scope| {
-            let transformed = scope.block(|pos| self.level.read(pos), p, id);
+        self.write_with_data(p, id, post, None)
+    }
+
+    fn write_with_data(&mut self, p: Pos, id: u32, post: bool, mut data: Option<Compound>) -> u32 {
+        let state = if let Some(mut scope) = self.scope.take() {
+            let transformed = scope.block_with_data(|pos| self.level.read(pos), p, id, &mut data);
+            for edit in scope.take_block_edits() {
+                self.write_raw(edit.pos, edit.state, false, edit.data);
+            }
+            self.scope = Some(scope);
             self.registry.block_state(transformed).map_or(id, |_| transformed)
-        });
-        self.level.write(p, state, post);
-        self.writes.blocks.insert(p, state);
-        self.writes.entities.remove(&p);
+        } else {
+            id
+        };
+        self.write_raw(p, state, post, data);
         state
     }
 
+    fn write_raw(&mut self, p: Pos, state: u32, post: bool, data: Option<Compound>) {
+        if self.registry.block_state(state).is_none() {
+            return;
+        }
+        self.level.write(p, state, post);
+        if self.inside(p) {
+            self.writes.record(self.registry, p, state, data);
+        }
+    }
+
     fn spawn(&mut self, mut entity: Compound) {
-        if self.scope.as_mut().is_none_or(|scope| {
-            scope.entity(|pos| self.level.read(pos), &mut entity)
-        }) {
+        let allowed = if let Some(mut scope) = self.scope.take() {
+            let allowed = scope.entity(|pos| self.level.read(pos), &mut entity);
+            for edit in scope.take_block_edits() {
+                self.write_raw(edit.pos, edit.state, false, edit.data);
+            }
+            self.scope = Some(scope);
+            allowed
+        } else {
+            true
+        };
+        if allowed {
             self.writes.carts.push(entity);
         }
     }

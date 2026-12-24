@@ -16,7 +16,47 @@ fn invalid_hut() -> io::Error {
     )
 }
 
+fn matches_legacy_spawn(request: &Compound, spawn: &StructureSpawn) -> bool {
+    let mut original = request.clone();
+    if let Some(edit) = original.remove("rustolia:transform")
+        && !matches!(edit, Tag::Compound(_))
+    {
+        return false;
+    }
+    original == spawn.request_nbt()
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_structure_markers_accept_data_edits_without_loosening_the_anchor() {
+    let spawn = StructureSpawn { id: "minecraft:witch", block: [2, 64, 5] };
+    let mut request = spawn.request_nbt();
+    let mut edited = Compound::new();
+    edited.insert("CustomName", Tag::String("Marsh keeper".into()));
+    request.insert("rustolia:transform", Tag::Compound(edited));
+    assert!(matches_legacy_spawn(&request, &spawn));
+    request.insert("block", Tag::IntArray(vec![18, 64, 5]));
+    assert!(!matches_legacy_spawn(&request, &spawn));
+    request.insert("block", Tag::IntArray(spawn.block.to_vec()));
+    request.insert("rustolia:transform", Tag::Int(1));
+    assert!(!matches_legacy_spawn(&request, &spawn));
+}
+
 impl ChunkData {
+    pub(crate) fn legacy_spawn_edit(&self, id: &str, block: [i32; 3]) -> Option<&Compound> {
+        let Tag::List(entries) = self.fields.get(PENDING)? else { return None };
+        entries.iter().find_map(|entry| {
+            let Tag::Compound(request) = entry else { return None };
+            if matches!(request.get("id"), Some(Tag::String(name)) if *name == id)
+                && matches!(request.get("block"), Some(Tag::IntArray(pos)) if pos.as_slice() == block)
+                && let Some(Tag::Compound(edit)) = request.get("rustolia:transform")
+            {
+                return Some(edit);
+            }
+            None
+        })
+    }
+
     // Cache the applicable override geometry at generation, so owner
     // threads never load a distant structure start to choose a spawn.
     pub(super) fn set_spawn_bounds(
@@ -281,7 +321,7 @@ impl ChunkData {
                 return Err(bad());
             };
             let [x, y, z] = <[i32; 3]>::try_from(pos.as_slice()).map_err(|_| bad())?;
-            if request.len() != 2
+            if !matches_legacy_spawn(request, &StructureSpawn { id: ID, block: [x, y, z] })
                 || self.pos != ChunkPos::new(x >> 4, z >> 4)
                 || !(0..256).contains(&y)
             {
@@ -339,7 +379,7 @@ impl ChunkData {
                 || !(-64..320).contains(&y)
                 || result.len() >= 128
                 || result.contains(&entry)
-                || (StructureSpawn { id, block }).request_nbt() != *data
+                || !matches_legacy_spawn(data, &StructureSpawn { id, block })
             {
                 return Err(bad());
             }
@@ -376,7 +416,7 @@ impl ChunkData {
                 || !(-64..320).contains(&y)
                 || result.len() >= 3
                 || result.contains(&entry)
-                || (StructureSpawn { id: ID, block }).request_nbt() != *data
+                || !matches_legacy_spawn(data, &StructureSpawn { id: ID, block })
             {
                 return Err(bad());
             }
@@ -420,7 +460,7 @@ impl ChunkData {
                 expected
                     .find_map(|id| {
                         let spawn = StructureSpawn { id, block };
-                        (request == &spawn.request_nbt()).then(|| (id, spawn.position()))
+                        matches_legacy_spawn(request, &spawn).then(|| (id, spawn.position()))
                     })
                     .ok_or_else(invalid_hut)
             })

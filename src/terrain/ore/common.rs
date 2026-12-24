@@ -335,16 +335,56 @@ impl Grid<'_, '_> {
     }
 
     pub(super) fn write_block(&mut self, pos: [i32; 3], id: u32) -> u32 {
-        let Some((chunk, cell)) = self.index(pos) else {
+        self.write_structure_block(pos, id, &mut None)
+    }
+
+    pub(super) fn write_structure_block(
+        &mut self,
+        pos: [i32; 3],
+        id: u32,
+        data: &mut Option<crate::nbt::Compound>,
+    ) -> u32 {
+        if self.index(pos).is_none() {
             return id;
-        };
+        }
         let id = if let Some(mut scope) = self.structure_placement.take() {
-            let transformed = scope.block(|pos| self.state_id(pos), pos, id);
+            let transformed = scope.block_with_data(|pos| self.state_id(pos), pos, id, data);
+            self.apply_structure_edits(scope.take_block_edits());
             self.structure_placement = Some(scope);
             if (transformed as usize) < self.decorator.states.len() { transformed } else { id }
         } else {
             id
         };
+        self.write_state(pos, id)
+    }
+
+    pub(super) fn apply_structure_edits(
+        &mut self,
+        edits: Vec<crate::terrain::structure::StructureBlockEdit>,
+    ) {
+        for mut edit in edits {
+            let Some((chunk, cell)) = self.index(edit.pos) else { continue };
+            if self.decorator.states.get(edit.state as usize).is_none() {
+                continue;
+            }
+            self.write_state(edit.pos, edit.state);
+            self.chunks[chunk].clear_update(cell);
+            self.room_entities.retain(|entry| entry.pos != edit.pos);
+            if let Some(mut data) = edit.data.take()
+                && let Some(block) = self.registry.and_then(|registry| registry.block_state(edit.state))
+            {
+                for (key, value) in ["x", "y", "z"].into_iter().zip(edit.pos) {
+                    data.insert(key, crate::nbt::Tag::Int(value));
+                }
+                self.room_entities.push(crate::terrain::structure::TemplateBlockEntity {
+                    pos: edit.pos, block: block.name.clone(), data,
+                });
+            }
+        }
+    }
+
+    fn write_state(&mut self, pos: [i32; 3], id: u32) -> u32 {
+        let Some((chunk, cell)) = self.index(pos) else { return id };
         let old = self.chunks[chunk].write_state(cell, id);
         if let Some(writes) = &mut self.village_writes {
             self.chunks[chunk].clear_update(cell);

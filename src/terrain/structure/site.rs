@@ -75,6 +75,15 @@ pub(super) struct Level<'a> {
     pub(super) placement: Option<SurfacePlacement<'a>>,
 }
 
+impl Drop for Level<'_> {
+    fn drop(&mut self) {
+        if let Some(mut placement) = self.placement.take() {
+            let edits = placement.scope.replay_final_blocks();
+            self.apply_edits(&placement, edits);
+        }
+    }
+}
+
 impl<'a> Level<'a> {
     pub(super) fn new(
         cells: &'a mut SurfaceChunk,
@@ -110,19 +119,58 @@ impl<'a> Level<'a> {
     }
 
     pub(super) fn set(&mut self, pos: [i32; 3], state: u32) {
+        self.set_record(pos, state, None);
+    }
+
+    /// Reports whether the caller's original specialized record still applies.
+    pub(super) fn set_record(&mut self, pos: [i32; 3], state: u32, original: Option<Compound>) -> bool {
+        let mut intact = true;
         if let Some(i) = Self::index(pos) {
             let state = if let Some(mut placement) = self.placement.take() {
                 let read = self.placement_reader(&placement);
-                let transformed = placement.scope.block(read, pos, state);
+                let mut data = original.clone();
+                let transformed = placement.scope.block_with_data(read, pos, state, &mut data);
+                self.apply_structure_edits(&mut placement);
+                placement.edits.borrow_mut().retain(|edit| edit.pos != pos);
+                let transformed = self.registry.block_state(transformed).map_or(state, |_| transformed);
+                intact = original == data
+                    && self.registry.block_state(state).unwrap().name
+                        == self.registry.block_state(transformed).unwrap().name;
+                if !intact && data.is_some()
+                    && self.registry.block_metadata(transformed).is_some_and(|meta| meta.has_block_entity)
+                {
+                    placement.edits.borrow_mut().push(StructureBlockEdit { pos, state: transformed, data });
+                }
                 self.placement = Some(placement);
-                self.registry
-                    .block_state(transformed)
-                    .map_or(state, |_| transformed)
+                transformed
             } else {
                 state
             };
             self.cells.states[i] = state;
             self.cells.updates[i] = false;
+        }
+        intact
+    }
+
+    fn apply_structure_edits(&mut self, placement: &mut SurfacePlacement<'a>) {
+        let edits = placement.scope.take_block_edits();
+        self.apply_edits(placement, edits);
+    }
+
+    fn apply_edits(&mut self, placement: &SurfacePlacement<'a>, edits: Vec<StructureBlockEdit>) {
+        let center = placement.scope.placement.chunk;
+        for edit in edits {
+            if self.registry.block_state(edit.state).is_none() {
+                continue;
+            }
+            let [x, _, z] = edit.pos;
+            if ChunkPos::new(x >> 4, z >> 4) == center
+                && let Some(i) = Self::index(edit.pos)
+            {
+                self.cells.states[i] = edit.state;
+                self.cells.updates[i] = false;
+            }
+            placement.edits.borrow_mut().push(edit);
         }
     }
 
@@ -132,11 +180,13 @@ impl<'a> Level<'a> {
     ) -> impl Fn([i32; 3]) -> u32 + use<'_, 'a> {
         let chunk = placement.scope.placement.chunk;
         let neighbor = placement.neighbor;
+        let edits = placement.edits;
         move |pos @ [x, _, z]| {
             if ChunkPos::new(x >> 4, z >> 4) == chunk {
                 self.get(pos)
             } else {
-                neighbor(pos)
+                edits.borrow().iter().rev().find(|edit| edit.pos == pos)
+                    .map_or_else(|| neighbor(pos), |edit| edit.state)
             }
         }
     }
@@ -148,6 +198,7 @@ impl<'a> Level<'a> {
         let allowed = placement
             .scope
             .entity(self.placement_reader(&placement), entity);
+        self.apply_structure_edits(&mut placement);
         self.placement = Some(placement);
         allowed
     }

@@ -30,8 +30,16 @@ impl Patch<'_> {
         Ok(id)
     }
     fn set(&mut self, pos: Pos, id: u32) {
+        self.set_with_data(pos, id, None);
+    }
+    fn set_with_data(&mut self, pos: Pos, id: u32, mut data: Option<Compound>) {
         let id = if let Some(mut scope) = self.placement.take() {
-            let transformed = scope.block(|p| self.get(p).unwrap_or(0), pos, id);
+            let transformed = scope.block_with_data(|p| self.get(p).unwrap_or(0), pos, id, &mut data);
+            for edit in scope.take_block_edits() {
+                if self.inside(edit.pos) {
+                    self.write(edit.pos, edit.state, edit.data);
+                }
+            }
             self.placement = Some(scope);
             self.registry
                 .block_state(transformed)
@@ -39,8 +47,17 @@ impl Patch<'_> {
         } else {
             id
         };
+        self.write(pos, id, data);
+    }
+    fn write(&mut self, pos: Pos, id: u32, data: Option<Compound>) {
+        let Some(state) = self.registry.block_state(id) else { return };
         self.blocks.insert(pos, id);
         self.entities.remove(&pos);
+        if let Some(data) = data
+            && self.registry.block_metadata(id).is_some_and(|meta| meta.has_block_entity)
+        {
+            self.entities.insert(pos, TemplateBlockEntity { pos, block: state.name.clone(), data });
+        }
     }
     fn column(&mut self, mut pos: Pos, bricks: u32) -> io::Result<()> {
         while pos[1] > 1 {
@@ -64,18 +81,6 @@ impl Patch<'_> {
         Ok(())
     }
 
-    fn container(&mut self, pos: Pos, id: u32, block: &str, data: Compound) {
-        self.set(pos, id);
-        self.entities.insert(
-            pos,
-            TemplateBlockEntity {
-                pos,
-                block: block.to_owned(),
-                data,
-            },
-        );
-    }
-
     fn chest(&mut self, pos: Pos, catalog: &FortressCatalog, rng: &mut Draws) -> io::Result<()> {
         let [x, y, z] = pos;
         if !self.inside(pos)
@@ -93,7 +98,7 @@ impl Patch<'_> {
             loot_table: "minecraft:chests/nether_bridge",
             loot_seed: rng.next_long(),
         };
-        self.container(pos, id, "minecraft:chest", chest.to_nbt());
+        self.set_with_data(pos, id, Some(chest.to_nbt()));
         Ok(())
     }
 
@@ -166,11 +171,10 @@ impl Patch<'_> {
         } else if piece.kind == Kind::Throne {
             let pos = piece.world([3, 5, 5]);
             if self.inside(pos) {
-                self.container(
+                self.set_with_data(
                     pos,
                     catalog.spawner,
-                    "minecraft:spawner",
-                    spawner_nbt(pos, "minecraft:blaze"),
+                    Some(spawner_nbt(pos, "minecraft:blaze")),
                 );
             }
         }
@@ -237,6 +241,13 @@ impl FortressStart<'_> {
             let [x, _, z, u, _, v] = piece.bb;
             if (x >> 4..=u >> 4).contains(&chunk.x) && (z >> 4..=v >> 4).contains(&chunk.z) {
                 patch.place(piece, self.catalog, rng)?;
+            }
+        }
+        if let Some(mut scope) = patch.placement.take() {
+            for edit in scope.replay_final_blocks() {
+                if patch.inside(edit.pos) {
+                    patch.write(edit.pos, edit.state, edit.data);
+                }
             }
         }
         let mut block_entities: Vec<_> = patch.entities.into_values().collect();

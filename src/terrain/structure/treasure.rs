@@ -158,16 +158,18 @@ impl BuriedTreasureStart {
             result.pos = pos;
             if let Some(states) = chest {
                 let facing = level.facing(pos);
-                level.set(pos, states[facing]);
                 let mut random = WorldgenRandom::new(XoroshiroRandomSource::new(0));
                 let base =
                     random.set_decoration_seed(self.seed, self.source.x << 4, self.source.z << 4);
                 random.set_feature_seed(base, self.index, self.step);
-                result.chest = Some(GeneratedChest {
+                let record = GeneratedChest {
                     pos,
                     loot_table: "minecraft:chests/buried_treasure",
                     loot_seed: random.next_long(),
-                });
+                };
+                if level.set_record(pos, states[facing], Some(record.to_nbt())) {
+                    result.chest = Some(record);
+                }
             }
             break;
         }

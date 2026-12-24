@@ -165,13 +165,17 @@ impl Grid<'_, '_> {
                 right[chunk - left.len() - 1].state(cell)
             }
         };
-        run(
+        let edits = std::cell::RefCell::new(Vec::new());
+        let result = run(
             center[0].cells_mut(),
             placement.map(|scope| SurfacePlacement {
                 scope,
                 neighbor: &neighbor,
+                edits: &edits,
             }),
-        )
+        )?;
+        self.apply_structure_edits(edits.into_inner());
+        Ok(result)
     }
 
     fn transform_slice(
@@ -187,13 +191,26 @@ impl Grid<'_, '_> {
         else {
             return false;
         };
+        let mut records: std::collections::BTreeMap<_, _> =
+            std::mem::take(&mut slice.block_entities)
+                .into_iter().map(|record| (record.pos, record.data)).collect();
         for (pos, state) in &mut slice.blocks {
-            let transformed = scope.block(|p| self.state_id(p), *pos, *state);
+            let mut data = records.remove(pos);
+            let transformed = scope.block_with_data(|p| self.state_id(p), *pos, *state, &mut data);
+            self.apply_structure_edits(scope.take_block_edits());
             if (transformed as usize) < self.decorator.states.len() {
                 *state = transformed;
             }
+            if let Some(data) = data
+                && let Some(block) = self.registry.and_then(|registry| registry.block_state(*state))
+            {
+                slice.block_entities.push(crate::terrain::structure::TemplateBlockEntity {
+                    pos: *pos, block: block.name.clone(), data,
+                });
+            }
             self.village_block(*pos, *state);
         }
+        self.apply_structure_edits(scope.replay_final_blocks());
         true
     }
 
@@ -765,7 +782,9 @@ impl StructurePass<'_> {
                             source,
                         );
                         let result = start.place_with(self.registry, source, &mut rng, grid);
-                        grid.structure_placement = None;
+                        if let Some(mut scope) = grid.structure_placement.take() {
+                            grid.apply_structure_edits(scope.replay_final_blocks());
+                        }
                         let slice = result?;
                         grid.template_ticks(&slice);
                         self.generated.record_template(self.target, slice)?;
@@ -1258,7 +1277,9 @@ impl TerrainDecorator {
         // or its neighbors without going through Grid::set. The piece's
         // own chest tag takes precedence when both blocks are chests.
         volume.room_entities.retain(|entry| {
-            matches(entry.pos, &entry.block)
+            let [x, _, z] = entry.pos;
+            ChunkPos::new(x >> 4, z >> 4) == target
+                && matches(entry.pos, &entry.block)
                 && generated
                     .treasure
                     .as_ref()

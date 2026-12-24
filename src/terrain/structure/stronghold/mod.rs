@@ -225,6 +225,22 @@ impl Start {
                 Kind::Filler => b.filler(),
             }?;
         }
+        if let Some(mut scope) = surface.placement.take() {
+            let mut builder = Builder {
+                piece: &self.pieces[0],
+                rng,
+                registry,
+                chunk,
+                surface: &mut surface,
+                read: &read,
+            };
+            for edit in scope.replay_final_blocks() {
+                let [x, _, z] = edit.pos;
+                if ChunkPos::new(x >> 4, z >> 4) == chunk {
+                    builder.write(edit.pos, edit.state, edit.data);
+                }
+            }
+        }
         let mut block_entities = surface.entities.into_values().collect::<Vec<_>>();
         block_entities.sort_by_key(|e| {
             let [x, y, z] = e.pos;

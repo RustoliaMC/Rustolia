@@ -1119,6 +1119,15 @@ impl Simulation {
             if structure {
                 let mut residents = Vec::with_capacity(requests.len());
                 for (name, pos) in requests {
+                    let edit = chunk.data.legacy_spawn_edit(name, pos.map(|coord| coord.floor() as i32));
+                    let apply_edit = |mob: Mob| -> io::Result<Mob> {
+                        let Some(edit) = edit else { return Ok(mob) };
+                        let mut tag = mob.save();
+                        for (key, value) in edit.iter() {
+                            tag.insert(key.clone(), value.clone());
+                        }
+                        Mob::load(mob.id, &tag)
+                    };
                     // The hut explicitly sets persistence. EndCityPiece creates
                     // an ordinary, naturally persistent AbstractGolem.
                     let kind = if name == "minecraft:shulker" {
@@ -1130,7 +1139,7 @@ impl Simulation {
                         use crate::random::RandomSource;
                         let count = 1 + reward_random()?.next_bounded(3);
                         for _ in 0..count {
-                            residents.push(self.spawn(kind, pos, true)?);
+                            residents.push(apply_edit(self.spawn(kind, pos, true)?)?);
                         }
                         continue;
                     }
@@ -1143,7 +1152,7 @@ impl Simulation {
                         mob.cat.initialize_in_hut(&mut reward_random()?);
                         mob.spawn_origin = Some(crate::mobs::SpawnOrigin::ChunkGen);
                     }
-                    residents.push(mob);
+                    residents.push(apply_edit(mob)?);
                 }
                 if !templates.is_empty() {
                     self.template_entities(

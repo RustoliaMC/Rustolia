@@ -1247,6 +1247,20 @@ impl PlayerEntities {
         self.plugin_inventory(id, vec![(slot, item)], false, None)
     }
 
+    /// The packet applies after its event, before the owner runs another task.
+    /// The connection applies the same selection without a client correction.
+    pub(in crate::play) fn accept_client_selection(&self, id: i32, selected: usize) {
+        let Some(staged) = self.staged(id) else { return };
+        let mut staged = staged.lock().unwrap();
+        let Some(current) = staged.as_mut() else { return };
+        let Some(view) = current.details.as_deref_mut() else { return };
+        for batch in &mut current.inventory_batches {
+            batch.selected = None;
+        }
+        view.selected = selected;
+        current.equipment[0].clone_from(&view.inventory[selected]);
+    }
+
     /// A single marker per run of inventory writes shares the bounded
     /// command mailbox. Only accepted edits are projected into reads.
     pub fn plugin_inventory(

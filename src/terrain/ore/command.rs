@@ -166,6 +166,7 @@ impl TerrainDecorator {
         terrain: &TerrainSampler,
         start: &VillageStart<'_>,
         bounds: [ChunkPos; 2],
+        scope: impl Fn(ChunkPos) -> Option<crate::terrain::structure::PlacementScope>,
     ) -> io::Result<Option<Plan>> {
         let [nw, se] = bounds;
         let mut cache = std::collections::HashMap::new();
@@ -183,7 +184,9 @@ impl TerrainDecorator {
                     &mut cache,
                     &mut plan,
                     |grid, plan| {
+                        grid.structure_placement = scope(key);
                         let slice = start.place_with(registry, key, &mut random, grid)?;
+                        grid.structure_placement = None;
                         for entry in slice.block_entities {
                             plan.records.insert(entry.pos, entry.data);
                         }

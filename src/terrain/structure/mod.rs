@@ -22,7 +22,7 @@ mod placement;
 pub(crate) use placement::canonical_placement_events;
 pub(in crate::terrain) use placement::{PlacementScope, SurfacePlacement};
 pub use placement::{
-    StructurePlacement, StructurePlacementEvents, StructureRegion, StructureTransformer,
+    StructureBlockEdit, StructurePlacement, StructurePlacementEvents, StructureRegion, StructureTransformer,
 };
 mod rings;
 pub(crate) use rings::RingSearch;
