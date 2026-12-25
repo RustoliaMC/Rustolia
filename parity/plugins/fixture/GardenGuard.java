@@ -117,6 +117,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final ConcurrentHashMap<UUID, org.bukkit.permissions.PermissionAttachment> rowGrants = new ConcurrentHashMap<>();
     private final Set<UUID> vaultTests = ConcurrentHashMap.newKeySet();
     private final Set<UUID> awaitingInventoryUnload = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, InventoryCloseEvent.Reason> quitChests = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, UUID> pickups = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicBoolean firstLever = new java.util.concurrent.atomic.AtomicBoolean(true);
     private final java.util.concurrent.atomic.AtomicBoolean firstPush = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -1180,6 +1181,14 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         pickups.remove(player.getUniqueId());
         getLogger().info("GardenGuard quit " + player.getName() + " "
             + (Bukkit.getOnlinePlayers().contains(player) && Bukkit.isOwnedByCurrentRegion(player)));
+        if ("ChestQuitTrial".equals(player.getName())) {
+            var reason = quitChests.remove(player.getUniqueId());
+            // A menu validity check can close the chest before disconnect cleanup runs.
+            if (reason != InventoryCloseEvent.Reason.CANT_USE && reason != InventoryCloseEvent.Reason.DISCONNECT) {
+                throw new AssertionError("Unexpected chest quit reason " + reason);
+            }
+            getLogger().info("GardenGuard chest quit " + reason);
+        }
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -1821,6 +1830,9 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     }
 
     @EventHandler public void onInventoryClose(InventoryCloseEvent event) {
+        if ("ChestQuitTrial".equals(event.getPlayer().getName()) && event.getInventory().getType() == InventoryType.CHEST) {
+            quitChests.put(event.getPlayer().getUniqueId(), event.getReason());
+        }
         if (event.getReason() == InventoryCloseEvent.Reason.UNLOADED
             && event.getInventory().getType() == InventoryType.CRAFTING) {
             awaitingInventoryUnload.remove(event.getPlayer().getUniqueId());
