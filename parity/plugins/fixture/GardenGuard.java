@@ -105,6 +105,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final ConcurrentHashMap<UUID, Boolean> respawns = new ConcurrentHashMap<>();
     private final Set<UUID> placed = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<UUID, org.bukkit.Location> dirtClicks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Boolean> arrivalCommands = new ConcurrentHashMap<>();
     private final Set<UUID> heals = ConcurrentHashMap.newKeySet();
     private final Set<UUID> meals = ConcurrentHashMap.newKeySet();
     private final Set<UUID> tasting = ConcurrentHashMap.newKeySet();
@@ -286,6 +287,23 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 + " " + Bukkit.isOwnedByCurrentRegion(player.getWorld(), 2, 2)
                 + " " + Bukkit.isOwnedByCurrentRegion(player.getWorld(), 98, 2));
             return true;
+        }
+        if (args.length == 2 && args[0].equals("arrival")) {
+            var id = player.getUniqueId();
+            if (args[1].equals("start")) {
+                arrivalCommands.put(id, false);
+                player.sendMessage("Arrival started");
+                player.teleportAsync(player.getLocation().add(3, 0, 0)).thenAccept(moved ->
+                    getLogger().info("GardenGuard arrival moved " + moved));
+                return true;
+            }
+            if (args[1].equals("check")) {
+                if (!Boolean.TRUE.equals(arrivalCommands.remove(id))) {
+                    throw new AssertionError("Missing orchard preprocess during teleport");
+                }
+                player.sendMessage("Arrival checked");
+                return true;
+            }
         }
         if (args[0].equals("echo") && args.length > 1) {
             sender.sendMessage(Component.text(String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length))));
@@ -611,6 +629,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             event.setCancelled(true);
             event.getPlayer().sendMessage("Seed hidden");
         } else if (event.getMessage().equals("/orchard")) {
+            arrivalCommands.replace(event.getPlayer().getUniqueId(), true);
             event.setMessage("/plot echo Orchard");
         }
     }
@@ -1148,6 +1167,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             awaitingInventoryUnload.add(player.getUniqueId());
         }
         dirtClicks.remove(player.getUniqueId());
+        arrivalCommands.remove(player.getUniqueId());
         difficulties.remove(player.getUniqueId());
         warned.remove(player.getUniqueId());
         guarded.remove(player.getUniqueId());
