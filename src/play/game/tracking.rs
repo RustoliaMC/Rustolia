@@ -29,7 +29,7 @@ use crate::play::roster::{
 use std::collections::BTreeMap;
 
 pub(super) fn tab(conn: &mut Socket, profile: &Profile, mode: GameMode) -> io::Result<()> {
-    tab_entry(conn, profile, mode, true)
+    tab_entry(conn, profile, mode, true, false)
 }
 
 fn tab_remove(conn: &mut Socket, uuid: [u8; 16]) -> io::Result<()> {
@@ -38,8 +38,16 @@ fn tab_remove(conn: &mut Socket, uuid: [u8; 16]) -> io::Result<()> {
     conn.send(70, &data)
 }
 
-fn tab_entry(conn: &mut Socket, profile: &Profile, mode: GameMode, listed: bool) -> io::Result<()> {
-    let mut info = vec![0b1101, 1]; // add, update game mode, list
+// UPDATE_HAT carries the model-customization hat bit (bit 6) that the client
+// reported in its options. It is the last action, serialized after list order.
+fn tab_entry(
+    conn: &mut Socket,
+    profile: &Profile,
+    mode: GameMode,
+    listed: bool,
+    hat: bool,
+) -> io::Result<()> {
+    let mut info = vec![0b1000_1101, 1]; // add, update game mode, list, hat
     info.extend(profile.id);
     put_string(&mut info, &profile.name);
     put_varint(&mut info, profile.properties.len());
@@ -51,8 +59,16 @@ fn tab_entry(conn: &mut Socket, profile: &Profile, mode: GameMode, listed: bool)
             put_string(&mut info, signature);
         }
     }
-    info.extend([mode.id(), listed as u8]);
+    info.extend([mode.id(), listed as u8, hat as u8]);
     conn.send(71, &info)
+}
+
+// The hat bit follows the target's reported skin customization (bit 6).
+fn hat_for(slot: &Slot, id: i32) -> bool {
+    slot.roster
+        .entities()
+        .connection_info(id)
+        .is_some_and(|info| info.skin_parts & 0x40 != 0)
 }
 
 pub(super) fn mode(conn: &mut Socket, profile: [u8; 16], mode: GameMode) -> io::Result<()> {
@@ -253,6 +269,7 @@ pub(super) fn sync_passives(
 
 struct TabState {
     listed: bool,
+    hat: bool,
     display: crate::play::roster::visibility::Display,
 }
 
@@ -260,6 +277,7 @@ impl Default for TabState {
     fn default() -> Self {
         Self {
             listed: true,
+            hat: false,
             display: Default::default(),
         }
     }
@@ -272,6 +290,7 @@ impl TabState {
         slot: &Slot,
         uuid: [u8; 16],
         visibility: &crate::play::roster::visibility::Visibility,
+        hat: bool,
     ) -> io::Result<()> {
         let listed = slot.visibility.listed(uuid);
         let display = visibility.display();
@@ -284,6 +303,9 @@ impl TabState {
         }
         if self.display.order != display.order {
             flags |= 64
+        }
+        if self.hat != hat {
+            flags |= 0x80
         }
         if flags == 0 {
             return Ok(());
@@ -302,9 +324,13 @@ impl TabState {
         if flags & 64 != 0 {
             put_varint(&mut data, display.order as usize)
         }
+        if flags & 0x80 != 0 {
+            data.push(hat as u8)
+        }
         conn.send(71, &data)?;
         self.display = display;
         self.listed = listed;
+        self.hat = hat;
         Ok(())
     }
 }
@@ -538,9 +564,11 @@ impl Tracker {
         let listed = session.slot.visibility.listed(session.slot.profile_id);
         if let Some(profile) = &profile {
             tab_remove(session.conn, profile.id)?;
-            tab_entry(session.conn, profile, player.abilities.mode, listed)?;
+            let hat = hat_for(session.slot, session.slot.id);
+            tab_entry(session.conn, profile, player.abilities.mode, listed, hat)?;
             self.own_tab = TabState {
                 listed,
+                hat,
                 ..Default::default()
             };
             player.refresh_after_profile_change(session)?;
@@ -586,12 +614,14 @@ impl Tracker {
                     }
                     let listed = slot.visibility.listed(uuid);
                     let profile = peer.display_profile.as_deref().unwrap_or(&peer.profile);
-                    tab_entry(conn, profile, peer.mode, listed)?;
+                    let hat = hat_for(slot, id);
+                    tab_entry(conn, profile, peer.mode, listed, hat)?;
                     (
                         entry.insert(TrackedTab {
                             display_profile: peer.display_profile.clone(),
                             state: TabState {
                                 listed,
+                                hat,
                                 ..Default::default()
                             },
                             profile: uuid,
@@ -606,7 +636,8 @@ impl Tracker {
             {
                 chat.show_key(conn, uuid, key)?;
             }
-            tracked.state.sync(conn, slot, uuid, &peer.visibility)?;
+            let hat = hat_for(slot, id);
+            tracked.state.sync(conn, slot, uuid, &peer.visibility, hat)?;
             if tracked.mode != peer.mode {
                 mode(conn, uuid, peer.mode)?;
                 tracked.mode = peer.mode;
@@ -625,8 +656,9 @@ impl Tracker {
         visible: impl Fn(Pose) -> bool,
         armor: Option<&crate::armor::Armor>,
     ) -> io::Result<()> {
+        let own_hat = hat_for(slot, slot.id);
         self.own_tab
-            .sync(conn, slot, slot.profile_id, &slot.visibility)?;
+            .sync(conn, slot, slot.profile_id, &slot.visibility, own_hat)?;
         if let Some(header) = slot.visibility.take_header() {
             conn.send(125, &header)?;
         }
@@ -1295,7 +1327,7 @@ fn live_profile_replacement_resends_player_info_and_pairs_only_visible_viewers()
     assert_eq!(actor.display_profile().as_deref(), Some(&expected_profile));
 
     let mut expected = Connection::new(transport::Transport::Memory(io::Cursor::default()));
-    tab_entry(&mut expected, &expected_profile, GameMode::Survival, true)?;
+    tab_entry(&mut expected, &expected_profile, GameMode::Survival, true, false)?;
     let transport::Transport::Memory(bytes) = expected.stream() else {
         unreachable!()
     };
@@ -1338,6 +1370,74 @@ fn live_profile_replacement_resends_player_info_and_pairs_only_visible_viewers()
         assert_eq!(entities.tracks(slot.id, actor.id, actor.profile_id), paired);
     }
     drop((viewer, hidden, actor));
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn initial_tab_entry_includes_hat_bit_in_action_order() -> io::Result<()> {
+    let profile = Profile {
+        name: "Hatter".into(),
+        id: [7; 16],
+        properties: Vec::new(),
+    };
+    for hat in [false, true] {
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        tab_entry(&mut conn, &profile, GameMode::Survival, true, hat)?;
+        let transport::Transport::Memory(bytes) = conn.stream() else {
+            unreachable!()
+        };
+        let packet = Connection::new(io::Cursor::new(bytes.get_ref().clone())).receive()?;
+        assert_eq!(packet.id, 71);
+        // Mask carries UPDATE_HAT (bit 7) alongside add/game-mode/listed.
+        assert_eq!(packet.payload[0], 0b1000_1101);
+        assert_eq!(packet.payload[1], 1);
+        // UPDATE_HAT is the last action, serialized after list order.
+        assert_eq!(packet.payload.last(), Some(&(hat as u8)));
+    }
+    Ok(())
+}
+
+#[test]
+fn tab_sync_emits_hat_only_update_on_change() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let mut roster = Roster::default();
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Hatter".into(),
+                id: [9; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let uuid = slot.profile_id;
+    let mut state = TabState::default();
+    for (hat, expected) in [
+        (true, Some([0x80, 1][..].to_vec())),
+        (true, None),
+        (false, Some([0x80, 1][..].to_vec())),
+    ] {
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        state.sync(&mut conn, &slot, uuid, &slot.visibility, hat)?;
+        let transport::Transport::Memory(bytes) = conn.stream() else {
+            unreachable!()
+        };
+        let mut input = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+        match expected {
+            Some(flags) => {
+                let packet = input.receive()?;
+                assert_eq!(packet.id, 71);
+                let body = [flags.as_slice(), &uuid[..], &[hat as u8]].concat();
+                assert_eq!(packet.payload, body);
+                assert!(input.receive().is_err());
+            }
+            None => assert!(input.receive().is_err()),
+        }
+    }
+    drop(slot);
     executor.shutdown().unwrap();
     Ok(())
 }
