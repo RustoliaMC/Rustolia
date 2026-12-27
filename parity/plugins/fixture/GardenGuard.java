@@ -68,6 +68,7 @@ import org.bukkit.block.data.Ageable;
 import org.bukkit.block.data.Levelled;
 import org.bukkit.block.data.type.Bamboo;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryMoveItemEvent;
@@ -96,6 +97,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final Set<UUID> warned = ConcurrentHashMap.newKeySet();
     private final Set<UUID> guarded = ConcurrentHashMap.newKeySet();
     private final Set<UUID> tracing = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> slotSnapshots = ConcurrentHashMap.newKeySet();
     private final Set<UUID> waitingForClose = ConcurrentHashMap.newKeySet();
     private final Set<UUID> pours = ConcurrentHashMap.newKeySet();
     private final Set<UUID> fills = ConcurrentHashMap.newKeySet();
@@ -289,6 +291,19 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         }
         if (args[0].equals("echo") && args.length > 1) {
             sender.sendMessage(Component.text(String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length))));
+            return true;
+        }
+        if (args[0].equals("slotsnapshot") && args.length == 1) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Slot snapshot owner");
+            var inventory = player.getInventory();
+            if (inventory.getHeldItemSlot() != 0 || inventory.getItem(0) != null || inventory.getItem(1) != null) {
+                player.sendMessage("Select slot 0 and leave the first two slots empty");
+                return true;
+            }
+            inventory.setItem(0, org.bukkit.inventory.ItemStack.of(Material.STICK));
+            inventory.setItem(1, org.bukkit.inventory.ItemStack.of(Material.DIAMOND));
+            slotSnapshots.add(player.getUniqueId());
+            player.sendMessage("Slot snapshot ready");
             return true;
         }
         if (args[0].equals("selectfirst")) {
@@ -628,6 +643,21 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             }
         }
         if (event.getPreviousSlot() == 1 && event.getNewSlot() == 8) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void checkSlotSnapshot(PlayerItemHeldEvent event) {
+        var player = event.getPlayer();
+        if (!slotSnapshots.contains(player.getUniqueId())) return;
+        player.getScheduler().run(this, task -> {
+            int before = player.getInventory().getHeldItemSlot();
+            var hand = player.getInventory().getItemInMainHand().getType();
+            int after = player.getInventory().getHeldItemSlot();
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Slot task owner");
+            getLogger().info("GardenGuard slot snapshot " + before + " " + hand + " " + after);
+            // Compare only reads from this task. Another selection could precede it.
+            if (before != after) throw new AssertionError("Held slot changed within one player task");
+        }, null);
     }
 
     @EventHandler public void onSwap(PlayerSwapHandItemsEvent event) {
@@ -1152,6 +1182,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         warned.remove(player.getUniqueId());
         guarded.remove(player.getUniqueId());
         tracing.remove(player.getUniqueId());
+        slotSnapshots.remove(player.getUniqueId());
         pours.remove(player.getUniqueId());
         fills.remove(player.getUniqueId());
         falls.remove(player.getUniqueId());
