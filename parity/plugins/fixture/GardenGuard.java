@@ -321,7 +321,13 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             int held = view.getHeldItemSlot();
             var main = view.getItemInMainHand();
             var off = player.getEquipment().getItemInOffHand();
-            if (view != player.getEquipment() || view.getHolder() != player || view.getSize() != 43
+            var equipment = player.getEquipment();
+            if (view != equipment) {
+                throw new AssertionError("Distinct equipment object for the same player"
+                    + " inventoryIsEquipment=" + (view instanceof org.bukkit.inventory.EntityEquipment)
+                    + " equipmentIsInventory=" + (equipment instanceof org.bukkit.inventory.PlayerInventory));
+            }
+            if (view.getHolder() != player || view.getSize() != 43
                 || view.getMaxStackSize() != 99
                 || contents.length != 43 || view.getStorageContents().length != 36
                 || view.getArmorContents().length != 4 || view.getExtraContents().length != 3
