@@ -1376,6 +1376,11 @@ public final class GardenGuard extends JavaPlugin implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onPlace(BlockPlaceEvent event) {
+        if ("BlockUseTrial".equals(event.getPlayer().getName())
+            && event.getBlock().getType() == Material.COBBLESTONE
+            && event.getBlockAgainst().getType() == Material.STONE) {
+            throw new AssertionError("Unexpected cobblestone placement after denying stone use");
+        }
         if (event.getBlock().getType() == Material.DIRT) {
             event.setCancelled(true);
             var support = dirtClicks.remove(event.getPlayer().getUniqueId());
@@ -1390,6 +1395,16 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final java.util.concurrent.atomic.AtomicBoolean firstBook = new java.util.concurrent.atomic.AtomicBoolean(true);
 
     @EventHandler public void useBlock(PlayerInteractEvent event) {
+        if ("BlockUseTrial".equals(event.getPlayer().getName())
+            && event.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK
+            && event.getMaterial() == Material.COBBLESTONE && event.getClickedBlock() != null
+            && event.getClickedBlock().getType() == Material.STONE) {
+            event.setUseInteractedBlock(Result.DENY);
+            if (event.useInteractedBlock() != Result.DENY || event.useItemInHand() != Result.DEFAULT) {
+                throw new AssertionError("Expected only stone use to be denied");
+            }
+            getLogger().info("GardenGuard denied stone use");
+        }
         if (event.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK
             && event.getMaterial() == Material.DIRT && event.getClickedBlock() != null) {
             dirtClicks.put(event.getPlayer().getUniqueId(), event.getClickedBlock().getLocation());
